@@ -209,7 +209,7 @@ func wireType(E: Type) -> Type {
 
 func encoder(E: Type) -> Fn(E, wireType(E)) {
     let U = wireType(E)
-    return (x: E) => convert<U>(number(x))
+    return (x: E) => cast(U, number(x))
 }
 
 let T = wireType(Event)

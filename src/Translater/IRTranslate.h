@@ -3,6 +3,8 @@
 #include "IR/IRBuilder.h"
 #include <functional>
 #include <map>
+#include <variant>
+#include <optional>
 
 namespace Elite {
 namespace Translater {
@@ -68,6 +70,17 @@ private:
     IR::Cleanups cleanups(bool loopExit) const;
     const IR::Stmt& branch(AST::Stmt);
     std::map<std::string, const IR::VariableSymbol*> variables;
+    // Syntax is lowered only when spliced, in its captured lexical environment.
+    using Template = std::function<const IR::ValueExpr&()>;
+    using Meta = std::variant<const IR::Type*, Template, const IR::FunctionSymbol*>;
+    std::map<std::string, Meta> constants;
+    const Meta* constant(const std::string&) const;
+    const IR::Type* namedType(const std::string&);
+    std::optional<Meta> evaluate(AST::Expr);
+    const IR::FunctionSymbol& lambda(AST::LambdaExpr, const IR::Type&);
+    const IR::ValueExpr& checkedExpression(AST::Expr, const IR::Type&);
+    Meta invoke(const std::string&, std::vector<Meta>);
+    bool bindConstant(AST::VarDecl);
     struct Argument { Translation& caller; AST::Expr syntax; };
     std::map<std::string, Argument> arguments;
 

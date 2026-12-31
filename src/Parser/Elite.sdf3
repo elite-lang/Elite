@@ -1,6 +1,6 @@
 module Elite
 context-free start-symbols Program
-context-free sorts Program Stmt Expr Name Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword
+context-free sorts Program Stmt Expr Name Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword
 lexical syntax
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -14,6 +14,7 @@ lexical syntax
   ID = "until" {reject}
   ID = "break" {reject}
   ID = "continue" {reject}
+  ID = "const" {reject}
   ID = "let" {reject}
   ID = "func" {reject}
   ID = "struct" {reject}
@@ -25,7 +26,6 @@ lexical syntax
   ID = "false" {reject}
   ID = "macro" {reject}
   ID = "quote" {reject}
-  ID = "cast" {reject}
   PATH = ID
   PATH = ID "." PATH
   INT = [0-9]+
@@ -36,6 +36,12 @@ lexical restrictions
   INT -/- [0-9]
   PATH -/- [a-zA-Z_0-9.]
   ImportKeyword -/- [a-zA-Z_0-9]
+  ConstKeyword -/- [a-zA-Z_0-9]
+  DeferKeyword -/- [a-zA-Z_0-9]
+  ReturnKeyword -/- [a-zA-Z_0-9]
+  DeleteKeyword -/- [a-zA-Z_0-9]
+  ElseKeyword -/- [a-zA-Z_0-9]
+  LetKeyword -/- [a-zA-Z_0-9]
 context-free syntax
   Program.Program = Stmt*
   Name.Identifier = ID
@@ -53,22 +59,30 @@ context-free syntax
   Expr.CallExpr = Expr "(" {Arg ","}* ")" {group Call}
   Arg = Expr
   Arg.NamedArg = ID ":" Expr
-  Expr.CastExpr = "cast" "<" Type ">" "(" Expr ")"
   Expr.MacroCall = "@" Name "(" {Expr ","}* ")" Body?
+  Expr.LambdaExpr = "(" {Param ","}* ")" "=>" Expr {group Lambda, right}
   Expr.QuoteExpr = "quote" "{" Expr "}"
   Expr.SpliceExpr = "$" "(" Expr ")"
   Type.NamedType = PATH
+  Type.ApplyType = ID "(" {Type ","}* ")"
   Type.PointerType = "*" Type
-  Type.ConstType = "const" Type
+  Type.ConstType = ConstKeyword Type
   Type.ArrayType = "[" Type ";" Expr? "]"
   Annotation = ":" Type
   Init = "=" Expr
-  Stmt.VarDecl = "let" Name Annotation? Init? ";"
+  Stmt.VarDecl = LetKeyword Name Annotation? Init? ";"
+  Stmt.DirectInit = Type Name "(" {Expr ","}* ")" ";"
   Param.Parameter = Name ":" Type Init?
   Modifier = "@" Name
   Stmt.FunctionDecl = "func" Name "(" {Param ","}* ")" "->" Type Body Modifier*
   Stmt.ExternalFunction = "func" Name "(" {Param ","}* ")" "->" Type Modifier* ";"
   Stmt.StructDecl = "struct" Name Body
+  ConstKeyword = "const"
+  DeferKeyword = "defer"
+  ReturnKeyword = "return"
+  DeleteKeyword = "delete"
+  ElseKeyword = "else"
+  LetKeyword = "let"
   ImportKeyword = "import"
   Stmt.ImportDecl = ImportKeyword PackagePath ";"
   Stmt.ImportBare = ImportKeyword PATH
@@ -78,14 +92,14 @@ context-free syntax
   Body.Block = "{" Stmt* "}"
   Stmt = Body
   Stmt.ExprStmt = Expr ";"
-  Stmt.ReturnStmt = "return" Expr? ";"
+  Stmt.ReturnStmt = ReturnKeyword Expr? ";"
   Stmt.BreakStmt = "break" ";"
   Stmt.ContinueStmt = "continue" ";"
-  Stmt.DeferStmt = "defer" Stmt
-  Stmt.DeleteStmt = "delete" Expr ";"
-  Stmt.DeleteArrayStmt = "delete" "[" "]" Expr ";"
+  Stmt.DeferStmt = DeferKeyword Stmt
+  Stmt.DeleteStmt = DeleteKeyword Expr ";"
+  Stmt.DeleteArrayStmt = DeleteKeyword "[" "]" Expr ";"
   Stmt.IfStmt = "if" "(" Expr ")" Body Otherwise?
-  Otherwise = "else" Stmt
+  Otherwise = ElseKeyword Stmt
   Stmt.WhileStmt = "while" "(" Expr ")" Body
   Stmt.DoWhileStmt = "do" Body "while" "(" Expr ")" ";"
   Stmt.DoUntilStmt = "do" Body "until" "(" Expr ")" ";"
@@ -121,4 +135,4 @@ context-free syntax
   Expr.DivAssign = Expr "/=" Expr {group Assign, right}
   Expr.ModAssign = Expr "%=" Expr {group Assign, right}
 context-free priorities
-  Call > Post > Power > Unary > Product > Sum > Shift > Compare > Equality > BitAnd > BitXor > BitOr > And > Or > Assign
+  Call > Post > Power > Unary > Product > Sum > Shift > Compare > Equality > BitAnd > BitXor > BitOr > And > Or > Assign > Lambda

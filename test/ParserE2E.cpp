@@ -159,3 +159,42 @@ TEST_CASE("Directory compilation isolates symbols and single-file compilation sk
     REQUIRE_EQ(imported.size(), 2u);
     CHECK(imported.contains("math/helpers.e"));
 }
+
+TEST_CASE("Generated encoder is called from composed syntax with its computed result type")
+{
+    using namespace Elite;
+    IR::IRContext ctx;
+    auto units = Translater::compileSource(ctx, directory / "first_class/encoder.e", fixtures::compile());
+    auto& members = units.at("first_class/encoder.e")->members;
+    REQUIRE_EQ(members.size(), 2u);
+    auto& main = dynamic_cast<const IR::FunctionDecl&>(*members.front());
+    auto& ret = dynamic_cast<const IR::ReturnStmt&>(*main.body->statements.back());
+    auto& call = dynamic_cast<const IR::IndirectCallExpr&>(*ret.result);
+    auto& ref = dynamic_cast<const IR::FunctionRefExpr&>(call.callee);
+    CHECK_EQ(&ref.function, &members.back()->symbol);
+    IR::TypeContext types(ctx);
+    CHECK_EQ(&call.type, &types.integer(64));
+    CHECK_EQ(&call.arguments.at(0)->type, &types.integer(32));
+}
+
+TEST_CASE("Direct initialization is distinct from calls and multiplication in the parse forest")
+{
+    using namespace Elite;
+    auto parser = fixtures::compile();
+    auto check = [&](std::string_view input, const std::string& expected) {
+        auto forest = parser.parseForest(input);
+        REQUIRE(forest.accepted());
+        CHECK(!forest.ambiguous());
+        auto statements = AST::Program(parser.parse(input)).statements();
+        REQUIRE_EQ(statements.size(), 1u);
+        CHECK_EQ(statements.front().kind(), expected);
+    };
+    for (auto input : {"wireType(E) name(x);", "Int x(1);", "T x();", "T x(a,b);",
+                       "constT x(y);", "deferT x(y);", "*T x(y);", "T(x)y(z);"})
+        check(input, AST::DirectInit::kindName());
+    for (auto input : {"T(x);", "T (x) (y);", "T*x(y);", "returnValue(x);", "deleteItem(x);"})
+        check(input, AST::ExprStmt::kindName());
+    check("return f(x);", AST::ReturnStmt::kindName());
+    check("defer f(x);", AST::DeferStmt::kindName());
+    CHECK_THROWS(parser.parse("T x(1) + 2;"));
+}

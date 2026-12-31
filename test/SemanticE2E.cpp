@@ -283,4 +283,150 @@ TEST_CASE_FIXTURE(SemanticFile, "Arrays.NestedAndEmpty") {
     CHECK(diagnostic("func f() -> Int { let a = [1]; return a[-1]; }").find("out of bounds") != std::string::npos);
     CHECK(diagnostic("func f() -> Int { let a = [1]; return a[true]; }").find("integer index") != std::string::npos);
 }
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.FunctionArgumentsReturnsAndCalls") {
+    auto& mod = translate(R"(
+        func main() -> Int { let f: Fn(Int, Int) = inc; return choose(f)(4); }
+        func choose(f: Fn(Int, Int)) -> Fn(Int, Int) { return f; }
+        func inc(x: Int) -> Int { return x + 1; }
+        func apply(f: Fn(Int, Int), x: Int) -> Int { return f(x); }
+    )");
+    const auto& call = dynamic_cast<const IR::IndirectCallExpr&>(returned(mod));
+    const auto& choose = dynamic_cast<const IR::DirectCallExpr&>(call.callee);
+    CHECK_EQ(choose.function.name, "choose");
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(*call.arguments.at(0)).value, 4);
+    auto& fn = dynamic_cast<const IR::FunctionDecl&>(*mod.members.at(0));
+    auto& local = dynamic_cast<const IR::VariableDeclStmt&>(*fn.body->statements.front());
+    CHECK_EQ(dynamic_cast<const IR::FunctionRefExpr&>(*local.initializer).function.name, "inc");
+    CHECK_THROWS(translate("func f(g: Fn(Int, Int)) -> Int { return g(true); }"));
+    CHECK_THROWS(translate("func f(g: Fn(Int, Int)) -> Int { return g(); }"));
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.ComputedTypeInSignatureAndLocal") {
+    auto& mod = translate(R"(
+        func main(x: identity(Int)) -> identity(Int) {
+            let T: Type = identity(Int);
+            let y: T = x;
+            return y;
+        }
+        func identity(E: Type) -> Type { let U = E; return U; }
+    )");
+    REQUIRE_EQ(mod.members.size(), 1u);
+    auto& fn = dynamic_cast<const IR::FunctionDecl&>(*mod.members.front());
+    CHECK_EQ(fn.body->statements.size(), 2u);
+    CHECK_EQ(&returned(mod).type, fn.function.signature.parameters.at(0));
+    CHECK_THROWS(translate("func bad() -> Type { return 1; } func f() -> bad() { return 0; }"));
+    CHECK_THROWS(translate("func loop() -> Type { return loop(); } func f() -> loop() { return 0; }"));
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.SyntaxCompositionKeepsOuterBinding") {
+    auto& mod = translate(R"(
+        func wrap(s: Syntax) -> Syntax { return quote { $(s) + 1 }; }
+        func pass(s: Syntax) -> Syntax { let saved = s; return saved; }
+        func main() -> Int {
+            let x = 42;
+            let body: Syntax = pass(wrap(quote { x }));
+            { let x = 0; return $(body); }
+        }
+    )");
+    REQUIRE_EQ(mod.members.size(), 1u);
+    auto& fn = dynamic_cast<const IR::FunctionDecl&>(*mod.members.front());
+    auto& outer = dynamic_cast<const IR::VariableDeclStmt&>(*fn.body->statements.front());
+    auto& inner = dynamic_cast<const IR::BlockStmt&>(*fn.body->statements.back());
+    auto& ret = dynamic_cast<const IR::ReturnStmt&>(*inner.statements.back());
+    auto& sum = dynamic_cast<const IR::BinaryExpr&>(*ret.result);
+    auto& load = dynamic_cast<const IR::LoadExpr&>(sum.left);
+    CHECK_EQ(&dynamic_cast<const IR::LocalRefExpr&>(load.place).variable, &outer.variable);
+    CHECK_THROWS(translate("func f() -> Int { let T = Int; return $(T); }"));
+    CHECK_THROWS(translate("func f() -> Int { let s = quote { 1 }; return s; }"));
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.TypeDirectedFunctionGenerator") {
+    auto& mod = translate(R"(
+        func identity(E: Type) -> Type { return E; }
+        func encoder(E: Type) -> Fn(E, identity(E)) {
+            let U = identity(E);
+            return (x: E) => x;
+        }
+        let T = identity(Int);
+        let encode = encoder(T);
+        func main() -> T {
+            return encode(300);
+        }
+    )");
+    REQUIRE_EQ(mod.members.size(), 2u);
+    auto& call = dynamic_cast<const IR::IndirectCallExpr&>(returned(mod));
+    auto& ref = dynamic_cast<const IR::FunctionRefExpr&>(call.callee);
+    CHECK_EQ(&ref.function, &mod.members.back()->symbol);
+    CHECK_EQ(&ref.function.signature.result, ref.function.signature.parameters.at(0));
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(*call.arguments.at(0)).value, 300);
+    CHECK_THROWS(translate("func f() -> Fn(Int, Int) { return (x: Bool) => x; }"));
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.TypedLambdaArgument") {
+    auto& mod = translate(R"(
+        func main() -> Int { return apply((x: Int) => x + 1, 2); }
+        func apply(f: Fn(Int, Int), x: Int) -> Int { return f(x); }
+    )");
+    auto& call = dynamic_cast<const IR::DirectCallExpr&>(returned(mod));
+    CHECK_EQ(&call.arguments.at(0)->type, call.function.signature.parameters.at(0));
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.TypeValuesAsConversionTargets") {
+    IR::TypeContext types(ctx);
+    for (std::string form : {"cast(U, x)", "U(x)", "Int64(x)", "cast(wide(Int), x)", "wide(Int)(x)"}) {
+        auto& mod = translate("func main(x: Int) -> Int64 { let U = wide(Int); return " + form +
+                              "; } func wide(T: Type) -> Type { return Int64; }");
+        auto& cast = dynamic_cast<const IR::ConversionExpr&>(returned(mod));
+        CHECK(cast.operation == IR::Conversion::Numeric);
+        CHECK_EQ(&cast.type, &types.integer(64));
+        CHECK_EQ(&cast.operand.type, &types.integer(32));
+    }
+    CHECK_THROWS(translate("func f(x: Int) -> Int { return cast(x, 1); }"));
+    CHECK_THROWS(translate("func f() -> Int { return cast(Int); }"));
+    CHECK_THROWS(translate("func f() -> Int { return Int(1, 2); }"));
+    CHECK_THROWS(translate("func f() -> Int { return Int(true); }"));
+    CHECK_THROWS(translate("func f() -> Int { return cast(quote { 1 }, 2); }"));
+    CHECK_THROWS(parse("return cast<Int>(x);"));
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.CastCanBeShadowed") {
+    auto& mod = translate("func main() -> Int { return cast(42); } func cast(x: Int) -> Int { return x; }");
+    CHECK_EQ(dynamic_cast<const IR::DirectCallExpr&>(returned(mod)).function.name, "cast");
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.DirectInitializationResolvesComputedType") {
+    auto& mod = translate(R"(
+        func wireType(E: Type) -> Type { return Int64; }
+        func main(x: Int) -> Int64 {
+            let E = Int;
+            wireType(E) name(x);
+            return name;
+        }
+    )");
+    auto& fn = dynamic_cast<const IR::FunctionDecl&>(*mod.members.at(0));
+    auto& decl = dynamic_cast<const IR::VariableDeclStmt&>(*fn.body->statements.at(0));
+    auto& cast = dynamic_cast<const IR::ConversionExpr&>(*decl.initializer);
+    IR::TypeContext types(ctx);
+    CHECK_EQ(&decl.variable.type, &types.integer(64));
+    CHECK_EQ(&cast.type, &decl.variable.type);
+    CHECK_EQ(&cast.operand.type, &types.integer(32));
+    auto& load = dynamic_cast<const IR::LoadExpr&>(returned(mod));
+    CHECK_EQ(&dynamic_cast<const IR::LocalRefExpr&>(load.place).variable, &decl.variable);
+    CHECK_THROWS(translate("func f() -> Int { Int x(); return x; }"));
+    CHECK_THROWS(translate("func f() -> Int { Int x(1, 2); return x; }"));
+    CHECK_THROWS(translate("func f() -> Int { Int x(true); return x; }"));
+    CHECK_THROWS(translate("func f() -> Int { let x = 1; Int x(2); return x; }"));
+    CHECK_THROWS(translate("func f() -> Int { unknown(Int) x(2); return x; }"));
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.DirectInitializationInLoopAndFunctionValue") {
+    auto& mod = translate(R"(
+        func f() -> Int {
+            Fn(Int, Int) next((x: Int) => x + 1);
+            for (Int i(0); i < 3; i = next(i)) {}
+            return next(4);
+        }
+    )");
+    CHECK(dynamic_cast<const IR::IndirectCallExpr*>(&returned(mod)) != nullptr);
+}
 }

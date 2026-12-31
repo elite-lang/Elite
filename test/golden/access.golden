@@ -161,11 +161,11 @@ ret %6
 #case end
 #case cast
 <<< 1
-return cast<Int>(x);
+return cast(Int, x);
 >>> ast 1
-Elite.Program(statements=[Elite.ReturnStmt(value=Elite.CastExpr(type=Elite.NamedType(name="Int"), value=Elite.Identifier(name="x")))])
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.CallExpr(callee=Elite.Identifier(name="cast"), arguments=[Elite.Identifier(name="Int"), Elite.Identifier(name="x")]))])
 <<< 2
-return cast<Float>(x + 1);
+return Float(x + 1);
 >>> ast 2
-Elite.Program(statements=[Elite.ReturnStmt(value=Elite.CastExpr(type=Elite.NamedType(name="Float"), value=Elite.BinaryExpr(op="+", left=Elite.Identifier(name="x"), right=Elite.IntLiteral(value=1))))])
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.CallExpr(callee=Elite.Identifier(name="Float"), arguments=[Elite.BinaryExpr(op="+", left=Elite.Identifier(name="x"), right=Elite.IntLiteral(value=1))]))])
 #case end

@@ -1,0 +1,38 @@
+#case function types and lambda
+<<< higher
+func apply(f: Fn(Int, Int), x: Int) -> Int { return f(x); }
+>>> ast higher
+Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="apply"), result=Elite.NamedType(name="Int"), parameters=[Elite.Parameter(name=Elite.Identifier(name="f"), type=Elite.ApplyType(name="Fn", arguments=[Elite.NamedType(name="Int"), Elite.NamedType(name="Int")]), defaultValue=none), Elite.Parameter(name=Elite.Identifier(name="x"), type=Elite.NamedType(name="Int"), defaultValue=none)], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.CallExpr(callee=Elite.Identifier(name="f"), arguments=[Elite.Identifier(name="x")]))]), modifiers=[])])
+<<< lambda
+let f: Fn(Int, Int) = (n: Int) => n + 1;
+>>> ast lambda
+Elite.Program(statements=[Elite.VarDecl(name=Elite.Identifier(name="f"), type=Elite.ApplyType(name="Fn", arguments=[Elite.NamedType(name="Int"), Elite.NamedType(name="Int")]), initializer=Elite.LambdaExpr(parameters=[Elite.Parameter(name=Elite.Identifier(name="n"), type=Elite.NamedType(name="Int"), defaultValue=none)], body=Elite.BinaryExpr(op="+", left=Elite.Identifier(name="n"), right=Elite.IntLiteral(value=1))))])
+#case end
+#case compile time objects
+<<< types
+func id(T: Type) -> Type { return T; }
+>>> ast types
+Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="id"), result=Elite.NamedType(name="Type"), parameters=[Elite.Parameter(name=Elite.Identifier(name="T"), type=Elite.NamedType(name="Type"), defaultValue=none)], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.Identifier(name="T"))]), modifiers=[])])
+<<< quote
+func twice(s: Syntax) -> Syntax { return quote { $(s) + $(s) }; }
+>>> ast quote
+Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="twice"), result=Elite.NamedType(name="Syntax"), parameters=[Elite.Parameter(name=Elite.Identifier(name="s"), type=Elite.NamedType(name="Syntax"), defaultValue=none)], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.QuoteExpr(fragment=Elite.BinaryExpr(op="+", left=Elite.SpliceExpr(expression=Elite.Identifier(name="s")), right=Elite.SpliceExpr(expression=Elite.Identifier(name="s")))))]), modifiers=[])])
+#case end
+#case direct initialization and calls
+<<< 0
+wireType(E) name(x);
+>>> ast 0
+Elite.Program(statements=[Elite.DirectInit(type=Elite.ApplyType(name="wireType", arguments=[Elite.NamedType(name="E")]), name=Elite.Identifier(name="name"), arguments=[Elite.Identifier(name="x")])])
+<<< 1
+Int x(42);
+>>> ast 1
+Elite.Program(statements=[Elite.DirectInit(type=Elite.NamedType(name="Int"), name=Elite.Identifier(name="x"), arguments=[Elite.IntLiteral(value=42)])])
+<<< 2
+T(x);
+>>> ast 2
+Elite.Program(statements=[Elite.ExprStmt(expression=Elite.CallExpr(callee=Elite.Identifier(name="T"), arguments=[Elite.Identifier(name="x")]))])
+<<< 3
+T(x)(y);
+>>> ast 3
+Elite.Program(statements=[Elite.ExprStmt(expression=Elite.CallExpr(callee=Elite.CallExpr(callee=Elite.Identifier(name="T"), arguments=[Elite.Identifier(name="x")]), arguments=[Elite.Identifier(name="y")]))])
+#case end

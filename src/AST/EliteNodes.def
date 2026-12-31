@@ -40,6 +40,10 @@ ELITE_NODE(ArrayType, TypeExpr,
     (element, Element, TypeExpr, One),
     (size, Size, Expr, Optional))
 
+ELITE_NODE(ApplyType, TypeExpr,
+    (name, Name, std::string, One),
+    (arguments, Arguments, TypeExpr, Many))
+
 ELITE_NODE(FunctionType, TypeExpr,
     (result, Result, TypeExpr, One),
     (parameters, Parameters, TypeExpr, Many))
@@ -136,6 +140,11 @@ ELITE_NODE(DeleteArrayStmt, Stmt,
 ELITE_NODE(DeferStmt, Stmt,
     (action, Action, Stmt, One))
 
+ELITE_NODE(DirectInit, Decl,
+    (type, Type, TypeExpr, One),
+    (name, Name, Identifier, One),
+    (arguments, Arguments, Expr, Many))
+
 ELITE_NODE(VarDecl, Decl,
     (name, Name, Identifier, One),
     (type, Type, TypeExpr, Optional),
@@ -145,6 +154,10 @@ ELITE_NODE(Parameter, Decl,
     (name, Name, Identifier, One),
     (type, Type, TypeExpr, One),
     (defaultValue, DefaultValue, Expr, Optional))
+
+ELITE_NODE(LambdaExpr, Expr,
+    (parameters, Parameters, Parameter, Many),
+    (body, Body, Expr, One))
 
 ELITE_NODE(FunctionDecl, Decl,
     (name, Name, Identifier, One),
