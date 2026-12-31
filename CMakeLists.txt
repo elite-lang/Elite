@@ -68,6 +68,7 @@ set( CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib )
 file(GLOB source_files 
     ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Model/*.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AST/*.cpp
 )
 list(REMOVE_ITEM source_files  ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp)
 

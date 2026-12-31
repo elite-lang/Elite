@@ -1,0 +1,193 @@
+// Fields are (getter, setter suffix, element type, cardinality).
+// Declare concrete child kinds before their users.
+
+ELITE_NODE(Identifier, Expr,
+    (name, Name, std::string, One))
+
+ELITE_NODE(IntLiteral, Expr,
+    (value, Value, std::int64_t, One))
+
+ELITE_NODE(FloatLiteral, Expr,
+    (spelling, Spelling, std::string, One))
+
+ELITE_NODE(StringLiteral, Expr,
+    (value, Value, std::string, One))
+
+ELITE_NODE(CharLiteral, Expr,
+    (value, Value, std::int64_t, One))
+
+ELITE_NODE(ByteLiteral, Expr,
+    (value, Value, std::int64_t, One))
+
+ELITE_NODE(BoolLiteral, Expr,
+    (value, Value, std::int64_t, One))
+
+ELITE_EMPTY(NullLiteral, Expr)
+
+ELITE_NODE(SymbolRef, Expr,
+    (symbol, Symbol, Reference, One))
+
+ELITE_NODE(NamedType, TypeExpr,
+    (name, Name, std::string, One))
+
+ELITE_NODE(ConstType, TypeExpr,
+    (base, Base, TypeExpr, One))
+
+ELITE_NODE(PointerType, TypeExpr,
+    (base, Base, TypeExpr, One))
+
+ELITE_NODE(ArrayType, TypeExpr,
+    (element, Element, TypeExpr, One),
+    (size, Size, Expr, Optional))
+
+ELITE_NODE(FunctionType, TypeExpr,
+    (result, Result, TypeExpr, One),
+    (parameters, Parameters, TypeExpr, Many))
+
+ELITE_NODE(UnaryExpr, Expr,
+    (op, Op, std::string, One),
+    (operand, Operand, Expr, One))
+
+ELITE_NODE(PostfixExpr, Expr,
+    (operand, Operand, Expr, One),
+    (op, Op, std::string, One))
+
+ELITE_NODE(BinaryExpr, Expr,
+    (op, Op, std::string, One),
+    (left, Left, Expr, One),
+    (right, Right, Expr, One))
+
+ELITE_NODE(AssignExpr, Expr,
+    (op, Op, std::string, One),
+    (target, Target, Expr, One),
+    (value, Value, Expr, One))
+
+ELITE_NODE(MemberExpr, Expr,
+    (object, Object, Expr, One),
+    (member, Member, Identifier, One))
+
+ELITE_NODE(NamedArg, Expr,
+    (name, Name, std::string, One),
+    (value, Value, Expr, One))
+
+ELITE_NODE(CallExpr, Expr,
+    (callee, Callee, Expr, One),
+    (arguments, Arguments, Expr, Many))
+
+ELITE_NODE(IndexExpr, Expr,
+    (object, Object, Expr, One),
+    (indices, Indices, Expr, OneOrMore))
+
+ELITE_NODE(NewExpr, Expr,
+    (type, Type, TypeExpr, One),
+    (arguments, Arguments, Expr, Many),
+    (dimensions, Dimensions, Expr, Many))
+
+ELITE_NODE(CastExpr, Expr,
+    (type, Type, TypeExpr, One),
+    (value, Value, Expr, One))
+
+ELITE_NODE(ExprStmt, Stmt,
+    (expression, Expression, Expr, One))
+
+ELITE_NODE(Block, Stmt,
+    (statements, Statements, Stmt, Many))
+
+ELITE_NODE(BlockExpr, Expr,
+    (body, Body, Block, One),
+    (result, Result, Expr, One))
+
+ELITE_NODE(IfStmt, Stmt,
+    (condition, Condition, Expr, One),
+    (thenBranch, ThenBranch, Stmt, One),
+    (elseBranch, ElseBranch, Stmt, Optional))
+
+ELITE_NODE(WhileStmt, Stmt,
+    (condition, Condition, Expr, One),
+    (body, Body, Stmt, One))
+
+ELITE_NODE(DoWhileStmt, Stmt,
+    (body, Body, Stmt, One),
+    (condition, Condition, Expr, One))
+
+ELITE_NODE(DoUntilStmt, Stmt,
+    (body, Body, Stmt, One),
+    (condition, Condition, Expr, One))
+
+ELITE_NODE(ForStmt, Stmt,
+    (init, Init, Stmt, One),
+    (condition, Condition, Expr, One),
+    (step, Step, Expr, One),
+    (body, Body, Stmt, One))
+
+ELITE_NODE(ReturnStmt, Stmt,
+    (value, Value, Expr, Optional))
+
+ELITE_EMPTY(BreakStmt, Stmt)
+
+ELITE_EMPTY(ContinueStmt, Stmt)
+
+ELITE_NODE(DeleteStmt, Stmt,
+    (target, Target, Expr, One))
+
+ELITE_NODE(DeleteArrayStmt, Stmt,
+    (target, Target, Expr, One))
+
+ELITE_NODE(DeferStmt, Stmt,
+    (action, Action, Stmt, One))
+
+ELITE_NODE(VarDecl, Decl,
+    (name, Name, Identifier, One),
+    (type, Type, TypeExpr, Optional),
+    (initializer, Initializer, Expr, Optional))
+
+ELITE_NODE(Parameter, Decl,
+    (name, Name, Identifier, One),
+    (type, Type, TypeExpr, One),
+    (defaultValue, DefaultValue, Expr, Optional))
+
+ELITE_NODE(FunctionDecl, Decl,
+    (name, Name, Identifier, One),
+    (result, Result, TypeExpr, One),
+    (parameters, Parameters, Parameter, Many),
+    (body, Body, Block, Optional),
+    (modifiers, Modifiers, Identifier, Many))
+
+ELITE_NODE(StructDecl, Decl,
+    (name, Name, Identifier, One),
+    (body, Body, Block, Optional))
+
+ELITE_NODE(ImportDecl, Decl,
+    (path, Path, std::string, One))
+
+ELITE_NODE(MacroDecl, Decl,
+    (name, Name, Identifier, One),
+    (parameters, Parameters, Identifier, Many),
+    (body, Body, Block, One))
+
+ELITE_NODE(MacroCall, Expr,
+    (callee, Callee, Expr, One),
+    (arguments, Arguments, Expr, Many),
+    (body, Body, Block, Optional))
+
+ELITE_NODE(WovenStmt, Stmt,
+    (name, Name, Identifier, One),
+    (arguments, Arguments, Expr, Many))
+
+ELITE_NODE(ListNode, Expr,
+    (items, Items, Syntax, Many))
+
+ELITE_NODE(Sequence, Syntax,
+    (items, Items, Syntax, Many))
+
+ELITE_NODE(QuoteExpr, Expr,
+    (fragment, Fragment, Syntax, One))
+
+ELITE_NODE(SpliceExpr, Expr,
+    (expression, Expression, Expr, One))
+
+ELITE_NODE(Module, Syntax,
+    (declarations, Declarations, Decl, Many))
+
+ELITE_NODE(Program, Syntax,
+    (statements, Statements, Stmt, Many))
