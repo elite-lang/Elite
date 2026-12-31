@@ -1,0 +1,186 @@
+#include "EliteGrammar.h"
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <set>
+#include <sstream>
+
+namespace Elite::Sdf {
+namespace {
+namespace fs = std::filesystem;
+struct Import {
+    std::string name;
+    size_t begin, end;
+};
+
+bool letter(char c) {
+    return c == '_' || std::isalpha(static_cast<unsigned char>(c));
+}
+
+bool word(char c) {
+    return letter(c) || std::isdigit(static_cast<unsigned char>(c));
+}
+
+bool identifier(std::string_view name) {
+    return !name.empty() && letter(name.front()) && std::ranges::all_of(name, word);
+}
+
+// Mask only the directive. Keep byte offsets and line numbers for the full parse.
+std::vector<Import> scan(std::string& text) {
+    std::vector<Import> imports;
+    std::vector<std::vector<size_t>> blocks(1);
+    const std::string_view input(text);
+    auto skip = [&](size_t i) {
+        while (i < text.size()) {
+            if (std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+            else if (input.substr(i, 2) == "//") {
+                i = text.find('\n', i);
+                if (i == std::string::npos) return text.size();
+            } else break;
+        }
+        return i;
+    };
+    auto token = [&](size_t& i) {
+        size_t start = i;
+        while (i < text.size() && word(text[i])) ++i;
+        return input.substr(start, i - start);
+    };
+    bool boundary = true;
+    for (size_t i = 0; (i = skip(i)) < text.size();) {
+        const auto start = i;
+        if (text[i] == '"') {
+            ++i;
+            while (i < text.size()) {
+                char c = text[i++];
+                if (c == '"') break;
+                if (c == '\\' && i < text.size()) ++i;
+            }
+            boundary = false;
+        } else if (word(text[i])) {
+            auto name = token(i);
+            auto next = skip(i);
+            if (name == "import" && token(next) == "syntax") {
+                auto path = skip(next);
+                // A module named 'syntax' is still a valid ordinary import.
+                if (path < text.size() && letter(text[path])) {
+                    next = path;
+                    token(next);
+                    while (next < text.size() && text[next] == '.') {
+                        ++next;
+                        if (!identifier(token(next))) throw std::invalid_argument("Invalid syntax module path");
+                    }
+                    auto module = text.substr(path, next - path);
+                    next = skip(next);
+                    if (!boundary || next == text.size() || text[next] != ';')
+                        throw std::invalid_argument("Expected standalone import syntax " + module + ";");
+                    i = next + 1;
+                    blocks.back().push_back(imports.size());
+                    imports.push_back({module, i, text.size()});
+                    for (size_t j = start; j < i; ++j)
+                        if (text[j] != '\n' && text[j] != '\r') text[j] = ' ';
+                    continue;
+                }
+            }
+            boundary = false;
+        } else {
+            auto c = text[i++];
+            if (c == '{') blocks.emplace_back();
+            if (c == '}' && blocks.size() > 1) {
+                for (auto index : blocks.back()) imports[index].end = start;
+                blocks.pop_back();
+            }
+            boundary = c == ';' || c == '{' || c == '}';
+        }
+    }
+    return imports;
+}
+
+fs::path locate(const fs::path& root, const fs::path& directory, std::string name) {
+    auto relative = name;
+    std::replace(relative.begin(), relative.end(), '.', '/');
+    for (auto& base : {directory, root}) {
+        auto file = base / (relative + ".sdf3");
+        if (!fs::is_regular_file(file)) continue;
+        auto path = fs::canonical(file);
+        auto local = path.lexically_relative(root);
+        if (!local.empty() && *local.begin() != "..") return path;
+    }
+    throw std::invalid_argument("Syntax module not found: " + name);
+}
+
+// Bind extension constructors to the same typed IR rules as ordinary Elite expressions.
+void bindRules(const fs::path& file, const std::string& module, const std::string& text, AstBindings& bindings) {
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line)) {
+        std::istringstream fields(line);
+        std::string marker, directive, ctor, kind, target, extra;
+        if (!(fields >> marker >> directive) || marker != "//" || directive != "@ir") continue;
+        if (!(fields >> ctor >> kind >> target) || fields >> extra || !identifier(ctor))
+            throw std::invalid_argument(file.string() + ": invalid @ir directive");
+        AstBinding binding;
+        if (kind == "binary" || kind == "unary") {
+            binding.kind = kind == "binary" ? "Elite.BinaryExpr" : "Elite.UnaryExpr";
+            binding.constants["op"] = target;
+        } else if (kind == "call" && identifier(target)) {
+            binding.kind = "Elite.CallExpr";
+            binding.callee = target;
+        } else throw std::invalid_argument(file.string() + ": unsupported @ir rule: " + line);
+        if (!bindings.constructors.emplace(module + ":Elite.Expr." + ctor, std::move(binding)).second)
+            throw std::invalid_argument(file.string() + ": duplicate @ir rule: " + ctor);
+    }
+}
+}
+
+AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
+                         const fs::path& root, const fs::path& file) {
+    if (text.find("import") == std::string::npos) return base.parse(text);
+    auto imports = scan(text);
+    if (imports.empty()) return base.parse(text);
+
+    Grammar grammar;
+    AstBindings bindings;
+    loadElite(grammar, bindings);
+    SyntaxScopes scopes;
+    struct Extension {
+        fs::path path;
+        std::vector<std::string> dependencies;
+    };
+    std::map<std::string, Extension> graph;
+    auto visit = [&](auto& self, const std::string& name, const fs::path& directory,
+                     const Import& scope, std::set<std::string>& seen) -> void {
+        if (name == "Elite") return;
+        std::istringstream parts(name);
+        std::string part;
+        if (name.empty() || name.back() == '.')
+            throw std::invalid_argument("Invalid syntax module name: " + name);
+        while (std::getline(parts, part, '.'))
+            if (!identifier(part)) throw std::invalid_argument("Invalid syntax module name: " + name);
+        auto path = locate(root, directory, name);
+        auto [node, fresh] = graph.try_emplace(name, Extension{path, {}});
+        if (node->second.path != path)
+            throw std::invalid_argument("Conflicting syntax module paths for " + name);
+        if (!seen.insert(name).second) return;
+        scopes[name].emplace_back(scope.begin, scope.end);
+        if (fresh) {
+            std::ifstream input(path, std::ios::binary);
+            if (!input) throw std::runtime_error("Cannot open " + path.string());
+            std::string source(std::istreambuf_iterator<char>(input), {});
+            if (grammar.loadSource({path.string(), source}) != name)
+                throw std::invalid_argument(path.string() + ": expected module " + name);
+            node->second.dependencies = grammar.extensionImports(name);
+            bindRules(path, name, source, bindings);
+        }
+        for (const auto& dep : node->second.dependencies)
+            self(self, dep, path.parent_path(), scope, seen);
+    };
+    std::string wrapper = "module __EliteSource\nimports Elite";
+    for (const auto& scope : imports) {
+        std::set<std::string> seen;
+        visit(visit, scope.name, file.parent_path(), scope, seen);
+        wrapper += " " + scope.name;
+    }
+    auto module = grammar.loadSource({"<syntax imports>", wrapper});
+    return grammar.compile(module, "Program", std::move(bindings)).parse(text, scopes);
+}
+}

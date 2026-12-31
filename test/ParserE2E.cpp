@@ -81,6 +81,40 @@ TEST_CASE("Files to AST: missing delimiter requires an explicit repair")
 }
 } // namespace
 
+TEST_CASE("Transitive grammar imports preserve Elite import paths and statement boundaries")
+{
+    Sdf::Grammar grammar;
+    Sdf::AstBindings bindings;
+    Sdf::loadElite(grammar, bindings);
+    grammar.loadSource({"Middle.sdf3", "module Middle\nimports Elite\n"});
+    grammar.loadSource({"App.sdf3", "module App\nimports Middle\n"});
+    auto parser = grammar.compile("App", "Program", bindings);
+    AST::Program program(parser.parse(
+        "import std.io_v2.reader // no semicolon\n"
+        "import \"std.io_v2.writer\";\n"
+        "imported;"));
+    auto statements = program.statements();
+    REQUIRE_EQ(statements.size(), 3u);
+    CHECK_EQ(statements[0].as<AST::ImportDecl>().path(), "std.io_v2.reader");
+    CHECK_EQ(statements[1].as<AST::ImportDecl>().path(), "std.io_v2.writer");
+    CHECK_EQ(statements[2].as<AST::ExprStmt>().expression().as<AST::Identifier>().name(), "imported");
+}
+
+TEST_CASE("Repeated grammar imports stay unambiguous and reject malformed Elite imports")
+{
+    Sdf::Grammar grammar;
+    Sdf::AstBindings bindings;
+    Sdf::loadElite(grammar, bindings);
+    grammar.loadSource({"App.sdf3", "module App\nimports Elite\nimports Elite\n"});
+    auto parser = grammar.compile("App", "Program", bindings);
+    auto valid = parser.parseForest("import std.io;");
+    REQUIRE(valid.accepted());
+    CHECK(!valid.ambiguous());
+    CHECK(!parser.parseForest("import std..io;").accepted());
+    CHECK(!parser.parseForest("import std.;").accepted());
+    CHECK(!parser.parseForest("import \"std.io\"").accepted());
+}
+
 TEST_CASE("Package imports share function symbols across a diamond and macro expansion")
 {
     using namespace Elite;
@@ -197,4 +231,53 @@ TEST_CASE("Direct initialization is distinct from calls and multiplication in th
     check("return f(x);", AST::ReturnStmt::kindName());
     check("defer f(x);", AST::DeferStmt::kindName());
     CHECK_THROWS(parser.parse("T x(1) + 2;"));
+}
+
+TEST_CASE("Block imports are inherited from the declaration onward and do not escape")
+{
+    auto parser = fixtures::compile();
+    auto compile = [&](const std::string& app) {
+        IR::IRContext ctx;
+        Translater::IRTranslate pass;
+        const std::map<std::string, std::string> files{
+            {"app", app},
+            {"left", "func f() -> Int { return 1; } macro get() { return f(); }"},
+            {"right", "func f() -> Int { return 2; }"},
+            {"loop", "func g() -> Int { import app; return 0; }"}};
+        return pass.translatePackage(ctx, "app", [&](const auto& path) {
+            return parser.parse(files.at(path));
+        }).size();
+    };
+    CHECK_EQ(compile("func f1() -> Int { import left; import left; { return left.f() + @get(); } }"
+                     "func f2() -> Int { import right; return f(); }"), 3u);
+    CHECK_EQ(compile("func f1() -> Int { import left; { import right; right.f(); } return f(); }"), 3u);
+    CHECK_THROWS(compile("func g() -> Int { f(); import left; return 0; }"));
+    CHECK_THROWS(compile("func g() -> Int { { import left; } return left.f(); }"));
+    CHECK_THROWS(compile("func g() -> Int { import left; return f(); } func h() -> Int { return f(); }"));
+    CHECK_THROWS(compile("func g() -> Int { import left; import right; return f(); }"));
+    CHECK_THROWS(compile("func g() -> Int { import loop; return 1; }"));
+}
+
+TEST_CASE("Source syntax rules apply only in the importing lexical region")
+{
+    auto parser = fixtures::compile();
+    auto parse = [&](std::string source) {
+        return AST::Program(Sdf::parseSource(parser, std::move(source), directory, directory / "scoped/main.e"));
+    };
+    auto tree = parse("// import syntax Missing; {\nimport syntax MathSyntax;\n"
+                      "return twice!(2 ** 3 ** 2);");
+    auto result = tree.statements().at(0).as<AST::ReturnStmt>().value().value().as<AST::CallExpr>();
+    CHECK_EQ(result.node()->source.line, 3u);
+    CHECK_EQ(result.callee().as<AST::Identifier>().name(), "twice");
+    auto power = result.arguments().at(0).as<AST::BinaryExpr>();
+    CHECK_EQ(power.op(), "**");
+    CHECK_EQ(power.right().as<AST::BinaryExpr>().op(), "**");
+    CHECK_EQ(parse("{ import syntax Power; { return 2 ** 3; } }").statements().size(), 1u);
+    CHECK_EQ(parse("let s = \"import syntax Missing\";").statements().size(), 1u);
+    CHECK_THROWS(parse("return 2 ** 3; import syntax Power;"));
+    CHECK_THROWS(parse("{ import syntax Power; } return 2 ** 3;"));
+    CHECK_THROWS(parse("{ import syntax MathSyntax; } { return twice!(1); }"));
+    CHECK_THROWS(parse("import syntax Missing; return 0;"));
+    CHECK_THROWS(parse("import syntax Power return 1;"));
+    CHECK_THROWS(parser.parse("return 2 ** 3;"));
 }

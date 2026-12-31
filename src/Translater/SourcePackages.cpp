@@ -1,4 +1,5 @@
 #include "SourcePackages.h"
+#include "Parser/EliteGrammar.h"
 #include <algorithm>
 #include <fstream>
 #include <iterator>
@@ -36,8 +37,8 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         if (!input) throw std::runtime_error("Cannot open " + unit);
         std::string text(std::istreambuf_iterator<char>(input), {});
         try {
-            return parser.parse(text);
-        } catch (const Sdf::ParseError& e) {
+            return Sdf::parseSource(parser, std::move(text), root, root / unit);
+        } catch (const std::exception& e) {
             throw std::invalid_argument(unit + ": " + e.what());
         }
     };
@@ -57,19 +58,6 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         throw std::invalid_argument(unit + ": package or file not found: " + name);
     };
     auto entries = sources(root, path);
-    IRTranslate pass;
-    if (fs::is_regular_file(path)) {
-        const auto& unit = entries.front();
-        auto node = load(unit);
-        auto program = AST::Program(node);
-        for (auto stmt : program.statements()) {
-            if (stmt.is<AST::FunctionDecl>() || stmt.is<AST::ImportDecl>() || stmt.is<AST::StructDecl>() || stmt.is<AST::EnumDecl>())
-                return pass.translateUnits(context, entries, [&](const std::string& name) {
-                    return name == unit ? node : load(name);
-                }, resolve);
-        }
-        return {{unit, &pass.translateMain(context, program)}};
-    }
-    return pass.translateUnits(context, entries, load, resolve);
+    return IRTranslate().translateUnits(context, entries, load, resolve, fs::is_regular_file(path));
 }
 }

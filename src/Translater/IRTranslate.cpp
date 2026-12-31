@@ -33,29 +33,8 @@ struct Translation::Run {
     std::map<std::string, A::MacroDecl> macros;
     std::map<std::string, A::FunctionDecl> generators;
     std::map<std::string, Meta> globals;
-    std::map<std::string, Run*> imports;
-    std::map<std::string, std::set<std::string>> qualifiers;
-
-    // Locals win. Search only direct imports, and allow qualified calls even
-    // when an unqualified reference would be ambiguous.
-    template<class Table>
-    Run& imported(const std::string& name, Table Run::*table, const std::string& kind,
-                  const std::string& qualifier = {}) {
-        if (!qualifier.empty() && !qualifiers.contains(qualifier))
-            throw std::invalid_argument("Unknown package: " + qualifier);
-        Run* match = nullptr;
-        for (auto& [path, dep] : imports) {
-            if (!qualifier.empty() && !qualifiers.at(qualifier).contains(path)) continue;
-            if (!(dep->*table).contains(name)) continue;
-            if (match)
-                throw std::invalid_argument("Ambiguous " + kind + ": " + name + " in " +
-                                            match->module->name + " and " + path);
-            match = dep;
-        }
-        if (!match) throw std::invalid_argument("Unknown " + kind + ": " + (qualifier.empty() ? "" : qualifier + ".") + name);
-        return *match;
-    }
-
+    Imports fileImports;
+    std::function<void(Imports&, const std::string&)> addImport;
     I::Declarations generated;
     unsigned steps = 100000;
     std::map<const I::FunctionSymbol*, A::FunctionDecl> sources;
@@ -70,8 +49,29 @@ struct Translation::Run {
         : pass(p), context(c), module(m) {}
 };
 
+// Locals win. Search only direct imports, and allow qualified calls even
+// when an unqualified reference would be ambiguous.
+template<class Table>
+Translation::Run& Translation::Imports::imported(const std::string& name, Table Run::*table, const std::string& kind,
+              const std::string& qualifier) const {
+    if (!qualifier.empty() && !qualifiers.contains(qualifier))
+        throw std::invalid_argument("Unknown package: " + qualifier);
+    Run* match = nullptr;
+    for (auto& [path, dep] : units) {
+        if (!qualifier.empty() && !qualifiers.at(qualifier).contains(path)) continue;
+        if (!(dep->*table).contains(name)) continue;
+        if (match)
+            throw std::invalid_argument("Ambiguous " + kind + ": " + name + " in " +
+                                        match->module->name + " and " + path);
+        match = dep;
+    }
+    if (!match) throw std::invalid_argument("Unknown " + kind + ": " + (qualifier.empty() ? "" : qualifier + ".") + name);
+    return *match;
+}
+
 Translation::Translation(Run& r, Translation* outer)
-    : context(r.context), builder(context), run(r), parent(outer),
+    : context(r.context), builder(context), run(r),
+      visible(outer ? outer->visible : r.fileImports), parent(outer),
       function(outer ? outer->function : nullptr), localOwner(outer ? outer->localOwner : nullptr),
       loop(outer ? outer->loop : nullptr) {}
 
@@ -258,7 +258,7 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
 bool Translation::shadowsBuiltin(const std::string& name) const {
     if (lookup(name)) return true;
     return run.pending.contains(name) || run.globals.contains(name) || run.callables.contains(name) || run.generators.contains(name) ||
-        std::ranges::any_of(run.imports, [&](auto& entry) { return entry.second->exports.contains(name); });
+        std::ranges::any_of(visible.units, [&](auto& entry) { return entry.second->exports.contains(name); });
 }
 
 std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
@@ -277,6 +277,7 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
         auto env = std::shared_ptr<Translation>(new Translation(run));
         env->localOwner = localOwner;
         env->symbols = snapshot();
+        env->visible = visible;
         auto fragment = expr.as<A::QuoteExpr>().fragment().as<A::Expr>();
         return Template([env, fragment]() -> const I::ValueExpr& { return env->expression(fragment); });
     }
@@ -301,7 +302,7 @@ const I::ConstantExpr& Translation::fold(const I::ValueExpr& expr) {
     return foldScalar(context, builder.source(), expr, [&](const I::FunctionSymbol& fn) -> const I::FunctionDecl& {
         auto it = run.sources.find(&fn);
         if (it != run.sources.end()) return define(it->second);
-        for (auto& [path, dep] : run.imports)
+        for (auto& [path, dep] : visible.units)
             if (auto found = dep->definitions.find(&fn); found != dep->definitions.end() && found->second)
                 return *found->second;
         throw std::invalid_argument("No compile-time body for " + fn.name);
@@ -385,10 +386,10 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
     return located(syntax, [&]() -> const I::Type& {
         auto separator = name.rfind('.');
         if (separator == std::string::npos)
-            return *run.imported(name, &Run::namedTypes, "type").namedTypes.at(name);
+            return *visible.imported(name, &Run::namedTypes, "type").namedTypes.at(name);
         auto path = name.substr(0, separator);
         auto local = name.substr(separator + 1);
-        return *run.imported(local, &Run::namedTypes, "type", path).namedTypes.at(local);
+        return *visible.imported(local, &Run::namedTypes, "type", path).namedTypes.at(local);
     });
 }
 
@@ -488,15 +489,15 @@ void Translation::prescan(A::Decl decl) {
         auto name = p.name().name();
         metadata.push_back({name, &t, defaultValue(p.defaultValue(), t, name)});
     }
-    const bool visible = modifiers.empty() || modifiers.front().name() == "public";
+    const bool isPublic = modifiers.empty() || modifiers.front().name() == "public";
     const auto& result = type(fn.result());
     // Aggregate values retain the native Elite ABI. C callers use pointers.
     const bool scalar = !aggregate(&result) && !std::any_of(params.begin(), params.end(), aggregate);
-    const auto cc = !fn.body() || (visible && scalar) ? I::Convention::C : I::Convention::Elite;
+    const auto cc = !fn.body() || (isPublic && scalar) ? I::Convention::C : I::Convention::Elite;
     const auto& sig = builder.types.function(std::move(params), result, cc);
     const auto& sym = context.create<I::FunctionSymbol>(source(fn), name, sig, run.module);
     entry->second.function = &sym;
-    if (visible)
+    if (isPublic)
         run.exports.emplace(name, &entry->second);
 }
 
@@ -652,7 +653,8 @@ IRTranslate::Modules IRTranslate::translatePackage(I::IRContext& ctx, const std:
 }
 
 IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units& entries,
-                                               const Loader& load, const Resolver& resolve) const {
+                                               const Loader& load, const Resolver& resolve,
+                                               bool allowScript) const {
     Modules modules;
     std::map<std::string, Translation::Run> scopes;
     std::vector<std::string> stack;
@@ -666,31 +668,42 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
         stack.push_back(name);
         auto root = A::Syntax(load(name));
         std::vector<A::Decl> declarations;
+        bool script = false;
         if (root.is<A::Module>()) declarations = root.as<A::Module>().declarations();
         else {
-            for (auto stmt : root.as<A::Program>().statements())
-                declarations.emplace_back(stmt.node());
+            auto items = root.as<A::Program>().statements();
+            // A standalone script can also import modules. Imported files always
+            // retain module semantics, even if reached through a local import.
+            bool hasFunctionOrRecord = false, hasImport = false, hasStatement = false;
+            for (auto item : items) {
+                if (item.is<A::FunctionDecl>() || item.is<A::StructDecl>() || item.is<A::EnumDecl>()) hasFunctionOrRecord = true;
+                else if (item.is<A::ImportDecl>()) hasImport = true;
+                else if (!item.is<A::MacroDecl>() && !item.is<A::VarDecl>()) hasStatement = true;
+            }
+            script = allowScript && entries.size() == 1 && name == entries.front() &&
+                     !hasFunctionOrRecord && (!hasImport || hasStatement);
+            for (auto stmt : items)
+                if (!script || stmt.is<A::ImportDecl>()) declarations.emplace_back(stmt.node());
         }
 
         const auto& symbol = ctx.create<I::ModuleSymbol>({}, name);
         auto& run = scopes.try_emplace(name, *this, ctx, &symbol).first->second;
-        Translation t(run);
-
-        // Only expose declarations owned by direct dependencies.
-        for (auto d : declarations) {
-            if (!d.is<A::ImportDecl>()) continue;
-            auto path = d.as<A::ImportDecl>().path();
-            if (run.qualifiers.contains(path)) continue;
-            auto& targets = run.qualifiers[path];
+        // Keep resolution available to nested blocks and imported macro bodies.
+        run.addImport = [&, name](Translation::Imports& scope, const std::string& path) {
+            if (scope.qualifiers.contains(path)) return;
+            auto& targets = scope.qualifiers[path];
             for (const auto& unit : resolve(name, path)) {
                 visit(unit);
                 targets.insert(unit);
-                run.imports.emplace(unit, &scopes.at(unit));
+                scope.units.emplace(unit, &scopes.at(unit));
             }
             if (targets.empty()) throw std::invalid_argument("Empty import: " + path);
-        }
+        };
+        for (auto d : declarations)
+            if (d.is<A::ImportDecl>()) run.addImport(run.fileImports, d.as<A::ImportDecl>().path());
+        Translation t(run);
         try {
-            modules.emplace(name, &t.lowerModule(declarations));
+            modules.emplace(name, script ? &t.script(root.as<A::Program>()) : &t.lowerModule(declarations));
         } catch (const std::invalid_argument& error) {
             throw std::invalid_argument(name + ": " + error.what());
         }
@@ -703,7 +716,13 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
 const I::Module& IRTranslate::translateMain(I::IRContext& ctx, A::Program program) const {
     const auto& owner = ctx.create<I::ModuleSymbol>({}, "Elite");
     Translation::Run run(*this, ctx, &owner);
-    Translation t(run);
+    return Translation(run).script(program);
+}
+
+const I::Module& Translation::script(A::Program program) {
+    auto& t = *this;
+    auto& ctx = context;
+    const auto& owner = *run.module;
     const auto& integer = t.builder.types.integer(32);
     const auto& sig = t.builder.types.function({}, integer, I::Convention::C);
     const auto& main = ctx.create<I::FunctionSymbol>({}, "main", sig, &owner);
@@ -782,6 +801,13 @@ const I::Stmt& Translation::branch(A::Stmt item) {
 const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items) {
     I::Statements stmts;
     for (auto item : items) {
+        if (item.is<A::ImportDecl>()) {
+            located(item, [&] {
+                if (!run.addImport) throw std::invalid_argument("Missing package loader");
+                run.addImport(visible, item.as<A::ImportDecl>().path());
+            });
+            continue;
+        }
         if (item.is<A::ConstDecl>()) {
             auto decl = item.as<A::ConstDecl>();
             auto name = decl.name().name();
@@ -821,13 +847,13 @@ const I::Type& Translation::reflectionTarget(A::Expr expr) {
     }
     if (expr.is<A::MemberExpr>()) {
         auto [package, name] = qualifiedName(expr.as<A::MemberExpr>());
-        return *run.imported(name, &Run::namedTypes, "type", package).namedTypes.at(name);
+        return *visible.imported(name, &Run::namedTypes, "type", package).namedTypes.at(name);
     }
     if (expr.is<A::Identifier>()) {
         auto name = identifier(expr);
         if (lookup(name) || run.globals.contains(name) || run.pending.contains(name))
             throw std::invalid_argument("Expected a type, use typeOf(" + name + ") for a value");
-        return *run.imported(name, &Run::namedTypes, "type").namedTypes.at(name);
+        return *visible.imported(name, &Run::namedTypes, "type").namedTypes.at(name);
     }
     throw std::invalid_argument("Expected a compile-time Type");
 }
@@ -835,7 +861,7 @@ const I::Type& Translation::reflectionTarget(A::Expr expr) {
 const Translation::Callable& Translation::lookupCallee(A::Expr callee) {
     if (callee.is<A::MemberExpr>()) {
         auto [package, name] = qualifiedName(callee.as<A::MemberExpr>());
-        return *run.imported(name, &Run::exports, "function", package).exports.at(name);
+        return *visible.imported(name, &Run::exports, "function", package).exports.at(name);
     }
     auto name = identifier(callee);
     if (auto binding = lookup(name)) {
@@ -844,7 +870,7 @@ const Translation::Callable& Translation::lookupCallee(A::Expr callee) {
         throw std::invalid_argument("Not callable: " + name);
     }
     if (auto local = run.callables.find(name); local != run.callables.end()) return local->second;
-    return *run.imported(name, &Run::exports, "function").exports.at(name);
+    return *visible.imported(name, &Run::exports, "function").exports.at(name);
 }
 
 const I::ValueExpr& Translation::call(A::CallExpr syntax) {
@@ -1121,7 +1147,7 @@ const I::ValueExpr& Translation::read(A::Identifier id) {
         run.globals.emplace(id.name(), &result);
         return result;
     }
-    if (run.callables.contains(id.name()) || std::any_of(run.imports.begin(), run.imports.end(),
+    if (run.callables.contains(id.name()) || std::any_of(visible.units.begin(), visible.units.end(),
             [&](const auto& dep) { return dep.second->exports.contains(id.name()); }))
         if (auto fn = lookupCallee(id).function)
             return context.create<I::FunctionRefExpr>(source(id), *fn);
@@ -1140,7 +1166,7 @@ const I::ValueExpr& Translation::expand(A::MacroCall call) {
 
     auto native = run.pass.macros.find(name);
     if (native != run.pass.macros.end()) return native->second(*this, call);
-    auto& origin = run.macros.contains(name) ? run : run.imported(name, &Run::macros, "macro");
+    auto& origin = run.macros.contains(name) ? run : visible.imported(name, &Run::macros, "macro");
     auto& macro = origin.macros.at(name);
     auto params = macro.parameters();
     auto args = call.arguments();
@@ -1185,7 +1211,7 @@ void IRTranslate::onMacro(std::string name, Macro rule) {
 
 const I::ValueExpr& Translation::binary(A::Expr e) {
     static const std::map<std::string, I::BinaryOp> arithmetic = {
-        {"+", I::BinaryOp::Add}, {"-", I::BinaryOp::Subtract}, {"*", I::BinaryOp::Multiply},
+        {"**", I::BinaryOp::Power}, {"+", I::BinaryOp::Add}, {"-", I::BinaryOp::Subtract}, {"*", I::BinaryOp::Multiply},
         {"/", I::BinaryOp::Divide}, {"%", I::BinaryOp::Remainder}, {"&", I::BinaryOp::BitAnd},
         {"|", I::BinaryOp::BitOr}, {"^", I::BinaryOp::BitXor}, {"<<", I::BinaryOp::ShiftLeft},
         {">>", I::BinaryOp::ShiftRight}
@@ -1240,14 +1266,14 @@ const I::ValueExpr* Translation::enumValue(A::MemberExpr member) {
     const I::Type* type = nullptr;
     if (dot != std::string::npos) {
         auto package = full.substr(0, dot);
-        if (!run.qualifiers.contains(package)) return nullptr;
-        type = run.imported(name, &Run::namedTypes, "type", package).namedTypes.at(name);
+        if (!visible.qualifiers.contains(package)) return nullptr;
+        type = visible.imported(name, &Run::namedTypes, "type", package).namedTypes.at(name);
     } else if (run.namedTypes.contains(name)) {
         type = run.namedTypes.at(name);
     } else {
-        for (auto& [_, dep] : run.imports)
+        for (auto& [_, dep] : visible.units)
             if (dep->namedTypes.contains(name)) {
-                type = run.imported(name, &Run::namedTypes, "type").namedTypes.at(name);
+                type = visible.imported(name, &Run::namedTypes, "type").namedTypes.at(name);
                 break;
             }
     }
@@ -1359,7 +1385,7 @@ IRTranslate::IRTranslate() {
         if (auto record = dynamic_cast<const I::StructType*>(&element)) {
             const auto& name = record->symbol.name;
             auto* owner = &t.run;
-            for (const auto& [path, dep] : t.run.imports)
+            for (const auto& [path, dep] : t.visible.units)
                 if (dep->module == record->symbol.owner) owner = dep;
             if (owner->module != record->symbol.owner)
                 throw std::invalid_argument("No visible constructor: " + name);

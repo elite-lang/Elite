@@ -136,7 +136,7 @@ using MoveExpr = AccessExpr<Access::Move>;
 using CopyExpr = AccessExpr<Access::Copy>;
 
 enum class UnaryOp { Negate, Not, Complement };
-enum class BinaryOp { Add, Subtract, Multiply, Divide, Remainder, BitAnd, BitOr, BitXor,
+enum class BinaryOp { Power, Add, Subtract, Multiply, Divide, Remainder, BitAnd, BitOr, BitXor,
                       ShiftLeft, ShiftRight };
 enum class CompareOp { Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual };
 enum class LogicalOp { And, Or }; // Short circuit

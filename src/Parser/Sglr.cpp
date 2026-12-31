@@ -269,7 +269,7 @@ Result Grammar::Parser::parseForest(std::string_view input) const
     return Result(run(input, 0));
 }
 
-std::shared_ptr<ResultData> Grammar::Parser::run(std::string_view input, size_t budget) const
+std::shared_ptr<ResultData> Grammar::Parser::run(std::string_view input, size_t budget, const SyntaxScopes* scopes) const
 {
     auto storage = std::make_shared<ResultData>();
     auto& out = *storage;
@@ -312,6 +312,13 @@ std::shared_ptr<ResultData> Grammar::Parser::run(std::string_view input, size_t 
                             return;
                         }
                         auto begin = stacks[at].offset;
+                        // Filter before packing: inactive rules must not introduce ambiguity.
+                        if (scopes) {
+                            auto ranges = scopes->find(p.origin.module);
+                            if (ranges != scopes->end() && std::ranges::none_of(ranges->second,
+                                    [&](auto range) { return range.first <= begin && pos <= range.second; }))
+                                return;
+                        }
                         auto& jumps = table->states[stacks[at].state].gotos;
                         auto target = jumps.find(id);
                         if (target == jumps.end())

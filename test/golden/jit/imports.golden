@@ -1,0 +1,5 @@
+#case block-scoped syntax and function imports with transitive grammar composition
+<<< app
+>>> --run {root}/test/fixtures/scoped/main.e
+exit 22
+#case end

@@ -358,6 +358,41 @@ class Generator {
         return slots.at(v);
     }
 
+    Value* power(Value* base, Value* exponent, bool sign) {
+        auto* zero = llvm::ConstantInt::get(base->getType(), 0);
+        auto* one = llvm::ConstantInt::get(base->getType(), 1);
+        if (sign) {
+            auto* invalid = block("power.negative");
+            auto* ok = block("power.start");
+            b.CreateCondBr(b.CreateICmpSLT(exponent, zero), invalid, ok);
+            b.SetInsertPoint(invalid);
+            b.CreateIntrinsic(llvm::Intrinsic::trap, {});
+            b.CreateUnreachable();
+            b.SetInsertPoint(ok);
+        }
+        auto* start = b.GetInsertBlock();
+        auto* test = block("power.test");
+        auto* step = block("power.step");
+        auto* end = block("power.end");
+        b.CreateBr(test);
+        b.SetInsertPoint(test);
+        auto* factor = b.CreatePHI(base->getType(), 2);
+        auto* n = b.CreatePHI(base->getType(), 2);
+        auto* result = b.CreatePHI(base->getType(), 2);
+        factor->addIncoming(base, start);
+        n->addIncoming(exponent, start);
+        result->addIncoming(one, start);
+        b.CreateCondBr(b.CreateICmpEQ(n, zero), end, step);
+        b.SetInsertPoint(step);
+        auto* odd = b.CreateICmpNE(b.CreateAnd(n, one), zero);
+        result->addIncoming(b.CreateSelect(odd, b.CreateMul(result, factor), result), step);
+        factor->addIncoming(b.CreateMul(factor, factor), step);
+        n->addIncoming(b.CreateLShr(n, one), step);
+        b.CreateBr(test);
+        b.SetInsertPoint(end);
+        return result;
+    }
+
     Value* binary(const BinaryExpr& x) {
         if (&x.type != &x.left.type || &x.type != &x.right.type)
             fail(x, "operand types differ");
@@ -375,6 +410,7 @@ class Generator {
         if (!a->getType()->isIntegerTy()) fail(x, "expected integer");
         bool sign = signedInt(x.type);
         switch (x.operation) {
+        case BinaryOp::Power: return power(a, c, sign);
         case BinaryOp::Add: return b.CreateAdd(a, c);
         case BinaryOp::Subtract: return b.CreateSub(a, c);
         case BinaryOp::Multiply: return b.CreateMul(a, c);

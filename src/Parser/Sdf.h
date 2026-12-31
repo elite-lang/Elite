@@ -98,6 +98,8 @@ struct AstBinding {
     std::vector<std::string> omitted = {};
     // Optional text constructor for integer tokens exceeding signed 64-bit storage.
     std::string overflowKind = {};
+    // Turn expression operands into a call to this Elite function.
+    std::string callee = {};
 };
 
 struct AstBindings {
@@ -108,6 +110,9 @@ struct AstBindings {
 
 class Imploder;
 
+// Half-open byte ranges in which a source-imported grammar is active.
+using SyntaxScopes = std::map<std::string, std::vector<std::pair<size_t, size_t>>>;
+
 class Grammar {
 public:
     class Parser {
@@ -115,6 +120,7 @@ public:
         // Strict parsing requires a unique tree. Use parseForest for diagnostics
         // and recover for editor repairs; neither chooses a semantic interpretation.
         AST::NodeRef parse(std::string_view input) const;
+        AST::NodeRef parse(std::string_view input, const SyntaxScopes&) const;
         const AST::Registry& astRegistry() const;
         Result parseForest(std::string_view input) const;
         Result recover(std::string_view input, size_t maxRepairs = 2) const;
@@ -122,7 +128,8 @@ public:
     private:
         friend class Grammar;
         Parser() = default;
-        std::shared_ptr<ResultData> run(std::string_view input, size_t budget) const;
+        std::shared_ptr<ResultData> run(std::string_view input, size_t budget,
+                                        const SyntaxScopes* scopes = nullptr) const;
         std::shared_ptr<const Table> table;
         std::shared_ptr<const Imploder> imploder;
     };
@@ -131,6 +138,7 @@ public:
     // during the call. Imports are resolved when compiling a selected root.
     std::string loadSource(SourceView source);
     std::string loadFile(const std::filesystem::path& path);
+    std::vector<std::string> extensionImports(const std::string& module) const;
     Parser compile(const std::string& module, std::string start = {}, AstBindings bindings = {}) const;
 
 private:

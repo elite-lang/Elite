@@ -3,6 +3,7 @@
 #include "IR/IRBuilder.h"
 #include <functional>
 #include <map>
+#include <set>
 #include <variant>
 #include <optional>
 
@@ -24,7 +25,8 @@ public:
     using Units = std::vector<std::string>;
     // Map an import in a given unit to one or more independent source units.
     using Resolver = std::function<Units(const std::string&, const std::string&)>;
-    Modules translateUnits(IR::IRContext&, const Units&, const Loader&, const Resolver&) const;
+    Modules translateUnits(IR::IRContext&, const Units&, const Loader&, const Resolver&,
+                           bool allowScript = false) const;
     Modules translatePackage(IR::IRContext&, const std::string& entry, const Loader&) const;
 
     IRTranslate();
@@ -61,6 +63,15 @@ private:
     friend class IRTranslate;
     struct Run;
     Run& run;
+    struct Imports {
+        std::map<std::string, Run*> units;
+        std::map<std::string, std::set<std::string>> qualifiers;
+        template<class Table>
+        Run& imported(const std::string&, Table Run::*, const std::string&,
+                      const std::string& qualifier = {}) const;
+    };
+    Imports visible;
+    const IR::Module& script(AST::Program);
     Translation* parent;
     const IR::FunctionSymbol* function;
     const IR::FunctionSymbol* localOwner;

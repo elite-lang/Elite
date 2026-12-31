@@ -451,6 +451,20 @@ std::string Grammar::loadFile(const std::filesystem::path& path)
     return loadSource({path.string(), contents.str()});
 }
 
+std::vector<std::string> Grammar::extensionImports(const std::string& name) const
+{
+    const auto& module = *modules.at(name);
+    // These directives change the entire parse table, even for unrelated scopes.
+    for (const auto& line : module.lines) {
+        if (line.section == "restrictions" || line.section == "priorities" ||
+            std::ranges::find(line.words, "reject") != line.words.end())
+            fail(line.at, "global grammar constraints cannot be scoped; use an existing priority group");
+    }
+    std::vector<std::string> result;
+    for (const auto& [dep, origin] : module.imports) result.push_back(dep);
+    return result;
+}
+
 Grammar::Parser Grammar::compile(const std::string& module, std::string start, AstBindings bindings) const
 {
     auto table = std::make_shared<Table>();

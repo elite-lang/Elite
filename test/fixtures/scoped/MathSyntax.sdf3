@@ -1,0 +1,5 @@
+module MathSyntax
+imports Power
+// @ir Twice call twice
+context-free syntax
+  Expr.Twice = "twice!" "(" Expr ")" {group Call}

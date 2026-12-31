@@ -32,9 +32,12 @@ Imploder::Imploder(std::span<const Production> productions, AstBindings bindings
 
         const auto key = p.sort + "." + p.constructor;
         const auto local = p.origin.module + "." + p.constructor;
-        if (auto it = bindings.constructors.find(key); it != bindings.constructors.end()) {
+        // Scoped source bindings must belong to the module defining the production.
+        auto it = bindings.constructors.find(p.origin.module + ":" + key);
+        if (it == bindings.constructors.end()) it = bindings.constructors.find(key);
+        if (it != bindings.constructors.end()) {
             binding = it->second;
-            used.insert(key);
+            used.insert(it->first);
         } else if (registry.contains(local)) {
             binding.kind = local;
         } else {
@@ -209,6 +212,11 @@ AST::NodeRef Imploder::implode(const Result& forest, std::string_view input) con
             auto line = std::upper_bound(lines.begin(), lines.end(), n.begin);
             AST::SourceRange range{n.begin, n.end, static_cast<unsigned>(line - lines.begin()),
                                    static_cast<unsigned>(n.begin - line[-1] + 1)};
+            if (!action.binding.callee.empty()) {
+                auto callee = registry.make("Elite.Identifier", {{AST::Value(action.binding.callee)}}, range);
+                auto args = flatten(std::move(slots));
+                slots = {{Part{std::move(callee), {}, {}}}, std::move(args)};
+            }
             auto node = construct(registry, action.binding, slots, range);
             values.push_back({Part{std::move(node), {}, {}}});
         } catch (const std::invalid_argument& error) {
@@ -228,6 +236,11 @@ AST::NodeRef Imploder::implode(const Result& forest, std::string_view input) con
 const AST::Registry& Grammar::Parser::astRegistry() const
 {
     return imploder->astRegistry();
+}
+
+AST::NodeRef Grammar::Parser::parse(std::string_view input, const SyntaxScopes& scopes) const
+{
+    return imploder->implode(Result(run(input, 0, &scopes)), input);
 }
 
 AST::NodeRef Grammar::Parser::parse(std::string_view input) const

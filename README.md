@@ -162,6 +162,66 @@ echo $?  # 42
 
 The CMake helper enables C for LLVM's FFI configuration check. The JIT executes code in the current process, so only run source you trust. With a multi-configuration generator such as Visual Studio, look for the executables under `bin/Release/`.
 
+## Scoped code and syntax imports
+
+Ordinary top-level imports remain file-wide. Inside a function or block,
+`import helpers;` exposes direct exports from that statement to the closing
+brace. Nested blocks inherit the imports. When two imports expose the same
+name, qualify the call, for example `helpers.twice(3)`. Dependencies of a
+code module are not implicitly re-exported.
+
+Use `import syntax Power;` to load a grammar from `Power.sdf3`. Syntax imports
+always take effect after the semicolon, including at file scope. Each file
+is scanned independently. The compiler ignores strings and line comments,
+preserves source offsets, composes the imported grammars with Elite, and
+restricts each extension's productions to its active source ranges during
+parsing. Importing a syntax module also activates its SDF3 dependencies.
+
+For a runnable example, put these two files in the same directory.
+
+**Power.sdf3**
+
+```sdf3
+module Power
+imports Elite
+// @ir Pow binary **
+context-free syntax
+  Expr.Pow = Expr "**" Expr {group Power, right}
+```
+
+**main.e**
+
+```elite
+func main() -> Int {
+    let result = 0;
+    {
+        import syntax Power;
+        result = 2 ** 3 ** 2;
+    }
+    return result / 16;
+}
+```
+
+Run `elite --run main.e` to get exit status 32. Integer exponentiation
+evaluates each operand once, returns one for exponent zero and traps for
+negative exponents. Arithmetic follows the existing integer overflow rules.
+
+Syntax modules are resolved beside the importing file, then under the
+common import root. Dots in a module path become directory separators.
+The module declaration must match the requested name. Use a unique
+constructor name for each added expression in the composed grammar.
+
+The `// @ir Constructor kind target` directive binds an expression to an
+existing typed translation rule. Use `binary +` or `unary -` for operators,
+or `call twice` to pass the expression operands to an Elite function in
+lexical scope. Import the function separately if needed. See
+[MathSyntax.sdf3](test/fixtures/scoped/MathSyntax.sdf3) and
+[main.e](test/fixtures/scoped/main.e) for the combined example.
+
+Scoped extensions can use existing priority groups. Global priorities,
+lexical restrictions and reject rules in syntax extensions are rejected
+because they could change parsing outside the importing block.
+
 ## License
 
 Elite is distributed under the [MIT License](LICENSE). Copyright © 2018 Xiaofan Sun.

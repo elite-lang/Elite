@@ -30,7 +30,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/Parser/Elite.
 file(READ src/Parser/Elite.sdf3 ELITE_SOURCE)
 configure_file(src/Parser/EliteSource.h.in generated/EliteSource.h @ONLY)
 target_include_directories(Elite PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_sources(Elite PRIVATE src/Parser/EliteGrammar.cpp)
+target_sources(Elite PRIVATE src/Parser/EliteGrammar.cpp src/Parser/SyntaxImports.cpp)
 
 add_executable(elite_cli src/main.cpp)
 set_target_properties(elite_cli PROPERTIES OUTPUT_NAME elite)
