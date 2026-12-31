@@ -1,0 +1,32 @@
+#pragma once
+#include "Declaration.h"
+#include "Extension.h"
+
+namespace Elite {
+namespace IR {
+
+class IRBuilder {
+    IRContext& ctx;
+    Origin origin;
+
+public:
+    TypeContext types;
+
+    explicit IRBuilder(IRContext& c, Origin source = {})
+        : ctx(c), origin(std::move(source)), types(c) {}
+
+    const IntegerConstant& integer(const IntegerType& type, std::int64_t value);
+    const LocalRefExpr& local(const LocalSymbol& variable);
+    const LoadExpr& load(const PlaceExpr& place);
+    const BorrowExpr& borrow(const PlaceExpr& place, bool writable = false);
+    const AssignExpr& assign(const PlaceExpr& target, const ValueExpr& value);
+    const BinaryExpr& binary(BinaryOp op, const ValueExpr& left, const ValueExpr& right);
+    const ConversionExpr& numericCast(const ValueExpr& value, const Type& target);
+    const DirectCallExpr& call(const FunctionSymbol& function, Values args);
+    const LetExpr& let(const LocalSymbol& symbol, const ValueExpr& init, const ValueExpr& body);
+    const BinaryExpr& replaceOperands(const BinaryExpr& expr, const ValueExpr& left,
+                                      const ValueExpr& right);
+};
+
+}
+}

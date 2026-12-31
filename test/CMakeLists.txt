@@ -5,7 +5,7 @@ FetchContent_Declare(zeroerr
 )
 FetchContent_MakeAvailable(zeroerr)
 
-add_executable(all_test apptest.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp)
+add_executable(all_test apptest.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp ir.cpp ir_translate.cpp)
 target_compile_definitions(all_test PRIVATE SDF_CASES="${PROJECT_SOURCE_DIR}/doc/design/grammar-cases/sdf3")
 target_link_libraries(all_test PRIVATE Elite zeroerr)
 add_test(NAME AllTest COMMAND all_test)

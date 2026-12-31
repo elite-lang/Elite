@@ -1,0 +1,221 @@
+#pragma once
+#include "Symbol.h"
+
+namespace Elite {
+namespace IR {
+
+struct BlockStmt;
+struct Expr : IRNode {
+    const Type& type;
+    Expr(IRContext& c, Origin o, const Type& t)
+        : IRNode(c, std::move(o)), type(t) { c.check(t); }
+};
+using Expressions = std::vector<const Expr*>;
+
+// Only a ValueExpr can be an arithmetic operand. Reading a place is explicit.
+struct ValueExpr : Expr { using Expr::Expr; };
+using Values = std::vector<const ValueExpr*>;
+struct PlaceExpr : Expr {
+    const bool writable;
+    PlaceExpr(IRContext& c, Origin o, const Type& t, bool mut)
+        : Expr(c, std::move(o), t), writable(mut) {}
+};
+
+template<class S>
+struct VariableRef final : PlaceExpr {
+    const S& variable;
+    VariableRef(IRContext& c, Origin o, const S& v)
+        : PlaceExpr(c, std::move(o), v.type, v.writable), variable(v) { c.check(v); }
+};
+using LocalRefExpr = VariableRef<LocalSymbol>;
+using GlobalRefExpr = VariableRef<GlobalSymbol>;
+using ParameterRefExpr = VariableRef<ParameterSymbol>;
+
+struct FieldRefExpr final : PlaceExpr {
+    const PlaceExpr& object;
+    const FieldSymbol& field;
+    FieldRefExpr(IRContext& c, Origin o, const PlaceExpr& base, const FieldSymbol& f)
+        : PlaceExpr(c, std::move(o), f.type, base.writable && f.writable),
+          object(base), field(f) { c.check(base); c.check(f); }
+};
+
+struct IndexExpr final : PlaceExpr {
+    const PlaceExpr& object;
+    const ValueExpr& index;
+    IndexExpr(IRContext& c, Origin o, const Type& element, const PlaceExpr& base,
+              const ValueExpr& i)
+        : PlaceExpr(c, std::move(o), element, base.writable), object(base), index(i) {}
+};
+
+struct DereferenceExpr final : PlaceExpr {
+    const ValueExpr& pointer;
+    DereferenceExpr(IRContext& c, Origin o, const Type& t, bool mut, const ValueExpr& p)
+        : PlaceExpr(c, std::move(o), t, mut), pointer(p) {}
+};
+
+struct ConstantExpr : ValueExpr { using ValueExpr::ValueExpr; };
+template<class T>
+struct Literal final : ConstantExpr {
+    const T value;
+    Literal(IRContext& c, Origin o, const Type& t, T v)
+        : ConstantExpr(c, std::move(o), t), value(std::move(v)) {}
+};
+using IntegerConstant = Literal<std::int64_t>;
+using FloatConstant = Literal<double>;
+using StringConstant = Literal<std::string>;
+using BoolConstant = Literal<bool>;
+struct NullConstant final : ConstantExpr { using ConstantExpr::ConstantExpr; };
+
+enum class Access { Load, AddressOf, Borrow, Move, Copy };
+template<Access K>
+struct AccessExpr final : ValueExpr {
+    const PlaceExpr& place;
+    AccessExpr(IRContext& c, Origin o, const Type& result, const PlaceExpr& p)
+        : ValueExpr(c, std::move(o), result), place(p) { c.check(p); }
+};
+using LoadExpr = AccessExpr<Access::Load>;
+using AddressOfExpr = AccessExpr<Access::AddressOf>;
+using BorrowExpr = AccessExpr<Access::Borrow>;
+using MoveExpr = AccessExpr<Access::Move>;
+using CopyExpr = AccessExpr<Access::Copy>;
+
+enum class UnaryOp { Negate, Not, Complement };
+enum class BinaryOp { Add, Subtract, Multiply, Divide, Remainder, BitAnd, BitOr, BitXor,
+                      ShiftLeft, ShiftRight };
+enum class CompareOp { Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual };
+enum class LogicalOp { And, Or }; // Short circuit
+enum class Conversion { Numeric, BitCast, Upcast, Interface };
+
+template<class Op>
+struct UnaryOperation final : ValueExpr {
+    const Op operation;
+    const ValueExpr& operand;
+    UnaryOperation(IRContext& c, Origin o, const Type& t, Op op, const ValueExpr& v)
+        : ValueExpr(c, std::move(o), t), operation(op), operand(v) { c.check(v); }
+};
+using UnaryExpr = UnaryOperation<UnaryOp>;
+using ConversionExpr = UnaryOperation<Conversion>;
+
+template<class Op>
+struct BinaryOperation final : ValueExpr {
+    const Op operation;
+    const ValueExpr& left;
+    const ValueExpr& right;
+    BinaryOperation(IRContext& c, Origin o, const Type& t, Op op,
+                    const ValueExpr& a, const ValueExpr& b)
+        : ValueExpr(c, std::move(o), t), operation(op), left(a), right(b) {
+        c.check(a);
+        c.check(b);
+    }
+};
+using BinaryExpr = BinaryOperation<BinaryOp>;
+using CompareExpr = BinaryOperation<CompareOp>;
+using LogicalExpr = BinaryOperation<LogicalOp>;
+
+struct FunctionRefExpr final : ValueExpr {
+    const FunctionSymbol& function;
+    FunctionRefExpr(IRContext& c, Origin o, const FunctionSymbol& f)
+        : ValueExpr(c, std::move(o), f.signature), function(f) { c.check(f); }
+};
+
+struct CallExpr : ValueExpr {
+    const FunctionType& signature;
+    const Values arguments; // Evaluation order, receiver first when present.
+    CallExpr(IRContext& c, Origin o, const FunctionType& sig, Values args)
+        : ValueExpr(c, std::move(o), sig.result), signature(sig), arguments(std::move(args)) {
+        c.check(sig);
+        if (arguments.size() != sig.parameters.size())
+            throw std::invalid_argument("Wrong argument count");
+        for (std::size_t i = 0; i < arguments.size(); ++i)
+            if (!arguments[i] || &arguments[i]->type != sig.parameters[i])
+                throw std::invalid_argument("Argument type mismatch at " + std::to_string(i));
+    }
+};
+
+struct DirectCallExpr : CallExpr {
+    const FunctionSymbol& function;
+    const Types typeArguments;
+    DirectCallExpr(IRContext& c, Origin o, const FunctionSymbol& f, Values args, Types ts = {})
+        : CallExpr(c, std::move(o), f.signature, std::move(args)),
+          function(f), typeArguments(std::move(ts)) { c.check(f); }
+};
+struct IntrinsicCallExpr final : DirectCallExpr { using DirectCallExpr::DirectCallExpr; };
+
+struct IndirectCallExpr final : CallExpr {
+    const ValueExpr& callee;
+    IndirectCallExpr(IRContext& c, Origin o, const ValueExpr& f, Values args)
+        : CallExpr(c, std::move(o), dynamic_cast<const FunctionType&>(f.type), std::move(args)),
+          callee(f) {}
+};
+
+struct VirtualCallExpr final : CallExpr {
+    const FunctionSymbol& method;
+    VirtualCallExpr(IRContext& c, Origin o, const FunctionSymbol& f, Values args)
+        : CallExpr(c, std::move(o), f.signature, std::move(args)), method(f) {
+        if (arguments.empty()) throw std::invalid_argument("Missing receiver");
+    }
+};
+
+struct AggregateExpr : ValueExpr {
+    const Values elements;
+    AggregateExpr(IRContext& c, Origin o, const Type& t, Values items)
+        : ValueExpr(c, std::move(o), t), elements(std::move(items)) {}
+};
+struct TupleExpr final : AggregateExpr { using AggregateExpr::AggregateExpr; };
+struct ArrayExpr final : AggregateExpr { using AggregateExpr::AggregateExpr; };
+struct ConstructExpr final : AggregateExpr { using AggregateExpr::AggregateExpr; };
+struct ClosureExpr final : AggregateExpr {
+    const FunctionSymbol& function;
+    ClosureExpr(IRContext& c, Origin o, const Type& t, const FunctionSymbol& f, Values captures)
+        : AggregateExpr(c, std::move(o), t, std::move(captures)), function(f) {}
+};
+
+struct AssignExpr final : ValueExpr {
+    const PlaceExpr& target;
+    const ValueExpr& value;
+    AssignExpr(IRContext& c, Origin o, const Type& t, const PlaceExpr& p, const ValueExpr& v)
+        : ValueExpr(c, std::move(o), t), target(p), value(v) {
+        if (!p.writable || &p.type != &v.type) throw std::invalid_argument("Invalid assignment");
+    }
+};
+
+struct ConditionalExpr final : ValueExpr {
+    const ValueExpr& condition;
+    const ValueExpr& thenValue;
+    const ValueExpr& elseValue;
+    ConditionalExpr(IRContext& c, Origin o, const ValueExpr& cond,
+                    const ValueExpr& a, const ValueExpr& b)
+        : ValueExpr(c, std::move(o), a.type), condition(cond), thenValue(a), elseValue(b) {
+        c.check(cond);
+        if (cond.type.kind != TypeKind::Bool || &a.type != &b.type)
+            throw std::invalid_argument("Invalid conditional");
+    }
+};
+
+struct LetExpr final : ValueExpr {
+    const LocalSymbol& variable;
+    const ValueExpr& initializer;
+    const ValueExpr& body;
+    LetExpr(IRContext& c, Origin o, const LocalSymbol& v, const ValueExpr& init,
+            const ValueExpr& result)
+        : ValueExpr(c, std::move(o), result.type), variable(v), initializer(init), body(result) {
+        c.check(v);
+        if (&v.type != &init.type) throw std::invalid_argument("Initializer type mismatch");
+    }
+};
+
+struct BlockExpr final : ValueExpr {
+    const BlockStmt& body;
+    const ValueExpr& result;
+    BlockExpr(IRContext& c, Origin o, const BlockStmt& b, const ValueExpr& v)
+        : ValueExpr(c, std::move(o), v.type), body(b), result(v) {}
+};
+
+struct TypeValueExpr final : ValueExpr {
+    const Type& represented;
+    TypeValueExpr(IRContext& c, Origin o, const Type& meta, const Type& t)
+        : ValueExpr(c, std::move(o), meta), represented(t) {}
+};
+
+}
+}

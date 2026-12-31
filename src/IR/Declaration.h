@@ -1,0 +1,52 @@
+#pragma once
+#include "Statement.h"
+
+namespace Elite {
+namespace IR {
+
+struct Declaration : IRNode {
+    const Symbol& symbol;
+    Declaration(IRContext& c, Origin o, const Symbol& s)
+        : IRNode(c, std::move(o)), symbol(s) { c.check(s); }
+};
+using Declarations = std::vector<const Declaration*>;
+using Parameters = std::vector<const ParameterSymbol*>;
+
+struct FunctionDecl final : Declaration {
+    const FunctionSymbol& function;
+    const Parameters parameters;
+    const BlockStmt* const body; // External declarations need no local body.
+    FunctionDecl(IRContext& c, Origin o, const FunctionSymbol& f, Parameters p,
+                 const BlockStmt* b = nullptr)
+        : Declaration(c, std::move(o), f), function(f), parameters(std::move(p)), body(b) {
+        if (b) c.check(*b);
+        const auto& types = f.signature.parameters;
+        if (types.size() != parameters.size()) throw std::invalid_argument("Parameter count");
+        for (std::size_t i = 0; i < types.size(); ++i) {
+            auto param = parameters[i];
+            if (!param || param->owner != &f || &param->type != types[i])
+                throw std::invalid_argument("Invalid function parameter");
+        }
+    }
+};
+
+struct StructDecl final : Declaration {
+    const std::vector<const FieldSymbol*> fields;
+    StructDecl(IRContext& c, Origin o, const TypeSymbol& s, std::vector<const FieldSymbol*> fs)
+        : Declaration(c, std::move(o), s), fields(std::move(fs)) {
+        for (auto f : fields)
+            if (!f || f->owner != &s) throw std::invalid_argument("Wrong field owner");
+    }
+};
+
+struct Module final : Declaration {
+    const Declarations members;
+    Module(IRContext& c, Origin o, const ModuleSymbol& s, Declarations ds)
+        : Declaration(c, std::move(o), s), members(std::move(ds)) {
+        for (auto d : members)
+            if (!d || d->symbol.owner != &s) throw std::invalid_argument("Wrong module owner");
+    }
+};
+
+}
+}
