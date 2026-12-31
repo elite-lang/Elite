@@ -3,8 +3,13 @@
 #include "IR/Linear.h"
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <set>
 #include <sstream>
+
+#ifdef GOLDEN_COMMANDS
+#include "GoldenCommand.h"
+#endif
 
 namespace {
 struct Input {
@@ -14,6 +19,7 @@ struct Input {
 struct Output {
     std::string kind, input, expected;
     size_t line;
+    std::string command;
 };
 struct Case {
     std::string name;
@@ -42,10 +48,14 @@ std::vector<Case> readCases(std::istream& file)
             require(current && !current->inputs.empty(), "case needs input");
             for (const auto& [id, input] : current->inputs) {
                 std::set<std::string> kinds;
-                for (const auto& output : current->outputs)
-                    if (output.input == id)
+                bool hasOutput = false;
+                for (const auto& output : current->outputs) {
+                    if (output.input != id) continue;
+                    hasOutput = true;
+                    if (output.kind != "command")
                         require(kinds.insert(output.kind).second, "duplicate output for " + id);
-                require(!kinds.empty(), "missing output for " + id);
+                }
+                require(hasOutput, "missing output for " + id);
                 require(!kinds.contains("error") || kinds.size() == 1, "error conflicts with successful output");
             }
             current = nullptr;
@@ -74,14 +84,29 @@ std::vector<Case> readCases(std::istream& file)
                 body = &it->second.source;
             } else {
                 std::string kind;
-                header >> kind >> id;
+                header >> kind;
+                std::string command;
+                if (kind.starts_with("--") || kind == "elite-jit") {
+                    header >> std::ws;
+                    if (header.peek() == '@') {
+                        header >> id;
+                        id.erase(0, 1);
+                        require(!id.empty(), "empty command input id");
+                    }
+                    std::getline(header >> std::ws, command);
+                    command = kind + (command.empty() ? "" : " " + command);
+                    kind = "command";
+                } else {
+                    header >> id;
+                }
                 if (kind == "AST") kind = "ast";
                 if (kind == "IR") kind = "ir";
                 if (id.empty())
                     id = last;
                 require(current->inputs.contains(id), "unknown input " + id);
-                require(kind == "ast" || kind == "ir" || kind == "error", "expected ast, ir or error");
-                current->outputs.push_back({kind, id, {}, number + 1});
+                require(kind == "ast" || kind == "ir" || kind == "error" || kind == "command",
+                        "expected ast, ir, error or command");
+                current->outputs.push_back({kind, id, {}, number + 1, command});
                 body = &current->outputs.back().expected;
             }
             require(!(header >> extra), "unexpected marker arguments");
@@ -107,26 +132,44 @@ bool check(const Case& test, bool dump)
             std::cout << "<<< " << id << (input.power ? " Power" : "") << "\n" << input.source;
         Elite::AST::NodeRef ast;
         std::string error;
-        try {
-            ast = parser.parse(input.source);
-        } catch (const Elite::Sdf::ParseError& e) {
-            error = std::string(e.what()) + "\n";
-        }
+#ifdef GOLDEN_COMMANDS
+        std::optional<GoldenCommand> commands;
+#endif
         for (const auto& output : test.outputs) {
             if (output.input != id)
                 continue;
             std::string actual;
-            if (!ast)
-                actual = error;
-            else if (output.kind == "ir")
-                actual = Elite::IR::print(Elite::IR::lower(ast));
-            else
-                actual = Elite::AST::print(*ast) + "\n";
+            std::string marker = output.kind + " " + id;
+            bool wrongKind = false;
+            if (output.kind == "command") {
+#ifdef GOLDEN_COMMANDS
+                if (!commands) commands.emplace(input.source);
+                actual = commands->run(output.command);
+                marker = output.command; // Dump groups each input with its outputs.
+#else
+                throw std::runtime_error("command requires ELITE_BUILD_CODEGEN=ON");
+#endif
+            } else {
+                if (!ast && error.empty()) {
+                    try {
+                        ast = parser.parse(input.source);
+                    } catch (const Elite::Sdf::ParseError& e) {
+                        error = std::string(e.what()) + "\n";
+                    }
+                }
+                if (!ast)
+                    actual = error;
+                else if (output.kind == "ir")
+                    actual = Elite::IR::print(Elite::IR::lower(ast));
+                else
+                    actual = Elite::AST::print(*ast) + "\n";
+                wrongKind = (output.kind == "error") != !ast;
+            }
             if (dump)
-                std::cout << ">>> " << output.kind << " " << id << "\n" << actual;
-            if ((output.kind == "error") != !ast || actual != output.expected) {
+                std::cout << ">>> " << marker << "\n" << actual;
+            if (wrongKind || actual != output.expected) {
                 passed = false;
-                std::cerr << test.name << " / " << id << " / " << output.kind
+                std::cerr << test.name << " / " << marker
                           << " (line " << output.line << ")\nexpected:\n" << output.expected
                           << "actual:\n" << actual;
             }

@@ -1,0 +1,70 @@
+#case single file loop and function calls
+<<< sum
+>>> --run {root}/examples/sum.e
+exit 42
+#case end
+#case package imports and macros
+<<< app
+>>> --run {root}/test/fixtures/packages/app
+exit 12
+>>> --run {root}/test/fixtures/packages/app/main.e
+exit 12
+>>> --emit-llvm {root}/test/fixtures/packages/app
+exit 0
+stdout:
+; ModuleID = 'app/main.e'
+source_filename = "app/main.e"
+
+define i32 @main() {
+entry:
+  %0 = call i32 @"__elite.std/math/api.e.twice"(i32 3)
+  %1 = call i32 @"__elite.std/math/api.e.twice"(i32 %0)
+  ret i32 %1
+}
+
+define i32 @"__elite.std/math/api.e.twice"(i32 %x) {
+entry:
+  %x.addr = alloca i32, align 4
+  store i32 %x, ptr %x.addr, align 4
+  %0 = load i32, ptr %x.addr, align 4
+  %1 = load i32, ptr %x.addr, align 4
+  %2 = call i32 @"__elite.std/math/helpers.e.add"(i32 %0, i32 %1)
+  ret i32 %2
+}
+
+define i32 @"__elite.std/math/helpers.e.add"(i32 %x, i32 %y) {
+entry:
+  %y.addr = alloca i32, align 4
+  %x.addr = alloca i32, align 4
+  store i32 %x, ptr %x.addr, align 4
+  store i32 %y, ptr %y.addr, align 4
+  %0 = load i32, ptr %x.addr, align 4
+  %1 = load i32, ptr %y.addr, align 4
+  %2 = add i32 %0, %1
+  ret i32 %2
+}
+>>> elite-jit {stdout}
+exit 12
+#case end
+#case script cleanup
+<<< script
+let a = 5; { defer a = a + 2; } return a;
+>>> --run @script
+exit 7
+#case end
+#case semantic diagnostic
+<<< invalid
+func main() -> Int { return unknown; }
+>>> --run
+exit 1
+stderr:
+{input}: 1:29: Unbound variable: unknown
+#case end
+#case inspect and run one input
+<<< simple
+return 42;
+>>> ast simple
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.IntLiteral(value=42))])
+>>> --run
+exit 42
+#case end

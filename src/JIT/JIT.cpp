@@ -87,9 +87,9 @@ Engine::Engine(std::string_view assembly) {
     impl = std::make_unique<Impl>(std::move(module), std::move(context));
 }
 
-Engine::Engine(const IR::Module& source) {
+Engine::Engine(const IR::Module& source, std::span<const IR::Module* const> dependencies) {
     auto context = std::make_unique<llvm::LLVMContext>();
-    auto module = CodeGen::lower(source, *context);
+    auto module = CodeGen::lower(source, *context, dependencies);
     impl = std::make_unique<Impl>(std::move(module), std::move(context));
 }
 

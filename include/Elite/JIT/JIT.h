@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -12,7 +13,7 @@ namespace Elite::JIT {
 class Engine {
 public:
     explicit Engine(std::string_view assembly);
-    explicit Engine(const IR::Module& module);
+    explicit Engine(const IR::Module& module, std::span<const IR::Module* const> dependencies = {});
     ~Engine();
 
     template<class Result = std::int32_t, class... Args>

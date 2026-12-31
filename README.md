@@ -31,6 +31,33 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
+### Run Elite source
+
+After building with LLVM enabled, run trusted source in the current process.
+The process exit status is the program's Int return value.
+
+```sh
+build/bin/elite --run examples/sum.e
+echo $?  # 42
+build/bin/elite --run test/fixtures/packages/app
+echo $?  # 12
+build/bin/elite --emit-llvm examples/sum.e > sum.ll
+build/bin/elite-jit sum.ll
+echo $?  # 42
+```
+
+A package directory loads all its direct `.e` files. A single file loads only
+that file plus its imports. Imports resolve relative to the importing file, then from the parent of
+the package directory. Use `func main() -> Int` for the entry point. A single
+file of top-level statements can also run as a script with an implicit main.
+The parser, typed IR translator and LLVM backend must all support each construct.
+
+Use `--check` for front-end diagnostics and package declaration counts without
+execution. Checking is the default for both directories and individual files.
+Both check modes work without LLVM.
+
+### LLVM library API
+
 Link against `EliteCodeGen`. The AST overloads of `emitIR` run `IRTranslate`
 before lowering. `Int` maps to i32 and `Int64` maps to i64. Programs get an
 `i32 @main()` entry point with a default return of zero.
@@ -108,3 +135,33 @@ Only use pointers to JIT storage while the engine is alive. The host entry
 API checks fixed C signatures for i32, i64, float, double, native pointers
 and void results. Callers must supply valid pointer arguments. See
 [test/JIT.cpp](test/JIT.cpp) for examples.
+
+### Command golden tests
+
+With CodeGen enabled, CTest discovers `test/golden/jit/*.golden`.
+Run these with `ctest --test-dir build -R '^Golden\.jit\.' --output-on-failure`.
+
+```text
+#case run a script
+<<< script
+return 42;
+>>> --run
+exit 42
+#case end
+```
+
+Use `>>> --run @script` to select a named input.
+Omitting `@id` selects the most recent input. Commands can share an input
+with AST, IR and error checks. Each command records the exit status, then
+nonempty stdout and stderr under separate headings. Compiler options such as
+`>>> --run`, `>>> --check` and `>>> --emit-llvm` default to the current input.
+Use `>>> elite-jit {stdout}` to execute emitted IR. Double-quote arguments
+containing spaces. No shell is involved.
+
+- `{input}` is the input block written to a temporary .e file.
+- `{root}/...` selects a file or directory relative to the repository root.
+- `{stdout}` is the previous command's raw stdout file for the same input.
+
+See [run.golden](test/golden/jit/run.golden) for a compile-and-run sequence.
+Use `build/bin/golden_test test/golden/jit/run.golden --dump` to inspect actual
+results. The command still returns a failure status on a mismatch.

@@ -56,6 +56,20 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         }
         throw std::invalid_argument(unit + ": package or file not found: " + name);
     };
-    return IRTranslate().translateUnits(context, sources(root, path), load, resolve);
+    auto entries = sources(root, path);
+    IRTranslate pass;
+    if (fs::is_regular_file(path)) {
+        const auto& unit = entries.front();
+        auto node = load(unit);
+        auto program = AST::Program(node);
+        for (auto stmt : program.statements()) {
+            if (stmt.is<AST::FunctionDecl>() || stmt.is<AST::ImportDecl>() || stmt.is<AST::StructDecl>())
+                return pass.translateUnits(context, entries, [&](const std::string& name) {
+                    return name == unit ? node : load(name);
+                }, resolve);
+        }
+        return {{unit, &pass.translateMain(context, program)}};
+    }
+    return pass.translateUnits(context, entries, load, resolve);
 }
 }

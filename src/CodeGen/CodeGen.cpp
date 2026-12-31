@@ -284,11 +284,16 @@ class Generator {
         fail(e, "unsupported expression");
     }
 
+    void cleanup(const Cleanups& actions) {
+        for (auto* action : actions) statement(action->action);
+    }
+
     void statements(const BlockStmt& body) {
         for (auto* s : body.statements) {
             if (done()) break;
             statement(*s);
         }
+        if (!done()) cleanup(body.onFallthrough);
     }
 
     void branch(const IfStmt& x) {
@@ -343,7 +348,9 @@ class Generator {
             slots = std::move(saved);
         } else if (auto* x = dynamic_cast<const ReturnStmt*>(&s)) {
             if (&x->target != current) fail(s, "wrong return target");
-            if (x->result) b.CreateRet(value(*x->result));
+            auto* result = x->result ? value(*x->result) : nullptr;
+            cleanup(x->onExit);
+            if (result) b.CreateRet(result);
             else b.CreateRetVoid();
         } else if (auto* x = dynamic_cast<const VariableDeclStmt*>(&s)) {
             bind(x->variable, x->initializer ? value(*x->initializer) : nullptr);
@@ -355,22 +362,27 @@ class Generator {
             loop(*x);
         } else if (auto* x = dynamic_cast<const JumpStmt*>(&s)) {
             if (!loops.contains(&x->target)) fail(s, "inactive loop label");
+            cleanup(x->onExit);
             auto target = loops.at(&x->target);
             if (dynamic_cast<const BreakStmt*>(x)) b.CreateBr(target.exit);
             else if (dynamic_cast<const ContinueStmt*>(x)) b.CreateBr(target.next);
             else fail(s, "invalid jump");
-        } else fail(s, "unsupported statement");
+        } else if (!dynamic_cast<const CleanupStmt*>(&s)) {
+            // Cleanup registrations execute only on the exit edges listed in IR.
+            fail(s, "unsupported statement");
+        }
     }
 
 public:
     explicit Generator(llvm::Module& m) : module(m), b(m.getContext()) {}
 
-    void declare(const FunctionDecl& d) {
+    void declare(const FunctionDecl& d, const std::string& prefix) {
         const auto& f = d.function;
-        if (f.name.empty() || f.name.starts_with("llvm.") || module.getNamedValue(f.name))
+        const auto name = prefix + f.name;
+        if (f.name.empty() || name.starts_with("llvm.") || module.getNamedValue(name))
             fail(f, "invalid or duplicate function " + f.name);
         auto* fn = llvm::Function::Create(signature(f.signature), llvm::Function::ExternalLinkage,
-                                         f.name, module);
+                                         name, module);
         convention(*fn, f.signature);
         functions.emplace(&f, fn);
         for (unsigned i = 0; i < d.parameters.size(); ++i)
@@ -394,15 +406,24 @@ public:
 };
 }
 
-std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext& context) {
+std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext& context,
+                                    std::span<const IR::Module* const> dependencies) {
     auto module = std::make_unique<llvm::Module>(source.symbol.name, context);
     Generator gen(*module);
     std::vector<const IR::FunctionDecl*> functions;
-    for (auto* member : source.members) {
-        auto* fn = dynamic_cast<const IR::FunctionDecl*>(member);
-        if (!fn) fail(*member, "unsupported declaration");
-        gen.declare(*fn);
-        functions.push_back(fn);
+    // Resolve calls by symbol identity across the complete import graph.
+    auto declareAll = [&](const IR::Module& package, const std::string& prefix) {
+        for (auto* member : package.members) {
+            auto* fn = dynamic_cast<const IR::FunctionDecl*>(member);
+            if (!fn) fail(*member, "unsupported declaration");
+            gen.declare(*fn, fn->body ? prefix : "");
+            functions.push_back(fn);
+        }
+    };
+    declareAll(source, "");
+    for (auto* dep : dependencies) {
+        if (!dep || &dep->context != &source.context) fail(source, "invalid dependency");
+        declareAll(*dep, "__elite." + dep->symbol.name + ".");
     }
     for (auto* fn : functions) gen.define(*fn);
     std::string error;
@@ -412,11 +433,11 @@ std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext&
     return module;
 }
 
-std::string emitIR(const IR::Module& source) {
+std::string emitIR(const IR::Module& source, std::span<const IR::Module* const> dependencies) {
     llvm::LLVMContext context;
     std::string result;
     llvm::raw_string_ostream stream(result);
-    lower(source, context)->print(stream, nullptr);
+    lower(source, context, dependencies)->print(stream, nullptr);
     return result;
 }
 
