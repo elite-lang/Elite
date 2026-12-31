@@ -108,6 +108,18 @@ check_case(slice_nested "let a = [1, 2]; let b = a[:]; let c = b[1:]; a[1] = 0; 
 check_case(slice_reborrow "let a = [1, 2]; let b = a[:]; let r = mut ref b[0]; r = 42; return a[0];" ok)
 check_case(slice_string "let s = \"abc\"; return len(s[1:]);" ok)
 
+# Overload selection must preserve the original storage for borrow checking.
+file(WRITE "${root}/app/overloaded.e" [=[
+import ownership;
+func change(x: mut ref Int) -> Int { x += 1; return x; }
+func change(x: Bool) -> Int { return 0; }
+]=])
+boundary(overloaded_implicit "import overloaded;" "overloaded.change(x); return x;" ok)
+boundary(overloaded_temporary "import overloaded;" "return overloaded.change(1);" "Expected writable storage")
+set(overloads "import ownership; import overloaded;")
+boundary(overloaded_slice "${overloads}" "let a = [1, x]; let v = a[1:]; overloaded.change(mut ref v[0]); return a[1];" ok)
+boundary(overloaded_alias "${overloads}" "let v = ref x; overloaded.change(mut ref x); return v;" "conflicting borrow for x")
+
 # Replacing the rule in the copied Elite package must change the decision.
 file(READ "${root}/ownership/check.e" rules)
 string(REPLACE "func moveOut(s: Int) -> Int {" "func moveOut(s: Int) -> Int { if (s == 0) { return -3; }" rules "${rules}")

@@ -1,0 +1,158 @@
+#case forward overloads select the same bodies at compile time and runtime
+<<< stages
+const base = eval(score("elite"[1:4]));
+func score(s: String) -> Int { return len(s) * 10; }
+func score(i: Int) -> Int { return i + 2; }
+func main() -> Int {
+    let text = "elite";
+    if (base != score(text[1:4])) { return 1; }
+    return base + score(10);
+}
+>>> --run
+exit 42
+#case end
+#case receiver and named defaults select a record overload
+<<< receiver
+struct Meter { let n: Int; }
+func adjust(n: Int, by: Int) -> Int { return n - by; }
+func adjust(m: Meter, scale: Int = 2, by: Int = 1) -> Int {
+    return m.n * scale + by;
+}
+func main() -> Int {
+    let m = Meter(20);
+    return m.adjust(by: adjust(5, 3));
+}
+>>> --run
+exit 42
+#case end
+#case pointer writes and nested slices share rectangular storage
+<<< shared
+func write(p: *Int, n: Int) -> Void { *p = n; }
+func read(p: *const Int) -> Int { return *p; }
+func read(n: Int) -> Int { return n + 1; }
+func main() -> Int {
+    let m = new Int[2, 3];
+    defer delete[] m;
+    let view = m[:][2:5];
+    let p = &m[0, 0];
+    write(p + 3, 39);
+    view[1] = view[1] + 1;
+    return read(&m[1, 0]) + read(1);
+}
+>>> --run
+exit 42
+#case end
+#case closure splices a hygienic quote containing an overloaded operator
+<<< captured
+struct Box { let n: Int; }
+operator +(a: Box, b: Int) -> Int { return a.n + b; }
+func main() -> Int {
+    let b = Box(40);
+    let fragment: Syntax = quote { b + 1 };
+    let f: Fn(Int, Int) = (x: Int) => $(fragment) + x;
+    { let b = Box(0); return f(1); }
+}
+>>> --run
+exit 42
+#case end
+#case short circuit skips side effects in an overloaded comparison
+<<< lazy
+struct Box { let n: Int; }
+operator ==(a: Box, b: Int) -> Bool { return a.n == b; }
+func main() -> Int {
+    let i = 40;
+    if (false && Box(i++) == 40) { return 1; }
+    if (true || Box(i++) == 40) { return i + 2; }
+    return 2;
+}
+>>> --run
+exit 42
+#case end
+#case overloads preserve lifecycle hooks and defer order on early return
+<<< lifecycle
+func putchar(code: Int) -> Int;
+lifecycle @drop = onScopeExit(exclusive, 0);
+struct Tag { let code: Int; }
+@drop func close(tag: Tag) -> Void { putchar(tag.code); }
+func emit(tag: Tag) -> Int { return tag.code - 23; }
+func emit(n: Int) -> Void { putchar(n); }
+func main() -> Int {
+    defer emit(10);
+    let tag = Tag(65);
+    defer emit(66);
+    return emit(tag);
+}
+>>> --run
+exit 42
+stdout:
+BA
+#case end
+#case block syntax import and quoted operator retain original bindings
+<<< quoted
+>>> --run {root}/test/fixtures/overloads/quoted.e
+exit 42
+#case end
+#case private overload cannot be selected outside its module
+<<< hidden
+>>> --check {root}/test/fixtures/overloads/hidden.e
+exit 1
+stderr:
+{root}/test/fixtures/overloads/hidden.e: overloads/hidden.e: 2:29: No matching overload: score
+#case end
+#case escaped closure captures enum and array then matches after caller mutation
+<<< escaped
+enum Side { Left, Right }
+func pick(side: Side, data: [Int; 2]) -> Fn(Int, Int) {
+    return (offset: Int) => offset + match side {
+        Side.Left => data[0], Side.Right => data[1]
+    };
+}
+func main() -> Int {
+    let values = [1, 40];
+    let f = pick(Side.Right, values);
+    values[1] = 0;
+    return f(2);
+}
+>>> --run
+exit 42
+#case end
+#case defer runs on continue and break exactly once per iteration
+<<< exits
+func count(p: *Int) -> Void { *p = *p + 1; }
+func main() -> Int {
+    let n = 39;
+    for (let i = 0; i < 5; i++) {
+        defer count(&n);
+        if (i < 2) { continue; }
+        break;
+    }
+    return n;
+}
+>>> --run
+exit 42
+#case end
+#case reflected array bound and spliced subscript share one index evaluation
+<<< index
+func update(e: Syntax) -> Syntax {
+    return quote { let i = $(e); i + 1 };
+}
+func main() -> Int {
+    let data: [Int; eval(sizeOf(Int32) - 2)] = [0, 41];
+    let i = 0;
+    let slot = update(quote { i++ });
+    return data[$(slot)] + i;
+}
+>>> --run
+exit 42
+#case end
+#case UTF8 slice survives return and string concatenation
+<<< utf
+func middle(s: String) -> String { return s[1:4]; }
+func main() -> Int {
+    let result = middle("a猫b") + "!";
+    if (result == "猫!" && len(result) == 4) { return Int(result[3]) + 9; }
+    return 1;
+}
+>>> --run
+exit 42
+#case end

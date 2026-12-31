@@ -49,6 +49,22 @@ func main() -> Int {
 ]=])
 check("${root}/app.e" 42)
 
+# A typed interface argument selects the overload statically. The chosen
+# body still dispatches through the concrete override after a sibling mutates it.
+file(WRITE "${root}/overload.e" [=[
+import shapes;
+func score(v: Shape) -> Int { return v.area(); }
+func score(n: Int) -> Int { return n * 3; }
+func main() -> Int {
+    let item = Special(3);
+    let view: Shape = item;
+    let writer: Scale = item;
+    writer.scale(2);
+    return score(view) + score(1);
+}
+]=])
+check("${root}/overload.e" 42)
+
 function(reject pattern program)
     file(WRITE "${root}/invalid.e" "${imports}${program}")
     execute_process(COMMAND "${ELITE}" --check "${root}/invalid.e" RESULT_VARIABLE status ERROR_VARIABLE error)
