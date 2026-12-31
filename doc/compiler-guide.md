@@ -104,6 +104,8 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 | `std.map` | StringMap with String keys and Int values, linear lookup |
 | `std.fs` | Path operations, canonical root checks, file metadata, sorted directory snapshots and file operations |
 | `std.io` | Console output, stderr, whole files, lines, text chunks and bytes |
+| `std.bitset` | Fixed-width bit sets with membership, population count, union and intersection |
+| `std.hash` | Hash and equality functions for Int, Bool and String keys |
 | `std.memory` | ArenaId and generation checks for typed arenas |
 | `std.errors` | Error codes and messages with immutable context via `withContext` |
 | `std.process` | User arguments through `argCount()` and zero-based `argument(i)` |
@@ -149,6 +151,27 @@ Pointer updates support addition and subtraction of integer offsets.
 ### Named standard library specializations
 
 Declare `specialize Tokens = std.Vector(Token);` at file scope and call `makeTokens()` to construct a vector. The source compiler expands the embedded Elite templates for Vector, Map, Set, Pair, Option and Result. Each declaration creates a distinct nominal type. Import its defining file to share that type. Maps and sets require a strict weak ordering via `<` and iterate by sorted index. Assignment shares a container. Use `clone()` for independent storage or `cloneWith(fn)` to copy nested vector elements or map values. See [the parser snapshot example](../examples/stdlib/snapshots.e) and [the API reference](standard-library.md).
+
+#### Work queues and algorithms
+
+The [worklist example](../examples/stdlib/worklist.e) combines `bitSet(256)`
+from `std.bitset` with `specialize Pending = std.Deque(Int);`. Bit set size
+is the width. Count reports the number of members. Deque uses a ring buffer.
+Read with `frontOr` or `backOr` before popping. Pop returns a success flag.
+
+Named Vector specializations provide `reverse`, `findIf`, `countIf`, `sortBy`,
+`lowerBound` and `upperBound`. The in-place heap sort is unstable. Use the same
+strict weak ordering for sorting and binary searches. Callbacks must leave
+the vector unchanged. See the [algorithm tests](../test/fixtures/stdlib/algorithms.e).
+
+#### Hash collections
+
+Import `std.hash` and declare `specialize Counts = std.HashMap(String, Int);`
+or `specialize Names = std.HashSet(String);`. See the [counting example](../examples/stdlib/hash.e).
+For custom keys overload `hashKey(K) -> Int` and `keysEqual(K, K) -> Bool`.
+Equal keys must hash identically. Keep keys stable while stored. Erasure moves
+the last slot into the gap. Use ordered Map and Set for sorted output.
+A map clone shares nested handles unless you provide a copier to `cloneWith`.
 
 #### Typed arenas
 

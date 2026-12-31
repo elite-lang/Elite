@@ -109,6 +109,8 @@ func main() -> Int {
 | 声明右侧 | 假设左侧名为 X，如何构造 | 操作 |
 |---|---|---|
 | `std.Vector(T)` | `makeX()` | size、capacity、reserve、push、insert、set、getOr、removeAt、clear、clone、cloneWith |
+| `std.HashMap(K, V)` | `makeX()` | size、capacity、reserve、put、getOr、keyOr、contains、erase、clear、clone、cloneWith |
+| `std.HashSet(K)` | `makeX()` | size、capacity、reserve、add、getOr、contains、erase、clear、clone |
 | `std.Map(K, V)` | `makeX()` | size、put、getOr、keyOr、contains、erase、clear、clone、cloneWith |
 | `std.Set(K)` | `makeX()` | size、add、getOr、contains、erase、clear、clone |
 | `std.Pair(T, U)` | `X(first, second)` | 读取字段 first 和 second |
@@ -119,7 +121,7 @@ func main() -> Int {
 - Vector 下标从 0 开始，`push(x)`、`insert(i,x)`、`set(i,x)`、`removeAt(i)`、`reserve(n)` 返回是否成功，越界不会修改内容。每个元素有一个独立分配的存储单元，扩容与移动只搬运指针，删除时触发元素的清理操作。代价是额外分配和间接访问。
 - Map 和 Set 以严格弱序 `<` 进行二分查找。若两个键都不小于对方，则视为同一键。自定义键可定义 `operator <`，见[复合键和结果测试](../test/fixtures/stdlib/values.e)。键的排序依据在插入后必须保持稳定。查找为 O(log n)，插入和删除最坏 O(n)。Map 的 `put(key, value)` 新增和更新成功均返回 true；Set 的 `add(key)` 遇重复键返回 false。两者 `erase(key)` 返回是否删除成功。
 - Vector 和 Set 用 `getOr(index, fallback)` 按下标读取，Map 用 `getOr(key, fallback)` 查值、`keyOr(index, fallback)` 按升序读取键。找不到时返回备用值。Option 的 `getOr(fallback)` 和 Result 的 `valueOr(fallback)`、`errorOr(fallback)` 只接收备用值。所有备用参数都会在调用前求值。
-- 模板实现在 [Elite 源码](../library/std/templates) 中。[编译器](../src/Parser/StdSpecialization.cpp) 在处理源文件时替换类型节点并生成内部名字。标准库提供上述六个模板。用户可声明 `struct Box(T: Type) { let value: T; }`，再用 `specialize IntBox = Box(Int);` 得到可导出的记录。导入模板后也可用 `Box(42)` 从字段推导类型。请用命名类型组合嵌套容器。不要修改容器内部状态、手工释放内部指针或构造引用环。
+- 模板实现在 [Elite 源码](../library/std/templates) 中。[编译器](../src/Parser/StdSpecialization.cpp) 在处理源文件时替换类型节点并生成内部名字。标准库提供上述模板。用户可声明 `struct Box(T: Type) { let value: T; }`，再用 `specialize IntBox = Box(Int);` 得到可导出的记录。导入模板后也可用 `Box(42)` 从字段推导类型。请用命名类型组合嵌套容器。不要修改容器内部状态、手工释放内部指针或构造引用环。
 
 ## 首版容器与所有权
 
@@ -243,3 +245,53 @@ func main() -> Int {
 | `invalidArenaId()` | 空引用，可表示叶节点没有子节点 |
 
 每页 256 个元素，页目录按倍数扩容。复制 Arena 共享状态，最后一个持有者退出作用域时释放全部页。无单元素释放。只支持无需生命周期钩子的元素，裸指针指向的资源仍由调用方管理。ID 仅供当前运行时实例内使用，不可持久化。代次检查在访问时执行，不提供编译期借用证明。请通过上述接口访问，避免直接改写底层状态。并发修改需要外部同步。
+
+## 哈希表与哈希集合
+
+导入 [std.hash](../library/std/modules/hash.e) 后使用具名特化。参见[名称计数示例](../examples/stdlib/hash.e)。
+
+```elite
+import std.hash;
+specialize Counts = std.HashMap(String, Int);
+specialize Names = std.HashSet(String);
+```
+
+默认支持 Int、Bool、String 键。对记录类型 K，定义 `hashKey(key: K) -> Int` 和 `keysEqual(a: K, b: K) -> Bool`。相等的键必须具有相同的哈希值，负哈希值有效。键存入后参与比较的内容必须保持不变。两个函数应无副作用，不能在查找中修改容器。
+
+`put` 插入或替换，`add` 遇到重复键返回 false。索引从 0 开始，`keyOr` 和集合的 `getOr` 按槽位读取。删除会将末尾元素移到空位，不能长期保存索引。需要按键排序时使用 Map 或 Set。`reserve(n)` 至少预留 n 个槽位，负数返回 false。`clear()` 释放元素并保留容量。赋值共享容器，`clone()` 复制表结构，嵌套值按自身复制规则处理。用 `cloneWith` 为值指定复制函数。
+
+哈希分布均匀时，查找和删除平均为常数时间，插入摊销为常数时间，另计计算哈希和比较键的成本。所有键碰撞时查找退化为线性时间。
+
+## 位集、双端队列与向量算法
+
+[工作队列示例](../examples/stdlib/worklist.e)用位集记录已见字节，用双端队列保存待处理项，最后将去重后的编号排序。
+
+### BitSet
+
+导入 [std.bitset](../library/std/modules/bitset.e)，用 `let seen = bitSet(256);` 创建覆盖 0 到 255 的空集合。非正宽度得到零宽度集合。每 32 位共用一个 Int。
+
+- `size()` 返回宽度，`count()` 返回已设置的位数。
+- `contains(i)` 查询成员，`add(i)` 和 `erase(i)` 只在成员状态改变时返回 true。越界均返回 false。
+- `unionWith(other)` 和 `intersectWith(other)` 原地运算。宽度不同时返回 false 并保持原值。
+- `clear()` 清空成员并保留宽度。赋值共享状态，`clone()` 复制位集。
+
+### Deque
+
+用 `specialize Pending = std.Deque(Int);` 声明类型，`makePending()` 创建空队列。[环形缓冲区](../library/std/templates/Deque.e)支持两端摊销常数时间插入，逻辑索引 0 始终指向队首。
+
+- `pushFront(x)`、`pushBack(x)` 插入元素。`popFront()`、`popBack()` 删除元素并返回是否成功。读取后再删除可用 `frontOr(fallback)` 或 `backOr(fallback)`。
+- `getOr(i, fallback)` 按逻辑位置读取，越界返回备用值。还支持 size、capacity、reserve、clear 和 clone。赋值共享队列，clone 独立复制队列结构，嵌套元素遵循自身复制规则。
+
+### Vector 算法
+
+[具名 Vector](../library/std/templates/Vector.e) 提供以下算法。回调执行期间不得修改正在遍历的向量，包括通过别名修改。
+
+| 方法 | 行为 |
+|---|---|
+| `sortBy(less)` | 原地堆排序，时间 O(n log n)，额外空间 O(1)，同键顺序可能改变 |
+| `reverse()` | 原地反转 |
+| `findIf(predicate)` | 首个匹配项的下标，未找到返回 -1 |
+| `countIf(predicate)` | 匹配项数量 |
+| `lowerBound(key, less)`、`upperBound(key, less)` | 在按同一严格弱序排好的向量上二分查找，分别给出等价区间的起点和排他终点，结果可等于 size() |
+
+比较器签名为 `Fn(T, T, Bool)`，谓词签名为 `Fn(T, Bool)`。

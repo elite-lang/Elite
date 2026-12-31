@@ -101,3 +101,80 @@ func cloneWith(v: Self, copyValue: Fn(T, T)) -> Self {
     }
     return copy;
 }
+
+// Algorithms operate on occupied slots. Predicates must not mutate the vector.
+@private func __swap(v: Self, i: Int, j: Int) -> Void {
+    let p = v.state;
+    let tmp = p.slots[i];
+    p.slots[i] = p.slots[j];
+    p.slots[j] = tmp;
+}
+
+func reverse(v: Self) -> Void {
+    for (let i = 0; i < size(v) / 2; i++) { __swap(v, i, size(v) - 1 - i); }
+}
+
+func findIf(v: Self, predicate: Fn(T, Bool)) -> Int {
+    for (let i = 0; i < size(v); i++) {
+        if (predicate(v.state.slots[i].box.value)) { return i; }
+    }
+    return -1;
+}
+
+func countIf(v: Self, predicate: Fn(T, Bool)) -> Int {
+    let n = 0;
+    for (let i = 0; i < size(v); i++) {
+        if (predicate(v.state.slots[i].box.value)) { n++; }
+    }
+    return n;
+}
+
+@private func __sift(v: Self, start: Int, n: Int, less: Fn(T, T, Bool)) -> Void {
+    let p = v.state;
+    let i = start;
+    while (i < n / 2) {
+        let child = i * 2 + 1;
+        if (child + 1 < n && less(p.slots[child].box.value, p.slots[child + 1].box.value)) {
+            child++;
+        }
+        if (!less(p.slots[i].box.value, p.slots[child].box.value)) { return; }
+        __swap(v, i, child);
+        i = child;
+    }
+}
+
+func sortBy(v: Self, less: Fn(T, T, Bool)) -> Void {
+    let n = size(v);
+    let i = n / 2;
+    while (i > 0) {
+        i--;
+        __sift(v, i, n, less);
+    }
+    while (n > 1) {
+        n--;
+        __swap(v, 0, n);
+        __sift(v, 0, n, less);
+    }
+}
+
+func lowerBound(v: Self, key: T, less: Fn(T, T, Bool)) -> Int {
+    let low = 0;
+    let high = size(v);
+    while (low < high) {
+        let mid = low + (high - low) / 2;
+        if (less(v.state.slots[mid].box.value, key)) { low = mid + 1; }
+        else { high = mid; }
+    }
+    return low;
+}
+
+func upperBound(v: Self, key: T, less: Fn(T, T, Bool)) -> Int {
+    let low = 0;
+    let high = size(v);
+    while (low < high) {
+        let mid = low + (high - low) / 2;
+        if (less(key, v.state.slots[mid].box.value)) { high = mid; }
+        else { low = mid + 1; }
+    }
+    return low;
+}
