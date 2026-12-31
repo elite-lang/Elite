@@ -1,4 +1,8 @@
 #include "Expand.h"
+#include "AST/Rewrite.h"
+#include "BundledRules.h"
+#include "EliteGrammar.h"
+#include "Translater/EmbeddedSyntax.h"
 #include "AST/Print.h"
 #include <algorithm>
 #include <map>
@@ -113,69 +117,53 @@ class Expansion {
     void record(std::string name, std::vector<A::Stmt> fields) {
         output.emplace_back(A::StructDecl(r, id(name), A::Block(r, fields)));
     }
-    // Specialize inherited bodies for the concrete state layout. Virtual calls
-    // use the leaf implementation, super starts at the lexical parent's table.
-    std::string impl(const Layout& leaf, const Layout& start, const std::string& key) {
-        auto owner = &start;
-        while (!owner->parent.empty()) {
-            auto& parent = ready.at(owner->parent);
-            if (!parent.methods.contains(key) || parent.methods.at(key).node() != owner->methods.at(key).node()) break;
-            owner = &parent;
-        }
-        return "$impl$" + leaf.name + "$" + owner->name + "$" + key;
+    A::Block hierarchy(const Layout& leaf) {
+        std::vector<A::Stmt> classes;
+        for (auto t = &leaf; t; t = t->parent.empty() ? nullptr : &ready.at(t->parent))
+            classes.push_back(sources.at(t->name));
+        return A::Block(r, classes);
     }
 
     A::NodeRef rewrite(A::NodeRef n, const Layout& leaf, const Layout& owner) {
-        auto& schema = n->schema();
-        // self is a borrowed state pointer, never an ordinary value that
-        // source code may delete, rebind, or return.
-        if (schema.kind == A::Identifier::kindName()) {
-            auto name = A::Identifier(n).name();
-            if (name == "self" || name == "super")
-                throw std::invalid_argument("Expected member access on " + name);
-        }
-        for (auto& field : schema.fields) {
-            if (field.type != A::Type::Child) continue;
-            if (schema.kind == A::MemberExpr::kindName() && field.name == "object") {
-                auto base = A::MemberExpr(n).object();
-                if (base.is<A::Identifier>()) {
-                    auto key = base.as<A::Identifier>().name();
-                    if (key == "self" || key == "super") continue;
-                }
+        A::Rewrite walk{r};
+        walk.after = [&](A::Syntax site, A::Rewrite::Edge edge) {
+            // The borrowed receiver may only occur as a member base.
+            if (site.is<A::Identifier>() &&
+                !(edge.parent && edge.parent->kind == A::MemberExpr::kindName() && edge.field->name == "object")) {
+                auto name = site.as<A::Identifier>().name();
+                if (name == "self" || name == "super")
+                    throw std::invalid_argument("Expected member access on " + name);
             }
-            auto slot = n->get(field.name);
-            bool changed = false;
-            for (auto& item : slot) {
-                auto child = rewrite(item.asChild(), leaf, owner);
-                if (child != item.asChild()) { item = A::Value(child); changed = true; }
-            }
-            if (changed) n = r.replace(*n, field.name, std::move(slot));
-        }
-        if (schema.kind != A::CallExpr::kindName()) return n;
-        auto c = A::CallExpr(n);
-        if (!c.callee().is<A::MemberExpr>()) return n;
+            if (!site.is<A::CallExpr>()) return site.node();
+            return dispatch(site.as<A::CallExpr>(), leaf, owner);
+        };
+        return walk.visit(n);
+    }
+
+    A::NodeRef dispatch(A::CallExpr c, const Layout& leaf, const Layout& owner) {
+        if (!c.callee().is<A::MemberExpr>()) return c.node();
         auto m = c.callee().as<A::MemberExpr>();
-        if (!m.object().is<A::Identifier>()) return n;
+        if (!m.object().is<A::Identifier>()) return c.node();
         auto target = m.object().as<A::Identifier>().name();
-        if (target != "self" && target != "super") return n;
-        if (target == "super" && owner.parent.empty()) throw std::invalid_argument("No superclass: " + owner.name);
-        auto& start = target == "super" ? ready.at(owner.parent) : leaf;
-        auto key = m.member().name();
-        if (!start.methods.contains(key)) throw std::invalid_argument("Unknown method: " + start.name + "." + key);
-        auto args = c.arguments();
-        args.insert(args.begin(), id("self"));
-        return call(impl(leaf, start, key), args).node();
+        if (target != "self" && target != "super") return c.node();
+        return expandRule("invokeMethod", {c, hierarchy(leaf), id(leaf.name), sources.at(owner.name)}).node();
+    }
+
+    A::Block methods(const Layout& t) {
+        std::vector<A::Stmt> items;
+        for (auto& [_, method] : t.methods) items.push_back(method);
+        return A::Block(r, items);
+    }
+    A::Syntax expandRule(const std::string& name, const std::vector<A::Syntax>& args) {
+        static const A::Program rules(Sdf::eliteParser().parse(Sdf::ooRules));
+        return Translater::expandEmbedded(r, rules, name, args);
+    }
+    void generate(const std::string& name, const std::vector<A::Syntax>& args) {
+        for (auto stmt : expandRule(name, args).as<A::Block>().statements()) output.emplace_back(stmt.node());
     }
 
     void emit(const Layout& t) {
-        std::vector<A::Stmt> slots{A::VarDecl(r, id("$owner"), type("library.oo.views.OOOwner"), {})};
-        for (auto& [key, f] : t.methods) {
-            std::vector<A::TypeExpr> signature;
-            for (auto p : f.parameters()) signature.push_back(p.type());
-            signature.push_back(f.result());
-            slots.push_back(A::VarDecl(r, id("$method$" + key), A::ApplyType(r, "Fn", signature), {}));
-        }
-        record(t.name, slots);
+        generate("makeView", {id(t.name), methods(t)});
         if (t.contract) return;
 
         auto state = type("$state$" + t.name);
@@ -191,7 +179,8 @@ class Expansion {
                 }
                 auto params = f.parameters();
                 params.insert(params.begin(), receiver);
-                function(impl(t, *owner, key), f.result(), params,
+                auto impl = expandRule("implementationName", {id(t.name), id(owner->name), f.name()});
+                function(impl.as<A::Identifier>().name(), f.result(), params,
                          A::Block(rewrite(f.body().value().node(), t, *owner)));
             }
         }
@@ -211,16 +200,12 @@ class Expansion {
         for (auto& [key, f] : t.methods) {
             std::vector<A::Expr> args{local};
             for (auto p : f.parameters()) args.push_back(p.name());
-            bound.push_back(A::LambdaExpr(r, f.parameters(), call(impl(t, t, key), args)));
+            auto target = expandRule("methodTarget", {hierarchy(t), id(t.name), id(t.name), f.name()});
+            bound.push_back(A::LambdaExpr(r, f.parameters(), A::CallExpr(r, target.as<A::Identifier>(), args)));
         }
         function(t.name, type(t.name), params, A::Block(r, {init, A::ReturnStmt(r, call("$view$" + t.name, bound))}), true);
-        for (auto& view : t.views) {
-            std::vector<A::Expr> fields{A::MemberExpr(r, self, id("$owner"))};
-            for (auto& [key, _] : ready.at(view).methods)
-                fields.push_back(A::MemberExpr(r, self, id("$method$" + key)));
-            function(projection(t.name, view), type(view), {A::Parameter(r, {}, self, type(t.name), {})},
-                     A::Block(r, {A::ReturnStmt(r, call("$view$" + view, fields))}));
-        }
+        for (auto& view : t.views)
+            generate("projectView", {id(t.name), id(view), methods(ready.at(view)), id(projection(t.name, view))});
     }
 public:
     explicit Expansion(const A::Registry& registry) : r(registry) {}

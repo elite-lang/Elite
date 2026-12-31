@@ -57,6 +57,11 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS library/variant.s
 file(READ library/variant.sdf3 VARIANT_SOURCE)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS library/result.sdf3)
 file(READ library/result.sdf3 RESULT_SOURCE)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    library/variant/src/rules.e library/oo/src/rules.e)
+file(READ library/variant/src/rules.e VARIANT_RULES)
+file(READ library/oo/src/rules.e OO_RULES)
+configure_file(src/Parser/EmbeddedSyntax.h.in generated/BundledRules.h @ONLY)
 configure_file(src/Parser/EliteSource.h.in generated/EliteSource.h @ONLY)
 target_include_directories(Elite PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(Elite PRIVATE src/Parser/EliteGrammar.cpp src/Parser/SyntaxImports.cpp)

@@ -73,6 +73,9 @@ public:
 
 private:
     friend class IRTranslate;
+    friend AST::Syntax expandEmbedded(const AST::Registry&, AST::Program, const std::string&,
+                                     const std::vector<AST::Syntax>&);
+    bool embeddedSyntax() const;
     struct Run;
     Run& run;
     struct Imports {
@@ -125,6 +128,7 @@ private:
     struct Field { const IR::StructType* record; size_t index; };
     using Meta = std::variant<const IR::Type*, SyntaxValue, const IR::FunctionSymbol*,
                               Fields, Field, const IR::ConstantExpr*>;
+    void checkRewriteRule(const std::string&) const;
     Meta generate(Run&, AST::FunctionDecl, const std::vector<AST::Syntax>&, bool autoQuote);
     std::optional<Meta> syntaxConstant(AST::ConstDecl);
     static bool matchesMeta(AST::TypeExpr, const Meta&);

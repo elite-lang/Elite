@@ -304,3 +304,9 @@ ELITE_NODE(StdSpecialization, Decl,
     (name, Name, Identifier, One),
     (family, Family, Identifier, One),
     (arguments, Arguments, TypeExpr, OneOrMore))
+
+// An imported statement grammar requests expansion before module symbol collection.
+ELITE_NODE(ExpansionDecl, Decl,
+    (scope, Scope, std::string, One),
+    (callee, Callee, Identifier, One),
+    (arguments, Arguments, Syntax, Many))

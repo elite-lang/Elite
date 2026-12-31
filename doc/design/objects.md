@@ -4,8 +4,8 @@
 
 ## 已实现的接口和单继承
 
-运行 `build/bin/elite --run examples/interfaces.e`，预期退出码为 42。
-[示例源文件](../../examples/interfaces.e) 用 `import syntax library.oo;` 启用声明语法，用 `import library.oo.views;` 引入 Elite 实现的共享所有权和自动释放逻辑。
+运行 `build/bin/elite --run examples/oo/interfaces.e`，预期退出码为 42。
+[示例源文件](../../examples/oo/interfaces.e) 用 `import syntax library.oo;` 启用声明语法，用 `import library.oo.views;` 引入 Elite 实现的共享所有权和自动释放逻辑。
 
 ```elite
 class OffsetCounter extends CounterBase implements Adjustable, Readable {

@@ -97,7 +97,7 @@ exit 42
 >>> --check {root}/test/fixtures/overloads/hidden.e
 exit 1
 stderr:
-{root}/test/fixtures/overloads/hidden.e: overloads/hidden.e: 2:29: No matching overload: score
+{root}/test/fixtures/overloads/hidden.e: test/fixtures/overloads/hidden.e: 2:29: No matching overload: score
 #case end
 #case escaped closure captures enum and array then matches after caller mutation
 <<< escaped

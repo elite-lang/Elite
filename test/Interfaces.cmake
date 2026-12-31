@@ -10,7 +10,7 @@ function(check file expected)
         message(FATAL_ERROR "${file} returned ${status}, expected ${expected}. ${error}")
     endif()
 endfunction()
-check("${SOURCE}/examples/interfaces.e" 42)
+check("${SOURCE}/examples/oo/interfaces.e" 42)
 
 file(WRITE "${root}/shapes.e" "${imports}" [=[
 interface Shape { func area() -> Int; }
@@ -87,3 +87,52 @@ reject("Invalid method body" "interface I { func get() -> Int { return 1; } }")
 reject("Return type mismatch" "${contract} ${base} func bad() -> I { return A(); }")
 reject("Expected member access" "class Bad { func bad() -> Void { delete self; } }")
 reject("Unknown method" "${contract} func bad(x: I) -> Int { return x.missing(); }")
+
+# A projected view skips unrelated slots and preserves parameter order.
+file(WRITE "${root}/slots.e" "${imports}" [=[
+interface Calculator {
+    func subtract(a: Int, b: Int) -> Int;
+    func base() -> Int;
+}
+class Offset implements Calculator {
+    let offset: Int;
+    func extra() -> Int { return 0; }
+    func base() -> Int { return self.offset; }
+    func subtract(a: Int, b: Int) -> Int { return a - b; }
+}
+func main() -> Int {
+    let view: Calculator = Offset(2);
+    return view.subtract(49, 9) + view.base();
+}
+]=])
+check("${root}/slots.e" 42)
+
+file(WRITE "${root}/dispatch.e" "${imports}" [=[
+class Base {
+    func value() -> Int { return 40; }
+    func add(x: Int, y: Int) -> Int { return x + y; }
+}
+class Child extends Base {
+    @override func value() -> Int { return self.add(super.value(), self.delta()); }
+    func delta() -> Int { return 2; }
+}
+func main() -> Int { let c = Child(); return c.value(); }
+]=])
+check("${root}/dispatch.e" 42)
+
+reject("No superclass: A" "class A { func get() -> Int { return super.get(); } }")
+reject("Unknown method: A.absent" "class A { func get() -> Int { return self.absent(); } }")
+
+# Inherited self calls start at the leaf. super skips a parent without an override.
+file(WRITE "${root}/lookup.e" "${imports}" [=[
+class Root {
+    func value() -> Int { return 40; }
+    func read() -> Int { return self.value(); }
+}
+class Middle extends Root {}
+class Leaf extends Middle {
+    @override func value() -> Int { return super.value() + 2; }
+}
+func main() -> Int { let leaf = Leaf(); return leaf.read(); }
+]=])
+check("${root}/lookup.e" 42)

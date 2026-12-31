@@ -1,6 +1,8 @@
 #include "IRTranslate.h"
 #include "ValueFlow.h"
 #include "Elite/IR/Binary.h"
+#include "SyntaxEditor.h"
+#include "Translater/EmbeddedSyntax.h"
 #include "../../library/oo/src/Expand.h"
 #include "IR/Traversal.h"
 #include "IR/Reflection.h"
@@ -70,6 +72,7 @@ struct Translation::Run {
     std::string ownershipProvider;
     unsigned serial = 0;
     unsigned depth = 0;
+    bool embedded = false;
     unsigned remaining = 10000;
 
     struct Expansion {
@@ -91,6 +94,29 @@ struct Translation::Run {
     Run(const IRTranslate& p, I::IRContext& c, const I::ModuleSymbol* m = nullptr)
         : pass(p), context(c), module(m) {}
 };
+
+bool Translation::embeddedSyntax() const { return run.embedded; }
+
+A::Syntax expandEmbedded(const A::Registry& target, A::Program rules, const std::string& name,
+                        const std::vector<A::Syntax>& args) {
+    I::IRContext context;
+    IRTranslate pass;
+    Translation::Run run(pass, context);
+    run.embedded = true;
+    for (auto stmt : rules.statements()) {
+        auto fn = stmt.as<A::FunctionDecl>();
+        if (!run.generators.emplace(fn.name().name(), fn).second)
+            throw std::invalid_argument("Duplicate embedded generator: " + fn.name().name());
+    }
+    Translation t(run);
+    SyntaxEditor edit{target}, input;
+    input.restore = &edit;
+    std::vector<A::Syntax> fragments;
+    for (auto arg : args) fragments.emplace_back(input.adopt(arg.node()));
+    auto value = t.generate(run, run.generators.at(name), fragments, true);
+    edit.site = args.at(0).node()->source;
+    return A::Syntax(edit.adopt(std::get<Translation::SyntaxValue>(value).fragment.node()));
+}
 
 // Locals win. Search only direct imports, and allow qualified calls even
 // when an unqualified reference would be ambiguous.
@@ -202,6 +228,13 @@ const I::Type* Translation::namedType(const std::string& name) {
 static bool metaType(A::TypeExpr annotation, bool syntax) {
     return annotation.is<A::NamedType>() &&
            annotation.as<A::NamedType>().name() == (syntax ? "Syntax" : "Type");
+}
+
+void Translation::checkRewriteRule(const std::string& name) const {
+    auto it = run.generators.find(name);
+    if (lookup(name) || it == run.generators.end() || !metaType(it->second.result(), true) ||
+        it->second.parameters().size() != 1 || !metaType(it->second.parameters().front().type(), true))
+        throw std::invalid_argument("Expected local rewrite rule (Syntax) -> Syntax: " + name);
 }
 
 static bool syntaxFunction(A::FunctionDecl fn) {
@@ -360,57 +393,89 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
             !frame.symbols.emplace(p.name().name(), args[i]).second)
             throw std::invalid_argument("Invalid compile-time argument: " + p.name().name());
     }
-    std::set<std::string> mutableSyntax;
-    for (auto stmt : fn.body().value().statements()) {
-        if (stmt.is<A::ConstDecl>()) {
-            auto decl = stmt.as<A::ConstDecl>();
-            auto value = frame.syntaxConstant(decl);
-            if (!value || !frame.symbols.emplace(decl.name().name(), *value).second)
-                throw std::invalid_argument("Invalid Syntax constant: " + decl.name().name());
-            continue;
-        }
-        if (stmt.is<A::VarDecl>() && frame.bindConstant(stmt.as<A::VarDecl>())) {
-            auto id = stmt.as<A::VarDecl>().name().name();
-            if (std::holds_alternative<SyntaxValue>(*frame.constant(id))) mutableSyntax.insert(id);
-            continue;
-        }
-        if (stmt.is<A::ExprStmt>() && stmt.as<A::ExprStmt>().expression().is<A::AssignExpr>()) {
-            auto assignment = stmt.as<A::ExprStmt>().expression().as<A::AssignExpr>();
-            auto id = identifier(assignment.target());
-            if (assignment.op() != "=" || !mutableSyntax.contains(id))
-                throw std::invalid_argument("Expected mutable Syntax binding: " + id);
-            auto next = frame.evaluate(assignment.value());
-            if (!next || !std::holds_alternative<SyntaxValue>(*next))
-                throw std::invalid_argument("Expected Syntax assignment: " + id);
-            std::get<Meta>(frame.symbols.at(id)) = *next;
-            continue;
-        }
-        if (stmt.is<A::ReturnStmt>()) {
-            auto result = stmt.as<A::ReturnStmt>().value();
-            if (result) {
-                if (fn.result().is<A::ApplyType>()) {
-                    const auto& expected = frame.type(fn.result());
-                    auto ref = dynamic_cast<const I::FunctionRefExpr*>(&frame.checkedExpression(result.value(), expected));
-                    if (!ref || &ref->type != &expected)
-                        throw std::invalid_argument("Generated function signature mismatch: " + name);
-                    return &ref->function;
+    auto execute = [&](auto& self, Translation& frame, const std::vector<A::Stmt>& statements,
+                       std::map<std::string, Translation*> mutableSyntax) -> std::optional<Meta> {
+        auto condition = [&](A::Expr test) {
+            auto flag = dynamic_cast<const I::BoolConstant*>(&frame.fold(frame.expression(test)));
+            if (!flag) throw std::invalid_argument("Expected compile-time Bool condition");
+            return flag->value;
+        };
+        auto branch = [&](A::Stmt stmt) -> std::optional<Meta> {
+            Run::Expansion guard(run);
+            Translation scope(run, &frame);
+            return self(self, scope, stmt.is<A::Block>() ? stmt.as<A::Block>().statements()
+                                                         : std::vector<A::Stmt>{stmt}, mutableSyntax);
+        };
+        for (auto stmt : statements) {
+            if (stmt.is<A::IfStmt>()) {
+                auto choice = stmt.as<A::IfStmt>();
+                if (condition(choice.condition())) {
+                    if (auto result = branch(choice.thenBranch())) return result;
+                } else if (auto other = choice.elseBranch()) {
+                    if (auto result = branch(other.value())) return result;
                 }
-                if (syntaxFunction(fn) && !metaType(fn.result(), true) && !metaType(fn.result(), false)) {
-                    const auto& target = frame.type(fn.result());
-                    const auto& value = frame.checkedExpression(result.value(), target);
-                    if (&value.type != &target)
-                        throw std::invalid_argument("Compile-time result type mismatch: " + name);
-                    if (auto scalar = dynamic_cast<const I::ConstantExpr*>(&value)) return scalar;
-                    return &frame.fold(value);
-                }
-                auto value = frame.evaluate(result.value());
-                if (value && matchesMeta(fn.result(), *value))
-                    return *value;
+                continue;
             }
-            throw std::invalid_argument("Compile-time result type mismatch: " + name);
+            if (stmt.is<A::WhileStmt>()) {
+                auto loop = stmt.as<A::WhileStmt>();
+                while (condition(loop.condition()))
+                    if (auto result = branch(loop.body())) return result;
+                continue;
+            }
+            if (stmt.is<A::ConstDecl>()) {
+                auto decl = stmt.as<A::ConstDecl>();
+                auto value = frame.syntaxConstant(decl);
+                if (!value || !frame.symbols.emplace(decl.name().name(), *value).second)
+                    throw std::invalid_argument("Invalid Syntax constant: " + decl.name().name());
+                mutableSyntax.erase(decl.name().name());
+                continue;
+            }
+            if (stmt.is<A::VarDecl>() && frame.bindConstant(stmt.as<A::VarDecl>())) {
+                auto id = stmt.as<A::VarDecl>().name().name();
+                if (std::holds_alternative<SyntaxValue>(*frame.constant(id))) mutableSyntax[id] = &frame;
+                else mutableSyntax.erase(id);
+                continue;
+            }
+            if (stmt.is<A::ExprStmt>() && stmt.as<A::ExprStmt>().expression().is<A::AssignExpr>()) {
+                auto assignment = stmt.as<A::ExprStmt>().expression().as<A::AssignExpr>();
+                auto id = identifier(assignment.target());
+                if (assignment.op() != "=" || !mutableSyntax.contains(id))
+                    throw std::invalid_argument("Expected mutable Syntax binding: " + id);
+                auto next = frame.evaluate(assignment.value());
+                if (!next || !std::holds_alternative<SyntaxValue>(*next))
+                    throw std::invalid_argument("Expected Syntax assignment: " + id);
+                std::get<Meta>(mutableSyntax.at(id)->symbols.at(id)) = *next;
+                continue;
+            }
+            if (stmt.is<A::ReturnStmt>()) {
+                auto result = stmt.as<A::ReturnStmt>().value();
+                if (result) {
+                    if (fn.result().is<A::ApplyType>()) {
+                        const auto& expected = frame.type(fn.result());
+                        auto ref = dynamic_cast<const I::FunctionRefExpr*>(&frame.checkedExpression(result.value(), expected));
+                        if (!ref || &ref->type != &expected)
+                            throw std::invalid_argument("Generated function signature mismatch: " + name);
+                        return &ref->function;
+                    }
+                    if (syntaxFunction(fn) && !metaType(fn.result(), true) && !metaType(fn.result(), false)) {
+                        const auto& target = frame.type(fn.result());
+                        const auto& value = frame.checkedExpression(result.value(), target);
+                        if (&value.type != &target)
+                            throw std::invalid_argument("Compile-time result type mismatch: " + name);
+                        if (auto scalar = dynamic_cast<const I::ConstantExpr*>(&value)) return scalar;
+                        return &frame.fold(value);
+                    }
+                    auto value = frame.evaluate(result.value());
+                    if (value && matchesMeta(fn.result(), *value))
+                        return *value;
+                }
+                throw std::invalid_argument("Compile-time result type mismatch: " + name);
+            }
+            throw std::invalid_argument("Unsupported compile-time statement: " + stmt.kind());
         }
-        throw std::invalid_argument("Unsupported compile-time statement: " + stmt.kind());
-    }
+        return {};
+    };
+    if (auto result = execute(execute, frame, fn.body().value().statements(), {})) return *result;
     throw std::invalid_argument("Missing compile-time return: " + name);
 }
 
@@ -557,6 +622,20 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
         if (call.callee().is<A::Identifier>()) {
             name = identifier(call.callee());
             if (lookup(name)) return {};
+            if (run.embedded && name == "syntaxIdentifier") {
+                auto args = call.arguments();
+                if (args.size() != 1) throw std::invalid_argument("Expected one identifier spelling");
+                auto text = dynamic_cast<const I::StringConstant*>(&fold(expression(args.front())));
+                if (!text || text->value.empty()) throw std::invalid_argument("Expected a nonempty identifier");
+                return quote(A::Identifier(SyntaxEditor::registry(), text->value));
+            }
+            if (name == "syntaxError" && !shadowsBuiltin(name)) {
+                auto args = call.arguments();
+                if (args.size() != 1) throw std::invalid_argument("syntaxError expects one message");
+                auto message = dynamic_cast<const I::StringConstant*>(&fold(expression(args.front())));
+                if (!message) throw std::invalid_argument("syntaxError expects a constant String");
+                throw std::invalid_argument(message->value);
+            }
             if (name == "literal" && !shadowsBuiltin(name)) {
                 auto args = call.arguments();
                 if (args.size() != 1) throw std::invalid_argument("literal expects one argument");
@@ -1196,8 +1275,65 @@ const I::Module& IRTranslate::module(I::IRContext& ctx, const std::vector<A::Dec
     return passes.run(ctx, result);
 }
 
-const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declarations) {
+const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
     auto& t = *this;
+    // Dependencies have been translated. Expand before collecting any local
+    // symbols so a generated type can occur even in an earlier signature.
+    std::vector<A::Decl> declarations;
+    declarations.reserve(input.size());
+    auto expand = [&](A::ExpansionDecl request, const A::Block* module) {
+        located(request, [&] {
+            auto name = request.callee().name();
+            auto& owner = visible.imported(name, &Run::syntaxExports, "declaration generator");
+            auto fn = owner.generators.at(name);
+            if (!metaType(fn.result(), true) || !std::ranges::all_of(fn.parameters(),
+                    [](auto param) { return metaType(param.type(), true); }))
+                throw std::invalid_argument("Declaration generator requires Syntax parameters and result: " + name);
+            auto args = request.arguments();
+            if (module) args.insert(args.begin(), *module);
+            auto result = std::get<SyntaxValue>(generate(owner, fn, args, true));
+            if (!result.fragment.is<A::Block>())
+                throw std::invalid_argument("Expected a quoted declaration block from " + name);
+
+            // Rebuild at the request site. Free names resolve in the consuming
+            // module. Imports and further expansion requests cannot alter this pass.
+            SyntaxEditor edit;
+            edit.site = request.node()->source;
+            edit.rewrite = [&](A::Syntax node) -> A::NodeRef {
+                if (node.is<A::ExpansionDecl>() || node.is<A::ImportDecl>() || node.is<A::SpliceExpr>())
+                    throw std::invalid_argument("Unsupported generated syntax in " + name + ": " + node.kind());
+                return {};
+            };
+            for (auto item : result.fragment.as<A::Block>().statements()) {
+                if (!item.is<A::StructDecl>() && !item.is<A::EnumDecl>() && !item.is<A::UnionDecl>() &&
+                    !item.is<A::FunctionDecl>() && !item.is<A::ConstDecl>())
+                    throw std::invalid_argument("Expected a type, function or constant declaration from " + name);
+                declarations.emplace_back(edit.adopt(item.node()));
+            }
+        });
+    };
+
+    std::vector<A::ExpansionDecl> deferred;
+    for (auto d : input) {
+        if (!d.is<A::ExpansionDecl>()) {
+            declarations.push_back(d);
+            continue;
+        }
+        auto request = d.as<A::ExpansionDecl>();
+        if (request.scope() == "declarations") expand(request, nullptr);
+        else if (request.scope() == "module") deferred.push_back(request);
+        else throw LocatedError(d.node()->source, "Unknown declaration expansion scope");
+    }
+    // All module generators see the same snapshot, including ordinary
+    // expansions but excluding imports, requests and one another's output.
+    if (!deferred.empty()) {
+        SyntaxEditor edit;
+        std::vector<A::Stmt> items;
+        for (auto d : declarations)
+            if (!d.is<A::ImportDecl>()) items.emplace_back(edit.adopt(d.node()));
+        A::Block snapshot(edit.registry(), items);
+        for (auto request : deferred) expand(request, &snapshot);
+    }
     for (auto d : declarations)
         if (d.is<A::UnionDecl>() || d.is<A::StructDecl>() || d.is<A::EnumDecl>()) located(d, [&] { t.declareType(d); });
     // Resolve annotation definitions independently of declaration order.
@@ -1523,7 +1659,8 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
             // retain module semantics, even if reached through a local import.
             bool hasFunctionOrRecord = false, hasImport = false, hasStatement = false;
             for (auto item : items) {
-                if (item.is<A::FunctionDecl>() || item.is<A::UnionDecl>() || item.is<A::StructDecl>() || item.is<A::EnumDecl>()) hasFunctionOrRecord = true;
+                if (item.is<A::ExpansionDecl>() || item.is<A::FunctionDecl>() || item.is<A::UnionDecl>() ||
+                    item.is<A::StructDecl>() || item.is<A::EnumDecl>()) hasFunctionOrRecord = true;
                 else if (item.is<A::ImportDecl>()) hasImport = true;
                 else if (!item.is<A::MacroDecl>() && !item.is<A::VarDecl>()) hasStatement = true;
             }

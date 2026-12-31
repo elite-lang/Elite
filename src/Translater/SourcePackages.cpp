@@ -1,6 +1,7 @@
 #include "SourcePackages.h"
 #include "StandardLibrary.h"
 #include "Parser/EliteGrammar.h"
+#include "ImportPaths.h"
 #include <algorithm>
 #include <fstream>
 #include <iterator>
@@ -62,11 +63,21 @@ static bool requestsOwnership(const Sdf::Extensions& extensions) {
     return enabled;
 }
 
+fs::path importRoot(const fs::path& entry) {
+    auto directory = fs::is_directory(entry) ? entry : entry.parent_path();
+    for (auto base = directory; ; base = base.parent_path()) {
+        if (Imports::marked(base)) return base;
+        if (base == base.parent_path()) break;
+    }
+    return directory.parent_path();
+}
+
 IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry,
                                    const Sdf::Grammar::Parser& parser, ELP::Package* output) {
     auto path = fs::canonical(entry);
     auto directory = fs::is_directory(path) ? path : path.parent_path();
-    auto root = directory.parent_path();
+    auto root = importRoot(path);
+    auto packageParent = directory == root ? root : directory.parent_path();
     IRTranslate::Units entries;
     auto publishing = [&](const std::string& unit) {
         return output && std::binary_search(entries.begin(), entries.end(), unit);
@@ -102,7 +113,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         auto relative = name;
         std::replace(relative.begin(), relative.end(), '.', '/');
         auto local = owners.contains(unit) ? owners.at(unit).parent_path() : (root / unit).parent_path();
-        for (const auto& base : {local, root}) {
+        for (const auto& base : Imports::searchPaths(root, local, packageParent, name)) {
             for (auto suffix : {".e", "", ".elp"}) {
                 auto file = base / (relative + suffix);
                 if (*suffix ? !fs::is_regular_file(file) : !fs::is_directory(file)) continue;

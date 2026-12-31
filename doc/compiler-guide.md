@@ -16,7 +16,7 @@ build/bin/elite --run consumer/main.e
 echo $?  # 42
 ```
 
-Only the last run needs LLVM. Use `--lib packages/ownership` to publish a
+Only the last run needs LLVM. Use `--lib library/ownership` to publish a
 directory. The default output is the input stem plus `.elp` in the working
 directory. Directory packages publish direct .e files and .sdf3 grammars.
 Publish dependencies separately, keeping the import hierarchy. Each search
@@ -66,8 +66,22 @@ echo $?  # 42
 ```
 
 A package directory loads all its direct `.e` files. A single file loads only
-that file plus its imports. Imports resolve relative to the importing file, then from the parent of
-the package directory. Use `func main() -> Int` for the entry point. A single
+that file plus its imports. Imports search the importing file’s directory and the entry package’s parent.
+The nearest ancestor directory containing a regular `.elite-root` file marks the
+project boundary. In a marked project the compiler also searches the project
+root and then its `library/` directory. The marker may be empty. If the entry
+directory is the root, lookup stays inside it. Without a marker the package
+parent remains the boundary. Module IDs are relative to this boundary.
+
+For example, [basic ownership](../examples/ownership/basic/main.e) imports
+`ownership` from [library/ownership](../library/ownership). Explicit
+`library.oo` imports and syntax modules such as `library.oo` resolve from the
+root. Syntax dependencies also search the importing grammar’s parent.
+Local `std` packages still override embedded modules. The compiler skips
+the extra `library/` search for `std` and `std.*` so that the standard
+library source tree does not shadow embedded modules.
+
+Use `func main() -> Int` for the entry point. A single
 file of top-level statements can also run as a script with an implicit main.
 The parser, typed IR translator and LLVM backend must all support each construct.
 
@@ -126,8 +140,8 @@ Use `isError()` to inspect a result explicitly.
 
 ### Interfaces and single inheritance
 
-Run `build/bin/elite --run examples/interfaces.e` from the repository root.
-The [complete example](../examples/interfaces.e) exits with 42. Import the
+Run `build/bin/elite --run examples/oo/interfaces.e` from the repository root.
+The [complete example](../examples/oo/interfaces.e) exits with 42. Import the
 [grammar](../library/oo.sdf3) before the declarations and the
 [Elite ownership helpers](../library/oo/views.e) in the same source file.
 
@@ -182,8 +196,9 @@ which calls the parent implementation and adds 4.
   This version cannot extend or implement a declaration from another file.
 
 The [OO expansion pass](../library/oo/src/Expand.cpp) checks declarations and
-builds Elite records, functions and typed closures before ordinary type
-checking. A view holds a shared owner and one bound closure per method. The
+resolves inheritance. [Elite rules](../library/oo/src/rules.e) generate view
+records and projections before ordinary type checking. The host still builds
+constructors and binds method closures. A view holds a shared owner and one bound closure per method. The
 Elite lifetime hooks retain the owner on copy and destroy the concrete state
 on the final release. Keep views on one thread and avoid ownership cycles.
 The generated code uses the regular Elite runtime and needs no `--load`.
@@ -195,11 +210,11 @@ With a native Linux build, LLVM 23 and its matching `llc`, run the following com
 
 ```sh
 cmake --build build --target elite_oo
-build/bin/elite --run --load build/lib/libelite_oo.so examples/objects.e
+build/bin/elite --run --load build/lib/libelite_oo.so examples/oo/objects.e
 echo $?  # 42
 ```
 
-The [client](../examples/objects.e) imports [library.oo](../library/oo/api.e)
+The [client](../examples/oo/objects.e) imports [library.oo](../library/oo/api.e)
 for the interface and supplies a shared library at launch. The JIT resolves
 external symbols from that file. Use trusted libraries only. Loading executes
 native code in the current process. The library stays loaded until process exit.
@@ -330,19 +345,19 @@ release entry points.
 
 ### Ownership checks
 
-Place the [ownership package](../packages/ownership) beside your application
-directory and add `import ownership;` in each checked file. The compiler reads
+Place the [ownership package](../library/ownership) under a marked project’s
+`library/` directory or beside your application directory and add `import ownership;` in each checked file. The compiler reads
 the grammar from the directory or `ownership.elp` and evaluates Elite rules during
 translation. Run these checks from the repository root.
 
 ```sh
-build/bin/elite --check packages/ownership_example
-build/bin/elite --check packages/ownership_invalid/move.e  # expected conflict
+build/bin/elite --check examples/ownership/basic
+build/bin/elite --check test/fixtures/ownership_cases/invalid/move.e  # expected conflict
 ```
 
 Use `ref x` for shared access, `mut ref x` for exclusive access and
 `let y := x;` to consume a binding. Borrowed parameters use the same modifiers.
-The [example](../packages/ownership_example/main.e) uses a shared reference for
+The [example](../examples/ownership/basic/main.e) uses a shared reference for
 the last time before mutating the owner. Fields and array elements share their
 root variable's state. Only branches reaching a common continuation must agree. Raw pointer aliases
 and automatic destruction are outside this check. Release allocations explicitly.
@@ -375,8 +390,8 @@ binding metadata. Module rewrites do not automatically rerun it.
 
 ### Mixing checked and ordinary source files
 
-Run `build/bin/elite --check packages/ownership_interop/main.e` to check the
-[three-file example](../packages/ownership_interop/main.e). An ordinary file
+Run `build/bin/elite --check examples/ownership/interop/main.e` to check the
+[three-file example](../examples/ownership/interop/main.e). An ordinary file
 calls `counters.bump(count)` directly. The `mut ref Int` signature requires
 writable storage. The compiler borrows it for the call and checks overlapping
 arguments using the callee's rules. A shared parameter can also take a temporary.
@@ -388,6 +403,163 @@ A checked file can pass values normally. For an ordinary pointer parameter use
 the pointer. Copying, returning, forwarding or deleting it prevents conversion.
 This applies to direct calls between source files. Raw pointer arguments retain
 their ordinary semantics.
+
+### Inspect and rewrite syntax
+
+A `Syntax` value preserves a tree and its lexical bindings. Use `quote { ... }`
+to construct a tree, `literal(value)` to lift a compile-time scalar, and
+`$(tree)` to insert the result. Use a named binding for intermediate trees.
+
+```elite
+func replaceRight(s: Syntax, n: Int) -> Syntax {
+    if (s.kind == "Elite.BinaryExpr") {
+        return s.withChild("right", literal(n));
+    }
+    return s;
+}
+
+func main() -> Int {
+    let x = 40;
+    let original = quote { x + missing() };
+    let changed = replaceRight(original, 2);
+    return $(changed);
+}
+```
+
+The program returns 42. Only the inserted expression needs a definition for
+each name it uses. A different local named x at the insertion site does not
+change the binding saved by the quote.
+
+| Operation | Result |
+| --- | --- |
+| `s.kind`, `s.line`, `s.column` | Qualified node kind and source position |
+| `s.childCount`, `s[i]` | Child count and child in schema order, skipping scalar fields |
+| `s.fieldCount`, `s.fieldName(i)` | Number of declared fields and name by zero-based index |
+| `s.hasField(key)`, `s.fieldSize(key)` | Whether the schema declares the field and how many values are present |
+| `s.fieldType(key)` | `child`, `text`, `integer` or `reference` |
+| `s.text(key)`, `s.integer(key)` | A single String or Int64 value |
+| `s.child(key, i)` | Child in a named field |
+| `s.withChild(key, replacement, i)` | New tree with one existing child replaced |
+| `s.appendChild(key, replacement)`, `s.withoutChild(key, i)` | New tree with one child added or removed |
+
+Keys and indices must be compile-time values. A trailing child index defaults
+to zero. The [node schemas](../src/AST/EliteNodes.def) specify names, child
+categories and cardinalities. Editing checks these constraints and keeps the
+original tree intact. A replacement from a different capture environment
+requires an expression field. Use a quote for fixed structure and bind the
+result of each edit. A quoted block exposes its `statements` list, including
+declarations. Inspecting a declaration does not register it in a module.
+
+Syntax generators support compile-time `if` and `while` with Boolean conditions
+and mutable Syntax locals. Branches have local bindings. Loop iterations
+consume the expansion budget. These functions do not run arbitrary runtime code.
+
+### Look up declarations at compile time
+
+The [record generator](../examples/syntax/records/rules.e) receives a snapshot
+of the current module. It looks up the generated record, then queries its body
+for a field. Each query examines only the direct children of the supplied
+`Syntax` value.
+
+```elite
+let record = unit.symbol("Elite.StructDecl", "Answer");
+let field = record.child("body").symbol("Elite.VarDecl", "value");
+```
+
+- `scope.symbolCount(kind, name)` returns the number of matches, including zero.
+- `scope.symbol(kind, name)` requires exactly one match.
+- `scope.symbol(kind, name, index)` selects a zero-based occurrence in AST
+  field and list order. For overloaded functions, inspect each declaration's
+  parameters before choosing one.
+
+Use constant strings for the exact registered kind and spelling. The kind
+must have a required identifier child called `name`. The result keeps the
+scope's lexical bindings. Queries do not descend into other scopes, follow
+imports, resolve overloads by type or modify the compiler's symbol table.
+
+### Rewrite nested syntax
+
+```elite
+func trimCalls(tree: Syntax) -> Syntax {
+    return tree.rewrite("Elite.CallExpr", takeTwo);
+}
+```
+
+The [rule](../examples/syntax/transform/rules.e) takes one `Syntax` value
+and returns `Syntax`. Pass its unqualified name from the same compilation
+unit. The compiler checks the registered node kind and callback signature
+even when the tree contains no matches.
+
+Traversal visits children in field order before their parent, including
+the root. Each occurrence is visited once. A replacement is final for that
+pass. Splices are opaque and the original tree stays available. A new
+expression from another lexical scope retains its bindings through a splice.
+Other cross-scope child replacements are rejected. Each callback consumes
+the usual compile-time evaluation budget.
+
+### Bind an expression grammar to a generator
+
+The [Transform grammar](../examples/syntax/transform/Transform.sdf3) uses
+`// @ir TrimCalls macro trimCalls` to translate an expression constructor into
+`@trimCalls(...)`. The [Elite generator](../examples/syntax/transform/rules.e)
+receives unevaluated Syntax operands. The existing `call` binding produces an
+ordinary call. Target names follow normal macro lookup at the use site.
+
+```sh
+build/bin/elite --run examples/syntax/rewrite.e
+echo $?  # 42
+build/bin/elite --lib examples/syntax/transform -o transform.elp
+```
+
+The [ELP test](../test/ELP.cmake) imports this grammar and generator from the
+archive.
+
+### Bundled syntax rules
+
+The [Variant rules](../library/variant/src/rules.e) build the tag, payload
+records, union, constructors and destructuring bindings. They also rewrite
+constructor sites and resolve cases for construction and matching. OO rules
+select implementations along the checked class hierarchy. Calls through
+`self` start at the concrete class. Calls through `super` start at the parent
+of the class defining the current body. The host checks the inheritance graph
+and ensures that the match subject is evaluated once. Both Variant and OO
+run after parsing and before package resolution. Rebuild the compiler after
+editing either rules file. Only bundled rules can synthesize reserved names
+with `syntaxIdentifier`. Ordinary packages use the public hooks below.
+
+### Generate module declarations
+
+The [records grammar](../examples/syntax/records/Records.sdf3) binds two
+statement constructors to [public Elite functions](../examples/syntax/records/rules.e)
+from a directly imported package.
+
+```elite
+import records;
+func readAnswer(box: Answer) -> Int { return unwrap(box); }
+func main() -> Int { return readAnswer(answer(42)); }
+getter Answer.value as unwrap;
+record Answer(Int) via answer;
+```
+
+Run `build/bin/elite --run examples/syntax/declarations.e` and expect exit code 42.
+
+1. `// @ir Record declarations makeRecord` passes the grammar arguments as
+   `Syntax` values. The returned block replaces the request in place.
+2. `// @ir Getter module makeGetter` prepends a `Syntax` block containing
+   the resulting declarations to the grammar arguments. All module generators
+   see the same snapshot, excluding imports and expansion requests. Their
+   results are appended, so the getter can inspect a later record.
+3. The compiler collects types and symbols in the receiving module. Ordinary
+   forward references, duplicate checks and export rules apply.
+
+Both functions return `Syntax`. Use `quote { ... }` with structs, enums,
+unions, functions or constants. Imports, recursive requests and unresolved
+splices are rejected. Return `syntaxError("message")` to diagnose a request.
+
+`pattern.instantiate("RecordType", name, "Element", element)` substitutes
+identifiers, named types and named argument labels simultaneously. Identifier positions require
+identifiers. Type positions accept identifiers or type expressions. String
+literals and inserted trees are left intact. Duplicate or unused keys fail.
 
 ### Compile-time evaluation
 

@@ -30,7 +30,7 @@ Elite 是一门实验性编程语言。它想让程序员用写函数、写库�
 
 ## 可以运行的例子
 
-按主题查看[示例索引](examples/README.md)和[标准库源码](library/std/README.md)。
+按主题查看[示例索引](examples/README.md)和[库与语言扩展](library/README.md)。
 
 以下每段都是独立的 `.e` 文件。完成下方的 [LLVM 构建](#编译与测试)后，将任一段保存为 `demo.e`，运行 `build/bin/elite --run demo.e`。在 Bash 中紧接着执行 `echo $?` 查看返回值。
 
@@ -89,9 +89,9 @@ func main() -> Int {
 
 ### 动态加载对象库
 
-[接口与单继承示例](examples/interfaces.e) 支持多接口实现、共享状态和方法重写。运行 `build/bin/elite --run examples/interfaces.e`，预期退出码为 42。详见[对象设计](doc/design/objects.md)。
+[接口与单继承示例](examples/oo/interfaces.e) 支持多接口实现、共享状态和方法重写。运行 `build/bin/elite --run examples/oo/interfaces.e`，预期退出码为 42。详见[对象设计](doc/design/objects.md)。
 
-在带有 LLVM 23 和 `llc` 的 Linux 原生构建中，[对象示例](examples/objects.e)通过 `import library.oo;` 引入接口。运行 `build/bin/elite --run --load build/lib/libelite_oo.so examples/objects.e`，返回值为 42。对象离开作用域时由[生命周期钩子](doc/design/resources.md#lifetime-hooks)自动释放，普通调用无需手写 `defer`。详见[构建与生命周期说明](doc/compiler-guide.md#load-an-object-library)。
+在带有 LLVM 23 和 `llc` 的 Linux 原生构建中，[对象示例](examples/oo/objects.e)通过 `import library.oo;` 引入接口。运行 `build/bin/elite --run --load build/lib/libelite_oo.so examples/oo/objects.e`，返回值为 42。对象离开作用域时由[生命周期钩子](doc/design/resources.md#lifetime-hooks)自动释放，普通调用无需手写 `defer`。详见[构建与生命周期说明](doc/compiler-guide.md#load-an-object-library)。
 
 ## 概念示例
 

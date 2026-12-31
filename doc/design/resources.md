@@ -4,7 +4,7 @@
 
 ## 借用与移动的写法
 
-**前端实测。** 在使用扩展的文件中写 `import ownership;`。沿用[方法接收者](features.md)的写法，形参和实参上的标记一致。以下[完整示例](../../packages/ownership_example/main.e)可用 `build-front/bin/elite --check packages/ownership_example` 检查。读取 view 后，借用结束，允许独占访问 count。
+**前端实测。** 在使用扩展的文件中写 `import ownership;`。沿用[方法接收者](features.md)的写法，形参和实参上的标记一致。以下[完整示例](../../examples/ownership/basic/main.e)可用 `build-front/bin/elite --check examples/ownership/basic` 检查。读取 view 后，借用结束，允许独占访问 count。
 
 ```elite
 import ownership;
@@ -34,12 +34,12 @@ func main() -> Int {
 
 只在签名标注借用可以少写几个字，却让调用处看不出修改权限。这里优先保留可见的写权限。与要求手动结束借用相比，按最后一次使用判断需要分析后续路径，但能让读者直接从代码顺序看出如何修复冲突。
 
-[反例](../../packages/ownership_invalid/move.e)中，移动 file 后仍要读取 view。前端实测在移动处报告 `6:17: ownership: conflicting borrow for file, borrowed at 5:16`。先读取 view，移动后通过新绑定清理内存即可。
+[反例](../../test/fixtures/ownership_cases/invalid/move.e)中，移动 file 后仍要读取 view。前端实测在移动处报告 `6:17: ownership: conflicting borrow for file, borrowed at 5:16`。先读取 view，移动后通过新绑定清理内存即可。
 
 ### 实现边界
 
-- [包内文法](../../packages/ownership/Ownership.sdf3)从包目录或 ELP 读取。顶层导入该包后启用扩展，包内的语义声明选择宿主借用分析。名字、字段和索引可作为借用目标，`ref(x)` 仍是函数调用。
-- [前端](../../src/Translater/Ownership.cpp)按类型化 IR 中的变量身份收集访问，计算借用终点，将操作交给导入的 [Elite 函数](../../packages/ownership/check.e)在编译期求值。直接调用的临时借用覆盖同一次调用的全部实参。[集成测试](../../test/Ownership.cmake)在副本中分别替换 `moveOut` 和 `joinOwner`，验证访问和汇合策略都来自 Elite 包。
+- [包内文法](../../library/ownership/Ownership.sdf3)从包目录或 ELP 读取。顶层导入该包后启用扩展，包内的语义声明选择宿主借用分析。名字、字段和索引可作为借用目标，`ref(x)` 仍是函数调用。
+- [前端](../../src/Translater/Ownership.cpp)按类型化 IR 中的变量身份收集访问，计算借用终点，将操作交给导入的 [Elite 函数](../../library/ownership/check.e)在编译期求值。直接调用的临时借用覆盖同一次调用的全部实参。[集成测试](../../test/Ownership.cmake)在副本中分别替换 `moveOut` 和 `joinOwner`，验证访问和汇合策略都来自 Elite 包。
 - 字段和索引按根变量保守冲突。按控制流边结束借用，当前库规则要求汇合处和循环回边上的资源状态一致。条件之间的逻辑关联仍可能引起保守拒绝。允许在调用期间再借用，暂不支持将再借用存入局部变量、返回引用或声明引用字段。
 - `:=` 当前消费整个源绑定，包括标量。仍可给源重新赋值。普通 `=` 的裸指针复制不追踪别名。已检查提前退出路径上的显式清理，自动析构、跨函数逃逸和异常展开仍待验证。对独占资源禁止隐式复制的 D05 设计尚未全面实现。
 
@@ -56,7 +56,7 @@ func main() -> Int {
 
 一个普通调用者只想给计数器加一。若必须为了调用库而修改自己的文法，库的每位使用者都要同步迁移。若把引用一律抹去为裸指针，同一变量又可能被同时交给两个独占参数。当前前端按被调函数的签名适配直接调用，借用规则只影响需要它的调用。
 
-**实测源码示例**　[普通入口](../../packages/ownership_interop/main.e)只导入 counters。[中间模块](../../packages/ownership_interop/counters.e)标记借用并调用[原有指针函数](../../packages/ownership_interop/legacy.e)。运行 `build-front/bin/elite --check packages/ownership_interop/main.e` 可验证三者一起编译。
+**实测源码示例**　[普通入口](../../examples/ownership/interop/main.e)只导入 counters。[中间模块](../../examples/ownership/interop/counters.e)标记借用并调用[原有指针函数](../../examples/ownership/interop/legacy.e)。运行 `build-front/bin/elite --check examples/ownership/interop/main.e` 可验证三者一起编译。
 
 ```elite
 // main.e
@@ -99,7 +99,7 @@ func read(n: ref Int) -> Int {
 
 以下是规则作者使用的底层测试接口。
 
-[ownership 源码](../../packages/ownership/check.e)使用普通 Elite 函数实现规则。把 ownership 目录放到应用目录旁边即可导入。以下程序可用前端的 `--check` 检查。
+[ownership 源码](../../library/ownership/check.e)使用普通 Elite 函数实现规则。把 ownership 目录放到应用目录旁边即可导入。以下程序可用前端的 `--check` 检查。
 
 ```elite
 import ownership;
@@ -123,7 +123,7 @@ func main() -> Int {
 | -4 / -5 / -6 | 编号越界 / 重复共享借用 / 借用不存在 |
 | -7 / -8 | 写共享借用 / 分支状态不同 |
 
-`eval` 只计算状态。错误沿后续操作传播，`checkedLength` 将成功映射为 1，保留负错误码。宏内部用固定数组长度使前端拒绝负值，目前诊断指向宏内的数组声明，仅提示长度非法。实测[正例与错误码断言](../../packages/ownership_tests/main.e)通过，[借用期间移动](../../packages/ownership_invalid/move.e)被拒绝。
+`eval` 只计算状态。错误沿后续操作传播，`checkedLength` 将成功映射为 1，保留负错误码。宏内部用固定数组长度使前端拒绝负值，目前诊断指向宏内的数组声明，仅提示长度非法。实测[正例与错误码断言](../../test/fixtures/ownership_cases/valid/main.e)通过，[借用期间移动](../../test/fixtures/ownership_cases/invalid/move.e)被拒绝。
 
 显式状态序列只能验证提交给求值器的操作。调用者可通过忽略旧状态漏掉错误，因此业务代码应直接使用上面的语法。自动检查从 IR 提取事件，无需调用宏或构造数组。
 

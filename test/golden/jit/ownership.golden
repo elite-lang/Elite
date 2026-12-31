@@ -1,10 +1,10 @@
 #case mutation through a borrowed parameter followed by a move
 <<< app
->>> --run {root}/packages/ownership_example
+>>> --run {root}/examples/ownership/basic
 exit 42
 #case end
 #case plain caller through checked references into legacy pointers
 <<< app
->>> --run {root}/packages/ownership_interop/main.e
+>>> --run {root}/examples/ownership/interop/main.e
 exit 42
 #case end

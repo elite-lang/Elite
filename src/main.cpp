@@ -145,12 +145,12 @@ int main(int argc, char* argv[]) {
 #ifdef ELITE_HAS_JIT
         // Only files selected by the caller can provide the program entry.
         const bool directory = fs::is_directory(entry);
+        const auto project = Translater::importRoot(entry);
         const IR::Module* first = nullptr;
         const IR::Module* root = nullptr;
         for (const auto& [name, module] : modules) {
-            fs::path unit(name);
-            if (directory ? unit.parent_path() != entry.filename()
-                          : unit != entry.parent_path().filename() / entry.filename()) continue;
+            auto unit = project / name;
+            if ((directory ? unit.parent_path() : unit) != entry) continue;
             if (!first) first = module;
             for (auto* decl : module->members) {
                 auto* fn = dynamic_cast<const IR::FunctionDecl*>(decl);

@@ -104,3 +104,93 @@ func main() -> Int { return 40 + count(quote { missing() * unknown }); }
 >>> --run
 exit 42
 #case end
+#case named replacement preserves both lexical environments and the original tree
+<<< testscope
+func main() -> Int {
+    let x = 40;
+    let original = quote { x + 1 };
+    {
+        let x = 2;
+        let result = original.withChild("right", quote { x });
+        let part = result.child("right");
+        if (part.kind == "Elite.Identifier" && $(part) == 2 && $(original) == 41) {
+            return $(result);
+        }
+    }
+    return 1;
+}
+>>> --run
+exit 42
+#case end
+#case append a typed literal and read the edited call schema
+<<< append
+func add(a: Int, b: Int) -> Int { return a + b; }
+func append(s: Syntax, x: Syntax) -> Syntax {
+    return s.appendChild("arguments", x);
+}
+func main() -> Int {
+    let call = quote { add(20) };
+    let output = append(call, literal(22));
+    let i = output.fieldSize("arguments");
+    if (i == 2 && output.child("arguments", i - 1).integer("value") == 22 &&
+        output.fieldName(1) == "arguments" && output.fieldType("callee") == "child" &&
+        output.fieldCount == 2 && output.hasField("callee") && call.childCount == 2) {
+        return $(output);
+    }
+    return 1;
+}
+>>> --run
+exit 42
+#case end
+#case inspect declarations without defining them
+<<< inspect
+func main() -> Int {
+    let tree = quote { func add(a: Int, b: Int) -> Int { return a + b; } };
+    let decl = tree.child("statements");
+    if (decl.child("name").text("name") == "add" && decl.fieldSize("parameters") == 2) {
+        return 42;
+    }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case package grammar invokes Elite syntax rewrite before checking the arguments
+<<< rewrite
+>>> --run {root}/examples/syntax/rewrite.e
+exit 42
+#case end
+#case an imported grammar emits a record and factory after their first use
+<<< declarations
+>>> --run {root}/examples/syntax/declarations.e
+exit 42
+#case end
+#case a rewrite keeps captured names and visits inserted literals only once
+<<< rewriteBindings
+func plusOne(n: Syntax) -> Syntax { return quote { $(n) + 1 }; }
+func main() -> Int {
+    let x = 40;
+    let tree = quote { x + 0 + 0 };
+    let changed = tree.rewrite("Elite.IntLiteral", plusOne);
+    { let x = 0; return $(changed) + $(tree) - 40; }
+}
+>>> --run
+exit 42
+#case end
+#case lookup distinguishes overloads by source order and does not enter nested scopes
+<<< symbols
+func main() -> Int {
+    let unit = quote {
+        func value(x: Int) -> Int { return 1; }
+        func value(x: Bool) -> Int { return 2; }
+        struct Nested { let value: Int; }
+    };
+    let second = unit.symbol("Elite.FunctionDecl", "value", 1);
+    if (unit.symbolCount("Elite.FunctionDecl", "value") == 2 &&
+        unit.symbolCount("Elite.VarDecl", "value") == 0 &&
+        second.child("parameters").child("type").text("name") == "Bool") { return 42; }
+    return 0;
+}
+>>> --run
+exit 42
+#case end

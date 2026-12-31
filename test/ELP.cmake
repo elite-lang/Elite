@@ -11,7 +11,7 @@ function(elite expected)
 endfunction()
 
 # The consumer's import root has no source copy of any published module.
-elite(0 --lib "${root}/packages/ownership" -o loans.elp)
+elite(0 --lib "${root}/library/ownership" -o loans.elp)
 elite(0 --inspect loans.elp)
 foreach(key ir/check.e grammar/Ownership.sdf3 semantic/ownership)
     if(NOT log MATCHES "${key}")
@@ -43,21 +43,71 @@ context-free syntax
 elite(0 --lib extension -o extra.elp)
 file(WRITE "${work}/client/custom.e" "import extra; func main() -> Int { return twice!(21); }")
 elite(0 --check client/custom.e)
+# Both grammar and Elite transformation must work without the source package.
+elite(0 --lib "${root}/examples/syntax/transform" -o transform.elp)
+configure_file("${root}/examples/syntax/rewrite.e" "${work}/client/rewrite.e" COPYONLY)
+elite(0 --check client/rewrite.e)
+
+# The client sees only the two archives. Re-expand the stored declaration
+# requests before registering the generated module's exported types and functions.
+elite(0 --lib "${root}/examples/syntax/records" -o records.elp)
+file(MAKE_DIRECTORY "${work}/producer")
+file(WRITE "${work}/producer/api.e" [=[
+import records;
+record Answer(Int) via answer;
+record Nested(Answer) via nested;
+getter Nested.value as unwrap;
+]=])
+elite(0 --lib producer -o generatedRecords.elp)
+file(WRITE "${work}/client/boxes.e" [=[
+import generatedRecords;
+func readBox(x: Nested) -> Int { return unwrap(x).value; }
+func main() -> Int { return readBox(nested(answer(42))); }
+]=])
+elite(0 --check client/boxes.e)
+file(WRITE "${work}/client/duplicate.e" "import records; struct Answer {} record Answer(Int) via answer;")
+elite(1 --check client/duplicate.e)
+if(NOT log MATCHES "Duplicate.*Answer")
+    message(FATAL_ERROR "Generated symbols bypassed duplicate checks: ${log}")
+endif()
+file(WRITE "${work}/client/unknown.e" "import records; record Answer(Int) via answer; getter Answer.other as read;")
+elite(1 --check client/unknown.e)
+if(NOT log MATCHES "Unknown getter field: Answer.other")
+    message(FATAL_ERROR "Missing generator diagnostic: ${log}")
+endif()
+# Invalid generator output must fail at expansion, before ordinary translation.
+file(MAKE_DIRECTORY "${work}/invalidGenerator")
+file(WRITE "${work}/invalidGenerator/Bad.sdf3" [=[module Bad
+imports Elite
+// @ir BadDecl declarations badDecl
+context-free syntax
+  Stmt.BadDecl = "badDecl!" Name ";"
+]=])
+file(WRITE "${work}/invalidGenerator/bad.e" [=[
+func badDecl(n: Syntax) -> Syntax { return quote { 1; }; }
+]=])
+file(WRITE "${work}/client/invalidDecl.e" "import invalidGenerator; badDecl! Test;")
+elite(1 --check client/invalidDecl.e)
+if(NOT log MATCHES "Expected a type, function or constant declaration")
+    message(FATAL_ERROR "Non-declaration output accepted: ${log}")
+endif()
 elite(0 --lib "${root}/examples/generics/operations.e")
 file(READ "${root}/examples/generics/main.e" app)
 file(WRITE "${work}/client/generic.e" "${app}")
 elite(0 --check client/generic.e)
 # Only counters imports the policy. The caller has no loan syntax enabled.
-elite(0 --lib "${root}/packages/ownership_interop/counters.e" -o counters.elp)
-elite(0 --lib "${root}/packages/ownership_interop/legacy.e" -o legacy.elp)
+elite(0 --lib "${root}/examples/ownership/interop/counters.e" -o counters.elp)
+elite(0 --lib "${root}/examples/ownership/interop/legacy.e" -o legacy.elp)
 configure_file("${work}/loans.elp" "${work}/ownership.elp" COPYONLY)
-configure_file("${root}/packages/ownership_interop/main.e" "${work}/client/plain.e" COPYONLY)
+configure_file("${root}/examples/ownership/interop/main.e" "${work}/client/plain.e" COPYONLY)
 elite(0 --check client/plain.e)
 if(jit)
     elite(42 --run client/plain.e)
     elite(42 --run client/ok.e)
     elite(12 --run client/main.e)
     elite(42 --run client/custom.e)
+    elite(42 --run client/rewrite.e)
+    elite(42 --run client/boxes.e)
     elite(42 --run client/generic.e)
 endif()
 if(native)

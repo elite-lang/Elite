@@ -3,6 +3,7 @@
 #include "../../library/result/src/Expand.h"
 #include "../../library/variant/src/Expand.h"
 #include "../../library/oo/src/Expand.h"
+#include "ImportPaths.h"
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -111,7 +112,8 @@ std::vector<Import> scan(std::string& text, std::vector<std::string>* packages =
 fs::path locate(const fs::path& root, const fs::path& directory, std::string name) {
     auto relative = name;
     std::replace(relative.begin(), relative.end(), '.', '/');
-    for (auto& base : {directory, root}) {
+    auto parent = directory == root ? root : directory.parent_path();
+    for (const auto& base : Imports::searchPaths(root, directory, parent, name)) {
         auto file = base / (relative + ".sdf3");
         if (!fs::is_regular_file(file)) continue;
         auto path = fs::canonical(file);
@@ -158,11 +160,17 @@ void bindRules(const fs::path& file, const std::string& module, const std::strin
         if (kind == "binary" || kind == "unary") {
             binding.kind = kind == "binary" ? "Elite.BinaryExpr" : "Elite.UnaryExpr";
             binding.constants["op"] = target;
-        } else if (kind == "call" && identifier(target)) {
-            binding.kind = "Elite.CallExpr";
+        } else if ((kind == "declarations" || kind == "module") && identifier(target)) {
+            binding.kind = "Elite.ExpansionDecl";
+            binding.constants["scope"] = kind;
+            binding.callee = target;
+        } else if ((kind == "call" || kind == "macro") && identifier(target)) {
+            binding.kind = kind == "call" ? "Elite.CallExpr" : "Elite.MacroCall";
+            if (kind == "macro") binding.omitted = {"body"};
             binding.callee = target;
         } else throw std::invalid_argument(file.string() + ": unsupported @ir rule: " + line);
-        if (!bindings.constructors.emplace(module + ":Elite.Expr." + ctor, std::move(binding)).second)
+        auto sort = binding.kind == "Elite.ExpansionDecl" ? ":Elite.Stmt." : ":Elite.Expr.";
+        if (!bindings.constructors.emplace(module + sort + ctor, std::move(binding)).second)
             throw std::invalid_argument(file.string() + ": duplicate @ir rule: " + ctor);
     }
 }

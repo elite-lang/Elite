@@ -1,0 +1,5 @@
+#pragma once
+namespace Elite::Sdf {
+inline constexpr char variantRules[] = R"elite(@VARIANT_RULES@)elite";
+inline constexpr char ooRules[] = R"elite(@OO_RULES@)elite";
+}

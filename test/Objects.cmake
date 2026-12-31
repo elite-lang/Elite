@@ -2,7 +2,7 @@
 set(root "${CMAKE_CURRENT_BINARY_DIR}/oo-client")
 file(MAKE_DIRECTORY "${root}/library/oo")
 file(COPY "${SOURCE}/library/oo/api.e" DESTINATION "${root}/library/oo")
-file(COPY "${SOURCE}/examples/objects.e" DESTINATION "${root}")
+file(COPY "${SOURCE}/examples/oo/objects.e" DESTINATION "${root}")
 
 function(run_client file expected)
     execute_process(COMMAND "${ELITE}" --run --load "${LIB}" "${root}/${file}"

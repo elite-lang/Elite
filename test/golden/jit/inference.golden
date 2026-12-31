@@ -1,15 +1,15 @@
 #case inferred closure, array elements, match and lossless integer conversions
 <<< app
->>> --run {root}/packages/inference_example
+>>> --run {root}/examples/inference/basic
 exit 42
 #case end
 #case imported overloads, receiver calls, named arguments and exact function references
 <<< app
->>> --run {root}/packages/overload_example/main.e
+>>> --run {root}/examples/inference/overloads/main.e
 exit 42
 #case end
 #case cross-module generic specialization, repeated bounds and recursive calls
 <<< app
->>> --run {root}/packages/generic_example/main.e
+>>> --run {root}/examples/inference/generics/main.e
 exit 42
 #case end

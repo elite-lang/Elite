@@ -8,7 +8,7 @@ FetchContent_MakeAvailable(zeroerr)
 add_executable(all_test apptest.cpp ELP.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp ir.cpp ir_translate.cpp VariableFlow.cpp)
 target_compile_definitions(all_test PRIVATE SDF_CASES="${PROJECT_SOURCE_DIR}/doc/design/grammar-cases/sdf3")
 target_compile_definitions(all_test PRIVATE ELP_MIXED="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elp/mixed.e")
-target_compile_definitions(all_test PRIVATE OWNERSHIP_GRAMMAR="${PROJECT_SOURCE_DIR}/packages/ownership/Ownership.sdf3")
+target_compile_definitions(all_test PRIVATE OWNERSHIP_GRAMMAR="${PROJECT_SOURCE_DIR}/library/ownership/Ownership.sdf3")
 target_link_libraries(all_test PRIVATE Elite zeroerr)
 add_test(NAME AllTest COMMAND all_test)
 
@@ -95,14 +95,14 @@ if(TARGET elite_oo)
     set_tests_properties(DynamicObjects PROPERTIES LABELS "integration;jit" TIMEOUT 60)
 endif()
 
-add_test(NAME OwnershipChecks COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/packages/ownership_tests")
-add_test(NAME OwnershipRejectMove COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/packages/ownership_invalid/move.e")
+add_test(NAME OwnershipChecks COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/test/fixtures/ownership_cases/valid")
+add_test(NAME OwnershipRejectMove COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/test/fixtures/ownership_cases/invalid/move.e")
 set_tests_properties(OwnershipRejectMove PROPERTIES PASS_REGULAR_EXPRESSION "conflicting borrow for file")
-add_test(NAME OwnershipExample COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/packages/ownership_example")
+add_test(NAME OwnershipExample COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/examples/ownership/basic")
 add_test(NAME OwnershipIntegration COMMAND ${CMAKE_COMMAND}
-    -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/packages/ownership
+    -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/library/ownership
     -P "${CMAKE_CURRENT_SOURCE_DIR}/Ownership.cmake")
-add_test(NAME OwnershipInterop COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/packages/ownership_interop/main.e")
+add_test(NAME OwnershipInterop COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/examples/ownership/interop/main.e")
 
 if(TARGET EliteJIT)
     add_test(NAME ObjectInterfaces COMMAND ${CMAKE_COMMAND}
@@ -119,7 +119,7 @@ if(TARGET EliteJIT)
 endif()
 
 add_test(NAME TypeInference COMMAND ${CMAKE_COMMAND}
-    -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/packages/inference
+    -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/library/inference
     -P "${CMAKE_CURRENT_SOURCE_DIR}/Inference.cmake")
 
 add_test(NAME BinaryPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
@@ -129,3 +129,5 @@ add_test(NAME BinaryPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elit
 add_test(NAME VariableFlow COMMAND ${CMAKE_COMMAND}
     -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/packages/dataflow
     -P "${CMAKE_CURRENT_SOURCE_DIR}/VariableFlow.cmake")
+add_test(NAME ProjectImports COMMAND ${CMAKE_COMMAND}
+    -DELITE=$<TARGET_FILE:elite_cli> -P "${CMAKE_CURRENT_SOURCE_DIR}/ProjectImports.cmake")

@@ -886,6 +886,32 @@ TEST_CASE_FIXTURE(SemanticFile, "Syntax.StageDiagnostics") {
         auto error = diagnostic(code);
         CHECK(error.find(message) != std::string::npos);
     };
+    rejects(R"(func f() -> Int { let s = quote { let a = 1; let a = 2; };
+        let item = s.symbol("Elite.VarDecl", "a"); return 0; })", "Ambiguous syntax symbol");
+    rejects(R"(func f() -> Int { let s = quote { let a = 1; };
+        let item = s.symbol("Elite.VarDecl", "a", 1); return 0; })", "Syntax symbol index out of bounds");
+    rejects(R"(func f() -> Int { let s = quote { let a = 1; };
+        let item = s.symbol("Elite.FunctionDecl", "a"); return 0; })", "Unknown syntax symbol");
+    rejects(R"(func f() -> Int { let s = quote { let a = 1; };
+        let n = s.symbolCount("Elite.CallExpr", "a"); return 0; })", "Expected a named syntax kind");
+    rejects(R"(func bad(a: Syntax, b: Syntax) -> Syntax { return a; }
+        func f() -> Int { let s = quote { 1 }; let t = s.rewrite("Elite.CallExpr", bad); return 0; })",
+        "Expected local rewrite rule");
+    rejects(R"(func same(a: Syntax) -> Syntax { return a; }
+        func f() -> Int { let s = quote { 1 }; let t = s.rewrite("Elite.Missing", same); return 0; })",
+        "Expected a registered syntax kind");
+    rejects(R"(func replace(a: Syntax) -> Syntax { return quote { 1 }; }
+        func f() -> Int { let s = quote { let x = 1; }; let t = s.rewrite("Elite.Identifier", replace); return 0; })",
+        "Cross-scope syntax replacement requires an expression field");
+    rejects(R"(func f() -> Int { let s = quote { 1 }; return s.fieldSize("left"); })", "unknown field");
+    rejects(R"(func f() -> Int { let s = quote { 1 + 2 }; let t = s.withoutChild("left"); return 0; })",
+            "wrong cardinality");
+    rejects(R"(func f() -> Int { let s = quote { 1 + 2 }; return $(s.child("op")); })", "Incompatible syntax field");
+    rejects(R"(func f() -> Int { let s = quote { g(1) }; return $(s.child("arguments", 1)); })", "out of bounds");
+    rejects(R"(func f() -> Int { let s = quote { 1 + 2 }; let t = s.withChild("left", quote { 1; }); return 0; })",
+            "expression field");
+    rejects(R"(func bad(s: Syntax) -> Syntax { if (1) { return s; } return s; }
+               func f() -> Int { return @bad(42); })", "Bool condition");
     rejects("func f() -> Int { let s = quote { 1; }; return $(s); }", "statement splice");
     rejects("func f() -> Int { let s = quote { 1 }; return $(s[0]); }", "out of bounds");
     rejects("func f() -> Int { let x = 1; return $(x); }", "Expected Syntax");

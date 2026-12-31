@@ -162,3 +162,58 @@ func main() -> Int { return test(Big.Large); }
 >>> --run
 exit 42
 #case end
+#case generated payload bindings retain positions after ignored fields
+<<< payloadSlots
+import syntax library.variant;
+variant Packet { Missing, Key(first: Int, middle: Int, last: Int) }
+func main() -> Int {
+    let p = Packet.Key(11, 40, 2);
+    return match p { Packet.Key(_, x, y) => x + y, Packet.Missing => 0 };
+}
+>>> --run
+exit 42
+#case end
+#case nested construction leaves the two levels of patterns intact
+<<< nestedConstruction
+import syntax library.variant;
+variant Inner { Zero, Number(n: Int) }
+variant Outer { Empty, Box(value: Inner) }
+func main() -> Int {
+    let item = Outer.Box(Inner.Number(42));
+    return match item {
+        Outer.Empty => 0,
+        Outer.Box(v) => match v { Inner.Zero => 0, Inner.Number(n) => n }
+    };
+}
+>>> --run
+exit 42
+#case end
+#case unknown constructor rejected by the shared case lookup
+<<< unknownConstructor
+import syntax library.variant;
+variant V { A }
+func main() -> Int { let x = V.Missing; return 0; }
+>>> --check
+exit 1
+stderr:
+{input}: Unknown variant case: V.Missing
+#case end
+#case unknown pattern rejected by the shared case lookup
+<<< unknownPattern
+import syntax library.variant;
+variant V { A }
+func read(x: V) -> Int { return match x { V.Missing => 0, _ => 1 }; }
+>>> --check
+exit 1
+stderr:
+{input}: Unknown variant case: V.Missing
+#case end
+#case duplicate case rejected before generating storage
+<<< duplicateCase
+import syntax library.variant;
+variant V { A, A(n: Int) }
+>>> --check
+exit 1
+stderr:
+{input}: Duplicate variant case: A
+#case end

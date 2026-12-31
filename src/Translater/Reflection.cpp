@@ -1,6 +1,9 @@
 #include "IRTranslate.h"
 #include "IR/Reflection.h"
 #include <set>
+#include <algorithm>
+#include "SyntaxEditor.h"
+#include "AST/Rewrite.h"
 
 namespace Elite::Translater {
 namespace A = AST;
@@ -30,13 +33,23 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         if (base.is<A::QuoteExpr>()) return quote(base.as<A::QuoteExpr>().fragment());
         return reflect(base);
     };
-    auto children = [](const SyntaxValue& syntax) {
-        std::vector<A::NodeRef> result;
-        const auto& node = syntax.fragment.node();
-        for (const auto& field : node->schema().fields)
-            if (field.type == A::Type::Child)
-                for (const auto& item : node->get(field.name)) result.push_back(item.asChild());
-        return result;
+    auto indexOf = [&](A::Expr arg) -> size_t {
+        auto value = dynamic_cast<const I::IntegerConstant*>(&fold(expression(arg)));
+        if (!value || value->value < 0 || value->value > INT32_MAX)
+            throw std::invalid_argument("Expected non-negative constant syntax index");
+        return static_cast<size_t>(value->value);
+    };
+    auto child = [](const SyntaxValue& tree, A::NodeRef node) -> Meta {
+        // Hide only the private binding used to preserve a replacement's scope.
+        if (tree.environment && node->schema().kind == A::SpliceExpr::kindName()) {
+            auto hole = A::SpliceExpr(node).expression();
+            if (hole.is<A::Identifier>()) {
+                auto name = hole.as<A::Identifier>().name();
+                if (name.starts_with("$syntax"))
+                    if (auto binding = tree.environment->constant(name)) return *binding;
+            }
+        }
+        return SyntaxValue{A::Syntax(node), tree.environment};
     };
     if (expr.is<A::IndexExpr>()) {
         auto index = expr.as<A::IndexExpr>();
@@ -44,13 +57,16 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         if (!base) return {};
         if (auto syntax = std::get_if<SyntaxValue>(&*base)) {
             auto indices = index.indices();
-            if (indices.size() != 1 || !indices.front().is<A::IntLiteral>())
-                throw std::invalid_argument("Expected one constant syntax index");
-            auto n = indices.front().as<A::IntLiteral>().value();
-            auto nodes = children(*syntax);
-            if (n < 0 || static_cast<size_t>(n) >= nodes.size())
-                throw std::invalid_argument("Syntax child index out of bounds");
-            return SyntaxValue{A::Syntax(nodes[n]), syntax->environment};
+            if (indices.size() != 1) throw std::invalid_argument("Expected one constant syntax index");
+            auto n = indexOf(indices.front());
+            auto node = syntax->fragment.node();
+            for (const auto& field : node->schema().fields) {
+                if (field.type != A::Type::Child) continue;
+                auto& slot = node->get(field.name);
+                if (n < slot.size()) return child(*syntax, slot[n].asChild());
+                n -= slot.size();
+            }
+            throw std::invalid_argument("Syntax child index out of bounds");
         }
         if (!std::holds_alternative<Fields>(*base)) return {};
         auto record = std::get<Fields>(*base).record;
@@ -71,7 +87,14 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             if (key == "kind") return text(syntax->fragment.kind());
             if (key == "line") return number(syntax->fragment.node()->source.line);
             if (key == "column") return number(syntax->fragment.node()->source.column);
-            if (key == "childCount") return number(children(*syntax).size());
+            auto node = syntax->fragment.node();
+            if (key == "fieldCount") return number(node->schema().fields.size());
+            if (key == "childCount") {
+                size_t count = 0;
+                for (auto& field : node->schema().fields)
+                    if (field.type == A::Type::Child) count += node->get(field.name).size();
+                return number(count);
+            }
             throw std::invalid_argument("Unknown syntax property: " + key);
         }
         if (auto fields = std::get_if<Fields>(&*base)) {
@@ -88,6 +111,195 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         throw std::invalid_argument("Unknown field property: " + key);
     }
     auto call = expr.as<A::CallExpr>();
+    if (call.callee().is<A::MemberExpr>()) {
+        auto member = call.callee().as<A::MemberExpr>();
+        auto op = member.member().name();
+        static const std::set<std::string> methods{
+            "fieldName", "fieldSize", "fieldType", "hasField", "text", "integer",
+            "child", "withChild", "appendChild", "withoutChild", "instantiate", "rewrite",
+            "symbolCount", "symbol"
+        };
+        if (!methods.contains(op)) return {};
+        auto base = object(member.object());
+        if (!base) return {};
+        auto tree = std::get_if<SyntaxValue>(&*base);
+        if (!tree) return {};
+        auto node = tree->fragment.node();
+        const auto& schema = node->schema();
+        auto args = call.arguments();
+        if (op == "symbolCount" || op == "symbol") {
+            if (args.size() != 2 && !(op == "symbol" && args.size() == 3))
+                throw std::invalid_argument("Expected Syntax." + op + "(kind, name" +
+                                            (op == "symbol" ? "[, index])" : ")"));
+            auto stringArg = [&](size_t i) {
+                auto value = dynamic_cast<const I::StringConstant*>(&fold(expression(args[i])));
+                if (!value) throw std::invalid_argument("Expected constant symbol kind and name");
+                return value->value;
+            };
+            auto kind = stringArg(0), name = stringArg(1);
+            const auto& target = SyntaxEditor::registry().lookup(kind);
+            auto key = std::ranges::find(target.fields, "name", &A::Field::name);
+            if (key == target.fields.end() || key->type != A::Type::Child ||
+                key->target != A::Identifier::kindName() || key->count != A::Count::One)
+                throw std::invalid_argument("Expected a named syntax kind: " + kind);
+
+            // Query only direct children. Never recurse into nested scopes or
+            // consult later semantic tables while collecting declarations.
+            size_t count = 0, index = args.size() == 3 ? indexOf(args[2]) : 0;
+            A::NodeRef found;
+            for (const auto& field : schema.fields) {
+                if (field.type != A::Type::Child) continue;
+                for (const auto& value : node->get(field.name)) {
+                    auto item = value.asChild();
+                    if (item->schema().kind != kind ||
+                        A::Identifier(item->one("name").asChild()).name() != name) continue;
+                    if (count++ == index) found = item;
+                }
+            }
+            if (op == "symbolCount") return number(count);
+            if (!count) throw std::invalid_argument("Unknown syntax symbol: " + kind + " " + name);
+            if (!found) throw std::invalid_argument("Syntax symbol index out of bounds: " + name);
+            if (args.size() == 2 && count != 1)
+                throw std::invalid_argument("Ambiguous syntax symbol: " + kind + " " + name);
+            return child(*tree, found);
+        }
+        auto insertChild = [&](SyntaxValue& result, const SyntaxValue& other, const A::Field& field) {
+            SyntaxEditor edit;
+            if ((embeddedSyntax() || other.environment == result.environment) && !other.literal)
+                return edit.adopt(other.fragment.node());
+            // Preserve lexical bindings without mutating earlier snapshots.
+            const auto& groups = other.fragment.node()->schema().categories;
+            if (field.target != "Elite.Expr" || std::ranges::find(groups, "Elite.Expr") == groups.end())
+                throw std::invalid_argument("Cross-scope syntax replacement requires an expression field");
+            result = result.environment->quote(result.fragment);
+            auto& symbols = result.environment->symbols;
+            auto id = "$syntax" + std::to_string(symbols.size());
+            while (symbols.contains(id)) id += "$";
+            symbols.emplace(id, Meta{other});
+            auto& r = edit.registry();
+            return A::SpliceExpr(r, A::Identifier(r, id)).node();
+        };
+        if (op == "rewrite") {
+            if (args.size() != 2 || !args[1].is<A::Identifier>())
+                throw std::invalid_argument("Expected Syntax.rewrite(kind, rule)");
+            if (!tree->environment || tree->literal) throw std::invalid_argument("Cannot edit a lifted literal");
+            auto kind = dynamic_cast<const I::StringConstant*>(&fold(expression(args[0])));
+            SyntaxEditor edit;
+            if (!kind || !edit.registry().contains(kind->value))
+                throw std::invalid_argument("Expected a registered syntax kind");
+            auto rule = args[1].as<A::Identifier>().name();
+            checkRewriteRule(rule);
+            auto result = *tree;
+            A::Rewrite walk{edit.registry()};
+            // Splices are lexical boundaries. Never expose private binding IDs.
+            walk.descend = [](A::Syntax n) { return !n.is<A::SpliceExpr>(); };
+            walk.after = [&](A::Syntax n, A::Rewrite::Edge edge) {
+                if (n.kind() != kind->value || n.is<A::SpliceExpr>()) return n.node();
+                auto next = std::get<SyntaxValue>(invoke(rule, {SyntaxValue{n, result.environment}}));
+                if (!edge.field) {
+                    result = next;
+                    return next.fragment.node();
+                }
+                return insertChild(result, next, *edge.field);
+            };
+            result.fragment = A::Syntax(walk.visit(edit.adopt(node)));
+            return result;
+        }
+        if (op == "instantiate") {
+            if (args.empty() || args.size() % 2)
+                throw std::invalid_argument("instantiate expects placeholder and Syntax pairs");
+            std::map<std::string, A::Syntax> bindings;
+            std::set<std::string> unused;
+            for (size_t i = 0; i < args.size(); i += 2) {
+                auto key = dynamic_cast<const I::StringConstant*>(&fold(expression(args[i])));
+                auto arg = evaluate(args[i + 1]);
+                auto value = arg ? std::get_if<SyntaxValue>(&*arg) : nullptr;
+                if (!key || !value || value->literal)
+                    throw std::invalid_argument("Expected placeholder name and identifier or type syntax");
+                auto fragment = value->fragment;
+                if (!fragment.is<A::Identifier>()) A::TypeExpr{fragment.node()};
+                if (!bindings.emplace(key->value, fragment).second)
+                    throw std::invalid_argument("Duplicate syntax placeholder: " + key->value);
+                unused.insert(key->value);
+            }
+            // Substitute simultaneously. Never rewrite a supplied argument or a string literal.
+            SyntaxEditor edit, arguments;
+            edit.rewrite = [&](A::Syntax current) -> A::NodeRef {
+                if (!current.is<A::Identifier>() && !current.is<A::NamedType>() && !current.is<A::NamedArg>()) return {};
+                auto& name = current.node()->one("name").asText();
+                auto it = bindings.find(name);
+                if (it == bindings.end()) return {};
+                unused.erase(name);
+                auto value = it->second;
+                if (!current.is<A::NamedType>() && !value.is<A::Identifier>())
+                    throw std::invalid_argument("Expected identifier for syntax placeholder: " + name);
+                if (current.is<A::NamedType>() && value.is<A::Identifier>())
+                    return A::NamedType(edit.registry(), value.as<A::Identifier>().name()).node();
+                if (current.is<A::NamedArg>())
+                    return A::NamedArg(edit.registry(), value.as<A::Identifier>().name(),
+                        A::Expr(edit.adopt(current.as<A::NamedArg>().value().node()))).node();
+                return arguments.adopt(value.node());
+            };
+            auto result = edit.adopt(node);
+            if (!unused.empty()) throw std::invalid_argument("Unused syntax placeholder: " + *unused.begin());
+            return SyntaxValue{A::Syntax(result), tree->environment};
+        }
+        bool write = op == "withChild" || op == "appendChild";
+        bool indexed = op == "child" || op == "withChild" || op == "withoutChild";
+        size_t required = write ? 2 : 1;
+        if (args.size() < required || args.size() > required + indexed)
+            throw std::invalid_argument("Wrong argument count for Syntax." + op);
+        if (op == "fieldName") {
+            auto index = indexOf(args[0]);
+            if (index >= schema.fields.size()) throw std::invalid_argument("Syntax field index out of bounds");
+            return text(schema.fields[index].name);
+        }
+        auto key = dynamic_cast<const I::StringConstant*>(&fold(expression(args[0])));
+        if (!key) throw std::invalid_argument("Expected constant syntax field name");
+        auto& name = key->value;
+        auto field = std::ranges::find(schema.fields, name, &A::Field::name);
+        if (op == "hasField") return boolean(field != schema.fields.end());
+        if (field == schema.fields.end()) throw std::invalid_argument(schema.kind + ": unknown field " + name);
+        auto& slot = node->get(name);
+        if (op == "fieldSize") return number(slot.size());
+        if (op == "fieldType") {
+            switch (field->type) {
+            case A::Type::Child: return text("child");
+            case A::Type::Text: return text("text");
+            case A::Type::Integer: return text("integer");
+            case A::Type::Reference: return text("reference");
+            }
+        }
+        if (op == "text" && field->type == A::Type::Text && slot.size() == 1)
+            return text(slot.front().asText());
+        if (op == "integer" && field->type == A::Type::Integer && slot.size() == 1)
+            return &context.create<I::IntegerConstant>(origin, builder.types.integer(64), slot.front().asInteger());
+        if (field->type != A::Type::Child || op == "text" || op == "integer")
+            throw std::invalid_argument("Incompatible syntax field: " + name);
+        size_t index = args.size() > required ? indexOf(args.back()) : 0;
+        if (op != "appendChild" && index >= slot.size())
+            throw std::invalid_argument("Syntax child index out of bounds: " + name);
+        if (op == "child") return child(*tree, slot[index].asChild());
+        if (!tree->environment || tree->literal) throw std::invalid_argument("Cannot edit a lifted literal");
+
+        SyntaxEditor edit;
+        auto& registry = edit.registry();
+        auto original = edit.adopt(node);
+        auto values = original->get(name);
+        auto result = *tree;
+        if (op == "withoutChild") {
+            values.erase(values.begin() + index);
+        } else {
+            auto value = evaluate(args[1]);
+            auto other = value ? std::get_if<SyntaxValue>(&*value) : nullptr;
+            if (!other) throw std::invalid_argument("Expected Syntax replacement");
+            auto replacement = insertChild(result, *other, *field);
+            if (op == "appendChild") values.emplace_back(replacement);
+            else values[index] = A::Value(replacement);
+        }
+        result.fragment = A::Syntax(registry.replace(*original, name, std::move(values)));
+        return result;
+    }
     if (!call.callee().is<A::Identifier>()) return {};
     auto name = call.callee().as<A::Identifier>().name();
     static const std::set<std::string> builtins{

@@ -1,0 +1,7 @@
+module Transform
+imports Elite
+// @ir TakeTwo macro takeTwo
+context-free syntax
+  Expr.TakeTwo = "takeTwo!" "(" Expr ")" {group Call}
+// @ir TrimCalls macro trimCalls
+  Expr.TrimCalls = "trimCalls!" "(" Expr ")" {group Call}

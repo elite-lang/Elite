@@ -24,9 +24,9 @@ using fixtures::compile;
 TEST_CASE("Ownership: mutable argument addresses the caller's local")
 {
     IR::IRContext ctx;
-    auto app = directory.parent_path().parent_path() / "packages/ownership_example";
+    auto app = directory.parent_path().parent_path() / "examples/ownership/basic";
     auto modules = Translater::compileSource(ctx, app, compile());
-    const auto& members = modules.at("ownership_example/main.e")->members;
+    const auto& members = modules.at("examples/ownership/basic/main.e")->members;
     const auto& bump = dynamic_cast<const IR::FunctionDecl&>(*members.at(0));
     const auto& main = dynamic_cast<const IR::FunctionDecl&>(*members.at(2));
     const auto& statements = main.body->statements;
@@ -48,14 +48,14 @@ TEST_CASE("Ownership: mutable argument addresses the caller's local")
 TEST_CASE("Ownership: plain caller and legacy callee use the same storage")
 {
     IR::IRContext ctx;
-    auto app = directory.parent_path().parent_path() / "packages/ownership_interop/main.e";
+    auto app = directory.parent_path().parent_path() / "examples/ownership/interop/main.e";
     auto modules = Translater::compileSource(ctx, app, compile());
     auto first = [&](const char* path) -> const IR::FunctionDecl& {
         return dynamic_cast<const IR::FunctionDecl&>(*modules.at(path)->members.at(0));
     };
-    const auto& main = first("ownership_interop/main.e");
-    const auto& bump = first("ownership_interop/counters.e");
-    const auto& increment = first("ownership_interop/legacy.e");
+    const auto& main = first("examples/ownership/interop/main.e");
+    const auto& bump = first("examples/ownership/interop/counters.e");
+    const auto& increment = first("examples/ownership/interop/legacy.e");
     const auto& count = dynamic_cast<const IR::VariableDeclStmt&>(*main.body->statements.at(0));
     const auto& stmt = dynamic_cast<const IR::ExprStmt&>(*main.body->statements.at(1));
     const auto& call = dynamic_cast<const IR::DirectCallExpr&>(stmt.expression);
@@ -232,8 +232,8 @@ TEST_CASE("Directory compilation isolates symbols and single-file compilation sk
     };
     auto units = compilePath("units/independent");
     REQUIRE_EQ(units.size(), 2u);
-    const auto& first = units.at("independent/first.e")->members.at(0)->symbol;
-    const auto& second = units.at("independent/second.e")->members.at(0)->symbol;
+    const auto& first = units.at("test/fixtures/units/independent/first.e")->members.at(0)->symbol;
+    const auto& second = units.at("test/fixtures/units/independent/second.e")->members.at(0)->symbol;
     CHECK_EQ(first.name, second.name);
     CHECK(first.owner != second.owner);
     CHECK_EQ(compilePath("units/missing/helper.e").size(), 1u);
@@ -242,7 +242,7 @@ TEST_CASE("Directory compilation isolates symbols and single-file compilation sk
     CHECK_THROWS(compilePath("Power.sdf3"));
     auto imported = compilePath("packages/std/math/api.e");
     REQUIRE_EQ(imported.size(), 2u);
-    CHECK(imported.contains("math/helpers.e"));
+    CHECK(imported.contains("std/math/helpers.e"));
 }
 
 TEST_CASE("Generated encoder is called from composed syntax with its computed result type")
@@ -250,7 +250,7 @@ TEST_CASE("Generated encoder is called from composed syntax with its computed re
     using namespace Elite;
     IR::IRContext ctx;
     auto units = Translater::compileSource(ctx, directory / "first_class/encoder.e", fixtures::compile());
-    auto& members = units.at("first_class/encoder.e")->members;
+    auto& members = units.at("test/fixtures/first_class/encoder.e")->members;
     REQUIRE_EQ(members.size(), 2u);
     auto& main = dynamic_cast<const IR::FunctionDecl&>(*members.front());
     auto& ret = dynamic_cast<const IR::ReturnStmt&>(*main.body->statements.back());

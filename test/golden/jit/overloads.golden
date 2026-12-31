@@ -63,14 +63,14 @@ stderr:
 >>> --check {root}/test/fixtures/overloads/outside.e
 exit 1
 stderr:
-{root}/test/fixtures/overloads/outside.e: overloads/outside.e: 4:12: No matching overload: %%
+{root}/test/fixtures/overloads/outside.e: test/fixtures/overloads/outside.e: 4:12: No matching overload: %%
 #case end
 #case identical imports require qualification
 <<< conflict
 >>> --check {root}/test/fixtures/overloads/ambiguous.e
 exit 1
 stderr:
-{root}/test/fixtures/overloads/ambiguous.e: overloads/ambiguous.e: 4:29: Ambiguous function: <*> in overloads/clash.e and overloads/other.e
+{root}/test/fixtures/overloads/ambiguous.e: test/fixtures/overloads/ambiguous.e: 4:29: Ambiguous function: <*> in test/fixtures/overloads/clash.e and test/fixtures/overloads/other.e
 #case end
 #case overloads preserve single evaluation and argument order
 <<< order

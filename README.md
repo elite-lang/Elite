@@ -31,7 +31,7 @@ On Linux with LLVM 23 and `llc`, [build a native executable](doc/compiler-guide.
 
 ## Examples you can run
 
-Browse the [example index](examples/README.md) and [standard library sources](library/std/README.md).
+Browse the [example index](examples/README.md) and [library index](library/README.md).
 
 After [building with LLVM](#enable-llvm-and-the-jit), save any one of these programs as `demo.e`. Run `build/bin/elite --run demo.e`, then immediately run `echo $?` in Bash. Elite uses the return value of `main` as the process exit status.
 
@@ -90,9 +90,9 @@ Run `build/bin/elite --run examples/stdlib/stdlib.e` to print `sum = 42`. Use `i
 
 ### Load the OO library
 
-Run `build/bin/elite --run examples/interfaces.e` to try [interfaces and single inheritance](doc/compiler-guide.md#interfaces-and-single-inheritance). The example exits with 42 and needs no native OO library.
+Run `build/bin/elite --run examples/oo/interfaces.e` to try [interfaces and single inheritance](doc/compiler-guide.md#interfaces-and-single-inheritance). The example exits with 42 and needs no native OO library.
 
-On native Linux with LLVM 23 and `llc`, the [object example](examples/objects.e) runs with `build/bin/elite --run --load build/lib/libelite_oo.so examples/objects.e` and returns 42. The library registers [lifetime hooks](doc/compiler-guide.md#register-lifetime-hooks) so objects are released automatically at scope exit. See the [build and lifetime notes](doc/compiler-guide.md#load-an-object-library).
+On native Linux with LLVM 23 and `llc`, the [object example](examples/oo/objects.e) runs with `build/bin/elite --run --load build/lib/libelite_oo.so examples/oo/objects.e` and returns 42. The library registers [lifetime hooks](doc/compiler-guide.md#register-lifetime-hooks) so objects are released automatically at scope exit. See the [build and lifetime notes](doc/compiler-guide.md#load-an-object-library).
 
 ## Design sketches
 
