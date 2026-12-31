@@ -46,6 +46,8 @@ func main() -> Int {
 
 This returns `36`. Elite's `Int` is a signed 32-bit integer.
 
+Use `return eval(square(6));` to require [compile-time evaluation](doc/compiler-guide.md#compile-time-evaluation). You can also bind the result with `const n = square(6);`.
+
 ### Generate a function call with a macro
 
 ```elite

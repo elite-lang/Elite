@@ -46,6 +46,8 @@ func main() -> Int {
 
 返回 `36`。这里的 `Int` 是 32 位有符号整数。
 
+写成 `return eval(square(6));` 可以要求[编译期求值](doc/compiler-guide.md#compile-time-evaluation)。也可以用 `const n = square(6);` 将结果绑定为常量。
+
 ### 用宏生成一次函数调用
 
 ```elite

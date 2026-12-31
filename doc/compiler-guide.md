@@ -29,6 +29,34 @@ Use `--check` for front-end diagnostics and package declaration counts without
 execution. Checking is the default for both directories and individual files.
 Both check modes work without LLVM.
 
+### Compile-time evaluation
+
+Use `const` for an immutable scalar binding at file or block scope. Use
+`eval(expression)` to require a compile-time result inside a runtime expression.
+The built-in takes one positional expression. Translation fails if the result
+depends on runtime input. A user declaration named `eval` takes precedence,
+just as it does for `cast`.
+
+```elite
+func square(x: Int) -> Int { return x * x; }
+const width = eval(square(4));
+func main() -> Int {
+    const extra = 10;
+    return eval(width * 2 + extra);
+}
+```
+
+The front end produces a literal 42 for the return value even without LLVM.
+Fixed array lengths also accept constant expressions such as `[Int; width + 1]`.
+A normal `let` initialized with `eval(...)` still creates runtime storage.
+
+The evaluator interprets typed IR for integers, floating-point numbers and
+booleans. It supports numeric conversions, short-circuit logic, direct calls,
+local updates, branches, loops and deferred cleanup. Runtime storage, external
+calls, indirect calls and aggregate values are unavailable during evaluation.
+Each source module has a budget of 100,000 evaluation steps and calls may nest
+64 levels. Evaluation errors are reported by `--check`.
+
 ### LLVM library API
 
 Link against `EliteCodeGen`. The AST overloads of `emitIR` run `IRTranslate`

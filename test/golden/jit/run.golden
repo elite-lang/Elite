@@ -128,3 +128,41 @@ return 0;
 >>> --run
 exit 42
 #case end
+#case compile time calls and runtime calls share one definition
+<<< staged
+const base = eval(square(6));
+func square(x: Int) -> Int { return x * x; }
+func main() -> Int {
+    let n = 2;
+    return base + square(n) + eval(1 + 1);
+}
+>>> --run
+exit 42
+#case end
+#case eval folds nested expressions and comptime is an identifier
+<<< nested_eval
+let comptime = eval(2 * eval(10 + 1));
+return comptime + 20;
+>>> --run
+exit 42
+#case end
+#case declared eval shadows the builtin
+<<< shadow_eval
+func eval(n: Int) -> Int { return n + 1; }
+func main() -> Int { let x = 41; return eval(x); }
+>>> --run
+exit 42
+#case end
+#case eval respects reflected lengths and fixed width arithmetic
+<<< widths
+func main() -> Int {
+    let a: [Int; eval(sizeOf(Int32) - 2)] = [42, 0];
+    const hi = UInt64(0) - UInt64(1);
+    if (eval(hi > UInt64(0) && hi / UInt64(2) == (hi >> UInt64(1)))) {
+        if (eval(Float32(16777216) + Float32(1) == Float32(16777216))) { return a[0]; }
+    }
+    return 0;
+}
+>>> --run
+exit 42
+#case end

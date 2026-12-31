@@ -1,5 +1,6 @@
 #include "IRTranslate.h"
 #include "IR/Reflection.h"
+#include "Comptime.h"
 #include <set>
 #include <charconv>
 #include <cmath>
@@ -56,6 +57,11 @@ struct Translation::Run {
     }
 
     I::Declarations generated;
+    unsigned steps = 100000;
+    std::map<const I::FunctionSymbol*, A::FunctionDecl> sources;
+    std::map<const I::FunctionSymbol*, const I::FunctionDecl*> definitions;
+    std::map<std::string, A::ConstDecl> pending;
+    std::set<std::string> evaluating;
     unsigned serial = 0;
     unsigned depth = 0;
     unsigned remaining = 10000;
@@ -153,7 +159,8 @@ const I::FunctionSymbol& Translation::lambda(A::LambdaExpr expr, const I::Type& 
     // an explicit closure environment and cannot be referenced from this frame.
     for (auto scope = this; scope; scope = scope->parent)
         for (auto& [key, value] : scope->constants)
-            if (std::holds_alternative<const I::Type*>(value)) body.constants.emplace(key, value);
+            if (std::holds_alternative<const I::Type*>(value) || std::holds_alternative<const I::ConstantExpr*>(value))
+                body.constants.emplace(key, value);
     I::Parameters parameters;
     for (size_t i = 0; i < params.size(); ++i) {
         auto p = params[i];
@@ -239,7 +246,7 @@ bool Translation::shadowsBuiltin(const std::string& name) const {
     for (auto scope = this; scope; scope = scope->parent)
         if (scope->variables.contains(name) || scope->arguments.contains(name) ||
             scope->constants.contains(name)) return true;
-    return run.globals.contains(name) || run.callables.contains(name) || run.generators.contains(name) ||
+    return run.pending.contains(name) || run.globals.contains(name) || run.callables.contains(name) || run.generators.contains(name) ||
         std::ranges::any_of(run.imports, [&](auto& entry) { return entry.second->exports.contains(name); });
 }
 
@@ -247,7 +254,10 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
     if (auto reflected = reflect(expr)) return reflected;
     if (expr.is<A::Identifier>()) {
         auto name = identifier(expr);
-        if (auto value = constant(name)) return *value;
+        if (auto value = constant(name)) {
+            if (std::holds_alternative<const I::ConstantExpr*>(*value)) return {};
+            return *value;
+        }
         for (auto s = this; s; s = s->parent)
             if (s->variables.contains(name) || s->arguments.contains(name)) return {};
         if (auto type = namedType(name)) return type;
@@ -286,6 +296,29 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
         return invoke(name, std::move(values));
     }
     return {};
+}
+
+const I::ConstantExpr& Translation::fold(const I::ValueExpr& expr) {
+    return foldScalar(context, builder.source(), expr, [&](const I::FunctionSymbol& fn) -> const I::FunctionDecl& {
+        auto it = run.sources.find(&fn);
+        if (it != run.sources.end()) return define(it->second);
+        for (auto& [path, dep] : run.imports)
+            if (auto found = dep->definitions.find(&fn); found != dep->definitions.end() && found->second)
+                return *found->second;
+        throw std::invalid_argument("No compile-time body for " + fn.name);
+    }, run.steps);
+}
+
+const I::ConstantExpr& Translation::scalar(A::ConstDecl decl) {
+    if (run.depth >= 64) throw std::invalid_argument("Compile-time dependency limit");
+    ++run.depth;
+    struct Guard { unsigned& depth; ~Guard() { --depth; } } guard{run.depth};
+    auto target = decl.type() ? &type(decl.type().value()) : nullptr;
+    auto init = decl.initializer();
+    const auto& value = fold(target ? expected(init, *target) : expression(init));
+    if (target && target != &value.type)
+        throw std::invalid_argument("Constant type mismatch: " + decl.name().name());
+    return value;
 }
 
 bool Translation::bindConstant(A::VarDecl decl) {
@@ -328,16 +361,10 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
     if (syntax.is<A::ArrayType>()) {
         auto array = syntax.as<A::ArrayType>();
         auto size = array.size();
-        std::int64_t length = -1;
-        if (size && size.value().is<A::IntLiteral>()) {
-            length = size.value().as<A::IntLiteral>().value();
-        } else if (size) {
-            if (auto value = evaluate(size.value()))
-                if (auto scalar = std::get_if<const I::ConstantExpr*>(&*value))
-                    if (auto n = dynamic_cast<const I::IntegerConstant*>(*scalar)) length = n->value;
-        }
-        if (length < 0) throw std::invalid_argument("Expected a non-negative fixed array length");
-        return builder.types.array(type(array.element()), length);
+        auto length = size ? dynamic_cast<const I::IntegerConstant*>(&fold(expression(size.value()))) : nullptr;
+        if (!length || length->value < 0)
+            throw std::invalid_argument("Expected a non-negative fixed array length");
+        return builder.types.array(type(array.element()), length->value);
     }
     if (syntax.is<A::FunctionType>()) {
         auto fn = syntax.as<A::FunctionType>();
@@ -479,6 +506,13 @@ void Translation::prescan(A::Decl decl) {
 const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
     Translation body(run);
     body.function = run.callables.at(fn.name().name()).function;
+    // A call from a constant can request a later definition before the module
+    // walk reaches it. A null entry marks a body still being translated.
+    auto [entry, fresh] = run.definitions.emplace(body.function, nullptr);
+    if (!fresh) {
+        if (!entry->second) throw std::invalid_argument("Cyclic compile-time dependency: " + fn.name().name());
+        return *entry->second;
+    }
     body.localOwner = body.function;
     I::Parameters params;
     for (auto p : fn.parameters()) {
@@ -496,8 +530,9 @@ const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
         SourceScope scope(body.builder, block);
         code = &body.block(block.statements());
     }
-    return context.create<I::FunctionDecl>(source(fn), *body.function, std::move(params), code,
-                                           run.exports.contains(body.function->name));
+    entry->second = &context.create<I::FunctionDecl>(source(fn), *body.function, std::move(params), code,
+                                                    run.exports.contains(body.function->name));
+    return *entry->second;
 }
 
 const I::Module& IRTranslate::translate(I::IRContext& ctx, A::Module root, std::string name) const {
@@ -537,12 +572,21 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
             throw std::invalid_argument("Invalid compile-time function: " + name);
     }
     for (auto d : declarations) {
-        if (d.is<A::ImportDecl>() || d.is<A::EnumDecl>()) continue;
+        if (d.is<A::ConstDecl>()) {
+            auto decl = d.as<A::ConstDecl>();
+            auto name = decl.name().name();
+            if (run.globals.contains(name) || run.callables.contains(name) || run.namedTypes.contains(name)
+                || run.generators.contains(name) || !run.pending.emplace(name, decl).second)
+                throw std::invalid_argument("Duplicate constant: " + name);
+        }
+    }
+    for (auto d : declarations) {
+        if (d.is<A::ImportDecl>() || d.is<A::EnumDecl>() || d.is<A::ConstDecl>()) continue;
         if (d.is<A::VarDecl>()) {
             located(d, [&] {
                 auto decl = d.as<A::VarDecl>();
                 auto name = decl.name().name();
-                if (run.globals.contains(name) || run.callables.contains(name) ||
+                if (run.globals.contains(name) || run.pending.contains(name) || run.callables.contains(name) ||
                     run.generators.contains(name) || run.namedTypes.contains(name))
                     throw std::invalid_argument("Duplicate declaration: " + name);
                 if (!bindConstant(decl))
@@ -560,6 +604,15 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
             }
         }
         located(d, [&] { t.prescan(d); });
+        if (d.is<A::FunctionDecl>()) {
+            auto fn = d.as<A::FunctionDecl>();
+            run.sources.emplace(run.callables.at(fn.name().name()).function, fn);
+        }
+    }
+
+    for (auto& [name, decl] : run.pending) {
+        if (run.callables.contains(name)) throw std::invalid_argument("Duplicate constant: " + name);
+        if (!run.globals.contains(name)) located(decl, [&] { t.read(decl.name()); });
     }
 
     // A cycle consisting entirely of by-value fields has no finite layout.
@@ -732,6 +785,15 @@ const I::Stmt& Translation::branch(A::Stmt item) {
 const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items) {
     I::Statements stmts;
     for (auto item : items) {
+        if (item.is<A::ConstDecl>()) {
+            auto decl = item.as<A::ConstDecl>();
+            auto name = decl.name().name();
+            located(item, [&] {
+                if (variables.contains(name) || !constants.emplace(name, &scalar(decl)).second)
+                    throw std::invalid_argument("Duplicate constant: " + name);
+            });
+            continue;
+        }
         if (item.is<A::VarDecl>() && located(item, [&] { return bindConstant(item.as<A::VarDecl>()); }))
             continue;
         const auto& lowered = statement(item);
@@ -825,8 +887,13 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
                 indirect = true;
                 break;
             }
-        if (name == "cast" && !shadowsBuiltin(name)) {
+        if ((name == "cast" || name == "eval") && !shadowsBuiltin(name)) {
             auto args = syntax.arguments();
+            if (name == "eval") {
+                if (args.size() != 1 || args.front().is<A::NamedArg>())
+                    throw std::invalid_argument("Expected eval(expression)");
+                return fold(expression(args.front()));
+            }
             if (args.size() != 2) throw std::invalid_argument("Expected cast(Type, value)");
             auto type = evaluate(args.front());
             if (!type) throw std::invalid_argument("Expected compile-time Type as first argument to cast");
@@ -1003,6 +1070,7 @@ const I::PlaceExpr& Translation::place(A::Expr e) {
     }
     auto name = identifier(e);
     for (auto scope = this; scope; scope = scope->parent) {
+        if (scope->constants.contains(name)) throw std::invalid_argument("Not writable: " + name);
         auto it = scope->variables.find(name);
         if (it != scope->variables.end()) {
             if (auto p = dynamic_cast<const I::ParameterSymbol*>(it->second))
@@ -1013,6 +1081,7 @@ const I::PlaceExpr& Translation::place(A::Expr e) {
         if (arg != scope->arguments.end())
             return arg->second.caller.place(arg->second.syntax);
     }
+    if (run.pending.contains(name)) throw std::invalid_argument("Not writable: " + name);
     throw std::invalid_argument("Unbound variable: " + name);
 }
 
@@ -1029,6 +1098,15 @@ const I::ValueExpr& Translation::read(A::Identifier id) {
         if (auto fn = std::get_if<const I::FunctionSymbol*>(value))
             return context.create<I::FunctionRefExpr>(source(id), **fn);
         throw std::invalid_argument("Compile-time value in runtime position: " + id.name());
+    }
+    if (auto it = run.pending.find(id.name()); it != run.pending.end()) {
+        if (!run.evaluating.insert(id.name()).second)
+            throw std::invalid_argument("Cyclic constant: " + id.name());
+        Translation global(run);
+        const auto& result = global.scalar(it->second);
+        run.evaluating.erase(id.name());
+        run.globals.emplace(id.name(), &result);
+        return result;
     }
     if (run.callables.contains(id.name()) || std::any_of(run.imports.begin(), run.imports.end(),
             [&](const auto& dep) { return dep.second->exports.contains(id.name()); }))

@@ -87,6 +87,8 @@ private:
     const IR::FunctionSymbol& lambda(AST::LambdaExpr, const IR::Type&);
     const IR::ValueExpr& checkedExpression(AST::Expr, const IR::Type&);
     Meta invoke(const std::string&, std::vector<Meta>);
+    const IR::ConstantExpr& fold(const IR::ValueExpr&);
+    const IR::ConstantExpr& scalar(AST::ConstDecl);
     bool bindConstant(AST::VarDecl);
     struct Argument { Translation& caller; AST::Expr syntax; };
     std::map<std::string, Argument> arguments;

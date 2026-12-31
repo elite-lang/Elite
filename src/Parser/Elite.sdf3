@@ -89,6 +89,7 @@ context-free syntax
   BlockArm.MatchStmtArm = Expr "=>" Body
   Stmt.StructDecl = "struct" Name Body
   ConstKeyword = "const"
+  Stmt.ConstDecl = ConstKeyword Name Annotation? "=" Expr ";"
   DeferKeyword = "defer"
   ReturnKeyword = "return"
   DeleteKeyword = "delete"

@@ -19,7 +19,9 @@ let b = square(readSensor())
 
 把 square(4) 分别放到必须确定长度的静态数组声明里和普通函数体里。即使两处最终都生成常量 16，语言对这两处的保证也可能不同。若把 4 换成设备读数，哪些位置应当报告错误，哪些位置可以保留调用？
 
-本轮登记问题。显式标记、上下文推断及二者的组合留待讨论。总稿中的 `comptime` 仍为候选写法。
+**已确认（D02）**　显式要求编译期求值写作 `eval(expr)`。括号界定整个表达式的求值范围，取代原先的 `comptime` 前缀。普通函数定义不变。例如 `let a = eval(square(4) + 1);` 在编译时得到 17，a 仍是运行时变量。`eval(square(readSensor()))` 依赖运行时输入，编译器应报错。
+
+**当前实现**　内建 `eval` 接受一个位置实参。前端先解析名字并检查类型，再解释该表达式的 IR，将标量结果写回调用处。与 `cast` 一样，用户声明的同名函数优先。`const` 初始化和定长数组长度已经要求编译期求值，可省略外层 `eval`。下文的目标布局、语法和代码对象示例是设计示意，超出当前标量求值器的范围。
 
 <a id="stage-target"></a>
 
@@ -38,8 +40,8 @@ func offset(index: uint32, stride: uint32) -> uint32 {
     return index * stride
 }
 
-const stride = comptime target.layoutOf(uint8*).size
-const fixed  = comptime offset(3, stride)
+const stride = eval(target.layoutOf(uint8*).size)
+const fixed  = eval(offset(3, stride))
 
 func selectedOffset() -> uint32 {
     return offset(readDeviceIndex(), stride)
@@ -70,9 +72,9 @@ let body = makeOffset(quote { readDeviceIndex() }, 4)
 
 生成器运行时，index 是一段代码，stride 是整数。求出 body 得到相当于 `offset(readDeviceIndex(), 4)` 的程序。即使生成器正在立即执行，也不能递归执行其中引用的设备读取。反过来，生成器要插入的步长必须先在当前阶段可用。这个例子中的 4 取自上例的目标查询。
 
-### 候选写法与待决问题
+### 阶段选择与待决问题
 
-- **调用处显式要求求值。** 容易定位必须取得结果的地方。若嵌套调用都要标注，重复会很多。可以考虑让普通调用继承当前求值环境，遇到代码引用再切换。
+- **调用处显式要求求值。** 容易定位必须取得结果的地方。在 `eval(f(g(4)))` 中，f 和 g 都在编译期执行，无须逐层标注。
 - **由使用位置推断。** 静态数组长度等位置已经表达了时间要求。普通表达式中仅凭参数已知，无法判断作者是否要求立即得到结果，尤其当操作有可观察效果时。
 - **用代码对象显式表示未来行为。** 适合循环生成、拼接和跨库变换。若每个普通目标函数都要求手写引用与插入，会增加系统编程的负担。
 
@@ -88,7 +90,7 @@ let body = makeOffset(quote { readDeviceIndex() }, 4)
 
 ### 定义、引用与调用
 
-以下用 `⟦e⟧ρ` 表示在环境 ρ 中求出 e 的结果。这是描述语言规则的记号，括号里的 e 直接交给求值器。若把它写成普通的严格求值函数 eval(e)，在 eval 接收到参数之前，e 就已经执行了。要把求值器本身做成普通库函数，可以让它接收[专题 02 的程序对象和环境](dynamic.md#semantics)。
+以下用 `⟦e⟧ρ` 表示在环境 ρ 中求出 e 的结果。这是描述语言规则的记号，括号里的 e 直接交给求值器。内建 `eval(e)` 在求出 e 的值之前就指定执行阶段。普通严格求值函数收到参数时，e 已经执行，无法借此改变 e 的执行阶段。要把求值器本身做成普通库函数，可以让它接收[专题 02 的程序对象和环境](dynamic.md#semantics)。
 
 ```text
 ⟦func square(x: int32) -> int32 { return x * x }⟧ρ  → F

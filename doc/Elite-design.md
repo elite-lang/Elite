@@ -152,7 +152,7 @@ import hardware.simulation
 
 ### 1.3　历史起点
 
-早期设计文档（Git 版本 dbf08b0 中的 `doc/设计文档.md`）提出多返回值、重载、文件级宏环境、包内声明互见及基于 LLVM IR 的库。[语法文件](../src/Parser/parser.y)含宏定义与调用产生式，[宏翻译代码](../src/Translater/MacroTranslate.cpp)按名称替换节点，[预扫描代码](../src/Macro/Prescan.cpp)收集函数信息，[阶段管理器](../src/Translater/PassManager.cpp)顺序运行命名阶段列表。这些是静态源码证据。它们未证明卫生宏、动态语法组合、独立包格式或下述安全模型已经可用。
+早期设计文档（Git 版本 dbf08b0 中的 `doc/设计文档.md`）提出多返回值、重载、文件级宏环境、包内声明互见及基于 LLVM IR 的库。[语法文件](https://github.com/elite-lang/Elite/blob/dbf08b090f2594cde3d18ff5c4954c1a77149a38/src/Parser/parser.y)含宏定义与调用产生式，[宏翻译代码](../src/Translater/MacroTranslate.cpp)按名称替换节点，[预扫描代码](../src/Macro/Prescan.cpp)收集函数信息，[阶段管理器](../src/Translater/PassManager.cpp)顺序运行命名阶段列表。这些是静态源码证据。它们未证明卫生宏、动态语法组合、独立包格式或下述安全模型已经可用。
 
 ### 1.4　设计动机与问题的演变
 
@@ -204,7 +204,7 @@ func Pair(T: Type, K: Type) -> Type {
 同一份定义有两种调用方式。
 
 ```elite
-comptime let P = Pair(int32, double);
+let P = Pair(int32, double);
 
 P value;
 ```
@@ -219,7 +219,7 @@ let value = P.create();
 
 第一处允许编译器把字段访问化为固定偏移。第二处只能对运行时取得的类型提出要求，除非后续又生成了专用实现。我们获得的是同一种构造方式，两个调用点所拥有的静态知识仍然不同。
 
-**[讨论 02 · 动态语言特性](design/dynamic.md)**　Elite 只有一种函数。编译时与运行时描述一次调用发生的阶段。同一份普通函数定义可以在编译期间对程序结构进行高层反射、查询与修改。早期示例中的 `comptime func` 不再作为独立函数类别。下文调用处的 `comptime` 仅为候选写法。
+**[讨论 02 · 动态语言特性](design/dynamic.md)**　Elite 只有一种函数。编译时与运行时描述一次调用发生的阶段。同一份普通函数定义可以在编译期间对程序结构进行高层反射、查询与修改。早期示例中的 `comptime func` 不再作为独立函数类别。显式要求编译期求值的写法已确定为 `eval(expr)`。
 
 ### 2.1　程序对象
 
@@ -258,11 +258,11 @@ run(Package, Entry, Arguments, Host)   → Value
 
 [03.7 的求值环境与绑定](design/stages.md#environment)将名字出现的位置、解析所得声明、每次执行的实例与可变存储分开。Lambda 的候选规则在定义处解析自由引用，创建时按捕获方式保存依赖，调用时在调用者环境中求实参。移动语法时还须验证原绑定在新位置是否可用。
 
-原案允许同一函数在编译时和运行时执行。候选规则把执行阶段放在调用点，允许函数体对环境提出要求。编译期必须求得的常量若依赖运行时输入则报错，优化器尝试的常量折叠失败则保留普通调用。含可观察效果的调用不得因提前求值而重复或消失。
+原案允许同一函数在编译时和运行时执行。调用点可用 `eval(expr)` 指定编译期求值，允许函数体对环境提出要求。编译期必须求得的常量若依赖运行时输入则报错，优化器尝试的常量折叠失败则保留普通调用。含可观察效果的调用不得因提前求值而重复或消失。
 
 ```elite
 func square(n: int32) -> int32 { return n * n }
-const width = comptime square(4)
+const width = eval(square(4))
 let measured = square(readSensor())
 ```
 
@@ -299,13 +299,13 @@ let measured = square(readSensor())
 
 [03.8 的简化方案](design/stages.md#generators)将宏与模板归入普通函数。调用阶段与返回对象分别描述。宏展开还需引用实参、插入和检查结果，模板实例化可通过传入类型或配置取得函数或类型。
 
-以 `makeAdder` 为例，可将“执行一个函数”和“生成未来要执行的函数”分开观察。
+以下是超出当前标量求值器范围的设计示意。以 `makeAdder` 为例，可将“执行一个函数”和“生成未来要执行的函数”分开观察。
 
 ```elite
 func makeAdder(n: int32) -> Code<func(int32) -> int32> {
     return quote { func(x: int32) -> int32 { return x + $(n) } }
 }
-const add5 = comptime compile(makeAdder(5))
+const add5 = eval(compile(makeAdder(5)))
 let addN = jit.compile(makeAdder(readInt()))
 ```
 
@@ -706,7 +706,7 @@ class Account {
 extend<T: Serializable> T {
     const func toJson() -> Json {
         let out = Json.object()
-        comptime for f in T.view(Serializable) {
+        for f in eval(T.view(Serializable)) {
             out.put(f.name, encode(self.$(f.name)))
         }
         return out
@@ -714,7 +714,7 @@ extend<T: Serializable> T {
 }
 ```
 
-编译期枚举许可字段并构造访问表达式，实际读取对象发生在调用时。`user.toJson()` 可解析为扩展调用。候选仅在显式导入的集合中查找扩展。点调用是否与同名自由函数完全等价尚待决定。类型构造函数 `Vector(T,N) → Type` 与值转换 `convert(x,T)` 分开检查，生成新类型不会自动获得隐式转换权。
+上例假设生成器在编译期遍历字段视图，循环展开规则仍待确定。编译期枚举许可字段并构造访问表达式，实际读取对象发生在调用时。`user.toJson()` 可解析为扩展调用。候选仅在显式导入的集合中查找扩展。点调用是否与同名自由函数完全等价尚待决定。类型构造函数 `Vector(T,N) → Type` 与值转换 `convert(x,T)` 分开检查，生成新类型不会自动获得隐式转换权。
 
 ### 6.2　私有数据的授权
 
@@ -1131,7 +1131,7 @@ export compiler pass SqlOptimizer {
 
 | 旧构件 | 先记录什么 | 能揭示设计缺口的输入 |
 |---|---|---|
-| [GrammarParser](../src/Parser/GrammarParser.cpp) | 入口、返回树、源区间 | 不完整分组与空文件，ParseFile 尚需补全 |
+| [GrammarParser](https://github.com/elite-lang/Elite/blob/dbf08b090f2594cde3d18ff5c4954c1a77149a38/src/Parser/GrammarParser.cpp) | 入口、返回树、源区间 | 不完整分组与空文件，ParseFile 尚需补全 |
 | [MacroTranslate](../src/Translater/MacroTranslate.cpp) | 替换前后绑定 | 参数与内部临时变量同名，两次展开使用不同实参 |
 | [Prescan](../src/Macro/Prescan.cpp) | 声明与查找结果 | 跨文件前向引用，同名但不同作用域 |
 | [PassManager](../src/Translater/PassManager.cpp) | 顺序及每步改动 | 签名改变后旧分析是否仍被消费 |
@@ -1584,7 +1584,7 @@ entry func main() { print("math") }
 | 编号 | 要作出的选择 | 取舍与判据 |
 |---|---|---|
 | D01 | 首次引导与常规编译各需固定哪些语义，库能否替换验证规则 | 用库定义循环后，退出清理和资源检查由谁保证 |
-| D02 | 如何确定一次调用的执行阶段，代码修改何时生效，布局查询默认面向谁 | T1 的宿主与目标差异能否从调用处判断 |
+| D02 | 显式求值已采用 `eval(expr)`，其余位置如何推断阶段，代码修改何时生效，布局查询默认面向谁 | T1 的宿主与目标差异能否从调用处判断 |
 | D03 | 对象指针默认指向 entry 或显式投影，字段默认内联或自动选择 | T2 中指针逃逸、ABI 稳定性及隐藏分配 |
 | D04 | 默认约束称为纯还是自身可写，const 是否限制全部外部写入 | 用只读对象向日志写入的例子确定术语与权限 |
 | D05 | 普通赋值是否允许隐式复制昂贵资源，标量转移如何诊断 | 能否从调用处判断分配、移动和析构 |
@@ -1602,6 +1602,8 @@ entry func main() { print("math") }
 | D17 | 可选 GC 的根管理与跨包托管契约如何划分，哪些接口需要后端提供 | 在嵌套分配、跨包收集和仅剩弱引用时检查存活集合，验证无 GC 构建能完全裁剪 |
 
 **修订条目模板**　编号、状态、适用范围、候选、最小反例、选择理由、代价、受影响章节、正反测试、重审条件。后续若推翻已采纳决议，保留旧理由并记录触发变化的证据。
+
+**讨论 03.1（D02）**　确认采用 `eval(expr)` 替代候选前缀 `comptime`。括号明确求值范围，无须新增关键字。内建形式须在实参执行前指定阶段。第 2、6 节及[阶段专题](design/stages.md)同步更新。默认环境和布局查询仍待讨论。
 
 **讨论 07.1**　新增 D17，以分配过程中触发回收和跨包保活检验可选 GC 的库化边界。
 
@@ -1631,7 +1633,7 @@ entry func main() { print("math") }
 
 **讨论 03.3**　补充统一求值方案。D02 继续比较返回目标实现与保留可跨阶段求值的函数对象两种契约。
 
-**讨论 03.2**　用交叉编译比较同一函数在生成器和目标程序中的调用。D02 保留阶段标记、默认环境和布局参数的选择。
+**讨论 03.2**　用交叉编译比较同一函数在生成器和目标程序中的调用。D02 当时保留阶段标记、默认环境和布局参数的选择。显式标记已在 03.1 更新。
 
 **讨论 02.7–02.13**　建立自描述结构与求值模型，增加函数生成器反射自身的验收例，并以 Verilog 验证领域对象扩展的设计边界。D01、D02、D10 继续开放。
 

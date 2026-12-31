@@ -173,6 +173,11 @@ ELITE_NODE(DirectInit, Decl,
     (name, Name, Identifier, One),
     (arguments, Arguments, Expr, Many))
 
+ELITE_NODE(ConstDecl, Decl,
+    (name, Name, Identifier, One),
+    (type, Type, TypeExpr, Optional),
+    (initializer, Initializer, Expr, One))
+
 ELITE_NODE(VarDecl, Decl,
     (name, Name, Identifier, One),
     (type, Type, TypeExpr, Optional),

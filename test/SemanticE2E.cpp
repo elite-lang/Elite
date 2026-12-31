@@ -570,4 +570,65 @@ TEST_CASE_FIXTURE(SemanticFile, "Reflection.TypeIdentityAndComposition") {
     auto& pointer = returned(translate("func f(p: *const Int) -> Int { return sizeOf(typeOf(p)); }"));
     CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(pointer).value, sizeof(void*));
 }
+
+TEST_CASE_FIXTURE(SemanticFile, "Eval.FoldsOrdinaryFunctionsBeforeCodegen") {
+    const auto& mod = translate(R"(
+        const width: Int = eval(square(4));
+        func main() -> Int {
+            const n = 5;
+            return eval(width + sum(n) + factorial(3));
+        }
+        func square(x: Int) -> Int { return x * x; }
+        func sum(n: Int) -> Int {
+            let total = 0;
+            for (let i = 0; i <= n; i++) {
+                if (i == 0) { continue; }
+                total = total + i;
+            }
+            return total;
+        }
+        func factorial(n: Int) -> Int {
+            if (n <= 1) { return 1; }
+            return n * factorial(n - 1);
+        }
+    )");
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(returned(mod)).value, 37);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Eval.ScalarSemantics") {
+    const auto& mod = translate(R"(
+        func main() -> Int {
+            const n = 2;
+            let data: [Int; n + 1] = [1, 2, 3];
+            const ok = true || (1 / 0 == 0);
+            return eval(calculate(ok));
+        }
+        func calculate(ok: Bool) -> Int {
+            let i = 0;
+            do { defer i = i + 1; } until (i == 3);
+            if (ok) { return Int(2.5 * 4.0) + i; }
+            return 0;
+        }
+    )");
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(returned(mod)).value, 13);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Eval.Diagnostics") {
+    auto rejects = [&](std::string_view code, std::string_view reason) {
+        CHECK(diagnostic(code).find(reason) != std::string::npos);
+    };
+    rejects("func f() -> Int { return eval(); }", "Expected eval(expression)");
+    rejects("func f() -> Int { return eval(1, 2); }", "Expected eval(expression)");
+    rejects("func f() -> Int { return eval(x: 1); }", "Expected eval(expression)");
+    rejects("func f(x: Int) -> Int { return eval(x); }", "runtime storage");
+    rejects("func f() -> Int; const x = f();", "external function");
+    rejects("const a = b; const b = a;", "Cyclic constant");
+    rejects("const x = 1 / 0;", "division by zero");
+    rejects("const x = 1 << 32;", "invalid shift");
+    rejects("const x = Byte(300.0);", "out of range");
+    rejects("const x: Bool = 1;", "type mismatch");
+    rejects("func f() -> Void { let x = 1; { const x = 2; x++; } }", "Not writable");
+    rejects("func f() -> Int { return f(); } const n = f();", "call depth limit");
+    rejects("func f() -> Int { while (true) {} return 0; } const n = f();", "step limit");
+}
 }
