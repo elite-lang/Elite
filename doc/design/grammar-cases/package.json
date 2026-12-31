@@ -1,0 +1,7 @@
+{
+  "name": "elite-grammar-cases", "private": true,
+  "dependencies": {
+    "ohm-js": "17.5.0",
+    "ometajs": "4.0.0"
+  }
+}

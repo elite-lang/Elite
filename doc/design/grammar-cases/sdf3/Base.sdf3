@@ -1,0 +1,10 @@
+module Base
+
+context-free sorts
+  Expr
+
+lexical syntax
+  LAYOUT = [\ ]
+
+context-free syntax
+  Expr.X = "x"
