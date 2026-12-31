@@ -27,12 +27,32 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
     auto object = [&](A::Expr base) -> std::optional<Meta> {
         if (base.is<A::Identifier>())
             if (auto v = constant(base.as<A::Identifier>().name())) return *v;
+        if (base.is<A::QuoteExpr>()) return quote(base.as<A::QuoteExpr>().fragment());
         return reflect(base);
+    };
+    auto children = [](const SyntaxValue& syntax) {
+        std::vector<A::NodeRef> result;
+        const auto& node = syntax.fragment.node();
+        for (const auto& field : node->schema().fields)
+            if (field.type == A::Type::Child)
+                for (const auto& item : node->get(field.name)) result.push_back(item.asChild());
+        return result;
     };
     if (expr.is<A::IndexExpr>()) {
         auto index = expr.as<A::IndexExpr>();
         auto base = object(index.object());
-        if (!base || !std::holds_alternative<Fields>(*base)) return {};
+        if (!base) return {};
+        if (auto syntax = std::get_if<SyntaxValue>(&*base)) {
+            auto indices = index.indices();
+            if (indices.size() != 1 || !indices.front().is<A::IntLiteral>())
+                throw std::invalid_argument("Expected one constant syntax index");
+            auto n = indices.front().as<A::IntLiteral>().value();
+            auto nodes = children(*syntax);
+            if (n < 0 || static_cast<size_t>(n) >= nodes.size())
+                throw std::invalid_argument("Syntax child index out of bounds");
+            return SyntaxValue{A::Syntax(nodes[n]), syntax->environment};
+        }
+        if (!std::holds_alternative<Fields>(*base)) return {};
         auto record = std::get<Fields>(*base).record;
         auto indices = index.indices();
         if (indices.size() != 1 || !indices.front().is<A::IntLiteral>())
@@ -47,6 +67,13 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         auto base = object(member.object());
         if (!base) return {};
         auto key = member.member().name();
+        if (auto syntax = std::get_if<SyntaxValue>(&*base)) {
+            if (key == "kind") return text(syntax->fragment.kind());
+            if (key == "line") return number(syntax->fragment.node()->source.line);
+            if (key == "column") return number(syntax->fragment.node()->source.column);
+            if (key == "childCount") return number(children(*syntax).size());
+            throw std::invalid_argument("Unknown syntax property: " + key);
+        }
         if (auto fields = std::get_if<Fields>(&*base)) {
             if (key == "length") return number(builder.types.definition(*fields->record).fields.size());
             throw std::invalid_argument("Unknown field list property: " + key);

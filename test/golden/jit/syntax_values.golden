@@ -1,0 +1,106 @@
+#case quote an expression block and evaluate each argument once
+<<< square
+func squareExpr(e: Syntax) -> Syntax {
+    return quote { let t = $(e); t * t };
+}
+func main() -> Int {
+    let t = 6;
+    let s: Syntax = squareExpr(quote { t++ });
+    return $(s) + t - 1;
+}
+>>> --run
+exit 42
+#case end
+#case inspect a tree without resolving its discarded branch
+<<< inspect
+func first(tree: Syntax) -> Syntax { return tree[0]; }
+func main() -> Int {
+    let x = 40;
+    let tree = quote { x + missing() };
+    let left = first(tree);
+    { let x = 0; return $(left) + tree.childCount; }
+}
+>>> --run
+exit 42
+#case end
+#case rebinding snapshots earlier fragments and each insertion gets fresh locals
+<<< compose
+func build(e: Syntax) -> Syntax {
+    let result = e;
+    result = quote { $(result) + 1 };
+    result = quote { let e = 2; $(result) * e };
+    return result;
+}
+func main() -> Int {
+    const body: Syntax = build(quote { 9 });
+    return $(body) + $(body) + 2;
+}
+>>> --run
+exit 42
+#case end
+#case syntax in a closure captures the original symbol
+<<< closure
+func main() -> Int {
+    let x = 40;
+    let body = quote { x };
+    let f: Fn(Int, Int) = (x: Int) => $(body) + x;
+    return f(2);
+}
+>>> --run
+exit 42
+#case end
+#case statements and trailing body syntax
+<<< statements
+func twice(s: Syntax) -> Syntax { return quote { $(s); $(s); }; }
+func main() -> Int {
+    let x = 38;
+    let saved = twice(quote { x++; });
+    $(saved);
+    @twice() { x++; };
+    return x;
+}
+>>> --run
+exit 42
+#case end
+#case expression result is read before deferred cleanup
+<<< cleanup
+func read(e: Syntax) -> Syntax {
+    return quote { let p = new Int($(e)); defer delete p; *p };
+}
+func main() -> Int { return @read(42); }
+>>> --run
+exit 42
+#case end
+#case compile time and JIT share block expression semantics
+<<< compiletime
+const s: Syntax = quote { let t = 20; t + 1 };
+func main() -> Int { return eval($(s)) + $(s); }
+>>> --run
+exit 42
+#case end
+#case imported generator resolves helpers at definition site
+<<< library
+>>> --run {root}/test/fixtures/syntax-values/app/main.e
+exit 42
+#case end
+#case lift compile time stride without evaluating runtime input early
+<<< stride
+func offset(index: Syntax, stride: Int) -> Syntax {
+    let step = literal(stride);
+    return quote { $(index) * $(step) };
+}
+func main() -> Int {
+    let i = 10;
+    let code = offset(quote { i++ }, 2 + 2);
+    return $(code) + @offset(i - 10, 2);
+}
+>>> --run
+exit 42
+#case end
+#case ordinary function inspects unevaluated syntax and returns a scalar
+<<< inspectScalar
+func count(s: Syntax) -> Int { return s.childCount; }
+func main() -> Int { return 40 + count(quote { missing() * unknown }); }
+>>> --run
+exit 42
+#case end

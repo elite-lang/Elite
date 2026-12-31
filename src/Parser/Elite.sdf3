@@ -1,6 +1,6 @@
 module Elite
 context-free start-symbols Program
-context-free sorts Program Stmt Expr Name Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm
+context-free sorts Program Stmt Expr Fragment Prefix Name Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm
 lexical syntax
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -75,7 +75,11 @@ context-free syntax
   Arg.NamedArg = ID ":" Expr
   Expr.MacroCall = "@" Name "(" {Expr ","}* ")" Body?
   Expr.LambdaExpr = "(" {Param ","}* ")" "=>" Expr {group Lambda, right}
-  Expr.QuoteExpr = "quote" "{" Expr "}"
+  Expr.QuoteExpr = "quote" "{" Fragment "}"
+  Fragment = Expr
+  Fragment.BlockExpr = Prefix Expr
+  Prefix.Block = Stmt+
+  Fragment.Block = Stmt*
   Expr.SpliceExpr = "$" "(" Expr ")"
   Type.NamedType = PATH
   Type.ApplyType = ID "(" {Type ","}* ")"

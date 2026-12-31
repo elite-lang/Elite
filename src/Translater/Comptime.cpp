@@ -188,6 +188,13 @@ struct Frame {
             case CompareOp::GreaterEqual: return a >= b;
             }
         }
+        if (auto x = dynamic_cast<const BlockExpr*>(&e)) {
+            for (auto stmt : x->body.statements)
+                if (exec(*stmt) != Flow::Next) fail("block expression terminated before result");
+            auto value = eval(x->result);
+            cleanup(x->body.onFallthrough);
+            return value;
+        }
         if (auto x = dynamic_cast<const LetExpr*>(&e)) {
             locals[&x->variable] = eval(x->initializer);
             return eval(x->body);

@@ -1,0 +1,14 @@
+#case syntax fragments
+<<< block
+return quote { let t = $(e); t * t };
+>>> ast block
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.QuoteExpr(fragment=Elite.BlockExpr(body=Elite.Block(statements=[Elite.VarDecl(name=Elite.Identifier(name="t"), type=none, initializer=Elite.SpliceExpr(expression=Elite.Identifier(name="e")))]), result=Elite.BinaryExpr(op="*", left=Elite.Identifier(name="t"), right=Elite.Identifier(name="t")))))])
+<<< statements
+let s: Syntax = quote { $(body); $(body); };
+>>> ast statements
+Elite.Program(statements=[Elite.VarDecl(name=Elite.Identifier(name="s"), type=Elite.NamedType(name="Syntax"), initializer=Elite.QuoteExpr(fragment=Elite.Block(statements=[Elite.ExprStmt(expression=Elite.SpliceExpr(expression=Elite.Identifier(name="body"))), Elite.ExprStmt(expression=Elite.SpliceExpr(expression=Elite.Identifier(name="body")))])))])
+<<< compose
+return $(build(quote { x + y }));
+>>> ast compose
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.SpliceExpr(expression=Elite.CallExpr(callee=Elite.Identifier(name="build"), arguments=[Elite.QuoteExpr(fragment=Elite.BinaryExpr(op="+", left=Elite.Identifier(name="x"), right=Elite.Identifier(name="y")))])))])
+#case end

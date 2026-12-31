@@ -2,6 +2,7 @@
 #include "IR/Reflection.h"
 #include "Comptime.h"
 #include <set>
+#include <tuple>
 #include <charconv>
 #include <cmath>
 #include <algorithm>
@@ -34,6 +35,7 @@ struct Translation::Run {
     std::map<std::string, const I::Type*> namedTypes;
     std::map<std::string, A::MacroDecl> macros;
     std::map<std::string, A::FunctionDecl> generators;
+    std::set<std::string> syntaxExports;
     std::map<std::string, Meta> globals;
     Imports fileImports;
     std::function<void(Imports&, const std::string&)> addImport;
@@ -46,6 +48,17 @@ struct Translation::Run {
     unsigned serial = 0;
     unsigned depth = 0;
     unsigned remaining = 10000;
+
+    struct Expansion {
+        Run& run;
+        explicit Expansion(Run& run) : run(run) {
+            if (run.depth >= 64 || !run.remaining)
+                throw std::invalid_argument("Syntax expansion limit");
+            --run.remaining;
+            ++run.depth;
+        }
+        ~Expansion() { --run.depth; }
+    };
 
     Run(const IRTranslate& p, I::IRContext& c, const I::ModuleSymbol* m = nullptr)
         : pass(p), context(c), module(m) {}
@@ -75,7 +88,7 @@ Translation::Translation(Run& r, Translation* outer)
     : context(r.context), builder(context), run(r),
       visible(outer ? outer->visible : r.fileImports), parent(outer),
       function(outer ? outer->function : nullptr), localOwner(outer ? outer->localOwner : nullptr),
-      loop(outer ? outer->loop : nullptr) {}
+      loop(outer ? outer->loop : nullptr), quoteScope(outer ? outer->quoteScope : nullptr) {}
 
 static I::Origin source(const A::Syntax& syntax) {
     const auto& range = syntax.node()->source;
@@ -155,9 +168,14 @@ static bool metaType(A::TypeExpr annotation, bool syntax) {
            annotation.as<A::NamedType>().name() == (syntax ? "Syntax" : "Type");
 }
 
+static bool syntaxFunction(A::FunctionDecl fn) {
+    return metaType(fn.result(), true) ||
+        std::ranges::any_of(fn.parameters(), [](auto p) { return metaType(p.type(), true); });
+}
+
 bool Translation::matchesMeta(A::TypeExpr annotation, const Meta& value) {
     return (std::holds_alternative<const I::Type*>(value) && metaType(annotation, false)) ||
-           (std::holds_alternative<Template>(value) && metaType(annotation, true));
+           (std::holds_alternative<SyntaxValue>(value) && metaType(annotation, true));
 }
 
 const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type& expected) {
@@ -230,12 +248,38 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
     Translation frame(run);
     for (size_t i = 0; i < params.size(); ++i) {
         auto p = params[i];
-        if (p.defaultValue() || !matchesMeta(p.type(), args[i]) ||
+        bool matches = matchesMeta(p.type(), args[i]);
+        if (auto scalar = std::get_if<const I::ConstantExpr*>(&args[i]); scalar && syntaxFunction(fn))
+            matches = &frame.type(p.type()) == &(*scalar)->type;
+        if (p.defaultValue() || !matches ||
             !frame.symbols.emplace(p.name().name(), args[i]).second)
             throw std::invalid_argument("Invalid compile-time argument: " + p.name().name());
     }
+    std::set<std::string> mutableSyntax;
     for (auto stmt : fn.body().value().statements()) {
-        if (stmt.is<A::VarDecl>() && frame.bindConstant(stmt.as<A::VarDecl>())) continue;
+        if (stmt.is<A::ConstDecl>()) {
+            auto decl = stmt.as<A::ConstDecl>();
+            auto value = frame.syntaxConstant(decl);
+            if (!value || !frame.symbols.emplace(decl.name().name(), *value).second)
+                throw std::invalid_argument("Invalid Syntax constant: " + decl.name().name());
+            continue;
+        }
+        if (stmt.is<A::VarDecl>() && frame.bindConstant(stmt.as<A::VarDecl>())) {
+            auto id = stmt.as<A::VarDecl>().name().name();
+            if (std::holds_alternative<SyntaxValue>(*frame.constant(id))) mutableSyntax.insert(id);
+            continue;
+        }
+        if (stmt.is<A::ExprStmt>() && stmt.as<A::ExprStmt>().expression().is<A::AssignExpr>()) {
+            auto assignment = stmt.as<A::ExprStmt>().expression().as<A::AssignExpr>();
+            auto id = identifier(assignment.target());
+            if (assignment.op() != "=" || !mutableSyntax.contains(id))
+                throw std::invalid_argument("Expected mutable Syntax binding: " + id);
+            auto next = frame.evaluate(assignment.value());
+            if (!next || !std::holds_alternative<SyntaxValue>(*next))
+                throw std::invalid_argument("Expected Syntax assignment: " + id);
+            std::get<Meta>(frame.symbols.at(id)) = *next;
+            continue;
+        }
         if (stmt.is<A::ReturnStmt>()) {
             auto result = stmt.as<A::ReturnStmt>().value();
             if (result) {
@@ -245,6 +289,14 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
                     if (!ref || &ref->type != &expected)
                         throw std::invalid_argument("Generated function signature mismatch: " + name);
                     return &ref->function;
+                }
+                if (syntaxFunction(fn) && !metaType(fn.result(), true) && !metaType(fn.result(), false)) {
+                    const auto& target = frame.type(fn.result());
+                    const auto& value = frame.expected(result.value(), target);
+                    if (&value.type != &target)
+                        throw std::invalid_argument("Compile-time result type mismatch: " + name);
+                    if (auto scalar = dynamic_cast<const I::ConstantExpr*>(&value)) return scalar;
+                    return &frame.fold(value);
                 }
                 auto value = frame.evaluate(result.value());
                 if (value && matchesMeta(fn.result(), *value))
@@ -263,6 +315,117 @@ bool Translation::shadowsBuiltin(const std::string& name) const {
         std::ranges::any_of(visible.units, [&](auto& entry) { return entry.second->exports.contains(name); });
 }
 
+Translation::SyntaxValue Translation::quote(A::Syntax fragment) {
+    auto env = std::shared_ptr<Translation>(new Translation(run));
+    env->localOwner = localOwner;
+    env->symbols = snapshot();
+    env->visible = visible;
+    return {fragment, std::move(env)};
+}
+
+Translation::SyntaxValue Translation::literal(A::Expr expr) {
+    const auto& scalar = fold(expression(expr));
+    static const auto registry = [] {
+        A::Registry r;
+        A::registerEliteNodes(r);
+        return r;
+    }();
+    auto make = [&](const char* kind, A::Value value) {
+        auto node = registry.make(kind, {{std::move(value)}}, expr.node()->source);
+        return SyntaxValue{A::Syntax(node), {}, &scalar};
+    };
+    if (auto i = dynamic_cast<const I::IntegerConstant*>(&scalar)) {
+        if (i->value < 0 && !static_cast<const I::IntegerType&>(i->type).isSigned)
+            return make(A::WideIntLiteral::kindName(), A::Value(std::to_string(static_cast<uint64_t>(i->value))));
+        return make(A::IntLiteral::kindName(), A::Value(i->value));
+    }
+    if (auto b = dynamic_cast<const I::BoolConstant*>(&scalar))
+        return make(A::BoolLiteral::kindName(), A::Value(int64_t(b->value)));
+    if (auto f = dynamic_cast<const I::FloatConstant*>(&scalar)) {
+        char buf[64];
+        auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), f->value);
+        if (ec == std::errc{}) return make(A::FloatLiteral::kindName(), A::Value(std::string(buf, end)));
+    }
+    throw std::invalid_argument("literal expects a compile-time scalar");
+}
+
+Translation::Meta Translation::generate(Run& owner, A::FunctionDecl fn,
+                                         const std::vector<A::Syntax>& args, bool autoQuote) {
+    auto params = fn.parameters();
+    auto name = fn.name().name();
+    if (params.size() != args.size()) throw std::invalid_argument("Wrong argument count: " + name);
+    std::vector<Meta> values;
+    for (size_t i = 0; i < args.size(); ++i) {
+        auto annotation = params[i].type();
+        if (autoQuote && metaType(annotation, true)) {
+            values.emplace_back(quote(args[i]));
+        } else if (metaType(annotation, true) || metaType(annotation, false)) {
+            auto value = evaluate(args[i].as<A::Expr>());
+            if (!value || !matchesMeta(annotation, *value))
+                throw std::invalid_argument("Invalid compile-time argument: " + params[i].name().name());
+            values.push_back(*value);
+        } else {
+            const auto& target = Translation(owner).type(annotation);
+            const auto& value = expected(args[i].as<A::Expr>(), target);
+            if (&value.type != &target) throw std::invalid_argument("Scalar argument type mismatch: " + name);
+            values.emplace_back(&fold(value));
+        }
+    }
+    return Translation(owner).invoke(name, std::move(values));
+}
+
+Translation::SyntaxValue Translation::splice(A::SpliceExpr node) {
+    auto expr = node.expression();
+    // A generated local with the same name as a generator argument must
+    // not shadow that argument inside an antiquotation.
+    auto& scope = quoteScope ? *quoteScope : *this;
+    if (auto value = scope.evaluate(expr)) {
+        if (auto syntax = std::get_if<SyntaxValue>(&*value)) return *syntax;
+    } else if (expr.is<A::Identifier>()) {
+        if (auto arg = std::get_if<Argument>(scope.lookup(identifier(expr))))
+            return arg->caller.quote(arg->syntax);
+    }
+    throw std::invalid_argument("Expected Syntax in splice");
+}
+
+const I::ValueExpr& Translation::insert(const SyntaxValue& syntax) {
+    if (syntax.literal) return *syntax.literal;
+    if (syntax.fragment.is<A::Block>())
+        throw std::invalid_argument("Statement syntax requires a statement splice");
+    auto& env = *syntax.environment;
+    Run::Expansion guard(env.run);
+    Translation frame(env.run, &env);
+    frame.localOwner = localOwner;
+    frame.quoteScope = &env;
+    frame.insertionSite = this;
+    return frame.expression(syntax.fragment.as<A::Expr>());
+}
+
+static std::pair<std::string, std::string> qualifiedName(A::MemberExpr);
+
+Translation::Run* Translation::syntaxGenerator(const std::string& name, const std::string& qualifier) {
+    if (qualifier.empty()) {
+        if (lookup(name) || run.callables.contains(name)) return nullptr;
+        if (auto it = run.generators.find(name); it != run.generators.end())
+            return syntaxFunction(it->second) ? &run : nullptr;
+    }
+    if (!std::ranges::any_of(visible.units, [&](const auto& entry) {
+        return entry.second->syntaxExports.contains(name) &&
+               (qualifier.empty() || (visible.qualifiers.contains(qualifier) &&
+                visible.qualifiers.at(qualifier).contains(entry.first)));
+    })) return nullptr;
+    return &visible.imported(name, &Run::syntaxExports, "syntax function", qualifier);
+}
+
+std::optional<Translation::Meta> Translation::syntaxConstant(A::ConstDecl decl) {
+    if (decl.type() ? !metaType(decl.type().value(), true) : !decl.initializer().is<A::QuoteExpr>())
+        return {};
+    auto value = evaluate(decl.initializer());
+    if (!value || !std::holds_alternative<SyntaxValue>(*value))
+        throw std::invalid_argument("Expected Syntax initializer: " + decl.name().name());
+    return value;
+}
+
 std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
     if (auto reflected = reflect(expr)) return reflected;
     if (expr.is<A::Identifier>()) {
@@ -274,21 +437,29 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
         if (lookup(name)) return {};
         if (auto type = namedType(name)) return type;
     }
-    if (expr.is<A::QuoteExpr>()) {
-        // Snapshot names now. A returned quote can outlive its generator frame.
-        auto env = std::shared_ptr<Translation>(new Translation(run));
-        env->localOwner = localOwner;
-        env->symbols = snapshot();
-        env->visible = visible;
-        auto fragment = expr.as<A::QuoteExpr>().fragment().as<A::Expr>();
-        return Template([env, fragment]() -> const I::ValueExpr& { return env->expression(fragment); });
-    }
+    if (expr.is<A::QuoteExpr>()) return quote(expr.as<A::QuoteExpr>().fragment());
     if (expr.is<A::CallExpr>()) {
         auto call = expr.as<A::CallExpr>();
-        if (!call.callee().is<A::Identifier>()) return {};
-        auto name = identifier(call.callee());
-        if (name != "Fn" && !run.generators.contains(name)) return {};
-        if (lookup(name)) return {};
+        std::string name, qualifier;
+        Run* owner = &run;
+        if (call.callee().is<A::Identifier>()) {
+            name = identifier(call.callee());
+            if (lookup(name)) return {};
+            if (name == "literal" && !shadowsBuiltin(name)) {
+                auto args = call.arguments();
+                if (args.size() != 1) throw std::invalid_argument("literal expects one argument");
+                return literal(args.front());
+            }
+            if (name != "Fn" && !run.generators.contains(name)) owner = syntaxGenerator(name);
+        } else if (call.callee().is<A::MemberExpr>()) {
+            std::tie(qualifier, name) = qualifiedName(call.callee().as<A::MemberExpr>());
+            owner = syntaxGenerator(name, qualifier);
+        } else return {};
+        if (!owner) return {};
+        if (auto fn = owner->generators.find(name); fn != owner->generators.end() && syntaxFunction(fn->second)) {
+            auto args = call.arguments();
+            return generate(*owner, fn->second, {args.begin(), args.end()}, false);
+        }
         std::vector<Meta> values;
         for (auto arg : call.arguments()) {
             auto value = evaluate(arg);
@@ -626,9 +797,15 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
         bool generatesFunction = fn.result().is<A::ApplyType>() &&
             fn.result().as<A::ApplyType>().name() == "Fn" &&
             std::ranges::any_of(fn.parameters(), [](auto p) { return metaType(p.type(), false); });
-        if (!generatesFunction && !metaType(fn.result(), false) && !metaType(fn.result(), true)) continue;
-        if (!fn.body() || !fn.modifiers().empty() || !run.generators.emplace(name, fn).second)
+        bool syntax = syntaxFunction(fn);
+        if (!generatesFunction && !metaType(fn.result(), false) && !syntax) continue;
+        auto modifiers = fn.modifiers();
+        if (!fn.body() || (!modifiers.empty() && (!syntax || modifiers.size() != 1 ||
+            (modifiers.front().name() != "public" && modifiers.front().name() != "private"))) ||
+            !run.generators.emplace(name, fn).second)
             throw std::invalid_argument("Invalid compile-time function: " + name);
+        if (syntax && (modifiers.empty() || modifiers.front().name() == "public"))
+            run.syntaxExports.insert(name);
     }
     for (auto d : declarations) {
         if (d.is<A::ConstDecl>()) {
@@ -640,7 +817,12 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
         }
     }
     for (auto d : declarations) {
-        if (d.is<A::ImportDecl>() || d.is<A::EnumDecl>() || d.is<A::ConstDecl>() ||
+        if (d.is<A::ConstDecl>()) {
+            auto decl = d.as<A::ConstDecl>();
+            if (auto value = syntaxConstant(decl)) run.globals.emplace(decl.name().name(), *value);
+            continue;
+        }
+        if (d.is<A::ImportDecl>() || d.is<A::EnumDecl>() ||
             d.is<A::LifecycleDecl>() || d.is<A::AnnotationDecl>()) continue;
         if (d.is<A::VarDecl>()) {
             located(d, [&] {
@@ -961,7 +1143,8 @@ const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items, I::Sta
             auto decl = item.as<A::ConstDecl>();
             auto name = decl.name().name();
             located(item, [&] {
-                if (symbols.contains(name) || !symbols.emplace(name, Meta{&scalar(decl)}).second)
+                auto value = syntaxConstant(decl);
+                if (symbols.contains(name) || !symbols.emplace(name, value ? *value : Meta{&scalar(decl)}).second)
                     throw std::invalid_argument("Duplicate constant: " + name);
             });
             continue;
@@ -1102,11 +1285,14 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
             if (!type) throw std::invalid_argument("Expected compile-time Type as first argument to cast");
             return convert(*type, args.back());
         }
-        if (!indirect && run.generators.contains(name)) {
-            auto value = evaluate(syntax);
-            if (auto fn = std::get_if<const I::FunctionSymbol*>(&value.value()))
+    }
+    if (!indirect) {
+        if (auto value = evaluate(syntax)) {
+            if (auto fn = std::get_if<const I::FunctionSymbol*>(&*value))
                 return context.create<I::FunctionRefExpr>(source(syntax), **fn);
-            throw std::invalid_argument("Compile-time result in runtime position: " + name);
+            if (auto scalar = std::get_if<const I::ConstantExpr*>(&*value)) return **scalar;
+            throw std::invalid_argument("Compile-time result in runtime position: " +
+                (callee.is<A::Identifier>() ? identifier(callee) : callee.as<A::MemberExpr>().member().name()));
         }
     }
     // Bind in source order if signature order differs or a borrowed argument
@@ -1286,6 +1472,30 @@ const I::PlaceExpr& Translation::projectionBase(A::Expr e) {
     return context.create<I::MaterializeExpr>(source(e), value);
 }
 
+// Splicing can cross a lambda whose parameter shadows the quoted name.
+// Forward captures by symbol identity, following the insertion site for
+// runtime storage while keeping name lookup in the definition environment.
+const I::PlaceExpr& Translation::reference(A::Expr e, const I::VariableSymbol& variable) {
+    if (variable.owner == localOwner) {
+        if (auto p = dynamic_cast<const I::ParameterSymbol*>(&variable))
+            return context.create<I::ParameterRefExpr>(source(e), *p);
+        return builder.local(dynamic_cast<const I::LocalSymbol&>(variable));
+    }
+    for (auto scope = this; scope; scope = scope->insertionSite ? scope->insertionSite : scope->parent) {
+        if (!scope->lambdaFrame) continue;
+        if (auto it = scope->captured.find(&variable); it != scope->captured.end())
+            return context.create<I::ParameterRefExpr>(source(e), *it->second);
+        const auto& outer = scope->parent->reference(e, variable);
+        const auto& binding = context.create<I::ParameterSymbol>(source(e), variable.name, variable.type,
+                                                                  false, scope->function);
+        scope->captured.emplace(&variable, &binding);
+        scope->captures.push_back(&binding);
+        scope->snapshots.push_back(&scope->parent->builder.load(outer));
+        return context.create<I::ParameterRefExpr>(source(e), binding);
+    }
+    throw std::invalid_argument("Variable outside its lifetime: " + variable.name);
+}
+
 const I::PlaceExpr& Translation::place(A::Expr e) {
     SourceScope scopeOrigin(builder, e);
     auto dereference = [&](const I::ValueExpr& value) -> const I::PlaceExpr& {
@@ -1327,29 +1537,12 @@ const I::PlaceExpr& Translation::place(A::Expr e) {
         return *base;
     }
     auto name = identifier(e);
-    for (auto scope = this; scope; scope = scope->parent) {
-        auto it = scope->symbols.find(name);
-        if (it != scope->symbols.end()) {
-            auto& binding = it->second;
-            if (auto variable = std::get_if<const I::VariableSymbol*>(&binding)) {
-                if (auto p = dynamic_cast<const I::ParameterSymbol*>(*variable))
-                    return context.create<I::ParameterRefExpr>(source(e), *p);
-                return builder.local(dynamic_cast<const I::LocalSymbol&>(**variable));
-            }
-            if (auto arg = std::get_if<Argument>(&binding))
-                return arg->caller.place(arg->syntax);
-            throw std::invalid_argument("Not writable: " + name);
-        }
-        if (scope->lambdaFrame) {
-            // Resolve through each enclosing lambda, forwarding transitive captures.
-            const auto& outer = scope->parent->place(e);
-            const auto& binding = context.create<I::ParameterSymbol>(source(e), name, outer.type,
-                                                                      false, scope->function);
-            scope->symbols.emplace(name, &binding);
-            scope->captures.push_back(&binding);
-            scope->snapshots.push_back(&scope->parent->builder.load(outer));
-            return context.create<I::ParameterRefExpr>(source(e), binding);
-        }
+    if (auto binding = lookup(name)) {
+        if (auto variable = std::get_if<const I::VariableSymbol*>(binding))
+            return reference(e, **variable);
+        if (auto arg = std::get_if<Argument>(binding))
+            return arg->caller.place(arg->syntax);
+        throw std::invalid_argument("Not writable: " + name);
     }
     if (run.pending.contains(name)) throw std::invalid_argument("Not writable: " + name);
     throw std::invalid_argument("Unbound variable: " + name);
@@ -1383,6 +1576,18 @@ const I::ValueExpr& Translation::read(A::Identifier id) {
     return builder.load(place(id));
 }
 
+// @f(arg) is the surface shorthand for $(f(quote { arg })).
+std::optional<Translation::SyntaxValue> Translation::syntaxCall(A::MacroCall call) {
+    auto name = identifier(call.callee());
+    if (run.macros.contains(name) || run.pass.macros.contains(name)) return {};
+    auto owner = syntaxGenerator(name);
+    if (!owner || !metaType(owner->generators.at(name).result(), true)) return {};
+    auto actual = call.arguments();
+    std::vector<A::Syntax> args(actual.begin(), actual.end());
+    if (call.body()) args.emplace_back(call.body().value());
+    return std::get<SyntaxValue>(generate(*owner, owner->generators.at(name), args, true));
+}
+
 // Macro bodies end in a result expression or a template return. Bind syntax lazily
 // so unused arguments disappear and spliced names retain the caller's scope.
 const I::ValueExpr& Translation::expand(A::MacroCall call) {
@@ -1395,6 +1600,7 @@ const I::ValueExpr& Translation::expand(A::MacroCall call) {
 
     auto native = run.pass.macros.find(name);
     if (native != run.pass.macros.end()) return native->second(*this, call);
+    if (auto syntax = syntaxCall(call)) return insert(*syntax);
     auto& origin = run.macros.contains(name) ? run : visible.imported(name, &Run::macros, "macro");
     auto& macro = origin.macros.at(name);
     auto params = macro.parameters();
@@ -1405,6 +1611,7 @@ const I::ValueExpr& Translation::expand(A::MacroCall call) {
     Translation frame(origin);
     // Generated locals belong to the enclosing function without capturing its scope.
     frame.localOwner = localOwner;
+    frame.insertionSite = this;
     for (std::size_t i = 0; i < params.size(); ++i)
         frame.symbols.emplace(params[i].name(), Argument{*this, args[i]});
     auto items = macro.body().statements();
@@ -1417,7 +1624,7 @@ const I::ValueExpr& Translation::expand(A::MacroCall call) {
             return last.as<A::ReturnStmt>().value().value();
         throw std::invalid_argument("Expected macro result: " + name);
     }();
-    if (result.is<A::QuoteExpr>()) result = A::Expr(result.as<A::QuoteExpr>().fragment().node());
+    if (result.is<A::QuoteExpr>()) result = result.as<A::QuoteExpr>().fragment().as<A::Expr>();
     if (items.empty()) return frame.expression(result);
     const auto& body = frame.block(items);
     return context.create<I::BlockExpr>(source(call), body, frame.expression(result));
@@ -1716,15 +1923,7 @@ IRTranslate::IRTranslate() {
         return t.expand(e.as<A::MacroCall>());
     });
     onExpr(A::SpliceExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
-        auto expr = e.as<A::SpliceExpr>().expression();
-        if (auto value = t.evaluate(expr)) {
-            if (auto fragment = std::get_if<Translation::Template>(&*value)) return (*fragment)();
-            throw std::invalid_argument("Expected Syntax in splice");
-        }
-        auto name = identifier(expr);
-        if (auto arg = std::get_if<Translation::Argument>(t.lookup(name)))
-            return arg->caller.expression(arg->syntax);
-        throw std::invalid_argument("Unknown splice parameter: " + name);
+        return t.insert(t.splice(e.as<A::SpliceExpr>()));
     });
     onExpr(A::CallExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         return t.call(e.as<A::CallExpr>());
@@ -1772,7 +1971,20 @@ IRTranslate::IRTranslate() {
         return child.block(s.as<A::Block>().statements());
     });
     onStmt(A::ExprStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
-        const auto& expr = t.expression(s.as<A::ExprStmt>().expression());
+        auto input = s.as<A::ExprStmt>().expression();
+        std::optional<Translation::SyntaxValue> syntax;
+        if (input.is<A::SpliceExpr>()) syntax = t.splice(input.as<A::SpliceExpr>());
+        if (input.is<A::MacroCall>()) syntax = t.syntaxCall(input.as<A::MacroCall>());
+        if (syntax && syntax->fragment.is<A::Block>()) {
+            auto& env = *syntax->environment;
+            Translation::Run::Expansion guard(env.run);
+            Translation frame(env.run, &env);
+            frame.insertionSite = &t;
+            frame.localOwner = t.localOwner;
+            frame.quoteScope = &env;
+            return frame.block(syntax->fragment.as<A::Block>().statements());
+        }
+        const auto& expr = syntax ? t.insert(*syntax) : t.expression(input);
         if (t.managed(expr.type, Translation::Event::Exit) && !dynamic_cast<const I::LoadExpr*>(&expr)) {
             const auto& tmp = t.context.create<I::LocalSymbol>(source(s), "discard", expr.type, false, t.localOwner);
             const auto& decl = t.context.create<I::VariableDeclStmt>(source(s), tmp, &expr);

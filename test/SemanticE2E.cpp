@@ -811,4 +811,53 @@ TEST_CASE_FIXTURE(SemanticFile, "Lifetime.TransferOnlyOnReturningEdge") {
     CHECK_EQ(first.onExit.at(0), body.onFallthrough.at(0));
     CHECK_EQ(second.onExit.at(0), body.onFallthrough.at(1));
 }
+
+TEST_CASE_FIXTURE(SemanticFile, "Syntax.TreeAndSource") {
+    const auto& kind = returned(translate(
+        "func f() -> String { let s = quote { missing() + 1 }; return s.kind; }"));
+    CHECK_EQ(dynamic_cast<const IR::StringConstant&>(kind).value, "Elite.BinaryExpr");
+    const auto& line = returned(translate(
+        "func f() -> Int { let s = quote { missing() +\n 42 }; return s[1].line; }"));
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(line).value, 2);
+    const auto& column = returned(translate(
+        "func f() -> Int { let s = quote { missing() +\n 42 }; return s[1].column; }"));
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(column).value, 2);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Syntax.FreshBindingsAndCapturedHoles") {
+    const auto& sum = dynamic_cast<const IR::BinaryExpr&>(returned(translate(R"(
+        func wrap(e: Syntax) -> Syntax { return quote { let e = 1; $(e) + e }; }
+        func f() -> Int { let s = wrap(quote { 20 }); return $(s) + $(s); }
+    )")));
+    auto local = [&](const IR::ValueExpr& e) {
+        const auto& block = dynamic_cast<const IR::BlockExpr&>(e);
+        const auto& decl = dynamic_cast<const IR::VariableDeclStmt&>(*block.body.statements.at(0));
+        const auto& add = dynamic_cast<const IR::BinaryExpr&>(block.result);
+        CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(add.left).value, 20);
+        auto& load = dynamic_cast<const IR::LoadExpr&>(add.right);
+        CHECK(&dynamic_cast<const IR::LocalRefExpr&>(load.place).variable == &decl.variable);
+        return &decl.variable;
+    };
+    auto first = local(sum.left);
+    auto second = local(sum.right);
+    CHECK(first != second);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Syntax.StageDiagnostics") {
+    auto rejects = [&](std::string_view code, std::string_view message) {
+        auto error = diagnostic(code);
+        CHECK(error.find(message) != std::string::npos);
+    };
+    rejects("func f() -> Int { let s = quote { 1; }; return $(s); }", "statement splice");
+    rejects("func f() -> Int { let s = quote { 1 }; return $(s[0]); }", "out of bounds");
+    rejects("func f() -> Int { let x = 1; return $(x); }", "Expected Syntax");
+    rejects("func f(x: Int) -> Int { return $(literal(x)); }", "runtime storage");
+    rejects("func f() -> Int { const s: Syntax = Int; return 1; }", "Syntax initializer");
+    rejects("func g(s: Syntax) -> Syntax { const t: Syntax = s; t = s; return t; } "
+            "func f() -> Int { return @g(0); }", "mutable Syntax");
+    rejects("func g(s: Syntax) -> Syntax { let t = s; t = Int; return t; } "
+            "func f() -> Int { return @g(0); }", "Syntax assignment");
+    rejects("func g() -> Syntax { return quote { $(g()) }; } func f() -> Int { return @g(); }",
+            "limit");
+}
 }

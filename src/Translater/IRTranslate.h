@@ -4,6 +4,7 @@
 #include "Lifecycle.h"
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <variant>
 #include <optional>
@@ -88,12 +89,28 @@ private:
     const IR::ValueExpr& own(const IR::ValueExpr&);
     IR::Cleanups cleanups(bool loopExit) const;
     const IR::Stmt& branch(AST::Stmt);
-    // Syntax is lowered only when spliced, in its captured lexical environment.
-    using Template = std::function<const IR::ValueExpr&()>;
+    // Keep the immutable tree available for inspection without elaborating it.
+    struct SyntaxValue {
+        AST::Syntax fragment;
+        std::shared_ptr<Translation> environment;
+        const IR::ConstantExpr* literal = nullptr; // Preserve width and signedness when lifting a scalar.
+    };
+    SyntaxValue quote(AST::Syntax);
+    SyntaxValue literal(AST::Expr);
+    SyntaxValue splice(AST::SpliceExpr);
+    std::optional<SyntaxValue> syntaxCall(AST::MacroCall);
+    const IR::ValueExpr& insert(const SyntaxValue&);
+    Translation* quoteScope = nullptr; // Lexical environment of $(...).
+    Translation* insertionSite = nullptr; // Runtime path to enclosing closures.
+    const IR::PlaceExpr& reference(AST::Expr, const IR::VariableSymbol&);
+    std::map<const IR::VariableSymbol*, const IR::ParameterSymbol*> captured;
+    Run* syntaxGenerator(const std::string&, const std::string& qualifier = {});
     struct Fields { const IR::StructType* record; };
     struct Field { const IR::StructType* record; size_t index; };
-    using Meta = std::variant<const IR::Type*, Template, const IR::FunctionSymbol*,
+    using Meta = std::variant<const IR::Type*, SyntaxValue, const IR::FunctionSymbol*,
                               Fields, Field, const IR::ConstantExpr*>;
+    Meta generate(Run&, AST::FunctionDecl, const std::vector<AST::Syntax>&, bool autoQuote);
+    std::optional<Meta> syntaxConstant(AST::ConstDecl);
     static bool matchesMeta(AST::TypeExpr, const Meta&);
     const IR::Type& reflectionTarget(AST::Expr);
     std::optional<Meta> reflect(AST::Expr);
