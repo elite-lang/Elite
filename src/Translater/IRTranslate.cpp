@@ -1524,8 +1524,8 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
     auto& t = *this;
     // Dependencies have been translated. Expand before collecting any local
     // symbols so a generated type can occur even in an earlier signature.
-    auto& declarations = run.expanded;
-    declarations.reserve(input.size());
+    auto& expanded = run.expanded;
+    expanded.reserve(input.size());
     auto expand = [&](A::ExpansionDecl request, const A::Block* module) {
         located(request, [&] {
             auto name = request.callee().name();
@@ -1553,15 +1553,15 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
                 if (!item.is<A::StructDecl>() && !item.is<A::EnumDecl>() && !item.is<A::UnionDecl>() &&
                     !item.is<A::FunctionDecl>() && !item.is<A::ConstDecl>())
                     throw std::invalid_argument("Expected a type, function or constant declaration from " + name);
-                declarations.emplace_back(edit.adopt(item.node()));
+                expanded.emplace_back(edit.adopt(item.node()));
             }
         });
     };
 
     std::vector<A::ExpansionDecl> deferred;
-    for (auto d : run.namespaces.bind(context, *run.module, input)) {
+    for (auto d : input) {
         if (!d.is<A::ExpansionDecl>()) {
-            declarations.push_back(d);
+            expanded.push_back(d);
             continue;
         }
         auto request = d.as<A::ExpansionDecl>();
@@ -1574,11 +1574,12 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
     if (!deferred.empty()) {
         SyntaxEditor edit;
         std::vector<A::Stmt> items;
-        for (auto d : declarations)
+        for (auto d : expanded)
             if (!d.is<A::ImportDecl>()) items.emplace_back(edit.adopt(d.node()));
         A::Block snapshot(edit.registry(), items);
         for (auto request : deferred) expand(request, &snapshot);
     }
+    auto declarations = run.namespaces.bind(context, *run.module, expanded);
     for (auto d : declarations)
         if (d.is<A::RecordSpecialization>() || d.is<A::UnionDecl>() || d.is<A::StructDecl>() || d.is<A::EnumDecl>())
             located(d, [&] { t.declareType(d); });
