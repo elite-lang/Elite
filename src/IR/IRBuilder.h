@@ -25,6 +25,8 @@ public:
     const IndexExpr& index(const PlaceExpr&, Values coordinates);
     const LocalRefExpr& local(const LocalSymbol& variable);
     const LoadExpr& load(const PlaceExpr& place);
+    const AddressOfExpr& addressOf(const PlaceExpr&);
+    const PointerExpr& pointerArithmetic(BinaryOp, const ValueExpr&, const ValueExpr&);
     const BorrowExpr& borrow(const PlaceExpr& place, bool writable = false);
     const AssignExpr& assign(const PlaceExpr& target, const ValueExpr& value);
     const BinaryExpr& binary(BinaryOp op, const ValueExpr& left, const ValueExpr& right);

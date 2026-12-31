@@ -1054,13 +1054,21 @@ const I::ValueExpr& Translation::expected(A::Expr e, const I::Type& target) {
             return context.create<I::ArrayExpr>(source(e), target, std::move(elements));
         }
     }
-    return expression(e);
+    const auto& value = expression(e);
+    auto to = dynamic_cast<const I::PointerType*>(&target);
+    auto from = dynamic_cast<const I::PointerType*>(&value.type);
+    if (to && from && !to->writable && from->writable && &to->element == &from->element)
+        return context.create<I::ConversionExpr>(source(e), target, I::Conversion::Upcast, value);
+    return value;
+}
+
+static bool isPlaceSyntax(A::Expr e) {
+    return e.is<A::Identifier>() || e.is<A::MemberExpr>() || e.is<A::IndexExpr>() ||
+           (e.is<A::UnaryExpr>() && e.as<A::UnaryExpr>().op() == "*");
 }
 
 const I::PlaceExpr& Translation::projectionBase(A::Expr e) {
-    if (e.is<A::Identifier>() || e.is<A::MemberExpr>() || e.is<A::IndexExpr>() ||
-        (e.is<A::UnaryExpr>() && e.as<A::UnaryExpr>().op() == "*"))
-        return place(e);
+    if (isPlaceSyntax(e)) return place(e);
     return context.create<I::MaterializeExpr>(source(e), expression(e));
 }
 
@@ -1085,6 +1093,12 @@ const I::PlaceExpr& Translation::place(A::Expr e) {
     if (e.is<A::IndexExpr>()) {
         auto subscript = e.as<A::IndexExpr>();
         const auto* base = &projectionBase(subscript.object());
+        if (base->type.kind == I::TypeKind::Pointer) {
+            auto indices = subscript.indices();
+            if (indices.size() != 1) throw std::invalid_argument("Pointer requires one index");
+            const auto& ptr = builder.load(*base);
+            return dereference(builder.pointerArithmetic(I::BinaryOp::Add, ptr, expression(indices.front())));
+        }
         if (auto array = dynamic_cast<const I::ArrayType*>(&base->type);
             (array && array->shape.size() > 1) || base->type.kind == I::TypeKind::HeapArray) {
             I::Values coordinates;
@@ -1228,19 +1242,29 @@ const I::ValueExpr& Translation::binary(A::Expr e) {
             expr = expr.as<A::UnaryExpr>().operand();
         return expr.is<A::IntLiteral>() || expr.is<A::WideIntLiteral>() || expr.is<A::FloatLiteral>();
     };
-    bool rightFirst = literal(x.left()) && !literal(x.right());
+    bool rightFirst = x.left().is<A::NullLiteral>() || (literal(x.left()) && !literal(x.right()));
     const auto& first = expression(rightFirst ? x.right() : x.left());
     const auto& second = expected(rightFirst ? x.left() : x.right(), first.type);
     const auto& left = rightFirst ? second : first;
     const auto& right = rightFirst ? first : second;
     auto op = x.op();
+    if ((x.left().is<A::NullLiteral>() || x.right().is<A::NullLiteral>()) && op != "==" && op != "!=")
+        throw std::invalid_argument("Only equality comparisons are allowed with null");
     auto arith = arithmetic.find(op);
-    if (arith != arithmetic.end()) return builder.binary(arith->second, left, right);
+    auto lhs = dynamic_cast<const I::PointerType*>(&left.type);
+    auto rhs = dynamic_cast<const I::PointerType*>(&right.type);
+    if (arith != arithmetic.end()) {
+        if (lhs || rhs) return builder.pointerArithmetic(arith->second, left, right);
+        return builder.binary(arith->second, left, right);
+    }
     const auto& boolean = builder.types.primitive(I::TypeKind::Bool);
     if (&left.type == &boolean && &right.type == &boolean && (op == "&&" || op == "||"))
         return context.create<I::LogicalExpr>(builder.source(), boolean,
             op == "&&" ? I::LogicalOp::And : I::LogicalOp::Or, left, right);
     auto cmp = comparisons.find(op);
+    if (cmp != comparisons.end() && lhs && rhs && &lhs->element == &rhs->element) {
+        return context.create<I::CompareExpr>(builder.source(), boolean, cmp->second, left, right);
+    }
     if (cmp != comparisons.end() && &left.type == &right.type &&
         (left.type.kind == I::TypeKind::Integer || left.type.kind == I::TypeKind::Float ||
          ((&left.type == &boolean || left.type.kind == I::TypeKind::Enum) && (op == "==" || op == "!="))))
@@ -1339,6 +1363,22 @@ static const Match& lowerMatch(Translation& t, A::Expr input, const Arms& arms, 
     return t.context.create<Match>(t.builder.source(), subject, std::move(cases));
 }
 
+// Fixed arrays and fields share their enclosing storage. Heap elements
+// and dereferences refer to separately managed storage.
+static const I::PlaceExpr& storageRoot(const I::PlaceExpr& place) {
+    if (auto field = dynamic_cast<const I::FieldRefExpr*>(&place)) return storageRoot(field->object);
+    if (auto item = dynamic_cast<const I::IndexExpr*>(&place);
+        item && item->object.type.kind == I::TypeKind::Array) return storageRoot(item->object);
+    return place;
+}
+
+static const I::AddressOfExpr* addressOrigin(const I::ValueExpr& value) {
+    if (auto cast = dynamic_cast<const I::ConversionExpr*>(&value)) return addressOrigin(cast->operand);
+    if (auto op = dynamic_cast<const I::PointerExpr*>(&value); op && op->operation != I::PointerOp::Difference)
+        return addressOrigin(op->left.type.kind == I::TypeKind::Pointer ? op->left : op->right);
+    return dynamic_cast<const I::AddressOfExpr*>(&value);
+}
+
 IRTranslate::IRTranslate() {
     onExpr(A::MatchExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto match = e.as<A::MatchExpr>();
@@ -1402,6 +1442,15 @@ IRTranslate::IRTranslate() {
     onExpr(A::NewRows::kindName(), allocate);
     onExpr(A::UnaryExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto unary = e.as<A::UnaryExpr>();
+        if (unary.op() == "&") {
+            auto operand = unary.operand();
+            if (!isPlaceSyntax(operand))
+                throw std::invalid_argument("Expected addressable operand");
+            const auto& place = t.place(operand);
+            if (dynamic_cast<const I::MaterializeExpr*>(&storageRoot(place)))
+                throw std::invalid_argument("Cannot take the address of a temporary");
+            return t.builder.addressOf(place);
+        }
         if (unary.op() == "*") return t.builder.load(t.place(e));
         const auto& value = t.expression(unary.operand());
         auto op = unary.op();
@@ -1474,8 +1523,11 @@ IRTranslate::IRTranslate() {
     });
     onExpr(A::AssignExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto a = e.as<A::AssignExpr>();
-        if (a.op() != "=") throw std::invalid_argument("Unsupported assignment: " + a.op());
         const auto& target = t.place(a.target());
+        if (target.type.kind == I::TypeKind::Pointer && (a.op() == "+=" || a.op() == "-="))
+            return t.context.create<I::PointerUpdateExpr>(source(e), t.builder.types.primitive(I::TypeKind::Void),
+                                                           target, t.expression(a.value()), a.op() == "-=");
+        if (a.op() != "=") throw std::invalid_argument("Unsupported assignment: " + a.op());
         return t.builder.assign(target, t.checkedExpression(a.value(), target.type));
     });
     onExpr(A::CastExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
@@ -1544,6 +1596,8 @@ IRTranslate::IRTranslate() {
                                                 : s.as<A::DeleteStmt>().target());
         if (target.type.kind != (array ? I::TypeKind::HeapArray : I::TypeKind::Pointer))
             throw std::invalid_argument(array ? "delete[] requires a heap array" : "delete requires a pointer");
+        if (addressOrigin(target) || dynamic_cast<const I::PointerExpr*>(&target))
+            throw std::invalid_argument("delete requires the original allocation pointer");
         return t.context.create<I::FreeStmt>(source(s), target);
     };
     onStmt(A::DeleteStmt::kindName(), release);
@@ -1566,6 +1620,11 @@ IRTranslate::IRTranslate() {
         if (!t.function) throw std::invalid_argument("Return outside function");
         auto result = s.as<A::ReturnStmt>().value();
         auto* value = result ? &t.checkedExpression(result.value(), t.function->signature.result) : nullptr;
+        if (auto addr = value ? addressOrigin(*value) : nullptr) {
+            const auto& root = storageRoot(addr->place);
+            if (dynamic_cast<const I::LocalRefExpr*>(&root) || dynamic_cast<const I::ParameterRefExpr*>(&root))
+                throw std::invalid_argument("Cannot return the address of local storage");
+        }
         return t.context.create<I::ReturnStmt>(t.builder.source(), *t.function, value, t.cleanups(false));
     });
     onStmt(A::IfStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {

@@ -692,4 +692,39 @@ TEST_CASE_FIXTURE(SemanticFile, "Heap.InvalidOperations") {
     rejects("let a = new Int[2]; a[false] = 1;", "integer index");
     rejects("let a = *1;", "Expected pointer");
 }
+
+TEST_CASE_FIXTURE(SemanticFile, "Pointers.OffsetsAndAccess") {
+    const auto& diff = dynamic_cast<const IR::PointerExpr&>(returned(translate(
+        "func diff(p: *Int, q: *const Int) -> Int64 { return q - p; }")));
+    CHECK(diff.operation == IR::PointerOp::Difference);
+    CHECK_EQ(dynamic_cast<const IR::IntegerType&>(diff.type).bits, 64u);
+    const auto& add = dynamic_cast<const IR::PointerExpr&>(returned(translate(
+        "func offset(p: *const Int, n: Int) -> *const Int { return n + p; }")));
+    CHECK(add.operation == IR::PointerOp::Add);
+    CHECK(!dynamic_cast<const IR::PointerType&>(add.type).writable);
+    CHECK(add.left.type.kind == IR::TypeKind::Integer);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Pointers.InvalidOperands") {
+    auto rejects = [&](std::string stmt, std::string message) {
+        CHECK(diagnostic("func f() -> Void { " + stmt + " }").find(message) != std::string::npos);
+    };
+    rejects("let p = &(1 + 2);", "addressable");
+    rejects("let p = &[1, 2][0];", "temporary");
+    rejects("let x: const Int = 0; let p = &x; p[0] = 1;", "Invalid assignment");
+    rejects("let x: const Int = 0; let p: *Int = &x;", "Initializer mismatch");
+    rejects("let x = 0; delete &x;", "original allocation");
+    rejects("let x = 1; let p = &x + &x;", "subtraction");
+    rejects("let x = 1; let y = true; let n = &x - &y;", "same element");
+    rejects("let x = 1; let p = 2 - &x;", "pointer - integer");
+    rejects("let x = 1; let p = &x + 0.5;", "pointer - integer");
+    rejects("let x = 1; let p = &x; p += false;", "integer offset");
+    rejects("let x = 1; let p = &x; p[0, 1] = 2;", "one index");
+    rejects("let p: *Void = null; p++;", "typed pointer");
+    rejects("let p: *Void = null; let q = p + 1;", "non-Void");
+    rejects("let p: *Int = null; let b = p < null;", "equality");
+    rejects("let p: *Int = null; let d = p - null;", "equality");
+    CHECK(diagnostic("func bad() -> *Int { let a = [1, 2]; return &a[0] + 1; }")
+              .find("local storage") != std::string::npos);
+}
 }

@@ -1,0 +1,67 @@
+#case address of local and field with readonly conversion
+<<< address
+struct Pair { let x: Int; let y: Int; }
+func write(p: *Int) -> Void { *p = 40; }
+func read(p: *const Int) -> Int { return *p; }
+func main() -> Int {
+    let a = Pair(0, 2);
+    let p = &a;
+    write(&p.x);
+    let q = &a.y;
+    let pp = &q;
+    return read(&a.x) + **pp;
+}
+>>> --run
+exit 42
+#case end
+#case heap array interior pointers and signed distances
+<<< heap
+func main() -> Int {
+    let a = new Int[2, 3];
+    defer delete[] a;
+    let p = &a[0, 0];
+    let q = 5 + p;
+    q[-1] = 40;
+    *(q - 2) = 2;
+    let distance: Int64 = p - q;
+    if (distance == -5 && q - p == 5 && p < q && q == &a[1, 2]) {
+        return a[1, 1] + p[3];
+    }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case updates evaluate the place once and postfix returns the old pointer
+<<< updates
+func main() -> Int {
+    let a = [1, 40, 2];
+    let slots = [&a[0], &a[1]];
+    let i = 0;
+    slots[i++] += 2;
+    let p = slots[0];
+    let q = p--;
+    p -= 1;
+    let first = p++;
+    if (i == 1 && first == &a[0] && p != null && null != q) {
+        return *p + *q;
+    }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case padded record stride and readonly storage
+<<< stride
+struct Item { let value: Int; let flag: Bool; }
+func main() -> Int {
+    let a = [Item(0, false), Item(40, true)];
+    let p = &a[0];
+    let n: const Int = 2;
+    let q: *const Int = &n;
+    if ((p + 1).flag && &a[1] - p == 1) { return p[1].value + *q; }
+    return 0;
+}
+>>> --run
+exit 42
+#case end

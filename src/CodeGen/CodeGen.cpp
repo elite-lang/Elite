@@ -425,8 +425,42 @@ class Generator {
         fail(x, "invalid operation");
     }
 
+    llvm::Type* pointee(const Type& t) {
+        auto* ptr = dynamic_cast<const PointerType*>(&t);
+        if (!ptr || ptr->element.kind == TypeKind::Void) fail(t, "expected typed pointer");
+        auto* element = type(ptr->element);
+        if (!element->isSized() || !module.getDataLayout().getTypeAllocSize(element).getFixedValue())
+            fail(t, "pointer arithmetic requires nonzero element size");
+        return element;
+    }
+
+    Value* advance(const Type& t, Value* ptr, Value* count, bool sign, bool subtract) {
+        auto* indexType = module.getDataLayout().getIndexType(ptr->getType());
+        auto* n = b.CreateIntCast(count, indexType, sign);
+        guard(b.CreateIsNotNull(ptr), "null.pointer");
+        // Raw pointers carry no bounds. Avoid promising LLVM an inbounds result.
+        return b.CreateGEP(pointee(t), ptr, subtract ? b.CreateNeg(n) : n);
+    }
+
+    Value* pointer(const PointerExpr& x) {
+        auto* left = value(x.left);
+        auto* right = value(x.right);
+        if (x.operation == PointerOp::Difference) {
+            guard(b.CreateAnd(b.CreateIsNotNull(left), b.CreateIsNotNull(right)), "null.pointer");
+            auto* count = b.CreatePtrDiff(pointee(x.left.type), left, right);
+            return b.CreateSExtOrTrunc(count, b.getInt64Ty());
+        }
+        if (x.left.type.kind == TypeKind::Pointer)
+            return advance(x.type, left, right, signedInt(x.right.type), x.operation == PointerOp::Subtract);
+        return advance(x.type, right, left, signedInt(x.left.type), false);
+    }
+
     Value* compare(const CompareExpr& x) {
-        if (&x.left.type != &x.right.type) fail(x, "comparison type mismatch");
+        if (&x.left.type != &x.right.type) {
+            auto lhs = dynamic_cast<const PointerType*>(&x.left.type);
+            auto rhs = dynamic_cast<const PointerType*>(&x.right.type);
+            if (!lhs || !rhs || &lhs->element != &rhs->element) fail(x, "comparison type mismatch");
+        }
         auto* a = value(x.left);
         auto* c = value(x.right);
         using P = llvm::CmpInst;
@@ -445,6 +479,11 @@ class Generator {
     }
 
     Value* convert(const ConversionExpr& x) {
+        if (x.operation == Conversion::Upcast) {
+            auto from = dynamic_cast<const PointerType*>(&x.operand.type);
+            auto to = dynamic_cast<const PointerType*>(&x.type);
+            if (from && to && !to->writable && &from->element == &to->element) return value(x.operand);
+        }
         if (x.operation != Conversion::Numeric) fail(x, "unsupported conversion");
         auto* v = value(x.operand);
         auto* to = type(x.type);
@@ -817,12 +856,21 @@ class Generator {
         }
         if (auto* x = dynamic_cast<const AddressOfExpr*>(&e)) return address(x->place);
         if (auto* x = dynamic_cast<const BorrowExpr*>(&e)) return address(x->place);
+        if (auto* x = dynamic_cast<const PointerExpr*>(&e)) return pointer(*x);
+        if (auto* x = dynamic_cast<const PointerUpdateExpr*>(&e)) {
+            auto* slot = address(x->target);
+            auto* old = b.CreateLoad(b.getPtrTy(), slot);
+            auto* next = advance(x->target.type, old, value(x->offset), signedInt(x->offset.type), x->subtract);
+            return b.CreateStore(next, slot);
+        }
         if (auto* x = dynamic_cast<const PostfixExpr*>(&e)) {
             auto* ptr = address(x->target);
             auto* ty = type(e.type);
             auto* old = b.CreateLoad(ty, ptr);
             bool inc = x->operation == BinaryOp::Add;
-            if (e.type.kind == TypeKind::Float) {
+            if (e.type.kind == TypeKind::Pointer) {
+                b.CreateStore(advance(e.type, old, b.getInt32(1), false, !inc), ptr);
+            } else if (e.type.kind == TypeKind::Float) {
                 auto* one = llvm::ConstantFP::get(ty, 1.0);
                 b.CreateStore(inc ? b.CreateFAdd(old, one) : b.CreateFSub(old, one), ptr);
             } else {

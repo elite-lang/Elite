@@ -164,6 +164,8 @@ struct BinaryOperation final : ValueExpr {
         c.check(b);
     }
 };
+enum class PointerOp { Add, Subtract, Difference };
+using PointerExpr = BinaryOperation<PointerOp>;
 using BinaryExpr = BinaryOperation<BinaryOp>;
 using CompareExpr = BinaryOperation<CompareOp>;
 using LogicalExpr = BinaryOperation<LogicalOp>;
@@ -234,15 +236,33 @@ struct ClosureExpr final : AggregateExpr {
 };
 
 // Resolve the place once, update it, and yield its previous value.
+// A separate place operand keeps side effects in e.g. slots[i++] += n single-evaluation.
+struct PointerUpdateExpr final : ValueExpr {
+    const PlaceExpr& target;
+    const ValueExpr& offset;
+    const bool subtract;
+    PointerUpdateExpr(IRContext& c, Origin o, const Type& t, const PlaceExpr& p,
+                      const ValueExpr& n, bool sub)
+        : ValueExpr(c, std::move(o), t), target(p), offset(n), subtract(sub) {
+        c.check(p);
+        c.check(n);
+        auto ptr = dynamic_cast<const PointerType*>(&p.type);
+        if (!p.writable || !ptr || ptr->element.kind == TypeKind::Void || n.type.kind != TypeKind::Integer)
+            throw std::invalid_argument("Expected writable typed pointer and integer offset");
+    }
+};
+
 struct PostfixExpr final : ValueExpr {
     const PlaceExpr& target;
     const BinaryOp operation;
     PostfixExpr(IRContext& c, Origin o, const PlaceExpr& p, BinaryOp op)
         : ValueExpr(c, std::move(o), p.type), target(p), operation(op) {
         c.check(p);
-        if (!p.writable || (p.type.kind != TypeKind::Integer && p.type.kind != TypeKind::Float)
+        auto ptr = dynamic_cast<const PointerType*>(&p.type);
+        bool pointer = ptr && ptr->element.kind != TypeKind::Void;
+        if (!p.writable || (!pointer && p.type.kind != TypeKind::Integer && p.type.kind != TypeKind::Float)
             || (op != BinaryOp::Add && op != BinaryOp::Subtract))
-            throw std::invalid_argument("Expected writable numeric operand for ++ or --");
+            throw std::invalid_argument("Expected writable numeric or typed pointer operand for ++ or --");
     }
 };
 

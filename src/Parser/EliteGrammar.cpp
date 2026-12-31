@@ -12,6 +12,7 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bindings.constructors["Elite.Expr.NewExpr"] = {"Elite.NewExpr", {}, {}, {"dimensions"}};
     bindings.constructors["Elite.Expr.NewArray"] = {"Elite.NewExpr", {}, {}, {"arguments"}};
     bindings.constructors["Elite.Expr.EmptyList"] = {"Elite.ListNode", {}, {}, {"items"}};
+    bind("Address", "UnaryExpr", "&");
     bind("Deref", "UnaryExpr", "*");
     bind("Increment", "PostfixExpr", "++");
     bind("Decrement", "PostfixExpr", "--");

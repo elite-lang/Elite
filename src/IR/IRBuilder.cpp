@@ -80,6 +80,28 @@ const LoadExpr& IRBuilder::load(const PlaceExpr& place) {
     return ctx.create<LoadExpr>(origin, place.type, place);
 }
 
+const AddressOfExpr& IRBuilder::addressOf(const PlaceExpr& place) {
+    return ctx.create<AddressOfExpr>(origin, types.pointer(place.type, place.writable), place);
+}
+
+const PointerExpr& IRBuilder::pointerArithmetic(BinaryOp op, const ValueExpr& left, const ValueExpr& right) {
+    auto lhs = dynamic_cast<const PointerType*>(&left.type);
+    auto rhs = dynamic_cast<const PointerType*>(&right.type);
+    auto ptr = lhs ? lhs : rhs;
+    if (!ptr || ptr->element.kind == TypeKind::Void)
+        throw std::invalid_argument("Pointer arithmetic requires a non-Void element");
+    if (lhs && rhs) {
+        if (op != BinaryOp::Subtract || &lhs->element != &rhs->element)
+            throw std::invalid_argument("Expected subtraction of pointers to the same element type");
+        return ctx.create<PointerExpr>(origin, types.integer(64), PointerOp::Difference, left, right);
+    }
+    if ((lhs ? right : left).type.kind != TypeKind::Integer ||
+        (op != BinaryOp::Add && !(lhs && op == BinaryOp::Subtract)))
+        throw std::invalid_argument("Expected pointer + integer, integer + pointer or pointer - integer");
+    auto kind = op == BinaryOp::Add ? PointerOp::Add : PointerOp::Subtract;
+    return ctx.create<PointerExpr>(origin, *ptr, kind, left, right);
+}
+
 const BorrowExpr& IRBuilder::borrow(const PlaceExpr& place, bool writable) {
     if (writable && !place.writable) throw std::invalid_argument("Read-only borrow target");
     return ctx.create<BorrowExpr>(origin, types.reference(place.type, writable), place);
