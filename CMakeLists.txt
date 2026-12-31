@@ -11,7 +11,7 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
 file(GLOB model_sources CONFIGURE_DEPENDS src/Model/*.cpp)
 add_library(Elite ${model_sources} src/AST/Schema.cpp src/AST/Print.cpp src/IR/Linear.cpp)
-target_include_directories(Elite PUBLIC include header_libs "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
+target_include_directories(Elite PUBLIC include "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 target_compile_features(Elite PUBLIC cxx_std_20)
 if(MSVC)
     # EliteNodes.h forwards variadic field tuples through nested macros.
