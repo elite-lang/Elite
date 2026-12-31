@@ -1,0 +1,164 @@
+#case union members overlap and bytes survive a by-value copy
+<<< overlap
+union Bits { value: Float32; raw: UInt32; }
+func bits(input: Bits) -> UInt32 { return input.raw; }
+func main() -> Int {
+    let x: Bits;
+    x.value = 1.0;
+    if (bits(x) == 1065353216 && sizeOf(Bits) == 4 && fields(Bits)[1].offset == 0) {
+        return 42;
+    }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case maximum alignment and maximum size come from different members
+<<< storage
+union Payload { let wide: Float64; let bytes: [UInt8; 13]; }
+struct Packet { let kind: UInt8; let data: Payload; }
+func main() -> Int {
+    let x: Payload;
+    x.bytes[12] = 42;
+    let y = Packet(1, x);
+    if (isUnion(Payload) && !isStruct(Payload) && alignOf(Payload) == 8 &&
+        sizeOf(Payload) == 16 && fields(Packet)[1].offset == 8 && sizeOf(Packet) == 24) {
+        return Int(y.data.bytes[12]);
+    }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case sparse enum values match by tag and sign extend
+<<< sparse
+enum Code: Int8 { Error = -2, Retry, Ok = 41, Done, }
+func read(c: Code) -> Int {
+    return match c {
+        Code.Error => 0,
+        Code.Retry => Int(c),
+        Code.Ok => 3,
+        Code.Done => Int(c),
+    };
+}
+func main() -> Int {
+    if (isEnum(Code) && sizeOf(Code) == 1 && bitWidth(underlyingType(Code)) == 8 &&
+        read(Code.Retry) == -1) { return read(Code.Done); }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case raw discriminant and union payload
+<<< packet
+enum Kind: UInt8 { A = 200, B = 255 }
+union Payload { first: Int; second: Int; }
+struct Packet { let kind: Kind; let data: Payload; }
+func main() -> Int {
+    let data: Payload;
+    data.first = 42;
+    let packet = Packet(Kind.B, data);
+    if (Int(packet.kind) == 255) { return packet.data.second; }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case standard library variant constructors and exhaustive destructuring
+<<< shapes
+>>> --run {root}/examples/variant.e
+exit 42
+#case end
+#case statement match evaluates its subject once
+<<< once
+import syntax library.variant;
+variant Choice { None, Pair(left: Int, right: Int), }
+func main() -> Int {
+    let n = 40;
+    let result = 0;
+    match Choice.Pair(n++, 1) {
+        Choice.Pair(x, _) => { result = x; },
+        Choice.None => { return 0; }
+    }
+    return result + n - 39;
+}
+>>> --run
+exit 42
+#case end
+#case missing case rejected
+<<< missing
+import syntax library.variant;
+variant Choice { None, Some(value: Int) }
+func get(x: Choice) -> Int {
+    return match x { Choice.Some(n) => n };
+}
+>>> --check
+exit 1
+stderr:
+{input}: 4:5: Non-exhaustive match, missing None
+#case end
+#case wrong arity rejected
+<<< arity
+import syntax library.variant;
+variant Choice { None, Some(value: Int) }
+func get(x: Choice) -> Int {
+    return match x { Choice.Some(a, b) => a, _ => 0 };
+}
+>>> --check
+exit 1
+stderr:
+{input}: Wrong variant pattern arity: Some
+#case end
+#case named construction on stack and heap
+<<< named
+union Value { num: Int; real: Float; }
+func main() -> Int {
+    let v = Value(num: 40);
+    let p = new Value(num: 2);
+    let result = v.num + p.num;
+    delete p;
+    return result;
+}
+>>> --run
+exit 42
+#case end
+#case variants nest in records and preserve distinct case data
+<<< nested
+import syntax library.variant;
+variant Choice { None, Some(value: Int) }
+struct Box { let value: Choice; }
+func main() -> Int {
+    let box = Box(Choice.Some(42));
+    return match box.value { Choice.Some(x) => x, _ => 0 };
+}
+>>> --run
+exit 42
+#case end
+#case copying preserves payload before changing the active case
+<<< copy
+import syntax library.variant;
+variant Number { Real(n: Float64), Byte(n: UInt8), No }
+func get(v: Number) -> Int {
+    return match v {
+        Number.Real(x) => Int(x),
+        Number.Byte(x) => Int(x),
+        Number.No => 0
+    };
+}
+func main() -> Int {
+    let a = Number.Real(40.0);
+    let b = a;
+    a = Number.Byte(2);
+    return get(a) + get(b);
+}
+>>> --run
+exit 42
+#case end
+#case unsigned tags retain all sixty four bits
+<<< wide
+enum Big: UInt64 { Large = 18446744073709551615, Small = 0 }
+func test(a: Big) -> Int { return match a { Big.Small => 0, Big.Large => 42 }; }
+func main() -> Int { return test(Big.Large); }
+>>> --run
+exit 42
+#case end

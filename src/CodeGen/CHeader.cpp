@@ -31,6 +31,7 @@ bool identifier(const std::string& name) {
 
 std::string spelling(const Type& t, std::set<std::string>& records) {
     switch (t.kind) {
+    case TypeKind::Enum: return spelling(static_cast<const EnumType&>(t).underlying, records);
     case TypeKind::Void: return "void";
     case TypeKind::Bool: return "bool";
     case TypeKind::String: return "const char *";
@@ -53,8 +54,8 @@ std::string spelling(const Type& t, std::set<std::string>& records) {
             if (auto record = dynamic_cast<const StructType*>(&p.element)) {
                 const auto& name = record->symbol.name;
                 if (!identifier(name)) throw std::invalid_argument("Invalid C struct name: " + name);
-                records.insert(name);
-                element = "struct " + name;
+                element = (t.context.definition(record->symbol).isUnion ? "union " : "struct ") + name;
+                records.insert(element);
             } else {
                 element = spelling(p.element, records);
             }
@@ -96,7 +97,7 @@ std::string emitCHeader(const IR::Module& module) {
         }
         prototypes << ");\n";
     }
-    for (const auto& name : records) out << "struct " << name << ";\n";
+    for (const auto& name : records) out << name << ";\n";
     out << prototypes.str();
     out << "\n#ifdef __cplusplus\n}\n#endif\n";
     return out.str();

@@ -124,7 +124,9 @@ const TupleType& TypeContext::tuple(Types elements) {
 }
 
 const ConstructExpr& IRBuilder::construct(const StructType& type, Values values) {
-    const auto& fields = types.definition(type).fields;
+    const auto& layout = types.definition(type);
+    if (layout.isUnion) throw std::invalid_argument("Cannot initialize all union fields");
+    const auto& fields = layout.fields;
     if (fields.size() != values.size())
         throw std::invalid_argument("Field count mismatch: " + type.symbol.name);
     for (std::size_t i = 0; i < fields.size(); ++i)

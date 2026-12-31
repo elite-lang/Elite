@@ -1,4 +1,6 @@
 #include "EliteGrammar.h"
+#include "EliteSource.h"
+#include "../../library/variant/src/Expand.h"
 #include "../../library/oo/src/Expand.h"
 #include <algorithm>
 #include <cctype>
@@ -111,6 +113,11 @@ fs::path locate(const fs::path& root, const fs::path& directory, std::string nam
 
 // Bind extension constructors to the same typed IR rules as ordinary Elite expressions.
 void bindRules(const fs::path& file, const std::string& module, const std::string& text, AstBindings& bindings) {
+    if (module == "library.variant") {
+        bindings.constructors[module + ":Elite.Stmt.VariantDecl"] = {"Elite.VariantDecl"};
+        bindings.constructors[module + ":Elite.Stmt.VariantTrailing"] = {"Elite.VariantDecl"};
+        bindings.constructors[module + ":library.variant.Alternative.VariantCase"] = {"Elite.VariantCase"};
+    }
     if (module == "library.oo") {
         for (std::string kind : {"OOClassDecl", "OOInterfaceDecl"})
             bindings.constructors[module + ":Elite.Stmt." + kind] = {"Elite." + kind};
@@ -161,16 +168,23 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
             throw std::invalid_argument("Invalid syntax module name: " + name);
         while (std::getline(parts, part, '.'))
             if (!identifier(part)) throw std::invalid_argument("Invalid syntax module name: " + name);
-        auto path = locate(root, directory, name);
+        // The standard variant grammar travels with the compiler, but is
+        // activated only in source scopes that explicitly import it.
+        const bool builtin = name == "library.variant";
+        auto path = builtin ? fs::path("library/variant.sdf3") : locate(root, directory, name);
         auto [node, fresh] = graph.try_emplace(name, Extension{path, {}});
         if (node->second.path != path)
             throw std::invalid_argument("Conflicting syntax module paths for " + name);
         if (!seen.insert(name).second) return;
         scopes[name].emplace_back(scope.begin, scope.end);
         if (fresh) {
-            std::ifstream input(path, std::ios::binary);
-            if (!input) throw std::runtime_error("Cannot open " + path.string());
-            std::string source(std::istreambuf_iterator<char>(input), {});
+            std::string source;
+            if (builtin) source = variantSource;
+            else {
+                std::ifstream input(path, std::ios::binary);
+                if (!input) throw std::runtime_error("Cannot open " + path.string());
+                source.assign(std::istreambuf_iterator<char>(input), {});
+            }
             if (grammar.loadSource({path.string(), source}) != name)
                 throw std::invalid_argument(path.string() + ": expected module " + name);
             node->second.dependencies = grammar.extensionImports(name);
@@ -188,6 +202,8 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
     auto module = grammar.loadSource({"<syntax imports>", wrapper});
     auto parser = grammar.compile(module, "Program", std::move(bindings));
     auto rootNode = parser.parse(text, scopes);
+    if (graph.contains("library.variant"))
+        rootNode = Variant::expand(parser.astRegistry(), AST::Program(rootNode));
     if (graph.contains("library.oo"))
         return OO::expand(parser.astRegistry(), AST::Program(rootNode));
     return rootNode;

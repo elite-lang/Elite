@@ -1,6 +1,6 @@
 module Elite
 context-free start-symbols Program
-context-free sorts Program Stmt Expr Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm
+context-free sorts Program Stmt Expr Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
 lexical syntax
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -21,6 +21,7 @@ lexical syntax
   ID = "func" {reject}
   ID = "enum" {reject}
   ID = "match" {reject}
+  ID = "union" {reject}
   ID = "struct" {reject}
   ID = "import" {reject}
   ID = "defer" {reject}
@@ -104,8 +105,14 @@ context-free syntax
   Modifier = "@" Name
   Stmt.FunctionDecl = Modifier* "func" Name "(" {Param ","}* ")" "->" Type Body
   Stmt.ExternalFunction = Modifier* "func" Name "(" {Param ","}* ")" "->" Type ";"
-  Stmt.EnumDecl = "enum" Name "{" {Name ","}+ "}"
-  Stmt.EnumDeclTrailing = "enum" Name "{" {Name ","}+ "," "}"
+  EnumItem.EnumCase = Name Init?
+  Stmt.UnionDecl = "union" Name UnionBody
+  UnionBody.Block = "{" UnionField+ "}"
+  UnionField = LetKeyword UnionFieldBare
+  UnionField = UnionFieldBare
+  UnionFieldBare.VarDecl = Name ":" Type ";"
+  Stmt.EnumDecl = "enum" Name Annotation? "{" {EnumItem ","}+ "}"
+  Stmt.EnumDeclTrailing = "enum" Name Annotation? "{" {EnumItem ","}+ "," "}"
   Expr.MatchExpr = "match" Expr "{" {Arm ","}+ "}"
   Expr.MatchExprTrailing = "match" Expr "{" {Arm ","}+ "," "}"
   Arm.MatchArm = Expr "=>" Expr

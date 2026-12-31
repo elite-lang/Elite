@@ -46,14 +46,15 @@ struct EnumDecl final : Declaration {
 
 struct StructDecl final : Declaration {
     const TypeSymbol& record;
+    const bool isUnion;
     const std::vector<const FieldSymbol*> fields;
     const FieldSymbol& field(const std::string& name) const {
         for (auto f : fields)
             if (f->name == name) return *f;
         throw std::invalid_argument("Unknown field: " + record.name + "." + name);
     }
-    StructDecl(IRContext& c, Origin o, const TypeSymbol& s, std::vector<const FieldSymbol*> fs)
-        : Declaration(c, std::move(o), s), record(s), fields(std::move(fs)) {
+    StructDecl(IRContext& c, Origin o, const TypeSymbol& s, std::vector<const FieldSymbol*> fs, bool overlap = false)
+        : Declaration(c, std::move(o), s), record(s), isUnion(overlap), fields(std::move(fs)) {
         for (auto f : fields)
             if (!f || f->owner != &s) throw std::invalid_argument("Wrong field owner");
     }

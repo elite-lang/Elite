@@ -72,7 +72,7 @@ struct LayoutQuery {
     Layout get(const Type& type) {
         switch (type.kind) {
         case TypeKind::Slice: { struct View { void* data; std::uint64_t length; }; return scalar<View>(); }
-        case TypeKind::Enum: return scalar<std::int32_t>();
+        case TypeKind::Enum: return get(static_cast<const EnumType&>(type).underlying);
         case TypeKind::Bool: return scalar<bool>();
         case TypeKind::Reference:
         case TypeKind::HeapArray:
@@ -105,9 +105,9 @@ struct LayoutQuery {
             for (auto field : decl.fields) {
                 auto item = get(field->type);
                 result.alignment = std::max(result.alignment, item.alignment);
-                auto offset = alignUp(result.size, item.alignment);
+                auto offset = decl.isUnion ? 0 : alignUp(result.size, item.alignment);
                 result.offsets.push_back(offset);
-                result.size = add(offset, item.size);
+                result.size = std::max(result.size, add(offset, item.size));
             }
             result.size = alignUp(result.size, result.alignment);
             active.erase(&type);

@@ -119,9 +119,14 @@ ELITE_NODE(BlockExpr, Expr,
     (body, Body, Block, One),
     (result, Result, Expr, One))
 
+ELITE_NODE(EnumCase, Syntax,
+    (name, Name, Identifier, One),
+    (initializer, Initializer, Expr, Optional))
+
 ELITE_NODE(EnumDecl, Decl,
     (name, Name, Identifier, One),
-    (variants, Variants, Identifier, OneOrMore))
+    (underlying, Underlying, TypeExpr, Optional),
+    (variants, Variants, EnumCase, OneOrMore))
 
 ELITE_NODE(MatchArm, Syntax,
     (pattern, Pattern, Expr, One),
@@ -220,6 +225,18 @@ ELITE_NODE(FunctionDecl, Decl,
     (parameters, Parameters, Parameter, Many),
     (body, Body, Block, Optional),
     (modifiers, Modifiers, Identifier, Many))
+
+ELITE_NODE(UnionDecl, Decl,
+    (name, Name, Identifier, One),
+    (body, Body, Block, One))
+
+ELITE_NODE(VariantCase, Syntax,
+    (name, Name, Identifier, One),
+    (parameters, Parameters, Parameter, Many))
+
+ELITE_NODE(VariantDecl, Decl,
+    (name, Name, Identifier, One),
+    (cases, Cases, VariantCase, OneOrMore))
 
 ELITE_NODE(StructDecl, Decl,
     (name, Name, Identifier, One),

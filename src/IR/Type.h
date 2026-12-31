@@ -92,8 +92,14 @@ struct NamedType final : Type {
 struct EnumType final : Type {
     const TypeSymbol& symbol;
     const std::vector<std::string> variants;
-    EnumType(IRContext& c, Origin o, const TypeSymbol& s, std::vector<std::string> names)
-        : Type(c, std::move(o), TypeKind::Enum), symbol(s), variants(std::move(names)) {}
+    const IntegerType& underlying;
+    const std::vector<std::uint64_t> values;
+    EnumType(IRContext& c, Origin o, const TypeSymbol& s, std::vector<std::string> names,
+             const IntegerType& base, std::vector<std::uint64_t> tags)
+        : Type(c, std::move(o), TypeKind::Enum), symbol(s), variants(std::move(names)),
+          underlying(base), values(std::move(tags)) {
+        if (variants.size() != values.size()) throw std::invalid_argument("Invalid enum values");
+    }
 };
 
 using StructType = NamedType<TypeKind::Struct>;

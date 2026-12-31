@@ -1,0 +1,10 @@
+module library.variant
+imports Elite
+context-free sorts Alternative Fields
+lexical syntax
+  LAYOUT = [\ \t\r\n]
+context-free syntax
+  Fields = "(" {Param ","}* ")"
+  Alternative.VariantCase = Name Fields?
+  Stmt.VariantDecl = "variant" Name "{" {Alternative ","}+ "}"
+  Stmt.VariantTrailing = "variant" Name "{" {Alternative ","}+ "," "}"

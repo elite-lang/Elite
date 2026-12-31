@@ -669,29 +669,58 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
     });
 }
 
+static bool numericLiteral(A::Expr);
+
+static A::Identifier recordName(A::Decl decl) {
+    return decl.is<A::UnionDecl>() ? decl.as<A::UnionDecl>().name() : decl.as<A::StructDecl>().name();
+}
+
 void Translation::declareType(A::Decl decl) {
     auto name = decl.is<A::EnumDecl>() ? decl.as<A::EnumDecl>().name().name()
-                                       : decl.as<A::StructDecl>().name().name();
+                                       : recordName(decl).name();
     if (I::builtinType(builder.types, name) || name == "Type" || name == "Syntax" ||
         name == "Fn" || run.namedTypes.contains(name))
         throw std::invalid_argument("Duplicate type: " + name);
     const auto& symbol = context.create<I::TypeSymbol>(source(decl), name, run.module);
     if (decl.is<A::EnumDecl>()) {
+        auto enumeration = decl.as<A::EnumDecl>();
+        auto base = enumeration.underlying()
+            ? dynamic_cast<const I::IntegerType*>(&type(enumeration.underlying().value()))
+            : &builder.types.integer(32);
+        if (!base) throw std::invalid_argument("Enum underlying type must be an integer");
         std::vector<std::string> names;
+        std::vector<uint64_t> values;
         std::set<std::string> seen;
-        for (auto variant : decl.as<A::EnumDecl>().variants()) {
-            if (!seen.insert(variant.name()).second)
-                throw std::invalid_argument("Duplicate enum variant: " + variant.name());
-            names.push_back(variant.name());
+        std::set<uint64_t> used;
+        const auto maximum = UINT64_MAX >> (64 - base->bits + unsigned(base->isSigned));
+        for (auto item : enumeration.variants()) {
+            auto id = item.name().name();
+            if (!seen.insert(id).second) throw std::invalid_argument("Duplicate enum variant: " + id);
+            uint64_t n = 0;
+            if (item.initializer()) {
+                auto expr = item.initializer().value();
+                if (!numericLiteral(expr)) throw std::invalid_argument("Expected integer literal for enum variant: " + id);
+                const auto& value = expected(expr, *base);
+                if (auto i = dynamic_cast<const I::IntegerConstant*>(&value)) n = i->value;
+                else if (auto u = dynamic_cast<const I::UnsignedConstant*>(&value)) n = u->value;
+                else throw std::invalid_argument("Expected integer literal for enum variant: " + id);
+            } else if (!values.empty()) {
+                if (values.back() == maximum) throw std::invalid_argument("Enum value out of range: " + id);
+                n = values.back() + 1;
+            }
+            if (!used.insert(n).second) throw std::invalid_argument("Duplicate enum value: " + id);
+            names.push_back(id);
+            values.push_back(n);
         }
-        run.namedTypes.emplace(name, &context.create<I::EnumType>(source(decl), symbol, std::move(names)));
+        run.namedTypes.emplace(name, &context.create<I::EnumType>(source(decl), symbol, std::move(names),
+                                                                 *base, std::move(values)));
         return;
     }
     const auto& type = builder.types.record(symbol);
     run.namedTypes.emplace(name, &type);
     // Only generated view constructors accept a raw owner and method slots.
     // The public class name is reserved for its field-based factory.
-    auto body = decl.as<A::StructDecl>().body();
+    auto body = decl.is<A::UnionDecl>() ? A::OptionalChild<A::Block>{} : decl.as<A::StructDecl>().body();
     auto fields = body ? body.value().statements() : std::vector<A::Stmt>{};
     bool view = !fields.empty() && fields.front().is<A::VarDecl>() &&
                 fields.front().as<A::VarDecl>().name().name() == "$owner";
@@ -717,14 +746,16 @@ const I::ValueExpr* Translation::defaultValue(A::OptionalChild<A::Expr> syntax,
 }
 
 void Translation::prescan(A::Decl decl) {
-    if (decl.is<A::StructDecl>()) {
-        auto record = decl.as<A::StructDecl>();
-        const auto& symbol = static_cast<const I::StructType&>(*run.namedTypes.at(record.name().name())).symbol;
-        if (!record.body()) throw std::invalid_argument("Missing struct body: " + symbol.name);
+    if (decl.is<A::StructDecl>() || decl.is<A::UnionDecl>()) {
+        const bool overlap = decl.is<A::UnionDecl>();
+        const auto& symbol = static_cast<const I::StructType&>(*run.namedTypes.at(recordName(decl).name())).symbol;
+        if (!overlap && !decl.as<A::StructDecl>().body())
+            throw std::invalid_argument("Missing struct body: " + symbol.name);
+        auto body = overlap ? decl.as<A::UnionDecl>().body() : decl.as<A::StructDecl>().body().value();
         std::vector<const I::FieldSymbol*> fields;
         auto hidden = "$view$" + symbol.name;
         auto& ctor = run.callables.at(run.callables.contains(hidden) ? hidden : symbol.name).front();
-        for (auto s : record.body().value().statements()) {
+        for (auto s : body.statements()) {
             auto field = s.as<A::VarDecl>();
             auto name = field.name().name();
             if (!field.type())
@@ -734,10 +765,10 @@ void Translation::prescan(A::Decl decl) {
             if (!writable) syntax = syntax.as<A::ConstType>().base();
             if (syntax.is<A::RefType>()) throw std::invalid_argument("Reference fields are unsupported");
             const auto& t = type(syntax);
-            ctor.parameters.push_back({name, &t, defaultValue(field.initializer(), t, name)});
+            if (!overlap) ctor.parameters.push_back({name, &t, defaultValue(field.initializer(), t, name)});
             fields.push_back(&context.create<I::FieldSymbol>(source(field), name, t, writable, &symbol));
         }
-        builder.types.define(context.create<I::StructDecl>(source(record), symbol, std::move(fields)));
+        builder.types.define(context.create<I::StructDecl>(source(decl), symbol, std::move(fields), overlap));
         return;
     }
     if (decl.is<A::MacroDecl>()) {
@@ -1102,7 +1133,7 @@ const I::Module& IRTranslate::module(I::IRContext& ctx, const std::vector<A::Dec
 const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declarations) {
     auto& t = *this;
     for (auto d : declarations)
-        if (d.is<A::StructDecl>() || d.is<A::EnumDecl>()) located(d, [&] { t.declareType(d); });
+        if (d.is<A::UnionDecl>() || d.is<A::StructDecl>() || d.is<A::EnumDecl>()) located(d, [&] { t.declareType(d); });
     // Resolve annotation definitions independently of declaration order.
     for (auto d : declarations) {
         if (d.is<A::AnnotationDecl>()) {
@@ -1239,10 +1270,21 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
         if (d.is<A::EnumDecl>()) {
             auto type = run.namedTypes.at(d.as<A::EnumDecl>().name().name());
             members.push_back(&context.create<I::EnumDecl>(source(d), static_cast<const I::EnumType&>(*type)));
-        } else if (d.is<A::StructDecl>()) {
-            const auto& record = static_cast<const I::StructType&>(*run.namedTypes.at(d.as<A::StructDecl>().name().name())).symbol;
+        } else if (d.is<A::UnionDecl>() || d.is<A::StructDecl>()) {
+            const auto& record = static_cast<const I::StructType&>(*run.namedTypes.at(recordName(d).name())).symbol;
             located(d, [&] { visit(visit, &record); });
-            members.push_back(&builder.types.definition(builder.types.record(record)));
+            const auto& layout = builder.types.definition(builder.types.record(record));
+            if (layout.isUnion) {
+                auto check = [&](auto& self, const I::Type& type) -> void {
+                    if (type.kind == I::TypeKind::Function || t.managed(type))
+                        throw std::invalid_argument("Union requires trivial fields: " + record.name);
+                    if (auto array = dynamic_cast<const I::ArrayType*>(&type)) self(self, array->element);
+                    if (auto nested = dynamic_cast<const I::StructType*>(&type))
+                        for (auto field : context.definition(nested->symbol).fields) self(self, field->type);
+                };
+                check(check, builder.types.record(record));
+            }
+            members.push_back(&layout);
         } else if (d.is<A::FunctionDecl>()) {
             if (run.templates.contains(d.node()) || run.generators.contains(d.as<A::FunctionDecl>().name().name())) continue;
             located(d, [&] {
@@ -1292,7 +1334,7 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
             // retain module semantics, even if reached through a local import.
             bool hasFunctionOrRecord = false, hasImport = false, hasStatement = false;
             for (auto item : items) {
-                if (item.is<A::FunctionDecl>() || item.is<A::StructDecl>() || item.is<A::EnumDecl>()) hasFunctionOrRecord = true;
+                if (item.is<A::FunctionDecl>() || item.is<A::UnionDecl>() || item.is<A::StructDecl>() || item.is<A::EnumDecl>()) hasFunctionOrRecord = true;
                 else if (item.is<A::ImportDecl>()) hasImport = true;
                 else if (!item.is<A::MacroDecl>() && !item.is<A::VarDecl>()) hasStatement = true;
             }
@@ -1961,6 +2003,20 @@ const I::FunctionSymbol& Translation::specialize(const I::FunctionSymbol& origin
 
 const I::ValueExpr& Translation::apply(const Callable& target, const std::vector<A::Expr>& arguments,
                                        const I::Values& prepared, std::optional<A::Expr> receiver) {
+    if (target.record && builder.types.definition(*target.record).isUnion) {
+        if (receiver || arguments.size() != 1 || !arguments.front().is<A::NamedArg>())
+            throw std::invalid_argument("Union requires exactly one named field");
+        auto arg = arguments.front().as<A::NamedArg>();
+        auto origin = source(arg);
+        const auto& temp = context.create<I::LocalSymbol>(origin, "$union", *target.record, true, localOwner);
+        const auto& place = builder.local(temp);
+        const auto& field = builder.field(place, arg.name());
+        const auto& value = checkedExpression(arg.value(), field.type);
+        const auto& decl = context.create<I::VariableDeclStmt>(origin, temp, nullptr);
+        const auto& store = context.create<I::ExprStmt>(origin, builder.assign(field, value));
+        const auto& body = context.create<I::BlockStmt>(origin, I::Statements{&decl, &store});
+        return context.create<I::BlockExpr>(origin, body, builder.load(place));
+    }
     const auto& params = target.parameters;
     auto function = target.function;
     const auto& name = target.record ? target.record->symbol.name : target.function->name;
@@ -2579,7 +2635,8 @@ IRTranslate::IRTranslate() {
                 throw std::invalid_argument("No visible constructor: " + name);
             if (owner->callables.contains("$view$" + name))
                 throw std::invalid_argument("OO views use class factories, not new: " + name);
-            init = &t.apply(owner->callables.at(name).front(), args);
+            if (!args.empty() || !t.context.definition(record->symbol).isUnion)
+                init = &t.apply(owner->callables.at(name).front(), args);
         } else if (!args.empty()) {
             if (args.size() != 1) throw std::invalid_argument("Expected one initializer");
             init = &t.checkedExpression(args.front(), element);

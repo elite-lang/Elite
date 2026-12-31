@@ -18,6 +18,7 @@ using Block = llvm::BasicBlock;
 }
 
 bool signedInt(const Type& t) {
+    if (auto e = dynamic_cast<const EnumType*>(&t)) return e->underlying.isSigned;
     auto* i = dynamic_cast<const IntegerType*>(&t);
     return i && i->isSigned;
 }
@@ -100,6 +101,12 @@ class Generator {
             auto* element = type(field->type);
             if (!llvm::StructType::isValidElementType(element) || !element->isSized())
                 fail(*field, "unsized struct field");
+            if (decl.isUnion) {
+                bytes = std::max(bytes, dl.getTypeAllocSize(element).getFixedValue());
+                if (fields.empty() || dl.getABITypeAlign(element) > dl.getABITypeAlign(fields.front()))
+                    fields = {element};
+                continue;
+            }
             // Bound the running size before LLVM computes offsets and bit sizes.
             bytes = llvm::alignTo(bytes, dl.getABITypeAlign(element));
             auto size = dl.getTypeAllocSize(element).getFixedValue();
@@ -107,6 +114,12 @@ class Generator {
                 fail(*field, "struct layout overflow");
             bytes += size;
             fields.push_back(element);
+        }
+        if (decl.isUnion) {
+            // A zero-length array supplies alignment without creating padding
+            // inside the payload. Aggregate copies preserve every storage byte.
+            if (fields.empty() || bytes > maxBytes()) fail(decl, "invalid union layout");
+            fields = {llvm::ArrayType::get(fields.front(), 0), llvm::ArrayType::get(b.getInt8Ty(), bytes)};
         }
         result->setBody(fields, false);
         if (dl.getTypeAllocSize(result).getFixedValue() > maxBytes())
@@ -135,7 +148,7 @@ class Generator {
             return llvm::ArrayType::get(element, array->length);
         }
         case TypeKind::Void: return b.getVoidTy();
-        case TypeKind::Enum: return b.getInt32Ty();
+        case TypeKind::Enum: return type(static_cast<const EnumType&>(t).underlying);
         case TypeKind::Bool: return b.getInt1Ty();
         case TypeKind::Function:
             return fnType();
@@ -310,6 +323,7 @@ class Generator {
             const auto& decl = definition(field->object.type);
             auto it = std::find(decl.fields.begin(), decl.fields.end(), &field->field);
             if (it == decl.fields.end()) fail(p, "field not in record");
+            if (decl.isUnion) return address(field->object);
             return b.CreateStructGEP(record(decl), address(field->object),
                                      static_cast<unsigned>(it - decl.fields.begin()), field->field.name);
         }
@@ -931,7 +945,10 @@ class Generator {
             }
             return result;
         }
-        if (auto* x = dynamic_cast<const EnumConstant*>(&e)) return b.getInt32(x->tag);
+        if (auto* x = dynamic_cast<const EnumConstant*>(&e)) {
+            const auto& enumeration = static_cast<const EnumType&>(x->type);
+            return llvm::ConstantInt::get(type(x->type), enumeration.values.at(x->tag));
+        }
         if (auto* x = dynamic_cast<const MatchExpr*>(&e)) return emitMatch(*x);
         if (auto* x = dynamic_cast<const UnsignedConstant*>(&e))
             return llvm::ConstantInt::get(type(e.type), x->value);
@@ -1102,6 +1119,8 @@ class Generator {
         } else if (auto* x = dynamic_cast<const VariableDeclStmt*>(&s)) {
             if (auto* closure = dynamic_cast<const ClosureExpr*>(x->initializer))
                 bind(x->variable, pack(*closure, &x->variable));
+            else if (!x->initializer && x->variable.type.kind == TypeKind::Struct && definition(x->variable.type).isUnion)
+                bind(x->variable, llvm::Constant::getNullValue(type(x->variable.type)));
             else
                 bind(x->variable, x->initializer ? value(*x->initializer) : nullptr);
         } else if (auto* x = dynamic_cast<const FreeStmt*>(&s)) {
@@ -1260,7 +1279,7 @@ std::string emitIR(const AST::Program& program) {
     IR::IRContext context;
     Translater::IRTranslate pass;
     for (auto stmt : program.statements())
-        if (stmt.is<AST::FunctionDecl>() || stmt.is<AST::StructDecl>() || stmt.is<AST::EnumDecl>())
+        if (stmt.is<AST::FunctionDecl>() || stmt.is<AST::UnionDecl>() || stmt.is<AST::StructDecl>() || stmt.is<AST::EnumDecl>())
             return emitIR(pass.translate(context, program, "Elite"));
     return emitIR(pass.translateMain(context, program));
 }

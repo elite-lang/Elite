@@ -100,6 +100,10 @@ struct Frame {
 
     Scalar eval(const Expr& e) {
         tick();
+        if (auto x = dynamic_cast<const EnumConstant*>(&e)) {
+            const auto& type = static_cast<const EnumType&>(x->type);
+            return narrow(type.values.at(x->tag), type.underlying);
+        }
         if (auto x = dynamic_cast<const IntegerConstant*>(&e)) return narrow(x->value, e.type);
         if (auto x = dynamic_cast<const FloatConstant*>(&e)) return floating(x->value, e.type);
         if (auto x = dynamic_cast<const BoolConstant*>(&e)) return x->value;

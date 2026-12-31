@@ -129,7 +129,8 @@ const BinaryExpr& IRBuilder::binary(BinaryOp op, const ValueExpr& left, const Va
 }
 
 const ConversionExpr& IRBuilder::numericCast(const ValueExpr& value, const Type& target) {
-    if (!numeric(value.type) || !numeric(target))
+    const bool tag = value.type.kind == TypeKind::Enum && target.kind == TypeKind::Integer;
+    if (!tag && (!numeric(value.type) || !numeric(target)))
         throw std::invalid_argument("Expected numeric conversion");
     return ctx.create<ConversionExpr>(origin, target, Conversion::Numeric, value);
 }
