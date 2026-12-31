@@ -327,7 +327,7 @@ let addN = jit.compile(makeAdder(readInt()))
 
 专题详析　[类型、物理布局与 C 接口](design/layout.md)
 
-当前实现允许 Linux x86-64 上的普通结构体按 System V ABI 传值和返回。无函数体声明导入 C 函数，带结构体的 Elite 定义用 `@c` 选择这一约定。`CFn` 表示没有闭包环境的 C 函数指针。`...` 用于声明外部可变参数函数。详见[双向调用示例](../examples/c_abi.e)。
+当前实现允许 Linux x86-64 上的普通结构体按 System V ABI 传值和返回。无函数体声明导入 C 函数，带结构体的 Elite 定义用 `@c` 选择这一约定。`CFn` 表示没有闭包环境的 C 函数指针。`...` 用于声明外部可变参数函数。详见[双向调用示例](../examples/interop/c_abi.e)。
 
 讨论来源　[R2](Elite-replies.md#R2) · [R3](Elite-replies.md#R3)
 

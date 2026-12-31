@@ -1,6 +1,6 @@
 #case single file loop and function calls
 <<< sum
->>> --run {root}/examples/sum.e
+>>> --run {root}/examples/basics/sum.e
 exit 42
 #case end
 #case package imports and macros
@@ -199,7 +199,7 @@ exit 9
 #case end
 #case concatenation survives return and compares by content
 <<< greeting
->>> --run {root}/examples/strings.e
+>>> --run {root}/examples/basics/strings.e
 exit 69
 #case end
 #case string operations agree at compile time and runtime

@@ -30,6 +30,8 @@ Elite 是一门实验性编程语言。它想让程序员用写函数、写库�
 
 ## 可以运行的例子
 
+按主题查看[示例索引](examples/README.md)和[标准库源码](library/std/README.md)。
+
 以下每段都是独立的 `.e` 文件。完成下方的 [LLVM 构建](#编译与测试)后，将任一段保存为 `demo.e`，运行 `build/bin/elite --run demo.e`。在 Bash 中紧接着执行 `echo $?` 查看返回值。
 
 ### 写一个函数
@@ -83,7 +85,7 @@ func main() -> Int {
 
 ### 标准库
 
-通过 `import std;` 或按需导入 `std.math`、`std.strings`、`std.vector`、`std.map`、`std.io`、`std.fs` 使用[标准库](doc/standard-library.md)。运行 `build/bin/elite --run examples/stdlib.e` 输出 `sum = 42`。
+通过 `import std;` 或按需导入 `std.math`、`std.strings`、`std.vector`、`std.map`、`std.io`、`std.fs` 使用[标准库](doc/standard-library.md)。运行 `build/bin/elite --run examples/stdlib/stdlib.e` 输出 `sum = 42`。
 
 ### 动态加载对象库
 
@@ -145,7 +147,7 @@ func squareExpr(e: Syntax) -> Syntax {
 cmake -S . -B build-front -DCMAKE_BUILD_TYPE=Release
 cmake --build build-front --config Release
 ctest --test-dir build-front -C Release --output-on-failure
-build-front/bin/elite --check examples/sum.e
+build-front/bin/elite --check examples/basics/sum.e
 ```
 
 ### 启用 LLVM 和 JIT
@@ -161,7 +163,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PROJECT_Elite_INCLUDE="$PWD/build/enable-c.cmake"
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-build/bin/elite --run examples/sum.e
+build/bin/elite --run examples/basics/sum.e
 echo $?  # 42
 ```
 

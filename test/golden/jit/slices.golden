@@ -1,6 +1,6 @@
 #case example
 <<< example
->>> --run {root}/examples/slices.e
+>>> --run {root}/examples/basics/slices.e
 exit 42
 #case end
 #case UTF8 byte ranges and omitted endpoints

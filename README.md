@@ -27,9 +27,11 @@ The compiler already tracks scopes, types, and control flow. **What could librar
 
 Today, Elite supports functions, macros, structs, arrays, and enums. You can run programs with the LLVM JIT and generate C headers. The compiler extension API and runtime type construction are still experimental.
 
-On Linux with LLVM 23 and `llc`, [build a native executable](doc/compiler-guide.md#build-a-native-executable) with `build/bin/elite --build examples/sum.e -o sum`, then run `./sum`.
+On Linux with LLVM 23 and `llc`, [build a native executable](doc/compiler-guide.md#build-a-native-executable) with `build/bin/elite --build examples/basics/sum.e -o sum`, then run `./sum`.
 
 ## Examples you can run
+
+Browse the [example index](examples/README.md) and [standard library sources](library/std/README.md).
 
 After [building with LLVM](#enable-llvm-and-the-jit), save any one of these programs as `demo.e`. Run `build/bin/elite --run demo.e`, then immediately run `echo $?` in Bash. Elite uses the return value of `main` as the process exit status.
 
@@ -84,7 +86,7 @@ This returns `60`. Try adding `Wait` to `Signal`, then run `build/bin/elite --ch
 
 ### Standard library
 
-Run `build/bin/elite --run examples/stdlib.e` to print `sum = 42`. Use `import std;` or [import individual modules](doc/compiler-guide.md#standard-library) for math, strings, containers, I/O and the filesystem. [Scan a source directory](examples/sources.e) with StringView and StringBuilder.
+Run `build/bin/elite --run examples/stdlib/stdlib.e` to print `sum = 42`. Use `import std;` or [import individual modules](doc/compiler-guide.md#standard-library) for math, strings, containers, I/O and the filesystem. [Scan a source directory](examples/stdlib/sources.e) with StringView and StringBuilder.
 
 ### Load the OO library
 
@@ -152,7 +154,7 @@ Run these commands from the repository root to check source files and packages w
 cmake -S . -B build-front -DCMAKE_BUILD_TYPE=Release
 cmake --build build-front --config Release
 ctest --test-dir build-front -C Release --output-on-failure
-build-front/bin/elite --check examples/sum.e
+build-front/bin/elite --check examples/basics/sum.e
 ```
 
 ### Enable LLVM and the JIT
@@ -168,7 +170,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PROJECT_Elite_INCLUDE="$PWD/build/enable-c.cmake"
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-build/bin/elite --run examples/sum.e
+build/bin/elite --run examples/basics/sum.e
 echo $?  # 42
 ```
 

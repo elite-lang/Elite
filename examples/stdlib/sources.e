@@ -4,7 +4,7 @@ import std.strings;
 import std.io;
 
 func main() -> Int {
-    let root = "library/std";
+    let root = "library/std/modules";
     let files = listDirectory(root);
     if (!files.ok) { return 1; }
     let output = stringBuilder();

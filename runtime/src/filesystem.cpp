@@ -43,7 +43,7 @@ fs::path within(const fs::path& root, const fs::path& child) {
 }
 }
 
-// Operation numbers are paired with the wrappers in library/std/fs.e.
+// Operation numbers are paired with the wrappers in library/std/modules/fs.e.
 extern "C" const char* elite_fs_path(int32_t op, const char* a, const char* b, int32_t* code) noexcept {
     return checked(code, "", [&] {
         fs::path p(a);

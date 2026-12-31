@@ -6,11 +6,11 @@
 
 ## P0a 后续进展
 
-首轮扫描之后已合入重载和编译期求值改动，并实现[标准库具名特化](../standard-library.md)。下方计数和差距按原始扫描基线保留。当前 Vector 可存记录，Map、Set 支持有序复合键，Pair、Option、Result 提供具名值类型。验证用例包括 [Token 扩容与独立复制](../../test/fixtures/stdlib/collections.e)、[复合键与错误载荷](../../test/fixtures/stdlib/values.e)和[嵌套集合快照](../../examples/snapshots.e)。它们覆盖原计划中的部分数据结构，尚未迁移实际解析器。后续仍需统一错误传播、哈希索引和规模测试。
+首轮扫描之后已合入重载和编译期求值改动，并实现[标准库具名特化](../standard-library.md)。下方计数和差距按原始扫描基线保留。当前 Vector 可存记录，Map、Set 支持有序复合键，Pair、Option、Result 提供具名值类型。验证用例包括 [Token 扩容与独立复制](../../test/fixtures/stdlib/collections.e)、[复合键与错误载荷](../../test/fixtures/stdlib/values.e)和[嵌套集合快照](../../examples/stdlib/snapshots.e)。它们覆盖原计划中的部分数据结构，尚未迁移实际解析器。后续仍需统一错误传播、哈希索引和规模测试。
 
 ## P0b 后续进展
 
-[源码扫描示例](../../examples/sources.e)已经能用 Elite 从目录快照中选出直接子文件，过滤链接与非源码项，检查规范路径并按确定顺序输出模块名。StringView 可借用原文并记录字节范围，StringBuilder 可在生成最终文本前复用缓冲区。路径、文件操作与目录枚举目前通过[宿主适配层](../../runtime/src/filesystem.cpp)调用 C++ 文件系统库。
+[源码扫描示例](../../examples/stdlib/sources.e)已经能用 Elite 从目录快照中选出直接子文件，过滤链接与非源码项，检查规范路径并按确定顺序输出模块名。StringView 可借用原文并记录字节范围，StringBuilder 可在生成最终文本前复用缓冲区。路径、文件操作与目录枚举目前通过[宿主适配层](../../runtime/src/filesystem.cpp)调用 C++ 文件系统库。
 
 仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。实际包加载器仍由 C++ 实现，尚需命令行参数、stderr、导入优先级、循环检测和与现有加载器的对照测试。下一步应测量大量目录及重复扫描时的驻留字符串增长。
 
@@ -57,7 +57,7 @@
 1. [语法分析器](../../src/Parser/Sglr.cpp)用 `map<string, set<string>>` 计算可达性，用包含产生式、位置和子节点序列的复合键去重。现有字典无法表示。首版可以先用有序向量加二分查找，代价是插入时移动元素。改用哈希表后，输出仍须按稳定顺序生成。用不同插入顺序构建同一张表，比对状态编号、候选项和诊断。
 2. [解析表](../../src/Parser/Table.h)用 `bitset<256>` 和节点数组，[AST](../../src/AST/Node.h)用嵌套的 `vector<Value>`。[IRContext](../../src/IR/IRContext.h)持有节点并以符号身份建立索引。先采用按编译单元分配的节点池与带类型 ID，可以避开逐节点引用计数和扩容悬垂。反例是两个上下文都拥有编号 7，跨上下文误用必须被拒绝。
 3. [翻译器](../../src/Translater/IRTranslate.h)的 Meta、Binding 和[常量求值器](../../src/Translater/Comptime.cpp)的 Scalar 使用不同载荷。裸枚举无法保证标签和载荷一致。先用受检构造和访问器也能表达，但新增节点时必须测试缺失分支和错误载荷。
-4. [首版容器](../../library/std/vector.e)复制后共享状态，C++ 容器通常按值复制。移植解析分支或符号快照时，若副本修改污染原集合，即使程序能编译也会产生错误结果。需要显式 clone、借用、转移及元素析构测试。字符串池在进程退出前保留不同结果，反复切片和拼接大文件会积累内存。建议按源文件保存缓冲区，词法单元只记录起止偏移。
+4. [首版容器](../../library/std/modules/vector.e)复制后共享状态，C++ 容器通常按值复制。移植解析分支或符号快照时，若副本修改污染原集合，即使程序能编译也会产生错误结果。需要显式 clone、借用、转移及元素析构测试。字符串池在进程退出前保留不同结果，反复切片和拼接大文件会积累内存。建议按源文件保存缓冲区，词法单元只记录起止偏移。
 
 ## 语言、标准库和宿主的分工
 

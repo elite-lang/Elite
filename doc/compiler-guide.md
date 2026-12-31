@@ -55,11 +55,11 @@ After building with LLVM enabled, run trusted source in the current process.
 The process exit status is the program's Int return value.
 
 ```sh
-build/bin/elite --run examples/sum.e
+build/bin/elite --run examples/basics/sum.e
 echo $?  # 42
 build/bin/elite --run test/fixtures/packages/app
 echo $?  # 12
-build/bin/elite --emit-llvm examples/sum.e > sum.ll
+build/bin/elite --emit-llvm examples/basics/sum.e > sum.ll
 build/bin/elite-jit sum.ll
 echo $?  # 42
 ```
@@ -76,7 +76,7 @@ Both check modes work without LLVM.
 
 ### Standard library
 
-The compiler embeds the [Elite sources](../library/std) at build time. Local imports take precedence. Import all modules with `import std;` or select modules individually. Run `build/bin/elite --run examples/stdlib.e` for a [complete example](../examples/stdlib.e).
+The compiler embeds the [Elite sources](../library/std) at build time. Local imports take precedence. Import all modules with `import std;` or select modules individually. Run `build/bin/elite --run examples/stdlib/stdlib.e` for a [complete example](../examples/stdlib/stdlib.e).
 
 | Module | Operations |
 | --- | --- |
@@ -89,11 +89,11 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 
 Copies of a container or file share its state. The last owner releases it automatically. Check `.ok` before reading `.value` or `.text`. For line input, `.eof` distinguishes end of input from an error. Use byte operations for embedded NULs. Returned strings share the runtime intern pool for the process lifetime. Link native objects with a C++ linker and `build/lib/libruntime.a`. See the [API reference in Chinese](standard-library.md).
 
-Run [examples/sources.e](../examples/sources.e) from the checkout root to scan the standard library. StringView operations use byte offsets and borrow immutable input. Bind the view to a local before calling its methods. A StringBuilder is shared on assignment, while `clone()` creates independent storage and `toString()` interns an immutable snapshot. Filesystem results expose `ok` and a host error `code`. `resolveWithin` compares canonical path components but cannot prevent a later symlink swap.
+Run [examples/stdlib/sources.e](../examples/stdlib/sources.e) from the checkout root to scan the standard library. StringView operations use byte offsets and borrow immutable input. Bind the view to a local before calling its methods. A StringBuilder is shared on assignment, while `clone()` creates independent storage and `toString()` interns an immutable snapshot. Filesystem results expose `ok` and a host error `code`. `resolveWithin` compares canonical path components but cannot prevent a later symlink swap.
 
 ### Named standard library specializations
 
-Declare `specialize Tokens = std.Vector(Token);` at file scope and call `makeTokens()` to construct a vector. The source compiler expands the embedded Elite templates for Vector, Map, Set, Pair, Option and Result. Each declaration creates a distinct nominal type. Import its defining file to share that type. Maps and sets require a strict weak ordering via `<` and iterate by sorted index. Assignment shares a container. Use `clone()` for independent storage or `cloneWith(fn)` to copy nested vector elements or map values. See [the parser snapshot example](../examples/snapshots.e) and [the API reference](standard-library.md).
+Declare `specialize Tokens = std.Vector(Token);` at file scope and call `makeTokens()` to construct a vector. The source compiler expands the embedded Elite templates for Vector, Map, Set, Pair, Option and Result. Each declaration creates a distinct nominal type. Import its defining file to share that type. Maps and sets require a strict weak ordering via `<` and iterate by sorted index. Assignment shares a container. Use `clone()` for independent storage or `cloneWith(fn)` to copy nested vector elements or map values. See [the parser snapshot example](../examples/stdlib/snapshots.e) and [the API reference](standard-library.md).
 
 ### Interfaces and single inheritance
 
@@ -582,14 +582,14 @@ public functions and external prototypes, excluding `main` and `@private`
 helpers. Imported files are compiled as dependencies. The C++ declarations
 use C linkage. The library API is `Elite::CodeGen::emitCHeader(module)`.
 
-In [examples/interop.e](../examples/interop.e), the prototype
+In [examples/interop/interop.e](../examples/interop/interop.e), the prototype
 `func adjustScore(x: Int) -> Int;` declares a function supplied by the host.
 The Elite function `score` calls it after doubling its input. With LLVM 23
 and a C compiler on Linux, run the following from the repository root.
 
 ```sh
-build/bin/elite --emit-c-header examples/interop.e > score.h
-build/bin/elite --emit-llvm examples/interop.e > score.ll
+build/bin/elite --emit-c-header examples/interop/interop.e > score.h
+build/bin/elite --emit-llvm examples/interop/interop.e > score.ll
 llc-23 -filetype=obj -relocation-model=pic score.ll -o score.o
 cat > caller.c <<'C'
 #include "score.h"
@@ -645,7 +645,7 @@ Extra arguments are scalar. Bool and narrow integers promote to Int, Float32
 to Float. The caller must match the C format or tag contract. Variadic
 definitions and variadic callback pointers are unsupported.
 
-The [Elite example](../examples/c_abi.e) and [C test](../test/CAbi.c) build together
+The [Elite example](../examples/interop/c_abi.e) and [C test](../test/CAbi.c) build together
 in the CInterop test. Run `ctest --test-dir build -R CInterop --output-on-failure` with
 LLVM 23 llc and a C compiler available.
 
@@ -674,7 +674,7 @@ that nested array type.
 
 `string` and `String` name the same built-in primitive. String literals have this type without an import. Reflection returns the canonical name `String` for both spellings.
 
-[Run the greeting example](../examples/strings.e) with `build/bin/elite --run examples/strings.e`. It returns 69, the byte value of the first E in Elite.
+[Run the greeting example](../examples/basics/strings.e) with `build/bin/elite --run examples/basics/strings.e`. It returns 69, the byte value of the first E in Elite.
 
 String literals preserve spaces and UTF-8 bytes. Use `\n`, `\r`, `\t`, `\"` and `\\` for escapes. Embedded NUL bytes are unsupported. Concatenation uses `+`. Comparisons use lexicographic byte order, without Unicode normalization.
 
@@ -684,7 +684,7 @@ The C ABI uses borrowed, non-null, NUL-terminated pointers. Keep input storage v
 
 ## String and array slices
 
-[Run the slice example](../examples/slices.e) with `build/bin/elite --run examples/slices.e`. It returns 42.
+[Run the slice example](../examples/basics/slices.e) with `build/bin/elite --run examples/basics/slices.e`. It returns 42.
 
 | Expression | Range |
 | --- | --- |

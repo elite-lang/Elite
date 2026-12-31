@@ -1,5 +1,5 @@
 execute_process(COMMAND "${GEN}" --header OUTPUT_FILE interop.h COMMAND_ERROR_IS_FATAL ANY)
-set(source "${CMAKE_CURRENT_LIST_DIR}/../examples/interop.e")
+set(source "${CMAKE_CURRENT_LIST_DIR}/../examples/interop/interop.e")
 execute_process(COMMAND "${ELITE}" --emit-c-header "${source}" OUTPUT_FILE score.h COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${ELITE}" --emit-llvm "${source}" OUTPUT_FILE score.ll COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${LLC}" -filetype=obj -relocation-model=pic score.ll -o score.o
@@ -16,7 +16,7 @@ execute_process(COMMAND "${CXX}" caller.o interop.o score.o -o interop_cpp COMMA
 execute_process(COMMAND ./interop_cpp COMMAND_ERROR_IS_FATAL ANY)
 
 if(ARCH MATCHES "^(x86_64|amd64|AMD64)$")
-    set(source "${CMAKE_CURRENT_LIST_DIR}/../examples/c_abi.e")
+    set(source "${CMAKE_CURRENT_LIST_DIR}/../examples/interop/c_abi.e")
     execute_process(COMMAND "${ELITE}" --emit-c-header "${source}" OUTPUT_FILE c_abi.h COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND "${ELITE}" --emit-llvm "${source}" OUTPUT_FILE c_abi.ll COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND "${LLC}" -filetype=obj -relocation-model=pic c_abi.ll -o c_abi.o COMMAND_ERROR_IS_FATAL ANY)

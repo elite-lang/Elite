@@ -2,7 +2,7 @@
 
 [自举需求与尚缺能力](design/bootstrap.md) · [C++ 依赖统计](design/bootstrap-usage.md)
 
-在仓库根目录执行 `build/bin/elite --run examples/stdlib.e`，应输出 `sum = 42` 并返回 0。[完整示例](../examples/stdlib.e) 展示了数学、字符串、容器和 I/O 模块。
+在仓库根目录执行 `build/bin/elite --run examples/stdlib/stdlib.e`，应输出 `sum = 42` 并返回 0。[完整示例](../examples/stdlib/stdlib.e) 展示了数学、字符串、容器和 I/O 模块。
 
 ```elite
 import std.io;
@@ -25,9 +25,9 @@ func main() -> Int {
 
 | 模块 | API | 约定 |
 | --- | --- | --- |
-| [std.math](../library/std/math.e) | `min(a, b)`、`max(a, b)`、`clamp(x, low, high)` | 参数和结果为 Int，调用者保证 low ≤ high |
+| [std.math](../library/std/modules/math.e) | `min(a, b)`、`max(a, b)`、`clamp(x, low, high)` | 参数和结果为 Int，调用者保证 low ≤ high |
 | std.math | `abs(x)`、`gcd(a, b)` | 返回非负 Int64，可表示最小 Int 的绝对值。gcd(0, 0) 为 0 |
-| [std.strings](../library/std/strings.e) | `startsWith(s, prefix)`、`endsWith(s, suffix)`、`trim(s)` | 前后缀按字节比较，trim 去除两端 ASCII 空白 |
+| [std.strings](../library/std/modules/strings.e) | `startsWith(s, prefix)`、`endsWith(s, suffix)`、`trim(s)` | 前后缀按字节比较，trim 去除两端 ASCII 空白 |
 | std.strings | `parseInt(s)`、`toString(n)` | 有符号十进制 Int。解析允许一个前导正负号，拒绝空串、空白、溢出和多余字符。读取结果前检查 `.ok`，成功时取 `.value` |
 
 ## StringView 和 StringBuilder
@@ -65,7 +65,7 @@ func main() -> Int {
 
 ## 文件系统
 
-导入 [std.fs](../library/std/fs.e)。在仓库根目录运行 `build/bin/elite --run examples/sources.e`。这个[可运行示例](../examples/sources.e)按文件名顺序列出标准库直接目录中的 Elite 模块，排除子目录和符号链接。
+导入 [std.fs](../library/std/modules/fs.e)。在仓库根目录运行 `build/bin/elite --run examples/stdlib/sources.e`。这个[可运行示例](../examples/stdlib/sources.e)按文件名顺序列出`library/std/modules` 目录中的 Elite 模块，排除子目录和符号链接。
 
 | 接口 | 结果 |
 |---|---|
@@ -85,7 +85,7 @@ func main() -> Int {
 
 在源文件顶层写 `specialize 名称 = std.模板(类型参数);`，无需额外导入。每个声明产生独立的具名类型，构造函数和方法随该文件一起导出。多个模块共用同一类型时，在一个文件声明后导入它。即使类型参数相同，在不同位置另起名字也会得到不同类型。
 
-运行 `build/bin/elite --run examples/snapshots.e` 验证[解析器可达集合快照](../examples/snapshots.e)，预期退出码为 42。
+运行 `build/bin/elite --run examples/stdlib/snapshots.e` 验证[解析器可达集合快照](../examples/stdlib/snapshots.e)，预期退出码为 42。
 
 ```elite
 specialize Names = std.Set(String);
@@ -140,14 +140,14 @@ func main() -> Int {
 }
 ```
 
-[std.vector](../library/std/vector.e) 的 `vector()` 创建空 IntVector。下标从 0 开始。
+[std.vector](../library/std/modules/vector.e) 的 `vector()` 创建空 IntVector。下标从 0 开始。
 
 - `size()`、`capacity()` 查询长度和容量。初始容量为 4，满时翻倍。`reserve(n)` 只扩容，负数返回 false。
 - `push(x)` 在末尾追加，摊销 O(1)。`insert(i, x)` 允许在末尾插入。`set(i, x)` 修改已有元素。这三个操作返回 Bool，越界或扩容超出支持范围时返回 false。内存耗尽由运行时处理。
 - `at(i)`、`removeAt(i)`、`pop()` 返回带有 `ok` 和 `value` 的结果。无效索引或空栈弹出时 `ok` 为 false。
 - `sort()` 原地升序插入排序，最坏 O(n²)。`clear()` 保留容量。
 
-[std.map](../library/std/map.e) 的 `stringMap()` 创建 String 到 Int 的字典。使用单链表，适合小型映射，按键查找为 O(n)。
+[std.map](../library/std/modules/map.e) 的 `stringMap()` 创建 String 到 Int 的字典。使用单链表，适合小型映射，按键查找为 O(n)。
 
 - `put(key, value)` 新增返回 true，更新已有键返回 false。
 - `get(key)` 返回 `ok` 和 `value`，缺失键与值 0 可区分。`contains(key)` 判断键是否存在。
@@ -157,7 +157,7 @@ func main() -> Int {
 
 ## 控制台与文件
 
-[std.io](../library/std/io.e) 的 `print(text)` 和 `println(text)` 写入并刷新标准输出，返回 Bool。`readLine()` 读取一行标准输入。文本结果为 TextResult。
+[std.io](../library/std/modules/io.e) 的 `print(text)` 和 `println(text)` 写入并刷新标准输出，返回 Bool。`readLine()` 读取一行标准输入。文本结果为 TextResult。
 
 | 情况 | ok | eof | text |
 | --- | --- | --- | --- |
