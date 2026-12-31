@@ -1,0 +1,432 @@
+#include "Elite/CodeGen/CodeGen.h"
+#include "Translater/IRTranslate.h"
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/Verifier.h>
+#include <llvm/Support/raw_ostream.h>
+#include <unordered_map>
+
+namespace Elite::CodeGen {
+namespace {
+using namespace IR;
+using Value = llvm::Value;
+using Block = llvm::BasicBlock;
+
+[[noreturn]] void fail(const IRNode& node, const std::string& message) {
+    throw std::invalid_argument("IR node " + std::to_string(node.id) + ": " + message);
+}
+
+bool signedInt(const Type& t) {
+    auto* i = dynamic_cast<const IntegerType*>(&t);
+    return i && i->isSigned;
+}
+
+class Generator {
+    llvm::Module& module;
+    llvm::IRBuilder<> b;
+    std::unordered_map<const FunctionSymbol*, llvm::Function*> functions;
+    std::unordered_map<const VariableSymbol*, Value*> slots;
+    struct Loop { Block* exit; Block* next; };
+    std::unordered_map<const LabelSymbol*, Loop> loops;
+    const FunctionSymbol* current = nullptr;
+
+    llvm::Type* type(const Type& t) {
+        switch (t.kind) {
+        case TypeKind::Void: return b.getVoidTy();
+        case TypeKind::Bool: return b.getInt1Ty();
+        case TypeKind::String:
+        case TypeKind::Function:
+        case TypeKind::Pointer:
+        case TypeKind::Reference: return b.getPtrTy();
+        case TypeKind::Integer:
+            if (auto* i = dynamic_cast<const IntegerType*>(&t)) {
+                if (i->bits == 8 || i->bits == 16 || i->bits == 32 || i->bits == 64)
+                    return b.getIntNTy(i->bits);
+            }
+            break;
+        case TypeKind::Float:
+            if (auto* f = dynamic_cast<const FloatType*>(&t)) {
+                if (f->bits == 32) return b.getFloatTy();
+                if (f->bits == 64) return b.getDoubleTy();
+            }
+            break;
+        default: break;
+        }
+        fail(t, "unsupported scalar type or width");
+    }
+
+    llvm::FunctionType* signature(const FunctionType& sig) {
+        std::vector<llvm::Type*> args;
+        for (auto* p : sig.parameters) {
+            if (!p || p->kind == TypeKind::Void) fail(sig, "invalid parameter type");
+            args.push_back(type(*p));
+        }
+        return llvm::FunctionType::get(type(sig.result), args, false);
+    }
+
+    // Narrow scalar ABI attributes belong on both declarations and call sites.
+    template<class F>
+    void convention(F& fn, const FunctionType& sig) {
+        fn.setCallingConv(llvm::CallingConv::C);
+        if (sig.convention != Convention::C) return;
+        auto extend = [&](const Type& t, unsigned index) {
+            auto* ty = type(t);
+            if (ty->isIntegerTy() && ty->getIntegerBitWidth() < 32)
+                fn.addAttributeAtIndex(index, llvm::Attribute::get(b.getContext(), signedInt(t) ? llvm::Attribute::SExt
+                                                          : llvm::Attribute::ZExt));
+        };
+        extend(sig.result, llvm::AttributeList::ReturnIndex);
+        for (unsigned i = 0; i < sig.parameters.size(); ++i)
+            extend(*sig.parameters[i], llvm::AttributeList::FirstArgIndex + i);
+    }
+
+    llvm::Function* function(const FunctionSymbol& f) {
+        auto it = functions.find(&f);
+        if (it == functions.end()) fail(f, "undeclared function " + f.name);
+        return it->second;
+    }
+
+    Block* block(const char* name) {
+        return Block::Create(b.getContext(), name, function(*current));
+    }
+    bool done() { return b.GetInsertBlock()->hasTerminator(); }
+
+    void bind(const VariableSymbol& v, Value* init) {
+        if (v.type.kind == TypeKind::Void || slots.contains(&v))
+            fail(v, "invalid variable " + v.name);
+        // Allocate once even when a declaration executes inside a loop.
+        auto& entry = function(*current)->getEntryBlock();
+        llvm::IRBuilder<> alloc(&entry, entry.begin());
+        auto* slot = alloc.CreateAlloca(type(v.type), nullptr, v.name + ".addr");
+        slots.emplace(&v, slot);
+        if (init) b.CreateStore(init, slot);
+    }
+
+    Value* address(const PlaceExpr& p) {
+        const VariableSymbol* v = nullptr;
+        if (auto* x = dynamic_cast<const LocalRefExpr*>(&p)) v = &x->variable;
+        if (auto* x = dynamic_cast<const ParameterRefExpr*>(&p)) v = &x->variable;
+        if (auto* x = dynamic_cast<const DereferenceExpr*>(&p)) {
+            auto* ptr = value(x->pointer);
+            if (!ptr->getType()->isPointerTy()) fail(p, "expected pointer");
+            return ptr;
+        }
+        if (!v || !slots.contains(v)) fail(p, "unbound or unsupported place");
+        return slots.at(v);
+    }
+
+    Value* binary(const BinaryExpr& x) {
+        if (&x.type != &x.left.type || &x.type != &x.right.type)
+            fail(x, "operand types differ");
+        auto* a = value(x.left);
+        auto* c = value(x.right);
+        if (x.type.kind == TypeKind::Float) {
+            switch (x.operation) {
+            case BinaryOp::Add: return b.CreateFAdd(a, c);
+            case BinaryOp::Subtract: return b.CreateFSub(a, c);
+            case BinaryOp::Multiply: return b.CreateFMul(a, c);
+            case BinaryOp::Divide: return b.CreateFDiv(a, c);
+            default: fail(x, "unsupported floating operation");
+            }
+        }
+        if (!a->getType()->isIntegerTy()) fail(x, "expected integer");
+        bool sign = signedInt(x.type);
+        switch (x.operation) {
+        case BinaryOp::Add: return b.CreateAdd(a, c);
+        case BinaryOp::Subtract: return b.CreateSub(a, c);
+        case BinaryOp::Multiply: return b.CreateMul(a, c);
+        case BinaryOp::Divide: return sign ? b.CreateSDiv(a, c) : b.CreateUDiv(a, c);
+        case BinaryOp::Remainder: return sign ? b.CreateSRem(a, c) : b.CreateURem(a, c);
+        case BinaryOp::BitAnd: return b.CreateAnd(a, c);
+        case BinaryOp::BitOr: return b.CreateOr(a, c);
+        case BinaryOp::BitXor: return b.CreateXor(a, c);
+        case BinaryOp::ShiftLeft: return b.CreateShl(a, c);
+        case BinaryOp::ShiftRight: return sign ? b.CreateAShr(a, c) : b.CreateLShr(a, c);
+        }
+        fail(x, "invalid operation");
+    }
+
+    Value* compare(const CompareExpr& x) {
+        if (&x.left.type != &x.right.type) fail(x, "comparison type mismatch");
+        auto* a = value(x.left);
+        auto* c = value(x.right);
+        using P = llvm::CmpInst;
+        bool sign = signedInt(x.left.type);
+        bool fp = a->getType()->isFloatingPointTy();
+        if (!fp && !a->getType()->isIntOrPtrTy()) fail(x, "invalid comparison");
+        switch (x.operation) {
+        case CompareOp::Equal: return fp ? b.CreateFCmpOEQ(a,c) : b.CreateICmpEQ(a,c);
+        case CompareOp::NotEqual: return fp ? b.CreateFCmpUNE(a,c) : b.CreateICmpNE(a,c);
+        case CompareOp::Less: return fp ? b.CreateFCmpOLT(a,c) : b.CreateICmp(sign ? P::ICMP_SLT : P::ICMP_ULT,a,c);
+        case CompareOp::LessEqual: return fp ? b.CreateFCmpOLE(a,c) : b.CreateICmp(sign ? P::ICMP_SLE : P::ICMP_ULE,a,c);
+        case CompareOp::Greater: return fp ? b.CreateFCmpOGT(a,c) : b.CreateICmp(sign ? P::ICMP_SGT : P::ICMP_UGT,a,c);
+        case CompareOp::GreaterEqual: return fp ? b.CreateFCmpOGE(a,c) : b.CreateICmp(sign ? P::ICMP_SGE : P::ICMP_UGE,a,c);
+        }
+        fail(x, "invalid comparison");
+    }
+
+    Value* convert(const ConversionExpr& x) {
+        if (x.operation != Conversion::Numeric) fail(x, "unsupported conversion");
+        auto* v = value(x.operand);
+        auto* to = type(x.type);
+        bool sign = signedInt(x.operand.type);
+        if (v->getType()->isIntegerTy()) {
+            if (to->isIntegerTy()) return b.CreateIntCast(v, to, sign);
+            if (to->isFloatingPointTy()) return sign ? b.CreateSIToFP(v,to) : b.CreateUIToFP(v,to);
+        } else if (v->getType()->isFloatingPointTy()) {
+            if (to->isFloatingPointTy()) return b.CreateFPCast(v,to);
+            if (to->isIntegerTy()) return signedInt(x.type) ? b.CreateFPToSI(v,to) : b.CreateFPToUI(v,to);
+        }
+        fail(x, "invalid numeric conversion");
+    }
+
+    // A missing arm denotes the short-circuit result of && or ||.
+    Value* choose(const ValueExpr& cond, const ValueExpr* yes, const ValueExpr* no) {
+        auto* test = value(cond);
+        if (!test->getType()->isIntegerTy(1)) fail(cond, "expected Bool");
+        auto* left = block("then");
+        auto* right = block("else");
+        auto* join = block("merge");
+        b.CreateCondBr(test, left, right);
+        b.SetInsertPoint(left);
+        auto* a = yes ? value(*yes) : b.getTrue();
+        left = b.GetInsertBlock();
+        b.CreateBr(join);
+        b.SetInsertPoint(right);
+        auto* c = no ? value(*no) : b.getFalse();
+        right = b.GetInsertBlock();
+        b.CreateBr(join);
+        b.SetInsertPoint(join);
+        if (a->getType() != c->getType() || a->getType()->isVoidTy())
+            fail(cond, "invalid conditional result");
+        auto* phi = b.CreatePHI(a->getType(), 2);
+        phi->addIncoming(a, left);
+        phi->addIncoming(c, right);
+        return phi;
+    }
+
+    Value* call(const CallExpr& x) {
+        Value* callee = nullptr;
+        if (auto* direct = dynamic_cast<const DirectCallExpr*>(&x)) {
+            if (!direct->typeArguments.empty() || dynamic_cast<const IntrinsicCallExpr*>(&x))
+                fail(x, "unresolved generic or intrinsic");
+            callee = function(direct->function);
+        } else if (auto* indirect = dynamic_cast<const IndirectCallExpr*>(&x)) {
+            callee = value(indirect->callee);
+        } else fail(x, "unsupported call");
+        std::vector<Value*> args;
+        for (auto* arg : x.arguments) args.push_back(value(*arg));
+        auto* result = b.CreateCall(signature(x.signature), callee, args);
+        convention(*result, x.signature);
+        return result;
+    }
+
+    Value* value(const Expr& e) {
+        auto* result = emit(e);
+        if (result->getType() != type(e.type)) fail(e, "expression result type mismatch");
+        return result;
+    }
+
+    Value* emit(const Expr& e) {
+        if (auto* x = dynamic_cast<const IntegerConstant*>(&e)) {
+            if (e.type.kind != TypeKind::Integer) fail(e, "expected integer");
+            return llvm::ConstantInt::get(type(e.type), x->value);
+        }
+        if (auto* x = dynamic_cast<const FloatConstant*>(&e)) {
+            if (e.type.kind != TypeKind::Float) fail(e, "expected float");
+            return llvm::ConstantFP::get(type(e.type), x->value);
+        }
+        if (auto* x = dynamic_cast<const BoolConstant*>(&e)) return b.getInt1(x->value);
+        if (auto* x = dynamic_cast<const StringConstant*>(&e)) return b.CreateGlobalString(x->value);
+        if (dynamic_cast<const NullConstant*>(&e)) return llvm::ConstantPointerNull::get(b.getPtrTy());
+        if (auto* x = dynamic_cast<const FunctionRefExpr*>(&e)) return function(x->function);
+        if (auto* x = dynamic_cast<const CallExpr*>(&e)) return call(*x);
+        if (auto* x = dynamic_cast<const LoadExpr*>(&e)) {
+            if (&x->place.type != &e.type || e.type.kind == TypeKind::Void) fail(e, "invalid load");
+            return b.CreateLoad(type(e.type), address(x->place));
+        }
+        if (auto* x = dynamic_cast<const AddressOfExpr*>(&e)) return address(x->place);
+        if (auto* x = dynamic_cast<const BorrowExpr*>(&e)) return address(x->place);
+        if (auto* x = dynamic_cast<const AssignExpr*>(&e)) {
+            auto* ptr = address(x->target);
+            return b.CreateStore(value(x->value), ptr);
+        }
+        if (auto* x = dynamic_cast<const BinaryExpr*>(&e)) return binary(*x);
+        if (auto* x = dynamic_cast<const CompareExpr*>(&e)) return compare(*x);
+        if (auto* x = dynamic_cast<const ConversionExpr*>(&e)) return convert(*x);
+        if (auto* x = dynamic_cast<const UnaryExpr*>(&e)) {
+            auto* v = value(x->operand);
+            if (v->getType()->isFloatingPointTy() && x->operation == UnaryOp::Negate)
+                return b.CreateFNeg(v);
+            if (!v->getType()->isIntegerTy()) fail(e, "invalid unary operand");
+            if (x->operation == UnaryOp::Not && !v->getType()->isIntegerTy(1)) fail(e, "expected Bool");
+            return x->operation == UnaryOp::Negate ? b.CreateNeg(v) : b.CreateNot(v);
+        }
+        if (auto* x = dynamic_cast<const LogicalExpr*>(&e)) {
+            bool both = x->operation == LogicalOp::And;
+            return choose(x->left, both ? &x->right : nullptr, both ? nullptr : &x->right);
+        }
+        if (auto* x = dynamic_cast<const ConditionalExpr*>(&e))
+            return choose(x->condition, &x->thenValue, &x->elseValue);
+        if (auto* x = dynamic_cast<const LetExpr*>(&e)) {
+            bind(x->variable, value(x->initializer));
+            auto* result = value(x->body);
+            slots.erase(&x->variable);
+            return result;
+        }
+        if (auto* x = dynamic_cast<const BlockExpr*>(&e)) {
+            auto saved = slots;
+            statements(x->body);
+            if (done()) fail(e, "block expression terminated before result");
+            auto* result = value(x->result);
+            slots = std::move(saved);
+            return result;
+        }
+        fail(e, "unsupported expression");
+    }
+
+    void statements(const BlockStmt& body) {
+        for (auto* s : body.statements) {
+            if (done()) break;
+            statement(*s);
+        }
+    }
+
+    void branch(const IfStmt& x) {
+        auto* yes = block("if.then");
+        auto* no = block("if.else");
+        auto* join = block("if.end");
+        b.CreateCondBr(value(x.condition), yes, no);
+        auto saved = slots;
+        b.SetInsertPoint(yes);
+        statement(x.thenBranch);
+        if (!done()) b.CreateBr(join);
+        slots = saved;
+        b.SetInsertPoint(no);
+        if (x.elseBranch) statement(*x.elseBranch);
+        if (!done()) b.CreateBr(join);
+        slots = std::move(saved);
+        b.SetInsertPoint(join);
+        if (llvm::pred_empty(join)) b.CreateUnreachable();
+    }
+
+    void loop(const WhileStmt& x) {
+        auto saved = slots;
+        auto* counted = dynamic_cast<const ForStmt*>(&x);
+        if (counted) statement(counted->init);
+        if (!done()) {
+            auto* test = block("loop.test");
+            auto* body = block("loop.body");
+            auto* exit = block("loop.exit");
+            auto* next = counted ? block("loop.step") : test;
+            if (!loops.emplace(&x.label, Loop{exit, next}).second) fail(x, "duplicate label");
+            b.CreateBr(test);
+            b.SetInsertPoint(test);
+            b.CreateCondBr(value(x.condition), body, exit);
+            b.SetInsertPoint(body);
+            statement(x.body);
+            if (!done()) b.CreateBr(next);
+            if (counted) {
+                b.SetInsertPoint(next);
+                value(counted->step);
+                b.CreateBr(test);
+            }
+            loops.erase(&x.label);
+            b.SetInsertPoint(exit);
+        }
+        slots = std::move(saved);
+    }
+
+    void statement(const Stmt& s) {
+        if (auto* x = dynamic_cast<const BlockStmt*>(&s)) {
+            auto saved = slots;
+            statements(*x);
+            slots = std::move(saved);
+        } else if (auto* x = dynamic_cast<const ReturnStmt*>(&s)) {
+            if (&x->target != current) fail(s, "wrong return target");
+            if (x->result) b.CreateRet(value(*x->result));
+            else b.CreateRetVoid();
+        } else if (auto* x = dynamic_cast<const VariableDeclStmt*>(&s)) {
+            bind(x->variable, x->initializer ? value(*x->initializer) : nullptr);
+        } else if (auto* x = dynamic_cast<const ExprStmt*>(&s)) {
+            value(x->expression);
+        } else if (auto* x = dynamic_cast<const IfStmt*>(&s)) {
+            branch(*x);
+        } else if (auto* x = dynamic_cast<const WhileStmt*>(&s)) {
+            loop(*x);
+        } else if (auto* x = dynamic_cast<const JumpStmt*>(&s)) {
+            if (!loops.contains(&x->target)) fail(s, "inactive loop label");
+            auto target = loops.at(&x->target);
+            if (dynamic_cast<const BreakStmt*>(x)) b.CreateBr(target.exit);
+            else if (dynamic_cast<const ContinueStmt*>(x)) b.CreateBr(target.next);
+            else fail(s, "invalid jump");
+        } else fail(s, "unsupported statement");
+    }
+
+public:
+    explicit Generator(llvm::Module& m) : module(m), b(m.getContext()) {}
+
+    void declare(const FunctionDecl& d) {
+        const auto& f = d.function;
+        if (f.name.empty() || f.name.starts_with("llvm.") || module.getNamedValue(f.name))
+            fail(f, "invalid or duplicate function " + f.name);
+        auto* fn = llvm::Function::Create(signature(f.signature), llvm::Function::ExternalLinkage,
+                                         f.name, module);
+        convention(*fn, f.signature);
+        functions.emplace(&f, fn);
+        for (unsigned i = 0; i < d.parameters.size(); ++i)
+            fn->getArg(i)->setName(d.parameters[i]->name);
+    }
+
+    void define(const FunctionDecl& d) {
+        if (!d.body) return;
+        current = &d.function;
+        slots.clear();
+        b.SetInsertPoint(block("entry"));
+        for (unsigned i = 0; i < d.parameters.size(); ++i)
+            bind(*d.parameters[i], function(*current)->getArg(i));
+        statements(*d.body);
+        if (!done()) {
+            if (current->signature.result.kind != TypeKind::Void)
+                fail(d, "missing return in " + current->name);
+            b.CreateRetVoid();
+        }
+    }
+};
+}
+
+std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext& context) {
+    auto module = std::make_unique<llvm::Module>(source.symbol.name, context);
+    Generator gen(*module);
+    std::vector<const IR::FunctionDecl*> functions;
+    for (auto* member : source.members) {
+        auto* fn = dynamic_cast<const IR::FunctionDecl*>(member);
+        if (!fn) fail(*member, "unsupported declaration");
+        gen.declare(*fn);
+        functions.push_back(fn);
+    }
+    for (auto* fn : functions) gen.define(*fn);
+    std::string error;
+    llvm::raw_string_ostream diagnostics(error);
+    if (llvm::verifyModule(*module, &diagnostics))
+        throw std::logic_error("Invalid LLVM IR: " + error);
+    return module;
+}
+
+std::string emitIR(const IR::Module& source) {
+    llvm::LLVMContext context;
+    std::string result;
+    llvm::raw_string_ostream stream(result);
+    lower(source, context)->print(stream, nullptr);
+    return result;
+}
+
+std::string emitIR(const AST::Module& module) {
+    IR::IRContext context;
+    return emitIR(Translater::IRTranslate{}.translate(context, module, "Elite"));
+}
+
+std::string emitIR(const AST::Program& program) {
+    IR::IRContext context;
+    return emitIR(Translater::IRTranslate{}.translateMain(context, program));
+}
+}

@@ -97,6 +97,26 @@ const I::Module& IRTranslate::translate(I::IRContext& ctx, A::Module module, std
     return ctx.create<I::Module>({}, symbol, std::move(members));
 }
 
+const I::Module& IRTranslate::translateMain(I::IRContext& ctx, A::Program program) const {
+    const auto& owner = ctx.create<I::ModuleSymbol>({}, "Elite");
+    Translation::Run run(*this, ctx, &owner);
+    Translation t(run);
+    const auto& integer = t.builder.types.integer(32);
+    const auto& sig = t.builder.types.function({}, integer, I::Convention::C);
+    const auto& main = ctx.create<I::FunctionSymbol>({}, "main", sig, &owner);
+    t.function = t.localOwner = &main;
+    auto items = program.statements();
+    for (auto s : items)
+        if (s.is<A::MacroDecl>()) t.prescan(s.as<A::MacroDecl>());
+    I::Statements code;
+    for (auto s : items)
+        if (!s.is<A::MacroDecl>()) code.push_back(&t.statement(s));
+    code.push_back(&ctx.create<I::ReturnStmt>({}, main, &t.builder.integer(integer, 0)));
+    const auto& block = ctx.create<I::BlockStmt>({}, std::move(code));
+    const auto& fn = ctx.create<I::FunctionDecl>({}, main, I::Parameters{}, &block);
+    return ctx.create<I::Module>({}, owner, I::Declarations{&fn});
+}
+
 const I::BlockStmt& IRTranslate::translate(I::IRContext& ctx, A::Program program) const {
     Translation::Run run(*this, ctx);
     Translation t(run);

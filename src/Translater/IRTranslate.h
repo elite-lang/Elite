@@ -22,6 +22,7 @@ public:
     void onMacro(std::string name, Macro rule);
 
     const IR::Module& translate(IR::IRContext&, AST::Module, std::string name) const;
+    const IR::Module& translateMain(IR::IRContext&, AST::Program) const;
     const IR::BlockStmt& translate(IR::IRContext&, AST::Program) const;
     const IR::ValueExpr& translate(IR::IRContext&, AST::Expr) const;
 
