@@ -48,7 +48,7 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
     if(ELITE_LLC AND ELITE_CC)
         add_executable(emit_interop CInterop.cpp)
         target_link_libraries(emit_interop PRIVATE EliteCodeGen)
-        add_test(NAME CInterop COMMAND ${CMAKE_COMMAND} -DGEN=$<TARGET_FILE:emit_interop> -DELITE=$<TARGET_FILE:elite_cli>
+        add_test(NAME CInterop COMMAND ${CMAKE_COMMAND} -DARCH=${CMAKE_SYSTEM_PROCESSOR} -DGEN=$<TARGET_FILE:emit_interop> -DELITE=$<TARGET_FILE:elite_cli>
             -DLLC=${ELITE_LLC} -DCC=${ELITE_CC} -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/CInterop.cmake")
     endif()
 endif()
@@ -91,4 +91,11 @@ if(TARGET EliteJIT)
         -DELITE=$<TARGET_FILE:elite_cli> -DSOURCE=${PROJECT_SOURCE_DIR}
         -P "${CMAKE_CURRENT_SOURCE_DIR}/Interfaces.cmake")
     set_tests_properties(ObjectInterfaces PROPERTIES LABELS "integration;jit" TIMEOUT 90)
+endif()
+
+if(TARGET EliteJIT)
+    add_test(NAME StandardLibrary COMMAND ${CMAKE_COMMAND}
+        -DELITE=$<TARGET_FILE:elite_cli> -DSOURCE=${PROJECT_SOURCE_DIR}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/StandardLibrary.cmake")
+    set_tests_properties(StandardLibrary PROPERTIES LABELS "integration;jit" TIMEOUT 90)
 endif()

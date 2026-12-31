@@ -238,6 +238,10 @@ AST::NodeRef Imploder::implode(const Result& forest, std::string_view input) con
                 auto args = flatten(std::move(slots));
                 slots = {{Part{std::move(callee), {}, {}}}, std::move(args)};
             }
+            if (p.constructor == "VariadicFunction") {
+                auto tag = registry.make("Elite.Identifier", {{AST::Value(std::string("$variadic"))}}, range);
+                slots.at(0).push_back(Part{std::move(tag), {}, {}});
+            }
             auto node = construct(registry, action.binding, slots, range);
             values.push_back({Part{std::move(node), {}, {}}});
         } catch (const std::invalid_argument& error) {

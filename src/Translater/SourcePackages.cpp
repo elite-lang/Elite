@@ -1,4 +1,5 @@
 #include "SourcePackages.h"
+#include "StandardLibrary.h"
 #include "Parser/EliteGrammar.h"
 #include <algorithm>
 #include <fstream>
@@ -33,6 +34,8 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     auto directory = fs::is_directory(path) ? path : path.parent_path();
     auto root = directory.parent_path();
     auto load = [&](const std::string& unit) {
+        if (unit.starts_with("@std.") && standardLibrary.contains(unit.substr(1)))
+            return parser.parse(standardLibrary.at(unit.substr(1)));
         std::ifstream input(root / unit, std::ios::binary);
         if (!input) throw std::runtime_error("Cannot open " + unit);
         std::string text(std::istreambuf_iterator<char>(input), {});
@@ -68,6 +71,12 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             auto package = base / relative;
             if (fs::is_directory(package)) return sources(root, fs::canonical(package));
         }
+        if (name == "std") {
+            IRTranslate::Units all;
+            for (auto& [module, _] : standardLibrary) all.push_back("@" + std::string(module));
+            return all;
+        }
+        if (standardLibrary.contains(name)) return IRTranslate::Units{"@" + name};
         throw std::invalid_argument(unit + ": package or file not found: " + name);
     };
     auto entries = sources(root, path);

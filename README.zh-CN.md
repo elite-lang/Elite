@@ -81,6 +81,10 @@ func main() -> Int {
 
 返回 `60`。试着给 `Signal` 增加一个成员 `Wait`，再执行 `build/bin/elite --check demo.e`。编译器会指出缺少的分支，报出 `Non-exhaustive match, missing Wait`。
 
+### 标准库
+
+通过 `import std;` 或按需导入 `std.math`、`std.strings`、`std.vector`、`std.map`、`std.io`、`std.fs` 使用[标准库](doc/standard-library.md)。运行 `build/bin/elite --run examples/stdlib.e` 输出 `sum = 42`。
+
 ### 动态加载对象库
 
 [接口与单继承示例](examples/interfaces.e) 支持多接口实现、共享状态和方法重写。运行 `build/bin/elite --run examples/interfaces.e`，预期退出码为 42。详见[对象设计](doc/design/objects.md)。

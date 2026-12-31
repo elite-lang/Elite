@@ -251,6 +251,8 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type& expec
     run.generated.push_back(&context.create<I::FunctionDecl>(origin, symbol, std::move(parameters), &block,
                                                               false, std::move(body.captures)));
     if (body.snapshots.empty()) return context.create<I::FunctionRefExpr>(origin, symbol);
+    if (signature->convention == I::Convention::CPointer)
+        throw std::invalid_argument("C callbacks cannot capture local variables");
     return context.create<I::ClosureExpr>(origin, expected, symbol, std::move(body.snapshots));
 }
 
@@ -258,6 +260,12 @@ const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& 
     if (expr.is<A::LambdaExpr>())
         return lambda(expr.as<A::LambdaExpr>(), expected);
     const auto& value = this->expected(expr, expected);
+    if (auto raw = dynamic_cast<const I::FunctionType*>(&expected);
+        raw && raw->convention == I::Convention::CPointer && &value.type != raw) {
+        if (auto ref = dynamic_cast<const I::FunctionRefExpr*>(&value))
+            return context.create<I::FunctionRefExpr>(source(expr), ref->function, *raw);
+        throw std::invalid_argument("Expected C function pointer");
+    }
     auto from = dynamic_cast<const I::StructType*>(&value.type);
     auto to = dynamic_cast<const I::StructType*>(&expected);
     if (!from || !to || from == to || !from->symbol.owner || from->symbol.owner != to->symbol.owner) return value;
@@ -274,13 +282,18 @@ const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& 
     });
 }
 
+static bool cPointer(const I::Type& t) {
+    auto fn = dynamic_cast<const I::FunctionType*>(&t);
+    return fn && fn->convention == I::Convention::CPointer;
+}
+
 static bool aggregate(const I::Type* t) {
     return t->kind == I::TypeKind::Struct || t->kind == I::TypeKind::Array ||
-           t->kind == I::TypeKind::Function;
+           (t->kind == I::TypeKind::Function && !cPointer(*t));
 }
 
 Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta> args) {
-    if (name == "Fn") {
+    if (name == "Fn" || name == "CFn") {
         if (args.empty()) throw std::invalid_argument("Fn requires a result type");
         I::Types types;
         for (auto& arg : args) {
@@ -290,7 +303,7 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
         }
         auto result = types.back();
         types.pop_back();
-        auto cc = aggregate(result) || std::ranges::any_of(types, aggregate) ? I::Convention::Elite : I::Convention::C;
+        auto cc = name == "CFn" ? I::Convention::CPointer : aggregate(result) || std::ranges::any_of(types, aggregate) ? I::Convention::Elite : I::Convention::C;
         return &builder.types.function(std::move(types), *result, cc);
     }
     auto it = run.generators.find(name);
@@ -654,7 +667,7 @@ void Translation::declareType(A::Decl decl) {
     auto name = decl.is<A::EnumDecl>() ? decl.as<A::EnumDecl>().name().name()
                                        : decl.as<A::StructDecl>().name().name();
     if (I::builtinType(builder.types, name) || name == "Type" || name == "Syntax" ||
-        name == "Fn" || run.namedTypes.contains(name))
+        name == "Fn" || name == "CFn" || run.namedTypes.contains(name))
         throw std::invalid_argument("Duplicate type: " + name);
     const auto& symbol = context.create<I::TypeSymbol>(source(decl), name, run.module);
     if (decl.is<A::EnumDecl>()) {
@@ -743,7 +756,7 @@ void Translation::prescan(A::Decl decl) {
         auto tag = item.name();
         if (!seen.insert(tag).second)
             throw std::invalid_argument("Duplicate annotation: @" + tag);
-        if (tag == "public" || tag == "private" || tag == "comptime") continue;
+        if (tag == "c" || tag == "$variadic" || tag == "public" || tag == "private" || tag == "comptime") continue;
         if (run.lifecycle.declared(tag)) hooks.push_back(tag);
         else if (!run.annotations.contains(tag))
             throw std::invalid_argument("Unsupported modifiers: @" + tag);
@@ -787,9 +800,10 @@ void Translation::prescan(A::Decl decl) {
     if (fn.result().is<A::RefType>())
         throw std::invalid_argument("Returning a borrowed reference is not supported");
     const auto& result = type(fn.result());
-    // Aggregate values retain the native Elite ABI. C callers use pointers.
+    // Aggregate values retain the native Elite ABI. Use @c for by-value exports.
     const bool scalar = !aggregate(&result) && !std::any_of(params.begin(), params.end(), aggregate);
-    const auto cc = !fn.body() || (isPublic && scalar) ? I::Convention::C : I::Convention::Elite;
+    const auto cc = seen.contains("$variadic") ? I::Convention::CVariadic :
+                    seen.contains("c") || !fn.body() || (isPublic && scalar) ? I::Convention::C : I::Convention::Elite;
     const auto& sig = builder.types.function(std::move(params), result, cc);
     for (const auto& previous : set)
         if (previous.function->signature.parameters == sig.parameters)
@@ -954,7 +968,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
             located(d, [&] {
                 auto tag = rule.name().name();
                 auto event = rule.event().name();
-                if (tag == "public" || tag == "private" || tag == "comptime")
+                if (tag == "c" || tag == "$variadic" || tag == "public" || tag == "private" || tag == "comptime")
                     throw std::invalid_argument("Reserved modifier: @" + tag);
                 if (event != "onEnter" && event != "onExit")
                     throw std::invalid_argument("Unknown function event: " + event);
@@ -1097,6 +1111,16 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
                 if (auto decl = t.define(fn, *symbol)) members.push_back(decl);
             });
         }
+    }
+    // Lifecycle declarations and recursive layout checks are complete here.
+    for (auto& [symbol, fn] : run.sources) {
+        const auto& sig = symbol->signature;
+        if (sig.convention == I::Convention::Elite) continue;
+        auto managedRecord = [&](const I::Type* t) {
+            return t->kind == I::TypeKind::Struct && managed(*t);
+        };
+        if (managedRecord(&sig.result) || std::ranges::any_of(sig.parameters, managedRecord))
+            throw LocatedError(fn.node()->source, "C ABI requires unmanaged records");
     }
     run.appendGenerated(members);
     return context.create<I::Module>({}, *run.module, std::move(members));
@@ -1509,7 +1533,7 @@ const Translation::Callable& Translation::resolve(const std::string& name, const
                 }
             }
             else if (arg.is<A::LambdaExpr>()) matches = type->kind == I::TypeKind::Function;
-            else if (arg.is<A::NullLiteral>()) matches = type->kind == I::TypeKind::Pointer;
+            else if (arg.is<A::NullLiteral>()) matches = type->kind == I::TypeKind::Pointer || cPointer(*type);
             else if (arg.is<A::ListNode>()) matches = type->kind == I::TypeKind::Array;
             else {
                 bool floating = unsignedOperand(arg).is<A::FloatLiteral>();
@@ -1554,7 +1578,7 @@ const I::ValueExpr& Translation::bindArguments(I::Values values, const std::vect
     I::Cleanups drops;
     for (auto i : order) {
         const auto& temp = context.create<I::LocalSymbol>(values[i]->origin,
-                                                          direct ? direct->parameters[i].name : "argument",
+                                                          direct && i < direct->parameters.size() ? direct->parameters[i].name : "argument",
                                                           values[i]->type, false, localOwner);
         temps.push_back(&temp);
         const auto& place = builder.local(temp);
@@ -1830,6 +1854,15 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
         } else if (named) {
             throw std::invalid_argument("Positional argument after named argument");
         }
+        if (index >= params.size() && function && function->signature.convention == I::Convention::CVariadic) {
+            auto* extra = prepared.empty() ? &expression(arg) : prepared.at(index);
+            if (!extra || aggregate(&extra->type) || extra->type.kind == I::TypeKind::Void ||
+                extra->type.kind == I::TypeKind::Slice || extra->type.kind == I::TypeKind::HeapArray)
+                throw std::invalid_argument("Expected scalar C variadic argument");
+            values.push_back(extra);
+            order.push_back(index);
+            continue;
+        }
         if (index >= params.size()) throw std::invalid_argument("Too many arguments: " + name);
         if (values[index]) throw std::invalid_argument("Duplicate argument: " + params[index].name);
         auto cached = prepared.empty() ? nullptr : prepared[order.size()];
@@ -1933,7 +1966,7 @@ const I::ValueExpr& Translation::expected(A::Expr e, const I::Type& target) {
         auto n = static_cast<const I::FloatType&>(target).bits == 32 ? parse(0.0f) : parse(0.0);
         return context.create<I::FloatConstant>(source(e), target, n);
     }
-    if (e.is<A::NullLiteral>() && target.kind == I::TypeKind::Pointer)
+    if (e.is<A::NullLiteral>() && (target.kind == I::TypeKind::Pointer || cPointer(target)))
         return context.create<I::NullConstant>(source(e), target);
     if (e.is<A::ListNode>()) {
         if (auto array = dynamic_cast<const I::ArrayType*>(&target)) {
@@ -2236,7 +2269,7 @@ const I::ValueExpr& Translation::binary(A::Expr e) {
     }
     if (cmp != comparisons.end() && &left.type == &right.type &&
         (left.type.kind == I::TypeKind::String || left.type.kind == I::TypeKind::Integer || left.type.kind == I::TypeKind::Float ||
-         ((&left.type == &boolean || left.type.kind == I::TypeKind::Enum) && (op == "==" || op == "!="))))
+         ((&left.type == &boolean || left.type.kind == I::TypeKind::Enum || cPointer(left.type)) && (op == "==" || op == "!="))))
         return context.create<I::CompareExpr>(builder.source(), boolean, cmp->second, left, right);
     throw std::invalid_argument("Unsupported binary operation or operand types: " + op);
 }

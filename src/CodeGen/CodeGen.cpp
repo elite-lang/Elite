@@ -138,6 +138,7 @@ class Generator {
         case TypeKind::Enum: return b.getInt32Ty();
         case TypeKind::Bool: return b.getInt1Ty();
         case TypeKind::Function:
+            if (static_cast<const FunctionType&>(t).convention == Convention::CPointer) return b.getPtrTy();
             return fnType();
         case TypeKind::Slice: return llvm::StructType::get(b.getPtrTy(), b.getInt64Ty());
         case TypeKind::String:
@@ -161,27 +162,132 @@ class Generator {
         fail(t, "unsupported scalar type or width");
     }
 
-    llvm::FunctionType* signature(const FunctionType& sig, bool environment = false) {
-        auto abiType = [&](const Type& t) {
+    // A SysV record occupies one or two eightbytes, or a single stack slot.
+    struct ABIArg {
+        unsigned first;
+        llvm::Type* memory = nullptr;
+        std::vector<llvm::Type*> parts;
+    };
+    struct ABI {
+        llvm::FunctionType* signature;
+        ABIArg result;
+        std::vector<ABIArg> params;
+    };
+
+    void classify(const Type& t, uint64_t offset, bool integer[2]) {
+        if (t.kind == TypeKind::Struct) {
+            auto& d = definition(t);
+            if (d.fields.empty()) fail(t, "Empty C struct");
+            auto* layout = module.getDataLayout().getStructLayout(record(d));
+            for (unsigned i = 0; i < d.fields.size(); ++i)
+                classify(d.fields[i]->type, offset + layout->getElementOffset(i), integer);
+        } else {
+            if (type(t)->isAggregateType() || t.kind == TypeKind::HeapArray)
+                fail(t, "Unsupported C ABI field");
+            if (offset < 16 && t.kind != TypeKind::Float) integer[offset / 8] = true;
+        }
+    }
+
+    ABI abi(const FunctionType& sig, bool environment = false) {
+        ABI plan{};
+        std::vector<llvm::Type*> args;
+        unsigned gp = 0, fp = 0;
+        auto lower = [&](const Type& t, bool result) {
+            ABIArg a{};
+            a.first = args.size();
             auto* ty = type(t);
-            if (sig.convention == Convention::C && ty->isAggregateType())
-                fail(t, "C aggregate by value requires target ABI classification");
+            if (sig.convention == Convention::Elite || !ty->isAggregateType()) {
+                if (!result) {
+                    args.push_back(ty);
+                    plan.params.push_back(a);
+                    if (ty->isFloatingPointTy()) ++fp;
+                    else ++gp;
+                }
+                return ty;
+            }
+            if (t.kind != TypeKind::Struct) fail(t, "Unsupported C ABI aggregate");
+#if !defined(__linux__) || !defined(__x86_64__)
+            fail(t, "C records require x86-64 Linux");
+#endif
+            const auto& dl = module.getDataLayout();
+            if (dl.getPointerSize() != 8 || !dl.isLittleEndian()) fail(t, "Unsupported C data layout");
+            bool integer[2]{};
+            classify(t, 0, integer);
+            auto size = dl.getTypeAllocSize(ty).getFixedValue();
+            unsigned ng = 0, nf = 0;
+            for (unsigned off = 0; size <= 16 && off < size; off += 8) {
+                unsigned bytes = std::min<uint64_t>(8, size - off);
+                if (integer[off / 8]) {
+                    ++ng;
+                    a.parts.push_back(b.getIntNTy(bytes * 8));
+                } else {
+                    ++nf;
+                    a.parts.push_back(bytes == 4 ? b.getFloatTy() : b.getDoubleTy());
+                }
+            }
+            // Roll back both register classes if a split record cannot fit.
+            if (size > 16 || (!result && a.parts.size() > 1 && (gp + ng > 6 || fp + nf > 8))) {
+                a.memory = ty;
+                a.parts.clear();
+                args.push_back(b.getPtrTy());
+                if (result) ++gp;
+                ty = b.getVoidTy();
+            } else if (result) {
+                ty = a.parts.size() == 1 ? a.parts.front() : llvm::StructType::get(b.getContext(), a.parts);
+            } else {
+                gp += ng;
+                fp += nf;
+                args.insert(args.end(), a.parts.begin(), a.parts.end());
+            }
+            if (result) plan.result = a;
+            else plan.params.push_back(a);
             return ty;
         };
-        std::vector<llvm::Type*> args;
+        auto* ret = lower(sig.result, true);
         for (auto* p : sig.parameters) {
             if (!p || p->kind == TypeKind::Void) fail(sig, "invalid parameter type");
-            args.push_back(abiType(*p));
+            lower(*p, false);
         }
         if (environment) args.push_back(b.getPtrTy());
-        return llvm::FunctionType::get(abiType(sig.result), args, false);
+        plan.signature = llvm::FunctionType::get(ret, args, sig.convention == Convention::CVariadic);
+        return plan;
+    }
+
+    llvm::FunctionType* signature(const FunctionType& sig, bool environment = false) {
+        return abi(sig, environment).signature;
+    }
+
+    Value* partAddress(Value* ptr, unsigned i) {
+        return b.CreateConstGEP1_64(b.getInt8Ty(), ptr, i * 8);
+    }
+
+    void explode(Value* v, const ABIArg& a, std::vector<Value*>& out) {
+        if (!a.memory && a.parts.empty()) return out.push_back(v);
+        auto* ptr = scratch(v->getType(), "c.arg");
+        b.CreateStore(v, ptr);
+        if (a.memory) return out.push_back(ptr);
+        for (unsigned i = 0; i < a.parts.size(); ++i)
+            out.push_back(b.CreateAlignedLoad(a.parts[i], partAddress(ptr, i), llvm::Align(1)));
+    }
+
+    template<class Get>
+    Value* unpack(const Type& t, const ABIArg& a, Get get) {
+        if (a.memory) return b.CreateLoad(type(t), get(0));
+        if (a.parts.empty()) return get(0);
+        auto* ptr = scratch(type(t), "c.record");
+        for (unsigned i = 0; i < a.parts.size(); ++i)
+            b.CreateAlignedStore(get(i), partAddress(ptr, i), llvm::Align(1));
+        return b.CreateLoad(type(t), ptr);
     }
 
     // Narrow scalar ABI attributes belong on both declarations and call sites.
     template<class F>
     void convention(F& fn, const FunctionType& sig) {
         fn.setCallingConv(llvm::CallingConv::C);
-        if (sig.convention != Convention::C) return;
+        if (sig.convention == Convention::Elite) return;
+        auto plan = abi(sig);
+        if (plan.result.memory)
+            fn.addParamAttr(0, llvm::Attribute::getWithStructRetType(b.getContext(), plan.result.memory));
         auto extend = [&](const Type& t, unsigned index) {
             auto* ty = type(t);
             if (ty->isIntegerTy() && ty->getIntegerBitWidth() < 32)
@@ -189,8 +295,14 @@ class Generator {
                                                           : llvm::Attribute::ZExt));
         };
         extend(sig.result, llvm::AttributeList::ReturnIndex);
-        for (unsigned i = 0; i < sig.parameters.size(); ++i)
-            extend(*sig.parameters[i], llvm::AttributeList::FirstArgIndex + i);
+        for (unsigned i = 0; i < sig.parameters.size(); ++i) {
+            auto& a = plan.params[i];
+            if (a.memory) {
+                fn.addParamAttr(a.first, llvm::Attribute::getWithByValType(b.getContext(), a.memory));
+                fn.addParamAttr(a.first, llvm::Attribute::getWithAlignment(b.getContext(), llvm::Align(8)));
+            }
+            extend(*sig.parameters[i], llvm::AttributeList::FirstArgIndex + a.first);
+        }
     }
 
     llvm::Function* function(const FunctionSymbol& f) {
@@ -760,7 +872,7 @@ class Generator {
         convention(*thunk, f.signature);
         llvm::IRBuilder<> ir(Block::Create(b.getContext(), "entry", thunk));
         std::vector<Value*> args;
-        for (unsigned i = 0; i < f.signature.parameters.size(); ++i) args.push_back(thunk->getArg(i));
+        for (unsigned i = 0; i + 1 < thunk->arg_size(); ++i) args.push_back(thunk->getArg(i));
         auto* result = ir.CreateCall(function(f), args);
         convention(*result, f.signature);
         if (result->getType()->isVoidTy()) ir.CreateRetVoid();
@@ -825,22 +937,48 @@ class Generator {
             if (closures.contains(&direct->function)) fail(x, "missing closure environment");
             callee = function(direct->function);
         } else if (auto* indirect = dynamic_cast<const IndirectCallExpr*>(&x)) {
-            pair = value(indirect->callee);
-            callee = b.CreateExtractValue(pair, 0);
-            auto* inlineEnv = scratch(environmentType(), "env.inline");
-            b.CreateStore(b.CreateExtractValue(pair, 2), inlineEnv);
-            auto* owner = b.CreateExtractValue(pair, 1);
-            auto* payload = b.CreateGEP(headerType(), owner, b.getInt32(1));
-            env = b.CreateSelect(b.CreateIsNull(owner), inlineEnv, payload);
+            if (x.signature.convention == Convention::CPointer) {
+                callee = value(indirect->callee);
+                guard(b.CreateIsNotNull(callee), "null.callback");
+            } else {
+                pair = value(indirect->callee);
+                callee = b.CreateExtractValue(pair, 0);
+                auto* inlineEnv = scratch(environmentType(), "env.inline");
+                b.CreateStore(b.CreateExtractValue(pair, 2), inlineEnv);
+                auto* owner = b.CreateExtractValue(pair, 1);
+                auto* payload = b.CreateGEP(headerType(), owner, b.getInt32(1));
+                env = b.CreateSelect(b.CreateIsNull(owner), inlineEnv, payload);
+            }
         } else fail(x, "unsupported call");
-        std::vector<Value*> args;
-        for (auto* arg : x.arguments) args.push_back(value(*arg));
+        auto plan = abi(x.signature, env != nullptr);
+        std::vector<Value*> args, originals;
+        if (plan.result.memory) args.push_back(scratch(plan.result.memory, "c.sret"));
+        for (unsigned i = 0; i < x.arguments.size(); ++i) {
+            auto* arg = x.arguments[i];
+            auto* v = value(*arg);
+            originals.push_back(v);
+            if (i < plan.params.size()) {
+                explode(v, plan.params[i], args);
+                continue;
+            }
+            auto* ty = v->getType();
+            if (ty->isAggregateType() || ty->isVoidTy() || arg->type.kind == TypeKind::HeapArray)
+                fail(*arg, "Expected scalar C variadic argument");
+            if (ty->isFloatTy()) v = b.CreateFPExt(v, b.getDoubleTy());
+            if (ty->isIntegerTy() && ty->getIntegerBitWidth() < 32)
+                v = b.CreateIntCast(v, b.getInt32Ty(), signedInt(arg->type));
+            args.push_back(v);
+        }
         if (env) args.push_back(env);
-        auto* result = b.CreateCall(signature(x.signature, env != nullptr), callee, args);
+        auto* result = b.CreateCall(plan.signature, callee, args);
         convention(*result, x.signature);
-        for (size_t i = 0; i < x.arguments.size(); ++i) release(args[i]);
+        for (auto* v : originals) release(v);
         if (pair) release(pair);
-        return result;
+        return unpack(x.signature.result, plan.result, [&](unsigned i) -> Value* {
+            if (plan.result.memory) return args.front();
+            if (plan.result.parts.size() < 2) return result;
+            return b.CreateExtractValue(result, i);
+        });
     }
 
     Value* value(const Expr& e) {
@@ -946,8 +1084,12 @@ class Generator {
         if (auto* x = dynamic_cast<const BoolConstant*>(&e)) return b.getInt1(x->value);
         if (auto* x = dynamic_cast<const StringConstant*>(&e)) return b.CreateGlobalString(x->value);
         if (dynamic_cast<const NullConstant*>(&e)) return llvm::ConstantPointerNull::get(b.getPtrTy());
-        if (auto* x = dynamic_cast<const FunctionRefExpr*>(&e))
+        if (auto* x = dynamic_cast<const FunctionRefExpr*>(&e)) {
+            if (type(e.type)->isPointerTy()) return function(x->function);
+            if (x->function.signature.convention == Convention::CVariadic)
+                fail(e, "Variadic functions require a direct call");
             return b.CreateInsertValue(llvm::Constant::getNullValue(type(e.type)), adapter(x->function), 0);
+        }
         if (auto* x = dynamic_cast<const CallExpr*>(&e)) return call(*x);
         if (auto* x = dynamic_cast<const LoadExpr*>(&e)) {
             if (&x->place.type != &e.type || e.type.kind == TypeKind::Void) fail(e, "invalid load");
@@ -1097,7 +1239,21 @@ class Generator {
             if (&x->target != current) fail(s, "wrong return target");
             auto* result = x->result ? value(*x->result) : nullptr;
             cleanup(x->onExit);
-            if (result) b.CreateRet(result);
+            auto plan = abi(current->signature);
+            if (plan.result.memory) {
+                b.CreateStore(result, function(*current)->getArg(0));
+                b.CreateRetVoid();
+            } else if (!plan.result.parts.empty()) {
+                std::vector<Value*> parts;
+                explode(result, plan.result, parts);
+                Value* packed = parts.front();
+                if (parts.size() > 1) {
+                    packed = llvm::PoisonValue::get(plan.signature->getReturnType());
+                    for (unsigned i = 0; i < parts.size(); ++i)
+                        packed = b.CreateInsertValue(packed, parts[i], i);
+                }
+                b.CreateRet(packed);
+            } else if (result) b.CreateRet(result);
             else b.CreateRetVoid();
         } else if (auto* x = dynamic_cast<const VariableDeclStmt*>(&s)) {
             if (auto* closure = dynamic_cast<const ClosureExpr*>(x->initializer))
@@ -1154,8 +1310,9 @@ public:
         auto* fn = llvm::Function::Create(signature(f.signature, !d.captures.empty()), linkage, name, module);
         convention(*fn, f.signature);
         functions.emplace(&f, fn);
+        auto plan = abi(f.signature);
         for (unsigned i = 0; i < d.parameters.size(); ++i)
-            fn->getArg(i)->setName(d.parameters[i]->name);
+            fn->getArg(plan.params[i].first)->setName(d.parameters[i]->name);
     }
 
     void define(const FunctionDecl& d) {
@@ -1165,8 +1322,13 @@ public:
         slots.clear();
         owned.clear();
         b.SetInsertPoint(block("entry"));
-        for (unsigned i = 0; i < d.parameters.size(); ++i)
-            bind(*d.parameters[i], function(*current)->getArg(i));
+        auto plan = abi(current->signature);
+        for (unsigned i = 0; i < d.parameters.size(); ++i) {
+            auto& a = plan.params[i];
+            bind(*d.parameters[i], unpack(d.parameters[i]->type, a, [&](unsigned j) -> Value* {
+                return function(*current)->getArg(a.first + j);
+            }));
+        }
         if (!d.captures.empty()) {
             auto* layout = captureLayout(d);
             auto* env = function(*current)->getArg(d.parameters.size());
@@ -1200,7 +1362,15 @@ public:
 
 std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext& context,
                                     std::span<const IR::Module* const> dependencies) {
+#if defined(__linux__) && defined(__x86_64__)
+    // LLVM's empty layout aligns i64 to four bytes, unlike SysV AMD64.
+    auto module = lower(source, context, llvm::DataLayout("e-p:64:64-i64:64"), dependencies);
+    // Text IR is consumed by llc or ORC, which supplies the full target layout.
+    module->setDataLayout("");
+    return module;
+#else
     return lower(source, context, llvm::DataLayout(""), dependencies);
+#endif
 }
 
 StructLayout layoutOf(const IR::StructDecl& record, const llvm::DataLayout& layout) {

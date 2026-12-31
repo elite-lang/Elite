@@ -282,3 +282,8 @@ ELITE_NODE(OOClassDecl, Decl,
 ELITE_NODE(OOInterfaceDecl, Decl,
     (name, Name, Identifier, One),
     (body, Body, Block, One))
+
+ELITE_NODE(StdSpecialization, Decl,
+    (name, Name, Identifier, One),
+    (family, Family, Identifier, One),
+    (arguments, Arguments, TypeExpr, OneOrMore))

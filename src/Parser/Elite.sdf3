@@ -103,6 +103,7 @@ context-free syntax
   Stmt.LifecycleDecl = "lifecycle" "@" Name "=" Name "(" Name "," INT ")" ";"
   Modifier = "@" Name
   Stmt.FunctionDecl = Modifier* "func" Name "(" {Param ","}* ")" "->" Type Body
+  Stmt.VariadicFunction = Modifier* "func" Name "(" {Param ","}+ "," "..." ")" "->" Type ";"
   Stmt.ExternalFunction = Modifier* "func" Name "(" {Param ","}* ")" "->" Type ";"
   Stmt.EnumDecl = "enum" Name "{" {Name ","}+ "}"
   Stmt.EnumDeclTrailing = "enum" Name "{" {Name ","}+ "," "}"
@@ -112,6 +113,7 @@ context-free syntax
   Stmt.MatchStmt = "match" Expr "{" {BlockArm ","}+ "}"
   Stmt.MatchStmtTrailing = "match" Expr "{" {BlockArm ","}+ "," "}"
   BlockArm.MatchStmtArm = Expr "=>" Body
+  Stmt.StdSpecialization = "specialize" Name "=" "std" "." Name "(" {Type ","}+ ")" ";"
   Stmt.StructDecl = "struct" Name Body
   ConstKeyword = "const"
   Stmt.ConstDecl = ConstKeyword Name Annotation? "=" Expr ";"

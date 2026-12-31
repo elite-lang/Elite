@@ -139,9 +139,9 @@ void bindRules(const fs::path& file, const std::string& module, const std::strin
 
 AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
                          const fs::path& root, const fs::path& file) {
-    if (text.find("import") == std::string::npos) return base.parse(text);
+    if (text.find("import") == std::string::npos) return specializeStandard(base, base.parse(text));
     auto imports = scan(text);
-    if (imports.empty()) return base.parse(text);
+    if (imports.empty()) return specializeStandard(base, base.parse(text));
 
     Grammar grammar;
     AstBindings bindings;
@@ -189,7 +189,7 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
     auto parser = grammar.compile(module, "Program", std::move(bindings));
     auto rootNode = parser.parse(text, scopes);
     if (graph.contains("library.oo"))
-        return OO::expand(parser.astRegistry(), AST::Program(rootNode));
-    return rootNode;
+        rootNode = OO::expand(parser.astRegistry(), AST::Program(rootNode));
+    return specializeStandard(parser, rootNode);
 }
 }

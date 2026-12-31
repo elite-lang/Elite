@@ -7,9 +7,7 @@
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/TargetSelect.h>
 #include <unordered_map>
-
-extern "C" const char* elite_string_slice(const char*, int32_t) noexcept;
-extern "C" const char* elite_string_concat(const char*, const char*) noexcept;
+#include "stdlib_api.h"
 
 namespace Elite::JIT {
 namespace {
@@ -93,8 +91,20 @@ struct Engine::Impl {
             if (auto* decl = module->getFunction(name); decl && decl->isDeclaration())
                 symbols[jit->mangleAndIntern(name)] = llvm::orc::ExecutorSymbolDef::fromPtr(fn);
         };
-        runtime("elite_string_concat", &elite_string_concat);
         runtime("elite_string_slice", &elite_string_slice);
+        runtime("elite_string_concat", &elite_string_concat);
+        runtime("elite_format_int", &elite_format_int);
+        runtime("elite_read_text", &elite_read_text);
+        runtime("elite_write_text", &elite_write_text);
+        runtime("elite_text_data", &elite_text_data);
+        runtime("elite_text_copy", &elite_text_copy);
+        runtime("elite_fs_path", &elite_fs_path);
+        runtime("elite_fs_kind", &elite_fs_kind);
+        runtime("elite_fs_size", &elite_fs_size);
+        runtime("elite_fs_list", &elite_fs_list);
+        runtime("elite_fs_entry", &elite_fs_entry);
+        runtime("elite_fs_release", &elite_fs_release);
+        runtime("elite_fs_change", &elite_fs_change);
         if (!symbols.empty())
             check(jit->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols))));
         check(jit->addIRModule(llvm::orc::ThreadSafeModule(std::move(module), std::move(ctx))));

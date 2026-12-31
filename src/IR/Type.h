@@ -63,7 +63,7 @@ struct TupleType final : Type {
         : Type(c, std::move(o), TypeKind::Tuple), elements(std::move(ts)) {}
 };
 
-enum class Convention { Elite, C };
+enum class Convention { Elite, C, CPointer, CVariadic };
 // Mirrors the native Fn ABI. A null owner selects inline storage.
 struct FunctionStorage {
     void* entry;

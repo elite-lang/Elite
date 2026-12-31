@@ -1,0 +1,29 @@
+import std.fs;
+import std.io;
+
+func main() -> Int {
+    if (!currentDir().ok || !absolutePath("pkg").ok || !isDirectory("pkg")) { return 1; }
+    let src = joinPath("pkg", "sources");
+    if (!createDirectories(src).ok || !createDirectories(src).ok) { return 2; }
+    let file = joinPath(src, "z.test.e");
+    if (normalizePath("pkg/x/../sources/z.test.e") != file || parentPath(file) != src) { return 3; }
+    if (fileName(file) != "z.test.e" || stem(file) != "z.test" || extension(file) != ".e") { return 4; }
+    if (!writeFile(file, "猫!") || !isFile(file) || fileSize(file).bytes != Int64(4)) { return 5; }
+    let second = joinPath(src, "a.e");
+    if (!copyFile(file, second).ok || copyFile(file, second).ok || !exists(second)) { return 6; }
+    let names = listDirectory(src);
+    if (!names.ok || names.size() != 2 || names.entryName(0) != "a.e" || names.entryName(1) != "z.test.e") { return 7; }
+    if (names.entryName(-1) != "" || names.entryName(2) != "" || removePath(src).ok) { return 8; }
+    let resolved = resolveWithin("pkg", "sources/./a.e");
+    if (!resolved.ok || resolved.path != canonicalPath(second).path || resolveWithin("pkg", resolved.path).ok) { return 9; }
+    if (resolveWithin("pkg", "../pkg2").ok || resolveWithin("pkg", "missing").ok) { return 10; }
+    let snapshot = names;
+    if (!renamePath(file, joinPath(src, "b.e")).ok || exists(file)) { return 11; }
+    names = listDirectory(file);
+    if (names.ok || names.code == 0 || names.size() != 0 || names.entryName(0) != "") { return 12; }
+    if (!removePath(second).ok || !removePath(joinPath(src, "b.e")).ok) { return 13; }
+    let empty = listDirectory(src);
+    if (!empty.ok || empty.count != 0 || snapshot.entryName(1) != "z.test.e") { return 14; }
+    if (!removePath(src).ok || removePath(src).ok || fileInfo(file).ok || fileSize(file).ok) { return 15; }
+    return 42;
+}

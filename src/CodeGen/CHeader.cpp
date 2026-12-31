@@ -29,7 +29,15 @@ bool identifier(const std::string& name) {
                == std::string::npos && !reserved.contains(name);
 }
 
-std::string spelling(const Type& t, std::set<std::string>& records) {
+struct HeaderTypes {
+    std::set<std::string> records;
+    std::set<const Type*> defined;
+    std::ostringstream definitions;
+
+    std::string spelling(const Type& t);
+};
+
+std::string HeaderTypes::spelling(const Type& t) {
     switch (t.kind) {
     case TypeKind::Void: return "void";
     case TypeKind::Bool: return "bool";
@@ -46,6 +54,38 @@ std::string spelling(const Type& t, std::set<std::string>& records) {
             if (f->bits == 64) return "double";
         }
         break;
+    case TypeKind::Struct: {
+        auto& symbol = static_cast<const StructType&>(t).symbol;
+        if (!identifier(symbol.name)) throw std::invalid_argument("Invalid C record name");
+        records.insert(symbol.name);
+        auto name = "struct " + symbol.name;
+        if (defined.insert(&t).second) {
+            std::ostringstream fields;
+            for (auto* f : t.context.definition(symbol).fields) {
+                if (!identifier(f->name)) throw std::invalid_argument("Invalid C field name");
+                fields << "    " << spelling(f->type) << " " << f->name << ";\n";
+            }
+            if (fields.str().empty()) throw std::invalid_argument("Empty C record");
+            definitions << name << " {\n" << fields.str() << "};\n";
+        }
+        return name;
+    }
+    case TypeKind::Function: {
+        auto& fn = static_cast<const FunctionType&>(t);
+        if (fn.convention != Convention::CPointer) break;
+        auto name = "EliteCallback" + std::to_string(t.id);
+        if (defined.insert(&t).second) {
+            auto ret = spelling(fn.result);
+            std::string params;
+            for (auto* p : fn.parameters) {
+                if (!params.empty()) params += ", ";
+                params += spelling(*p);
+            }
+            definitions << "typedef " << ret << " (*" << name << ")("
+                        << (params.empty() ? "void" : params) << ");\n";
+        }
+        return name;
+    }
     case TypeKind::Pointer:
     case TypeKind::Reference: {
         auto pointer = [&](const auto& p) {
@@ -56,7 +96,7 @@ std::string spelling(const Type& t, std::set<std::string>& records) {
                 records.insert(name);
                 element = "struct " + name;
             } else {
-                element = spelling(p.element, records);
+                element = spelling(p.element);
             }
             if (!p.writable) element += " const";
             return element + " *";
@@ -75,7 +115,8 @@ std::string emitCHeader(const IR::Module& module) {
     std::ostringstream out;
     out << "#pragma once\n#include <stdint.h>\n#include <stdbool.h>\n\n"
            "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n";
-    std::set<std::string> names, records;
+    std::set<std::string> names;
+    HeaderTypes types;
     std::ostringstream prototypes;
     for (auto member : module.members) {
         auto fn = dynamic_cast<const IR::FunctionDecl*>(member);
@@ -83,21 +124,24 @@ std::string emitCHeader(const IR::Module& module) {
         const auto& name = fn->function.name;
         if (!identifier(name) || !names.insert(name).second)
             throw std::invalid_argument("Invalid or duplicate C function name: " + name);
-        prototypes << spelling(fn->function.signature.result, records) << ' ' << name << '(';
+        if (fn->function.signature.convention == Convention::Elite)
+            throw std::invalid_argument("Use @c for C exports: " + name);
+        prototypes << types.spelling(fn->function.signature.result) << ' ' << name << '(';
         if (fn->parameters.empty()) prototypes << "void";
         std::set<std::string> params;
         for (auto param : fn->parameters) {
             if (!params.empty()) prototypes << ", ";
             if (param->type.kind == IR::TypeKind::Void || !params.insert(param->name).second)
                 throw std::invalid_argument("Invalid C parameter in " + name);
-            prototypes << spelling(param->type, records);
+            prototypes << types.spelling(param->type);
             // C prototypes permit unnamed parameters, including for Elite-only names.
             if (identifier(param->name)) prototypes << ' ' << param->name;
         }
+        if (fn->function.signature.convention == Convention::CVariadic) prototypes << ", ...";
         prototypes << ");\n";
     }
-    for (const auto& name : records) out << "struct " << name << ";\n";
-    out << prototypes.str();
+    for (const auto& name : types.records) out << "struct " << name << ";\n";
+    out << types.definitions.str() << prototypes.str();
     out << "\n#ifdef __cplusplus\n}\n#endif\n";
     return out.str();
 }

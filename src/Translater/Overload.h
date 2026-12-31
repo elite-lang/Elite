@@ -55,7 +55,7 @@ inline std::string encodeType(const IR::Type& type) {
         return result + encodeType(t->element);
     }
     if (auto t = dynamic_cast<const FunctionType*>(&type)) {
-        std::string result = t->convention == Convention::C ? "c" : "e";
+        std::string result = t->convention == Convention::CPointer ? "pfn" : t->convention == Convention::C ? "c" : "e";
         for (auto arg : t->parameters) result += "_" + encodeType(*arg);
         return result + "_r" + encodeType(t->result);
     }

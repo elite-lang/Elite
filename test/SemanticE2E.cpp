@@ -956,3 +956,10 @@ TEST_CASE_FIXTURE(SemanticFile, "Stages.ComptimeDiagnostics") {
               .find("@other") != std::string::npos);
 }
 }
+
+TEST_CASE_FIXTURE(SemanticFile, "C callbacks and variadic argument constraints") {
+    CHECK_THROWS(translate("func f(x: Int) -> CFn(Int, Int) { return (y: Int) => x + y; }"));
+    CHECK_THROWS(translate("func f(x: Int) -> Int { return x; } func g() -> CFn(Bool, Int) { return f; }"));
+    CHECK_THROWS(translate("func f(x: Int, ...) -> Int; func g() -> Int { return f(); }"));
+    CHECK_THROWS(translate("func f(x: Int, ...) -> Int; func g(h: Fn(Int)) -> Int { return f(1, h); }"));
+}

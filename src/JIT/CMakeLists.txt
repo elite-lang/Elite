@@ -1,4 +1,5 @@
 add_library(EliteJIT JIT.cpp)
+target_include_directories(EliteJIT PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src")
 target_link_libraries(EliteJIT PUBLIC EliteCodeGen PRIVATE runtime)
 if(NOT TARGET LLVM)
     llvm_map_components_to_libnames(jit_libs OrcJIT AsmParser native)

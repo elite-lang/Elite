@@ -349,3 +349,16 @@ exit 42
 stdout:
 ADIOABDIO
 #case end
+#case C callback and variadic libc call
+<<< callbacks
+func printf(fmt: String, ...) -> Int;
+func call(f: CFn(Int, Int)) -> Int { return f(41); }
+func main() -> Int {
+    let n = printf("callback=%d float=%.1f\n", call((x: Int) => x + 1), 2.5);
+    return 0;
+}
+>>> --run
+exit 0
+stdout:
+callback=42 float=2.5
+#case end

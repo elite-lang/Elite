@@ -29,6 +29,27 @@ Use `--check` for front-end diagnostics and package declaration counts without
 execution. Checking is the default for both directories and individual files.
 Both check modes work without LLVM.
 
+### Standard library
+
+The compiler embeds the [Elite sources](../library/std) at build time. Local imports take precedence. Import all modules with `import std;` or select modules individually. Run `build/bin/elite --run examples/stdlib.e` for a [complete example](../examples/stdlib.e).
+
+| Module | Operations |
+| --- | --- |
+| `std.math` | Integer min, max, clamp, absolute value and GCD |
+| `std.strings` | Borrowed StringView, reusable StringBuilder, ASCII trim, search and integer conversion |
+| `std.vector` | Growable IntVector with indexed updates, insertion, removal and sorting |
+| `std.map` | StringMap with String keys and Int values, linear lookup |
+| `std.fs` | Path operations, canonical root checks, file metadata, sorted directory snapshots and file operations |
+| `std.io` | Console lines, whole text files and buffered file handles with byte access |
+
+Copies of a container or file share its state. The last owner releases it automatically. Check `.ok` before reading `.value` or `.text`. For line input, `.eof` distinguishes end of input from an error. Use byte operations for embedded NULs. Returned strings share the runtime intern pool for the process lifetime. Link native objects with a C++ linker and `build/lib/libruntime.a`. See the [API reference in Chinese](standard-library.md).
+
+Run [examples/sources.e](../examples/sources.e) from the checkout root to scan the standard library. StringView operations use byte offsets and borrow immutable input. Bind the view to a local before calling its methods. A StringBuilder is shared on assignment, while `clone()` creates independent storage and `toString()` interns an immutable snapshot. Filesystem results expose `ok` and a host error `code`. `resolveWithin` compares canonical path components but cannot prevent a later symlink swap.
+
+### Named standard library specializations
+
+Declare `specialize Tokens = std.Vector(Token);` at file scope and call `makeTokens()` to construct a vector. The source compiler expands the embedded Elite templates for Vector, Map, Set, Pair, Option and Result. Each declaration creates a distinct nominal type. Import its defining file to share that type. Maps and sets require a strict weak ordering via `<` and iterate by sorted index. Assignment shares a container. Use `clone()` for independent storage or `cloneWith(fn)` to copy nested vector elements or map values. See [the parser snapshot example](../examples/snapshots.e) and [the API reference](standard-library.md).
+
 ### Interfaces and single inheritance
 
 Run `build/bin/elite --run examples/interfaces.e` from the repository root.
@@ -337,8 +358,7 @@ and indirect calls, numeric conversions, short-circuit logic, branches,
 Both `do` loops execute the body before testing the condition, including on
 the first iteration. A `continue` jumps to the condition in either form.
 Postfix `++` and `--` evaluate a writable numeric place once and return its
-old value. Aggregate ABI lowering, variadic calls,
-exceptions and dynamic dispatch are outside this subset.
+old value. Exceptions and dynamic dispatch are outside this subset.
 
 On native Linux with LLVM 23 llc and a C compiler, the CInterop test compiles
 [generated IR](../test/CInterop.cpp) to an object and links and runs a
@@ -446,8 +466,43 @@ Elite `Int`, `Int64`, `Bool`, `Float`, `String` and `Void` map to `int32_t`,
 NUL-terminated and remain valid while in use. No ownership transfer is
 generated. The typed IR API also supports signed and unsigned 8/16/32/64-bit
 integers, float32, pointers and references. Structure pointers use forward
-declarations. The caller supplies the matching layout. Aggregate values and variadic
-functions are unsupported. Use C-compatible names and a matching host ABI.
+declarations when the record is used only through pointers. The caller supplies
+the matching layout in that case. Use C-compatible names and a matching host ABI.
+
+### C records, callbacks and variadic imports
+
+```elite
+struct Pair { let x: Int; let y: Int; }
+func change(p: Pair) -> Pair;
+@c func bounce(p: Pair) -> Pair { return change(p); }
+
+func visit(f: CFn(Int, Int), x: Int) -> Int;
+func run() -> Int { return visit((x: Int) => x + 1, 41); }
+func printf(format: String, ...) -> Int;
+```
+
+On x86-64 Linux, bodyless declarations use the C ABI. Mark Elite definitions
+that exchange records by value with `@c`. Ordinary record definitions used
+in function signatures otherwise retain Elite calling conventions. The header
+generator emits complete definitions for records used by value. Use nonempty,
+naturally aligned records containing C scalars, pointers or nested plain records.
+Keep lifecycle-managed values, arrays, slices, closures, packed layouts and
+bit-fields out of these records.
+
+`CFn(A, B, R)` is a single C function pointer with two arguments and result
+`R`. Use `CFn(R)` for no arguments. Pass a matching C ABI function or a
+noncapturing lambda. Use `@c` for private callbacks. Test optional pointers
+against `null` before calling them. Keep the defining module loaded while C
+holds the pointer. A captured `Fn` has an environment that C cannot supply.
+
+A variadic import requires at least one fixed parameter. Call it directly.
+Extra arguments are scalar. Bool and narrow integers promote to Int, Float32
+to Float. The caller must match the C format or tag contract. Variadic
+definitions and variadic callback pointers are unsupported.
+
+The [Elite example](../examples/c_abi.e) and [C test](../test/CAbi.c) build together
+in the CInterop test. Run `ctest --test-dir build -R CInterop --output-on-failure` with
+LLVM 23 llc and a C compiler available.
 
 ### Fixed-size multidimensional arrays
 

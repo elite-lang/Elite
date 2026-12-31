@@ -141,7 +141,7 @@ TEST_CASE("Layout rejects oversized records for the selected target") {
     CHECK_EQ(CodeGen::layoutOf(record, llvm::DataLayout("e-p:64:64")).size, 2147483648ULL);
 }
 
-TEST_CASE("By-value C aggregates require an ABI adapter") {
+TEST_CASE("Empty structs cannot cross the C ABI") {
     IR::IRContext ctx;
     IR::TypeContext types(ctx);
     const auto& owner = ctx.create<IR::ModuleSymbol>({}, "test");

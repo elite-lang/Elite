@@ -185,6 +185,12 @@ using CompareExpr = BinaryOperation<CompareOp>;
 using LogicalExpr = BinaryOperation<LogicalOp>;
 
 struct FunctionRefExpr final : ValueExpr {
+    FunctionRefExpr(IRContext& c, Origin o, const FunctionSymbol& f, const FunctionType& raw)
+        : ValueExpr(c, std::move(o), raw), function(f) {
+        if (raw.convention != Convention::CPointer || f.signature.convention != Convention::C ||
+            raw.parameters != f.signature.parameters || &raw.result != &f.signature.result)
+            throw std::invalid_argument("Incompatible C callback signature");
+    }
     const FunctionSymbol& function;
     FunctionRefExpr(IRContext& c, Origin o, const FunctionSymbol& f)
         : ValueExpr(c, std::move(o), f.signature), function(f) { c.check(f); }
@@ -196,10 +202,10 @@ struct CallExpr : ValueExpr {
     CallExpr(IRContext& c, Origin o, const FunctionType& sig, Values args)
         : ValueExpr(c, std::move(o), sig.result), signature(sig), arguments(std::move(args)) {
         c.check(sig);
-        if (arguments.size() != sig.parameters.size())
+        if (arguments.size() < sig.parameters.size() || (arguments.size() > sig.parameters.size() && sig.convention != Convention::CVariadic))
             throw std::invalid_argument("Wrong argument count");
         for (std::size_t i = 0; i < arguments.size(); ++i)
-            if (!arguments[i] || &arguments[i]->type != sig.parameters[i])
+            if (!arguments[i] || (i < sig.parameters.size() && &arguments[i]->type != sig.parameters[i]))
                 throw std::invalid_argument("Argument type mismatch at " + std::to_string(i));
     }
 };

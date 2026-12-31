@@ -1,0 +1,190 @@
+# Elite 标准库
+
+[自举需求与尚缺能力](design/bootstrap.md) · [C++ 依赖统计](design/bootstrap-usage.md)
+
+在仓库根目录执行 `build/bin/elite --run examples/stdlib.e`，应输出 `sum = 42` 并返回 0。[完整示例](../examples/stdlib.e) 展示了数学、字符串、容器和 I/O 模块。
+
+```elite
+import std.io;
+import std.strings;
+
+func main() -> Int {
+    let line = readLine();
+    if (line.eof) { return 0; }
+    if (!line.ok) { return 1; }
+    let number = parseInt(trim(line.text));
+    if (!number.ok) { return 2; }
+    if (!println(toString(number.value))) { return 3; }
+    return 0;
+}
+```
+
+可用 `import std;` 一次导入全部模块。命名冲突时可写 `std.math.min(a, b)` 等限定名。编译器先搜索源文件附近和项目根目录，随后查找内置模块。本地同名包优先，已有的 `std` 目录会整体接管 `import std;`。标准库的 [Elite 源码](../library/std) 在构建时嵌入编译器，修改后需重新构建。JIT 自动提供运行时函数。自行链接 LLVM 生成的目标文件时，使用 C++ 链接器并在目标文件后加上 `build/lib/libruntime.a`。
+
+## 数字与字符串
+
+| 模块 | API | 约定 |
+| --- | --- | --- |
+| [std.math](../library/std/math.e) | `min(a, b)`、`max(a, b)`、`clamp(x, low, high)` | 参数和结果为 Int，调用者保证 low ≤ high |
+| std.math | `abs(x)`、`gcd(a, b)` | 返回非负 Int64，可表示最小 Int 的绝对值。gcd(0, 0) 为 0 |
+| [std.strings](../library/std/strings.e) | `startsWith(s, prefix)`、`endsWith(s, suffix)`、`trim(s)` | 前后缀按字节比较，trim 去除两端 ASCII 空白 |
+| std.strings | `parseInt(s)`、`toString(n)` | 有符号十进制 Int。解析允许一个前导正负号，拒绝空串、空白、溢出和多余字符。读取结果前检查 `.ok`，成功时取 `.value` |
+
+## StringView 和 StringBuilder
+
+导入 `std.strings`。下面的程序从源文本借用数字片段，直接解析，再拼成诊断信息，输出 `line 42`。
+
+```elite
+import std.strings;
+import std.io;
+
+func main() -> Int {
+    let text = view("line:42;");
+    let digits = text.subview(text.find(":") + 1, text.find(";"));
+    let number = parseInt(digits);
+    if (!number.ok) { return 1; }
+    let message = stringBuilder();
+    if (!message.append("line ") || !message.appendInt(number.value)) { return 2; }
+    if (!println(message.toString())) { return 3; }
+    return 0;
+}
+```
+
+**StringView**　`view(text)` 获取只读字节指针并计算一次长度。之后 `size()`、`byteAt(i)` 和 `subview(start, end)` 均为 O(1)。下标从零开始，区间左闭右开。空区间有效，越界或反向区间产生 `.ok == false` 的视图。越界读取返回 -1。偏移单位是字节，调用方负责 UTF-8 字符边界。
+
+- `find(text, start = 0)` 返回视图内的字节位置，找不到时返回 -1。空模式匹配合法的起始位置。
+- `startsWith(text)`、`endsWith(text)` 和 `trim()` 直接使用原始字节，trim 返回子视图。`parseInt(v)` 无需先转成字符串。
+- `toString()` 生成不可变字符串。无效视图和空视图都得到空串，须先检查 `.ok` 才能区分。普通字符串切片 `s[i:j]` 仍生成字符串。
+- 视图不延长外部存储的生命周期。Elite 字面量和驻留字符串有稳定存储，来自 C 的字符串必须在最后一次使用视图之前保持有效且不可变。请通过工厂创建视图，不要手动组合指针和长度。
+
+**StringBuilder**　`stringBuilder()` 创建可增长字节缓冲区。赋值共享状态，`clone()` 复制当前内容并独立管理。最后一个持有者离开作用域时释放缓冲区。
+
+- `append(text)`、`append(v)`、`appendByte(n)`、`appendInt(n)` 成功返回 true。拒绝无效视图、长度溢出和 1 至 255 以外的字节值。整数以十进制直接写入缓冲区。二进制数据请使用文件字节接口。
+- `size()` 返回已用字节数，`capacity()` 返回容量，`reserve(n)` 按需扩容，负数返回 false。`clear()` 保留容量。
+- `toString()` 得到不可变快照，后续修改不影响它。字符串仍会驻留到进程退出，建议在完成拼接时才取快照。要浏览快照可调用 `view(b.toString())`。
+
+## 文件系统
+
+导入 [std.fs](../library/std/fs.e)。在仓库根目录运行 `build/bin/elite --run examples/sources.e`。这个[可运行示例](../examples/sources.e)按文件名顺序列出标准库直接目录中的 Elite 模块，排除子目录和符号链接。
+
+| 接口 | 结果 |
+|---|---|
+| `joinPath(base, child)`、`normalizePath(path)` | 按平台规则拼接、按词法化简路径，无需目标存在。绝对子路径可能替换基路径 |
+| `parentPath(path)`、`fileName(path)`、`stem(path)`、`extension(path)` | 分别取父目录、末段、去掉最后扩展名的末段和带点扩展名 |
+| `currentDir()`、`absolutePath(path)`、`canonicalPath(path)` | 返回 PathResult，检查 ok 后取 path。canonicalPath 要求目标存在并解析符号链接 |
+| `resolveWithin(root, child)` | 要求已有目录及相对子路径。解析链接后，只接受根目录自身或其后代，返回 PathResult |
+| `exists(path)`、`isFile(path)`、`isDirectory(path)`、`isSymlink(path)` | 前三者跟随链接，最后一项也能识别失效链接。查询失败返回 false |
+| `fileInfo(path, follow = true)`、`fileSize(path)` | 文件信息包含 regular、directory、symlink。大小以 Int64 字节数 bytes 表示 |
+| `listDirectory(path)` | 只列一层，按文件名字节序排序。检查 ok 后用 size() 和 entryName(i) 读取，越界返回空串。快照包含链接与目录，创建后不随磁盘变化 |
+| `createDirectories(path)`、`removePath(path)` | 递归创建目录，已有目录也成功。删除仅作用于单个文件、链接或空目录，目标不存在时失败 |
+| `copyFile(source, target)`、`renamePath(source, target)` | 复制不会覆盖已有目标。重命名遵循宿主规则，在部分平台会替换目标 |
+
+文件操作的结果记录提供 `.ok` 与 `.code`。成功时 code 为 0，失败时为宿主错误码，不应假定不同平台的错误码一致。目录快照共享所有权并自动释放。路径使用通用分隔符 `/`。根目录检查只反映查询时的文件系统状态，不能防止检查后符号链接被替换。
+
+## 按类型特化的容器和结果
+
+在源文件顶层写 `specialize 名称 = std.模板(类型参数);`，无需额外导入。每个声明产生独立的具名类型，构造函数和方法随该文件一起导出。多个模块共用同一类型时，在一个文件声明后导入它。即使类型参数相同，在不同位置另起名字也会得到不同类型。
+
+运行 `build/bin/elite --run examples/snapshots.e` 验证[解析器可达集合快照](../examples/snapshots.e)，预期退出码为 42。
+
+```elite
+specialize Names = std.Set(String);
+specialize Edges = std.Map(String, Names);
+
+func copyNames(names: Names) -> Names { return names.clone(); }
+
+func main() -> Int {
+    let graph = makeEdges();
+    let names = makeNames();
+    names.add("Identifier");
+    graph.put("Expr", names);
+    let branch = graph.cloneWith(copyNames);
+    let targets = branch.getOr("Expr", makeNames());
+    targets.add("Call");
+    if (names.contains("Call")) { return 1; }
+    return 42;
+}
+```
+
+| 声明右侧 | 假设左侧名为 X，如何构造 | 操作 |
+|---|---|---|
+| `std.Vector(T)` | `makeX()` | size、capacity、reserve、push、insert、set、getOr、removeAt、clear、clone、cloneWith |
+| `std.Map(K, V)` | `makeX()` | size、put、getOr、keyOr、contains、erase、clear、clone、cloneWith |
+| `std.Set(K)` | `makeX()` | size、add、getOr、contains、erase、clear、clone |
+| `std.Pair(T, U)` | `X(first, second)` | 读取字段 first 和 second |
+| `std.Option(T)` | `someX(value)`、`noneX()` | isSome、getOr |
+| `std.Result(T, U)` | `okX(value)`、`errX(error)` | isOk、valueOr、errorOr |
+
+- 常规赋值共享容器。`clone()` 新建独立的容器，按元素自身的复制语义复制内容。记录内的共享对象仍然共享。Vector 和 Map 的 `cloneWith(fn)` 对元素或映射值应用复制函数，键仍按普通复制处理。函数签名分别为 `Fn(T, T)`、`Fn(V, V)`。原有的 IntVector 和 StringMap 也支持 `clone()`。
+- Vector 下标从 0 开始，`push(x)`、`insert(i,x)`、`set(i,x)`、`removeAt(i)`、`reserve(n)` 返回是否成功，越界不会修改内容。每个元素有一个独立分配的存储单元，扩容与移动只搬运指针，删除时触发元素的清理操作。代价是额外分配和间接访问。
+- Map 和 Set 以严格弱序 `<` 进行二分查找。若两个键都不小于对方，则视为同一键。自定义键可定义 `operator <`，见[复合键和结果测试](../test/fixtures/stdlib/values.e)。键的排序依据在插入后必须保持稳定。查找为 O(log n)，插入和删除最坏 O(n)。Map 的 `put(key, value)` 新增和更新成功均返回 true；Set 的 `add(key)` 遇重复键返回 false。两者 `erase(key)` 返回是否删除成功。
+- Vector 和 Set 用 `getOr(index, fallback)` 按下标读取，Map 用 `getOr(key, fallback)` 查值、`keyOr(index, fallback)` 按升序读取键。找不到时返回备用值。Option 的 `getOr(fallback)` 和 Result 的 `valueOr(fallback)`、`errorOr(fallback)` 只接收备用值。所有备用参数都会在调用前求值。
+- 模板实现在 [Elite 源码](../library/std/templates) 中。[编译器](../src/Parser/StdSpecialization.cpp) 在处理源文件时替换类型节点并生成内部名字。当前只支持上述六个内置模板，不支持用户自行声明任意模板或自动推导类型参数。请用命名类型组合嵌套容器。不要修改容器内部状态、手工释放内部指针或构造引用环。
+
+## 首版容器与所有权
+
+```elite
+import std.vector;
+import std.map;
+import std.io;
+import std.strings;
+
+func main() -> Int {
+    let v = vector();
+    v.push(42);
+    let m = stringMap();
+    m.put("answer", v.pop().value);
+    let result = m.get("answer");
+    if (result.ok) { println(toString(result.value)); }
+    return 0;
+}
+```
+
+[std.vector](../library/std/vector.e) 的 `vector()` 创建空 IntVector。下标从 0 开始。
+
+- `size()`、`capacity()` 查询长度和容量。初始容量为 4，满时翻倍。`reserve(n)` 只扩容，负数返回 false。
+- `push(x)` 在末尾追加，摊销 O(1)。`insert(i, x)` 允许在末尾插入。`set(i, x)` 修改已有元素。这三个操作返回 Bool，越界或扩容超出支持范围时返回 false。内存耗尽由运行时处理。
+- `at(i)`、`removeAt(i)`、`pop()` 返回带有 `ok` 和 `value` 的结果。无效索引或空栈弹出时 `ok` 为 false。
+- `sort()` 原地升序插入排序，最坏 O(n²)。`clear()` 保留容量。
+
+[std.map](../library/std/map.e) 的 `stringMap()` 创建 String 到 Int 的字典。使用单链表，适合小型映射，按键查找为 O(n)。
+
+- `put(key, value)` 新增返回 true，更新已有键返回 false。
+- `get(key)` 返回 `ok` 和 `value`，缺失键与值 0 可区分。`contains(key)` 判断键是否存在。
+- `erase(key)` 返回是否删除成功。`count()` 查询条目数，`clearMap()` 释放所有节点。
+
+容器和文件句柄的副本共享状态。修改任意副本会影响所有别名。最后一个持有者离开作用域时，生命周期钩子自动释放资源。请使用工厂函数创建对象，避免直接访问内部指针或修改引用计数。这些对象按单线程使用。
+
+## 控制台与文件
+
+[std.io](../library/std/io.e) 的 `print(text)` 和 `println(text)` 写入并刷新标准输出，返回 Bool。`readLine()` 读取一行标准输入。文本结果为 TextResult。
+
+| 情况 | ok | eof | text |
+| --- | --- | --- | --- |
+| 成功 | true | false | 读取到的内容，可以为空串 |
+| 逐行读到末尾且没有新数据 | false | true | 空串 |
+| 打开、读取失败或遇到 NUL | false | false | 空串 |
+
+逐行读取去掉 LF 或 CRLF，保留最后一个未以换行结尾的非空行。`readFile(path)` 保留原始换行，空文件读取成功。`writeFile(path, text)` 覆盖文件，`appendFile(path, text)` 追加。两者返回 Bool，包含关闭时的错误。
+
+```elite
+import std.io;
+
+func main() -> Int {
+    let input = openRead("input.txt");
+    if (!input.isOpen()) { return 1; }
+    while (true) {
+        let row = input.nextLine();
+        if (row.eof) { break; }
+        if (!row.ok || !println(row.text)) { return 2; }
+    }
+    return 0;
+}
+```
+
+- `openRead(path)`、`openWrite(path)`、`openAppend(path)` 分别以只读、覆盖写、追加写模式打开。用 `isOpen()` 检查结果。
+- `nextLine()` 读取一行。`readByte()` 返回 0 至 255，末尾返回 -1，错误返回 -2。
+- `write(text)`、`writeByte(n)`、`flush()` 返回 Bool。字节值必须在 0 至 255 之间。
+- `close()` 关闭所有别名共享的流，重复关闭返回 false。需要检查写入是否落到操作系统时，显式检查 `flush()` 和 `close()` 的结果。
+
+Elite 字符串以 NUL 结尾，二进制内容请使用字节 API。运行时会保留不同的字符串结果直到进程退出。逐行读取不需要一次读入整个文件，但大量不同文本仍可能持续占用内存。

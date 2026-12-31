@@ -53,6 +53,7 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bindings.constructors["Elite.Expr.False"] = {"Elite.BoolLiteral", {{"value", "0"}}};
     bindings.constructors["Elite.Expr.OperatorMember"] = {"Elite.MemberExpr"};
     bindings.constructors["Elite.Stmt.OperatorDecl"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};
+    bindings.constructors["Elite.Stmt.VariadicFunction"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 0}, {"body"}};
     bindings.constructors["Elite.Stmt.ExternalFunction"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 0}, {"body"}};
     bindings.constructors["Elite.Stmt.FunctionDecl"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};
 }

@@ -1,3 +1,5 @@
+#include "stdlib_api.h"
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -25,4 +27,50 @@ extern "C" const char* elite_string_concat(const char* a, const char* b) noexcep
     std::string result(a, n);
     result.append(b, m);
     return intern(std::move(result));
+}
+
+extern "C" const char* elite_format_int(int32_t value) noexcept {
+    return intern(std::to_string(value));
+}
+
+// A null stream selects stdin. Files preserve all bytes
+// except embedded NUL, which cannot be represented by an Elite String.
+extern "C" const char* elite_read_text(std::FILE* stream, int32_t line, int32_t* status) noexcept {
+    if (!stream) stream = stdin;
+    *status = -1;
+    std::string text;
+    for (;;) {
+        int c = std::fgetc(stream);
+        if (c == EOF) {
+            if (std::ferror(stream)) return "";
+            if (line && text.empty()) {
+                *status = 1;
+                return "";
+            }
+            break;
+        }
+        if (line && c == '\n') {
+            if (!text.empty() && text.back() == '\r') text.pop_back();
+            break;
+        }
+        if (!c || text.size() == INT32_MAX) return "";
+        text.push_back(static_cast<char>(c));
+    }
+    *status = 0;
+    return intern(std::move(text));
+}
+
+extern "C" int32_t elite_write_text(std::FILE* stream, const char* text, int32_t newline) noexcept {
+    auto* out = stream ? stream : stdout;
+    if (std::fputs(text, out) == EOF || (newline && std::fputc('\n', out) == EOF)) return -1;
+    return stream ? 0 : std::fflush(out);
+}
+
+extern "C" const uint8_t* elite_text_data(const char* text) noexcept {
+    return reinterpret_cast<const uint8_t*>(text);
+}
+
+extern "C" const char* elite_text_copy(const uint8_t* data, int32_t length) noexcept {
+    if (length <= 0) return "";
+    return elite_string_slice(reinterpret_cast<const char*>(data), length);
 }

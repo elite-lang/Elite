@@ -40,7 +40,7 @@ std::string typeName(const Type& type) {
         return text + "]";
     }
     if (auto fn = dynamic_cast<const FunctionType*>(&type)) {
-        std::string text = "Fn(";
+        std::string text = fn->convention == Convention::CPointer ? "CFn(" : "Fn(";
         for (auto p : fn->parameters) text += typeName(*p) + ", ";
         return text + typeName(fn->result) + ")";
     }
