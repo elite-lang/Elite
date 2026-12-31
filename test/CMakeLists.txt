@@ -49,6 +49,12 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
     find_program(ELITE_OPT NAMES opt-23 opt HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
     find_program(ELITE_NM NAMES llvm-nm-23 llvm-nm HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
     if(ELITE_LLC)
+        foreach(example diamond macros)
+            add_test(NAME ELP.link.${example} COMMAND ${CMAKE_COMMAND}
+                -DELITE=$<TARGET_FILE:elite_cli> -DEXAMPLE=${example} -DNM=${ELITE_NM}
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/LinkELP.cmake")
+            set_tests_properties(ELP.link.${example} PROPERTIES LABELS "integration;elp" TIMEOUT 60)
+        endforeach()
         add_test(NAME NativeBuild COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -P "${CMAKE_CURRENT_SOURCE_DIR}/NativeBuild.cmake")
     endif()

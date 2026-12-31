@@ -12,6 +12,7 @@ echo $?
 | 基础语法 | [循环求和](basics/sum.e) · [切片](basics/slices.e) · [变体](basics/variant.e) | 各返回 42 |
 | 字符串 | [拼接与字节访问](basics/strings.e) | 返回 69 |
 | 运行时泛型 | [调用方](generics/main.e) · [独立库](generics/operations.e) | 运行 main.e 返回 42 |
+| 多库链接 | [共享依赖](elp/diamond/main.e) · [跨库宏与编译期函数](elp/macros/main.e) · [构建步骤](elp/README.md) | 分别输出 `result = 42` 和 `results = 41, 43` |
 | 标准库 | [模块与容器](stdlib/stdlib.e) · [集合快照](stdlib/snapshots.e) | 前者输出 `sum = 42`，后者返回 42 |
 | 文件系统 | [枚举模块](stdlib/sources.e) | 按名称列出 [modules](../library/std/modules) 中的源码 |
 | C 互操作 | [标量](interop/interop.e) · [结构体与回调](interop/c_abi.e) | 需要 C 宿主，运行 `ctest --test-dir build -R CInterop --output-on-failure` |
