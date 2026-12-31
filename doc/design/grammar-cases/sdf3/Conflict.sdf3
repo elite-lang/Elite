@@ -1,0 +1,7 @@
+module Conflict
+imports Ref Wrap
+context-free start-symbols Expr
+context-free sorts Color
+context-free syntax
+  Color.Red = "r"
+  Expr.Paint = Color
