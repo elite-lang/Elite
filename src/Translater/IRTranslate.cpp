@@ -116,11 +116,24 @@ static std::string identifier(A::Expr e) {
     return e.as<A::Identifier>().name();
 }
 
-const Translation::Meta* Translation::constant(const std::string& name) const {
+const Translation::Binding* Translation::lookup(const std::string& name) const {
     for (auto scope = this; scope; scope = scope->parent) {
-        if (scope->variables.contains(name) || scope->arguments.contains(name)) return nullptr;
-        if (auto it = scope->constants.find(name); it != scope->constants.end()) return &it->second;
+        auto it = scope->symbols.find(name);
+        if (it == scope->symbols.end()) continue;
+        return &it->second;
     }
+    return nullptr;
+}
+
+Translation::Symbols Translation::snapshot() const {
+    Symbols visible;
+    for (auto scope = this; scope; scope = scope->parent)
+        visible.insert(scope->symbols.begin(), scope->symbols.end());
+    return visible;
+}
+
+const Translation::Meta* Translation::constant(const std::string& name) const {
+    if (auto binding = lookup(name)) return std::get_if<Meta>(binding);
     auto it = run.globals.find(name);
     return it == run.globals.end() ? nullptr : &it->second;
 }
@@ -162,10 +175,10 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type& expec
         auto p = params[i];
         auto id = p.name().name();
         const auto& t = type(p.type());
-        if (p.defaultValue() || &t != signature->parameters[i] || body.variables.contains(id))
+        if (p.defaultValue() || &t != signature->parameters[i] || body.symbols.contains(id))
             throw std::invalid_argument("Invalid lambda parameter: " + id);
         const auto& param = context.create<I::ParameterSymbol>(source(p), id, t, false, &symbol);
-        body.variables.emplace(id, &param);
+        body.symbols.emplace(id, &param);
         parameters.push_back(&param);
     }
     const auto& result = body.checkedExpression(expr.body(), signature->result);
@@ -216,7 +229,7 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
     for (size_t i = 0; i < params.size(); ++i) {
         auto p = params[i];
         if (p.defaultValue() || !matchesMeta(p.type(), args[i]) ||
-            !frame.constants.emplace(p.name().name(), args[i]).second)
+            !frame.symbols.emplace(p.name().name(), args[i]).second)
             throw std::invalid_argument("Invalid compile-time argument: " + p.name().name());
     }
     for (auto stmt : fn.body().value().statements()) {
@@ -243,9 +256,7 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
 }
 
 bool Translation::shadowsBuiltin(const std::string& name) const {
-    for (auto scope = this; scope; scope = scope->parent)
-        if (scope->variables.contains(name) || scope->arguments.contains(name) ||
-            scope->constants.contains(name)) return true;
+    if (lookup(name)) return true;
     return run.pending.contains(name) || run.globals.contains(name) || run.callables.contains(name) || run.generators.contains(name) ||
         std::ranges::any_of(run.imports, [&](auto& entry) { return entry.second->exports.contains(name); });
 }
@@ -258,24 +269,14 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
             if (std::holds_alternative<const I::ConstantExpr*>(*value)) return {};
             return *value;
         }
-        for (auto s = this; s; s = s->parent)
-            if (s->variables.contains(name) || s->arguments.contains(name)) return {};
+        if (lookup(name)) return {};
         if (auto type = namedType(name)) return type;
     }
     if (expr.is<A::QuoteExpr>()) {
         // Snapshot names now. A returned quote can outlive its generator frame.
         auto env = std::shared_ptr<Translation>(new Translation(run));
         env->localOwner = localOwner;
-        std::set<std::string> bound;
-        for (auto s = this; s; s = s->parent) {
-            auto capture = [&](auto& dest, const auto& src) {
-                for (const auto& [key, value] : src)
-                    if (bound.insert(key).second) dest.emplace(key, value);
-            };
-            capture(env->variables, s->variables);
-            capture(env->constants, s->constants);
-            capture(env->arguments, s->arguments);
-        }
+        env->symbols = snapshot();
         auto fragment = expr.as<A::QuoteExpr>().fragment().as<A::Expr>();
         return Template([env, fragment]() -> const I::ValueExpr& { return env->expression(fragment); });
     }
@@ -284,9 +285,7 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
         if (!call.callee().is<A::Identifier>()) return {};
         auto name = identifier(call.callee());
         if (name != "Fn" && !run.generators.contains(name)) return {};
-        for (auto s = this; s; s = s->parent)
-            if (s->variables.contains(name) || s->arguments.contains(name) || s->constants.contains(name))
-                return {};
+        if (lookup(name)) return {};
         std::vector<Meta> values;
         for (auto arg : call.arguments()) {
             auto value = evaluate(arg);
@@ -334,7 +333,7 @@ bool Translation::bindConstant(A::VarDecl decl) {
             throw std::invalid_argument("Function binding signature mismatch: " + name);
     } else if (decl.type() && !matchesMeta(decl.type().value(), *value))
         throw std::invalid_argument("Compile-time binding type mismatch: " + name);
-    if (variables.contains(name) || !constants.emplace(name, *value).second)
+    if (!symbols.emplace(name, *value).second)
         throw std::invalid_argument("Duplicate variable: " + name);
     return true;
 }
@@ -518,7 +517,7 @@ const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
         const auto& type = *body.function->signature.parameters.at(params.size());
         const auto& sym = context.create<I::ParameterSymbol>(source(p), name, type, false,
                                                              body.function);
-        if (!body.variables.emplace(name, &sym).second)
+        if (!body.symbols.emplace(name, &sym).second)
             throw std::invalid_argument("Duplicate parameter: " + name);
         params.push_back(&sym);
     }
@@ -589,7 +588,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
                     throw std::invalid_argument("Duplicate declaration: " + name);
                 if (!bindConstant(decl))
                     throw std::invalid_argument("Expected file-level compile-time value: " + name);
-                run.globals.insert(constants.extract(name));
+                run.globals.emplace(name, std::get<Meta>(symbols.extract(name).mapped()));
             });
             continue;
         }
@@ -787,7 +786,7 @@ const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items) {
             auto decl = item.as<A::ConstDecl>();
             auto name = decl.name().name();
             located(item, [&] {
-                if (variables.contains(name) || !constants.emplace(name, &scalar(decl)).second)
+                if (symbols.contains(name) || !symbols.emplace(name, Meta{&scalar(decl)}).second)
                     throw std::invalid_argument("Duplicate constant: " + name);
             });
             continue;
@@ -826,9 +825,8 @@ const I::Type& Translation::reflectionTarget(A::Expr expr) {
     }
     if (expr.is<A::Identifier>()) {
         auto name = identifier(expr);
-        for (auto scope = this; scope; scope = scope->parent)
-            if (scope->variables.contains(name) || scope->arguments.contains(name))
-                throw std::invalid_argument("Expected a type, use typeOf(" + name + ") for a value");
+        if (lookup(name) || run.globals.contains(name) || run.pending.contains(name))
+            throw std::invalid_argument("Expected a type, use typeOf(" + name + ") for a value");
         return *run.imported(name, &Run::namedTypes, "type").namedTypes.at(name);
     }
     throw std::invalid_argument("Expected a compile-time Type");
@@ -840,11 +838,10 @@ const Translation::Callable& Translation::lookupCallee(A::Expr callee) {
         return *run.imported(name, &Run::exports, "function", package).exports.at(name);
     }
     auto name = identifier(callee);
-    for (auto scope = this; scope; scope = scope->parent) {
-        if (scope->variables.count(name)) throw std::invalid_argument("Not callable: " + name);
-        auto arg = scope->arguments.find(name);
-        if (arg != scope->arguments.end())
-            return arg->second.caller.lookupCallee(arg->second.syntax);
+    if (auto binding = lookup(name)) {
+        if (auto arg = std::get_if<Argument>(binding))
+            return arg->caller.lookupCallee(arg->syntax);
+        throw std::invalid_argument("Not callable: " + name);
     }
     if (auto local = run.callables.find(name); local != run.callables.end()) return local->second;
     return *run.imported(name, &Run::exports, "function").exports.at(name);
@@ -879,12 +876,7 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     bool indirect = !callee.is<A::Identifier>() && !callee.is<A::MemberExpr>();
     if (callee.is<A::Identifier>()) {
         auto name = identifier(callee);
-        if (constant(name)) indirect = true;
-        for (auto scope = this; scope; scope = scope->parent)
-            if (scope->variables.contains(name) || scope->arguments.contains(name)) {
-                indirect = true;
-                break;
-            }
+        indirect = lookup(name) || run.globals.contains(name) || run.pending.contains(name);
         if ((name == "cast" || name == "eval") && !shadowsBuiltin(name)) {
             auto args = syntax.arguments();
             if (name == "eval") {
@@ -1081,22 +1073,24 @@ const I::PlaceExpr& Translation::place(A::Expr e) {
     }
     auto name = identifier(e);
     for (auto scope = this; scope; scope = scope->parent) {
-        if (scope->constants.contains(name)) throw std::invalid_argument("Not writable: " + name);
-        auto it = scope->variables.find(name);
-        if (it != scope->variables.end()) {
-            if (auto p = dynamic_cast<const I::ParameterSymbol*>(it->second))
-                return context.create<I::ParameterRefExpr>(source(e), *p);
-            return builder.local(dynamic_cast<const I::LocalSymbol&>(*it->second));
+        auto it = scope->symbols.find(name);
+        if (it != scope->symbols.end()) {
+            auto& binding = it->second;
+            if (auto variable = std::get_if<const I::VariableSymbol*>(&binding)) {
+                if (auto p = dynamic_cast<const I::ParameterSymbol*>(*variable))
+                    return context.create<I::ParameterRefExpr>(source(e), *p);
+                return builder.local(dynamic_cast<const I::LocalSymbol&>(**variable));
+            }
+            if (auto arg = std::get_if<Argument>(&binding))
+                return arg->caller.place(arg->syntax);
+            throw std::invalid_argument("Not writable: " + name);
         }
-        auto arg = scope->arguments.find(name);
-        if (arg != scope->arguments.end())
-            return arg->second.caller.place(arg->second.syntax);
         if (scope->lambdaFrame) {
             // Resolve through each enclosing lambda, forwarding transitive captures.
             const auto& outer = scope->parent->place(e);
             const auto& binding = context.create<I::ParameterSymbol>(source(e), name, outer.type,
                                                                       false, scope->function);
-            scope->variables.emplace(name, &binding);
+            scope->symbols.emplace(name, &binding);
             scope->captures.push_back(&binding);
             scope->snapshots.push_back(&scope->parent->builder.load(outer));
             return context.create<I::ParameterRefExpr>(source(e), binding);
@@ -1107,12 +1101,10 @@ const I::PlaceExpr& Translation::place(A::Expr e) {
 }
 
 const I::ValueExpr& Translation::read(A::Identifier id) {
-    for (auto scope = this; scope; scope = scope->parent) {
-        if (scope->constants.contains(id.name())) break;
-        if (scope->variables.count(id.name())) return builder.load(place(id));
-        auto arg = scope->arguments.find(id.name());
-        if (arg != scope->arguments.end())
-            return arg->second.caller.expression(arg->second.syntax);
+    if (auto binding = lookup(id.name())) {
+        if (std::holds_alternative<const I::VariableSymbol*>(*binding)) return builder.load(place(id));
+        if (auto arg = std::get_if<Argument>(binding))
+            return arg->caller.expression(arg->syntax);
     }
     if (auto value = constant(id.name())) {
         if (auto scalar = std::get_if<const I::ConstantExpr*>(value)) return **scalar;
@@ -1159,7 +1151,7 @@ const I::ValueExpr& Translation::expand(A::MacroCall call) {
     // Generated locals belong to the enclosing function without capturing its scope.
     frame.localOwner = localOwner;
     for (std::size_t i = 0; i < params.size(); ++i)
-        frame.arguments.emplace(params[i].name(), Argument{*this, args[i]});
+        frame.symbols.emplace(params[i].name(), Argument{*this, args[i]});
     auto items = macro.body().statements();
     if (items.empty()) throw std::invalid_argument("Empty macro: " + name);
     auto last = items.back();
@@ -1240,8 +1232,7 @@ const I::ValueExpr* Translation::enumValue(A::MemberExpr member) {
     }
     if (!path.is<A::Identifier>()) return nullptr;
     auto root = identifier(path);
-    for (auto scope = this; scope; scope = scope->parent)
-        if (scope->variables.count(root) || scope->arguments.count(root)) return nullptr;
+    if (lookup(root) || run.pending.contains(root) || run.globals.contains(root)) return nullptr;
 
     auto full = root + suffix;
     auto dot = full.rfind('.');
@@ -1441,11 +1432,8 @@ IRTranslate::IRTranslate() {
             throw std::invalid_argument("Expected Syntax in splice");
         }
         auto name = identifier(expr);
-        for (auto scope = &t; scope; scope = scope->parent) {
-            auto arg = scope->arguments.find(name);
-            if (arg != scope->arguments.end())
-                return arg->second.caller.expression(arg->second.syntax);
-        }
+        if (auto arg = std::get_if<Translation::Argument>(t.lookup(name)))
+            return arg->caller.expression(arg->syntax);
         throw std::invalid_argument("Unknown splice parameter: " + name);
     });
     onExpr(A::CallExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
@@ -1485,7 +1473,7 @@ IRTranslate::IRTranslate() {
     auto declareLocal = [](Translation& t, A::Stmt s) -> const I::Stmt& {
         bool direct = s.is<A::DirectInit>();
         auto name = direct ? s.as<A::DirectInit>().name().name() : s.as<A::VarDecl>().name().name();
-        if (t.variables.contains(name) || t.constants.contains(name))
+        if (t.symbols.contains(name))
             throw std::invalid_argument("Duplicate variable: " + name);
         bool writable = true;
         auto localType = [&](A::TypeExpr syntax) -> const I::Type* {
@@ -1519,7 +1507,7 @@ IRTranslate::IRTranslate() {
             throw std::invalid_argument("Uninitialized heap array: " + name);
         const auto& v = t.context.create<I::LocalSymbol>(t.builder.source(), name, type, writable, t.localOwner);
         const auto& decl = t.context.create<I::VariableDeclStmt>(t.builder.source(), v, value);
-        t.variables.emplace(name, &v);
+        t.symbols.emplace(name, &v);
         return decl;
     };
     onStmt(A::VarDecl::kindName(), declareLocal);

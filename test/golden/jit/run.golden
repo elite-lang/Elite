@@ -166,3 +166,34 @@ func main() -> Int {
 >>> --run
 exit 42
 #case end
+#case shadowing restores the outer binding after blocks and loops
+<<< scopes
+func main() -> Int {
+    let x = 10;
+    let sum = 0;
+    { let x = x + 1; sum = x; }
+    for (let x = 0; x < 3; x++) { let x = x + 6; sum = sum + x; }
+    return x + sum;
+}
+>>> --run
+exit 42
+#case end
+#case lambda parameter shadows a captured constant
+<<< parameter
+func main() -> Int {
+    const x = 7;
+    let f: Fn(Int, Int) = (x: Int) => x;
+    return f(42);
+}
+>>> --run
+exit 42
+#case end
+#case closure captures the nearest variable instead of an outer constant
+<<< nearest
+func main() -> Int {
+    const x = 7;
+    { let x = 8; let f: Fn(Int, Int) = (y: Int) => x + y; return f(1); }
+}
+>>> --run
+exit 9
+#case end

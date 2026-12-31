@@ -39,6 +39,21 @@ struct SemanticFile {
     }
 };
 
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.LexicalBindings") {
+    auto rejects = [&](std::string_view code, std::string_view message) {
+        auto error = diagnostic(code);
+        CHECK(error.find(message) != std::string::npos);
+    };
+    rejects("func f(x: Int) -> Int { const x = 1; return x; }", "Duplicate constant: x");
+    rejects("func f() -> Int { const x = 1; let x = 2; return x; }", "Duplicate variable: x");
+    rejects("func f() -> Int { let x = x; return x; }", "Unbound variable: x");
+    rejects("func f() -> Int { if (true) { let x = 1; } return x; }", "Unbound variable: x");
+    rejects("func f() -> Int { for (let i = 0; i < 3; i++) {} return i; }", "Unbound variable: i");
+    rejects("macro m(x) { let x = 1; return x; } func f() -> Int { return @m(2); }",
+            "Duplicate variable: x");
+    CHECK(diagnostic("func f() -> Int { const x = 7; let g: Fn(Int, Int) = (x: Int) => x; return g(42); }").empty());
+}
+
 TEST_CASE_FIXTURE(SemanticFile, "Semantic.EnumMatch") {
     const auto& result = returned(translate(
         "func f(x: E) -> Int { return match x { E.A => 1, E.B => 2 }; } enum E { A, B }"));

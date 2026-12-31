@@ -69,7 +69,6 @@ private:
     IR::Cleanups registered;
     IR::Cleanups cleanups(bool loopExit) const;
     const IR::Stmt& branch(AST::Stmt);
-    std::map<std::string, const IR::VariableSymbol*> variables;
     // Syntax is lowered only when spliced, in its captured lexical environment.
     using Template = std::function<const IR::ValueExpr&()>;
     struct Fields { const IR::StructType* record; };
@@ -80,7 +79,6 @@ private:
     const IR::Type& reflectionTarget(AST::Expr);
     std::optional<Meta> reflect(AST::Expr);
     bool shadowsBuiltin(const std::string&) const;
-    std::map<std::string, Meta> constants;
     const Meta* constant(const std::string&) const;
     const IR::Type* namedType(const std::string&);
     std::optional<Meta> evaluate(AST::Expr);
@@ -94,7 +92,13 @@ private:
     const IR::ConstantExpr& scalar(AST::ConstDecl);
     bool bindConstant(AST::VarDecl);
     struct Argument { Translation& caller; AST::Expr syntax; };
-    std::map<std::string, Argument> arguments;
+    // Each Translation owns one lexical frame. Its lifetime pushes/pops the
+    // frame without mutating the caller's environment (including on errors).
+    using Binding = std::variant<const IR::VariableSymbol*, Meta, Argument>;
+    using Symbols = std::map<std::string, Binding>;
+    Symbols symbols;
+    const Binding* lookup(const std::string&) const;
+    Symbols snapshot() const;
 
     explicit Translation(Run&, Translation* outer = nullptr);
     Translation(const Translation&) = delete;
