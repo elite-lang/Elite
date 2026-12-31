@@ -882,4 +882,77 @@ TEST_CASE_FIXTURE(SemanticFile, "Syntax.StageDiagnostics") {
     rejects("func g() -> Syntax { return quote { $(g()) }; } func f() -> Int { return @g(); }",
             "limit");
 }
+
+TEST_CASE_FIXTURE(SemanticFile, "Stages.OnlyRequiredArgumentsSpecialize") {
+    const auto& mod = translate(R"(
+        func offset(x: Int, stride: Int) -> Int { return x * $(literal(stride)); }
+        func use(x: Int) -> Int {
+            return offset(x, 4) + offset(5, 2 + 2) + offset(x, 3);
+        }
+    )");
+    REQUIRE_EQ(mod.members.size(), 3u);
+    auto& sum = dynamic_cast<const IR::BinaryExpr&>(returned(mod));
+    auto& pair = dynamic_cast<const IR::BinaryExpr&>(sum.left);
+    auto& first = dynamic_cast<const IR::DirectCallExpr&>(pair.left);
+    auto& second = dynamic_cast<const IR::DirectCallExpr&>(pair.right);
+    auto& third = dynamic_cast<const IR::DirectCallExpr&>(sum.right);
+    CHECK(&first.function == &second.function);
+    CHECK(&first.function != &third.function);
+    CHECK_EQ(first.arguments.size(), 1u);
+    CHECK_EQ(first.function.signature.parameters.size(), 1u);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Stages.RuntimeBoundary") {
+    const std::string lift = "func lift(n: Int) -> Int { return $(literal(n)); } ";
+    CHECK(diagnostic(lift + "func main(n: Int) -> Int { return lift(n); }")
+              .find("runtime storage") != std::string::npos);
+    CHECK(diagnostic(lift + "func main() -> Int { let n = 1; return lift(n++); }")
+              .find("runtime storage") != std::string::npos);
+    CHECK(diagnostic(lift + "func main() -> Int { return lift(1 / 0); }")
+              .find("division by zero") != std::string::npos);
+    CHECK(diagnostic(lift + "func main() -> Int { let fn = lift; return fn(1) + lift(2); }")
+              .find("runtime storage") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Stages.ComptimeFunctionHasNoRuntimeEntity") {
+    const auto& mod = translate(R"(
+        func main() -> Int { return factorial(5); }
+        @comptime func factorial(n: Int) -> Int {
+            if (n <= 1) { return 1; }
+            return n * factorial(n - 1);
+        }
+    )");
+    REQUIRE_EQ(mod.members.size(), 1u);
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(returned(mod)).value, 120);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Stages.ExplicitParameterSpecialization") {
+    const auto& mod = translate(R"(
+        func scale(@comptime stride: Int, x: Int) -> Int { return x * stride; }
+        func use(x: Int) -> Int { return scale(4, x) + scale(2 + 2, x); }
+    )");
+    REQUIRE_EQ(mod.members.size(), 2u);
+    auto& sum = dynamic_cast<const IR::BinaryExpr&>(returned(mod));
+    auto& first = dynamic_cast<const IR::DirectCallExpr&>(sum.left);
+    auto& second = dynamic_cast<const IR::DirectCallExpr&>(sum.right);
+    CHECK(&first.function == &second.function);
+    CHECK_EQ(first.function.signature.parameters.size(), 1u);
+    CHECK_EQ(first.arguments.size(), 1u);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Stages.ComptimeDiagnostics") {
+    const std::string only = "@comptime func f(x: Int) -> Int { return x; } ";
+    const std::string param = "func f(@comptime x: Int) -> Int { return 42; } ";
+    for (auto& decl : {only, param}) {
+        CHECK(diagnostic(decl + "func main(x: Int) -> Int { return f(x); }")
+                  .find("runtime storage") != std::string::npos);
+        CHECK(diagnostic(decl + "func main() -> Int { let g = f; return g(1); }")
+                  .find("direct call") != std::string::npos);
+    }
+    CHECK(diagnostic("@comptime func f() -> Int;").find("body") != std::string::npos);
+    CHECK(diagnostic("func f(@comptime @comptime n: Int) -> Int { return n; }")
+              .find("Duplicate") != std::string::npos);
+    CHECK(diagnostic("func f(@other x: Int) -> Int { return x; }")
+              .find("@other") != std::string::npos);
+}
 }

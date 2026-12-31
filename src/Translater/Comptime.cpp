@@ -79,6 +79,7 @@ struct Frame {
     unsigned depth;
     std::map<const VariableSymbol*, Scalar> locals;
     Scalar result;
+    bool staged = false;
 
     void tick() {
         if (!budget) fail("step limit exceeded");
@@ -89,6 +90,10 @@ struct Frame {
         const VariableSymbol* key = nullptr;
         if (auto x = dynamic_cast<const LocalRefExpr*>(&p)) key = &x->variable;
         if (auto x = dynamic_cast<const ParameterRefExpr*>(&p)) key = &x->variable;
+        if (staged && key && !locals.contains(key)) {
+            if (auto param = dynamic_cast<const ParameterSymbol*>(key)) throw RequiredParameter(*param);
+            throw RequiredLocal();
+        }
         if (!key || !locals.contains(key)) fail("cannot access runtime storage");
         return locals.at(key);
     }
@@ -268,8 +273,8 @@ struct Frame {
 }
 
 const IR::ConstantExpr& foldScalar(IR::IRContext& ctx, IR::Origin origin, const IR::ValueExpr& expr,
-                                   const ResolveBody& resolve, unsigned& budget) {
-    auto value = Frame{resolve, budget, 0, {}, {}}.eval(expr);
+                                   const ResolveBody& resolve, unsigned& budget, bool staged) {
+    auto value = Frame{resolve, budget, 0, {}, {}, staged}.eval(expr);
     if (auto i = std::get_if<int64_t>(&value)) return ctx.create<IR::IntegerConstant>(origin, expr.type, *i);
     if (auto b = std::get_if<bool>(&value)) return ctx.create<IR::BoolConstant>(origin, expr.type, *b);
     if (auto f = std::get_if<double>(&value)) return ctx.create<IR::FloatConstant>(origin, expr.type, *f);

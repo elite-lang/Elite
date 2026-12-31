@@ -205,6 +205,7 @@ ELITE_NODE(VarDecl, Decl,
     (initializer, Initializer, Expr, Optional))
 
 ELITE_NODE(Parameter, Decl,
+    (modifiers, Modifiers, Identifier, Many),
     (name, Name, Identifier, One),
     (type, Type, TypeExpr, One),
     (defaultValue, DefaultValue, Expr, Optional))

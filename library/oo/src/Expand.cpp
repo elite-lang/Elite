@@ -182,7 +182,7 @@ class Expansion {
         auto pointer = A::PointerType(r, state);
         record(state.name(), {t.fields.begin(), t.fields.end()});
         auto self = id("self");
-        auto receiver = A::Parameter(r, self, pointer, {});
+        auto receiver = A::Parameter(r, {}, self, pointer, {});
         for (auto owner = &t; owner; owner = owner->parent.empty() ? nullptr : &ready.at(owner->parent)) {
             for (auto& [key, f] : owner->methods) {
                 if (!owner->parent.empty()) {
@@ -200,7 +200,7 @@ class Expansion {
         std::vector<A::Parameter> params;
         std::vector<A::Expr> values;
         for (auto field : t.fields) {
-            params.emplace_back(r, field.name(), field.type().value(), field.initializer());
+            params.emplace_back(r, std::vector<A::Identifier>{}, field.name(), field.type().value(), field.initializer());
             values.push_back(field.name());
         }
         auto local = id("$instance");
@@ -218,7 +218,7 @@ class Expansion {
             std::vector<A::Expr> fields{A::MemberExpr(r, self, id("$owner"))};
             for (auto& [key, _] : ready.at(view).methods)
                 fields.push_back(A::MemberExpr(r, self, id("$method$" + key)));
-            function(projection(t.name, view), type(view), {A::Parameter(r, self, type(t.name), {})},
+            function(projection(t.name, view), type(view), {A::Parameter(r, {}, self, type(t.name), {})},
                      A::Block(r, {A::ReturnStmt(r, call("$view$" + view, fields))}));
         }
     }

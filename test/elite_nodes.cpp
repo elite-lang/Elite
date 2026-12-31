@@ -10,7 +10,7 @@ TEST_CASE("EliteNodes.TransformFunction") {
     registerEliteNodes(r);
     Identifier x(r, "x");
     NamedType number(r, "Int");
-    Parameter p(r, x, number, {});
+    Parameter p(r, {}, x, number, {});
     BinaryExpr sum(r, "+", x, IntLiteral(r, 1));
     ReturnStmt ret(r, sum);
     Block body(r, {ret});

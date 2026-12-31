@@ -102,7 +102,7 @@ TEST_CASE_FIXTURE(IRTranslateTest, "IRTranslateTest.LoopTargetAndAssignment") {
 
 TEST_CASE_FIXTURE(IRTranslateTest, "IRTranslateTest.NestedMacrosPreserveParameterIdentity") {
     A::NamedType type(r, "Int");
-    A::Parameter p(r, id("x"), type, {});
+    A::Parameter p(r, {}, id("x"), type, {});
     A::MacroDecl negate(r, id("neg"), {id("x")},
                         A::Block(r, {A::ExprStmt(r, A::UnaryExpr(r, "-", id("x")))}));
     A::MacroCall inner(r, id("neg"), {id("x")}, {});
@@ -239,7 +239,7 @@ TEST_CASE_FIXTURE(IRTranslateTest, "IRTranslateTest.ShortCircuitOperatorsKeepSep
 
 TEST_CASE_FIXTURE(IRTranslateTest, "IRTranslateTest.ExplicitConversionResolvesWideFunctionArgument") {
     A::NamedType wide(r, "Int64");
-    A::Parameter param(r, id("n"), wide, {});
+    A::Parameter param(r, {}, id("n"), wide, {});
     A::FunctionDecl target(r, id("f"), wide, {param}, {}, {});
     auto translate = [&](std::vector<A::Expr> args) -> const I::Module& {
         A::CallExpr call(r, id("f"), args);

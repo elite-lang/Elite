@@ -16,7 +16,7 @@ public:
             {"onBindingCreated", Event::Created}, {"onBindingCopied", Event::Copied},
             {"onBindingMoved", Event::Moved}, {"onScopeExit", Event::Exit}
         };
-        if (name == "public" || name == "private")
+        if (name == "public" || name == "private" || name == "comptime")
             throw std::invalid_argument("Reserved modifier: @" + name);
         auto it = events.find(event);
         if (it == events.end()) throw std::invalid_argument("Unknown lifecycle event: " + event);

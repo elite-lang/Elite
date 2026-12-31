@@ -25,15 +25,15 @@ Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="foo"), 
 <<< 2
 func add(x: Int, y: Int) -> Int { return x + y; }
 >>> ast 2
-Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="add"), result=Elite.NamedType(name="Int"), parameters=[Elite.Parameter(name=Elite.Identifier(name="x"), type=Elite.NamedType(name="Int"), defaultValue=none), Elite.Parameter(name=Elite.Identifier(name="y"), type=Elite.NamedType(name="Int"), defaultValue=none)], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="+", left=Elite.Identifier(name="x"), right=Elite.Identifier(name="y")))]), modifiers=[])])
+Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="add"), result=Elite.NamedType(name="Int"), parameters=[Elite.Parameter(modifiers=[], name=Elite.Identifier(name="x"), type=Elite.NamedType(name="Int"), defaultValue=none), Elite.Parameter(modifiers=[], name=Elite.Identifier(name="y"), type=Elite.NamedType(name="Int"), defaultValue=none)], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="+", left=Elite.Identifier(name="x"), right=Elite.Identifier(name="y")))]), modifiers=[])])
 <<< 3
 func scale(x: Float, factor: Float = 1.0) -> Float { return x * factor; }
 >>> ast 3
-Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="scale"), result=Elite.NamedType(name="Float"), parameters=[Elite.Parameter(name=Elite.Identifier(name="x"), type=Elite.NamedType(name="Float"), defaultValue=none), Elite.Parameter(name=Elite.Identifier(name="factor"), type=Elite.NamedType(name="Float"), defaultValue=Elite.FloatLiteral(spelling="1.0"))], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="*", left=Elite.Identifier(name="x"), right=Elite.Identifier(name="factor")))]), modifiers=[])])
+Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="scale"), result=Elite.NamedType(name="Float"), parameters=[Elite.Parameter(modifiers=[], name=Elite.Identifier(name="x"), type=Elite.NamedType(name="Float"), defaultValue=none), Elite.Parameter(modifiers=[], name=Elite.Identifier(name="factor"), type=Elite.NamedType(name="Float"), defaultValue=Elite.FloatLiteral(spelling="1.0"))], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="*", left=Elite.Identifier(name="x"), right=Elite.Identifier(name="factor")))]), modifiers=[])])
 <<< 4
 func log(s: String) -> Void {}
 >>> ast 4
-Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="log"), result=Elite.NamedType(name="Void"), parameters=[Elite.Parameter(name=Elite.Identifier(name="s"), type=Elite.NamedType(name="String"), defaultValue=none)], body=Elite.Block(statements=[]), modifiers=[])])
+Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="log"), result=Elite.NamedType(name="Void"), parameters=[Elite.Parameter(modifiers=[], name=Elite.Identifier(name="s"), type=Elite.NamedType(name="String"), defaultValue=none)], body=Elite.Block(statements=[]), modifiers=[])])
 <<< 5
 @public func main() -> Int { return 0; }
 >>> ast 5

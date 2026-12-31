@@ -98,7 +98,7 @@ context-free syntax
   Init = "=" Expr
   Stmt.VarDecl = LetKeyword Name Annotation? Init? ";"
   Stmt.DirectInit = Type Name "(" {Expr ","}* ")" ";"
-  Param.Parameter = Name ":" Type Init?
+  Param.Parameter = Modifier* Name ":" Type Init?
   Stmt.AnnotationDecl = "annotation" "@" Name "=" Name "(" Name ")" ";"
   Stmt.LifecycleDecl = "lifecycle" "@" Name "=" Name "(" Name "," INT ")" ";"
   Modifier = "@" Name

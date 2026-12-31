@@ -48,7 +48,7 @@ TEST_CASE("Functions support forward calls and validate arguments") {
     registerEliteNodes(r);
     NamedType number(r, "Int");
     Identifier x(r, "x"), inc(r, "inc");
-    Parameter param(r, x, number, {});
+    Parameter param(r, {}, x, number, {});
     BinaryExpr sum(r, "+", x, IntLiteral(r, 1));
     FunctionDecl fn(r, inc, number, {param}, Block(r, {ReturnStmt(r, sum)}), {});
     CallExpr call(r, inc, {IntLiteral(r, 41)});

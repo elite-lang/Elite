@@ -93,7 +93,7 @@ private:
     struct SyntaxValue {
         AST::Syntax fragment;
         std::shared_ptr<Translation> environment;
-        const IR::ConstantExpr* literal = nullptr; // Preserve width and signedness when lifting a scalar.
+        const IR::ValueExpr* literal = nullptr; // Preserve width and signedness when lifting a scalar.
     };
     SyntaxValue quote(AST::Syntax);
     SyntaxValue literal(AST::Expr);
@@ -124,7 +124,7 @@ private:
     const IR::ValueExpr& lambda(AST::LambdaExpr, const IR::Type&);
     const IR::ValueExpr& checkedExpression(AST::Expr, const IR::Type&);
     Meta invoke(const std::string&, std::vector<Meta>);
-    const IR::ConstantExpr& fold(const IR::ValueExpr&);
+    const IR::ConstantExpr& fold(const IR::ValueExpr&, bool staged = false);
     const IR::ConstantExpr& scalar(AST::ConstDecl);
     bool bindConstant(AST::VarDecl);
     struct Argument { Translation& caller; AST::Expr syntax; };
@@ -150,7 +150,13 @@ private:
     const IR::ValueExpr& binary(AST::Expr);
     const IR::Module& lowerModule(const std::vector<AST::Decl>&);
     void prescan(AST::Decl);
-    const IR::FunctionDecl& define(AST::FunctionDecl);
+    // Interpreter-only bodies read formal and local values from the active
+    // scalar frame. They must never enter the runtime module.
+    bool interpreting = false;
+    using Known = std::map<size_t, const IR::ConstantExpr*>;
+    const IR::FunctionDecl* define(AST::FunctionDecl, const IR::FunctionSymbol&, const Known& = {});
+    const IR::FunctionSymbol& specialize(const IR::FunctionSymbol&, IR::Values&, std::vector<size_t>&);
+    void checkStages() const;
     struct Callable;
     const IR::ValueExpr& bindArguments(IR::Values, const std::vector<size_t>&, const Callable*,
                                        const std::function<const IR::ValueExpr&(IR::Values)>&);

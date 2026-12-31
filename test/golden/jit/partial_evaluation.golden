@@ -1,0 +1,109 @@
+#case compile-time entry calls a function containing a splice
+<<< const
+const result = g();
+func g() -> Int { return f(42); }
+func f(x: Int) -> Int { return $(literal(x)); }
+func main() -> Int { return result; }
+>>> --run
+exit 42
+#case end
+#case nested demand specializes just the stride
+<<< partial
+func offset(x: Int, stride: Int) -> Int { return x * $(literal(stride)); }
+func scale(x: Int, s: Int) -> Int { return offset(x, s + 1); }
+func main() -> Int {
+    let n = 9;
+    let first = scale(n++, 3);
+    return first + offset(n - 7, 2);
+}
+>>> --run
+exit 42
+#case end
+#case named arguments defaults and multiple static inputs
+<<< named
+func combine(a: Int, b: Int, stride: Int, bias: Int = 2) -> Int {
+    return a * $(literal(stride)) + b + $(literal(bias));
+}
+func main() -> Int {
+    let n = 3;
+    return combine(b: n++, stride: 9, a: n++) + 1;
+}
+>>> --run
+exit 42
+#case end
+#case compile time forwarding and runtime reuse
+<<< nested
+func lift(x: Int) -> Int { return $(literal(x + 1)); }
+func forward(n: Int) -> Int { return lift(n * 2); }
+func main() -> Int { return eval(forward(10)) + forward(5 + 5); }
+>>> --run
+exit 42
+#case end
+#case interpreter reads mutable locals at the call not at definition
+<<< local
+func f(n: Int) -> Int { return $(literal(n)); }
+func calculate() -> Int {
+    let n = 20;
+    let old = f(n++);
+    return old + f(n + 1);
+}
+const result = calculate();
+func main() -> Int { return result; }
+>>> --run
+exit 42
+#case end
+#case stage requirements follow the imported function
+<<< package
+>>> --run {root}/test/fixtures/partial/app/main.e
+exit 42
+#case end
+#case explicit function and parameter
+<<< explicit
+@comptime
+func factorial(n: Int) -> Int {
+    if (n <= 1) { return 1; }
+    return n * factorial(n - 1);
+}
+func scale(x: Int, @comptime stride: Int) -> Int { return x * stride; }
+func main() -> Int {
+    let n = 7;
+    return scale(n, factorial(3));
+}
+>>> --run
+exit 42
+#case end
+#case nested calls and default static parameters
+<<< nested_annotations
+func twice(n: Int) -> Int { return n * 2; }
+@comptime func compute(x: Int) -> Int { return twice(x) + 1; }
+func add(x: Int, @comptime a: Int, @comptime b: Int = 1) -> Int { return x + a + b; }
+func main() -> Int {
+    let n = 6;
+    return add(a: compute(17), x: n++);
+}
+>>> --run
+exit 42
+#case end
+#case annotations on type and syntax generators
+<<< generators
+@comptime func id(@comptime T: Type) -> Type { return T; }
+@comptime func twice(@comptime s: Syntax) -> Syntax { return quote { $(s) + $(s) }; }
+func main() -> Int {
+    let x: id(Int) = 21;
+    return $(twice(quote { x }));
+}
+>>> --run
+exit 42
+#case end
+#case annotations apply only to the selected overload
+<<< overloaded
+@comptime func pick(x: Int) -> Int { return x * 2; }
+func pick(x: Int, @comptime bias: Int) -> Int { return x + bias; }
+func pick(x: Bool) -> Int { if (x) { return 2; } return 0; }
+func main() -> Int {
+    let flag = true;
+    return pick(pick(flag), pick(20));
+}
+>>> --run
+exit 42
+#case end
