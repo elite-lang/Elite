@@ -1,6 +1,6 @@
 module Elite
 context-free start-symbols Program
-context-free sorts Program Stmt Expr Fragment Prefix Name Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm
+context-free sorts Program Stmt Expr Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm
 lexical syntax
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -16,6 +16,8 @@ lexical syntax
   ID = "continue" {reject}
   ID = "const" {reject}
   ID = "let" {reject}
+  OP = [!%&*+\-/<=>?@^|~] [!%&*+\-/<=>?@^|~]*
+  ID = "operator" {reject}
   ID = "func" {reject}
   ID = "enum" {reject}
   ID = "match" {reject}
@@ -53,6 +55,10 @@ lexical restrictions
 context-free syntax
   Program.Program = Stmt*
   Name.Identifier = ID
+  OperatorName.Identifier = "operator" OP
+  Expr = OperatorName
+  Expr.OperatorMember = Expr "." OperatorName {group Call}
+  Stmt.OperatorDecl = Modifier* OperatorName "(" {Param ","}* ")" "->" Type Body
   Expr = Name
   Expr.IntLiteral = INT
   Expr.FloatLiteral = FLOAT

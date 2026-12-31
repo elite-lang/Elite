@@ -3,7 +3,9 @@
 #include "IR/Reflection.h"
 #include "Comptime.h"
 #include "Ownership.h"
+#include "Overload.h"
 #include <set>
+#include <deque>
 #include <tuple>
 #include <charconv>
 #include <cmath>
@@ -26,6 +28,8 @@ struct Translation::Callable {
     const I::StructType* record = nullptr;
     std::vector<Parameter> parameters;
     Run* definingUnit = nullptr;
+    bool exported = false;
+    const I::ModuleSymbol* module = nullptr;
 };
 
 struct Translation::Run {
@@ -34,8 +38,11 @@ struct Translation::Run {
     const I::ModuleSymbol* module;
     Lifecycle lifecycle;
     std::map<std::string, A::AnnotationDecl> annotations;
-    std::map<std::string, Callable> callables;
-    std::map<std::string, const Callable*> exports;
+    // Exports and declaration lookups retain pointers as new overloads arrive.
+    std::map<std::string, std::deque<Callable>> callables;
+    std::map<A::NodeRef, const Callable*> declarations;
+    std::map<std::string, size_t> counts;
+    std::map<std::string, Candidates> exports;
     std::map<std::string, const I::Type*> namedTypes;
     std::map<std::string, A::MacroDecl> macros;
     std::map<std::string, A::FunctionDecl> generators;
@@ -239,8 +246,8 @@ const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& 
     }
     auto it = owner->callables.find(OO::projection(from->symbol.name, to->symbol.name));
     if (it == owner->callables.end()) return value;
-    return bindArguments({&value}, {0}, &it->second, [&](I::Values args) -> const I::ValueExpr& {
-        return builder.call(*it->second.function, std::move(args));
+    return bindArguments({&value}, {0}, &it->second.front(), [&](I::Values args) -> const I::ValueExpr& {
+        return builder.call(*it->second.front().function, std::move(args));
     });
 }
 
@@ -627,9 +634,10 @@ void Translation::declareType(A::Decl decl) {
     auto fields = body ? body.value().statements() : std::vector<A::Stmt>{};
     bool view = !fields.empty() && fields.front().is<A::VarDecl>() &&
                 fields.front().as<A::VarDecl>().name().name() == "$owner";
-    auto& ctor = run.callables[view ? "$view$" + name : name];
+    auto& ctor = run.callables[view ? "$view$" + name : name].emplace_back();
+    ctor.module = run.module;
     ctor.record = &type;
-    if (!view) run.exports.emplace(name, &ctor);
+    if (!view) run.exports[name].push_back(&ctor);
 }
 
 const I::ValueExpr* Translation::defaultValue(A::OptionalChild<A::Expr> syntax,
@@ -654,7 +662,7 @@ void Translation::prescan(A::Decl decl) {
         if (!record.body()) throw std::invalid_argument("Missing struct body: " + symbol.name);
         std::vector<const I::FieldSymbol*> fields;
         auto hidden = "$view$" + symbol.name;
-        auto& ctor = run.callables.at(run.callables.contains(hidden) ? hidden : symbol.name);
+        auto& ctor = run.callables.at(run.callables.contains(hidden) ? hidden : symbol.name).front();
         for (auto s : record.body().value().statements()) {
             auto field = s.as<A::VarDecl>();
             auto name = field.name().name();
@@ -703,9 +711,14 @@ void Translation::prescan(A::Decl decl) {
     if (seen.contains("public") && (seen.contains("private") || !hooks.empty()))
         throw std::invalid_argument("Conflicting visibility: " + name);
     I::Types params;
-    auto [entry, inserted] = run.callables.try_emplace(name);
-    if (!inserted || run.globals.contains(name)) throw std::invalid_argument("Duplicate function or constructor: " + name);
-    auto& metadata = entry->second.parameters;
+    auto& set = run.callables[name];
+    if ((!set.empty() && set.front().record) || run.globals.contains(name))
+        throw std::invalid_argument("Duplicate function or constructor: " + name);
+    if (run.counts[name] > 1 && (!fn.body() || name == "main"))
+        throw std::invalid_argument("Cannot overload entry point or external function: " + name);
+    Callable candidate;
+    candidate.module = run.module;
+    auto& metadata = candidate.parameters;
     std::set<std::string> names;
     for (auto p : fn.parameters()) {
         if (!names.insert(p.name().name()).second)
@@ -730,24 +743,40 @@ void Translation::prescan(A::Decl decl) {
     const bool scalar = !aggregate(&result) && !std::any_of(params.begin(), params.end(), aggregate);
     const auto cc = !fn.body() || (isPublic && scalar) ? I::Convention::C : I::Convention::Elite;
     const auto& sig = builder.types.function(std::move(params), result, cc);
-    const auto& sym = context.create<I::FunctionSymbol>(source(fn), name, sig, run.module);
+    for (const auto& previous : set)
+        if (previous.function->signature.parameters == sig.parameters)
+            throw LocatedError(fn.name().node()->source, "Duplicate overload: " + name);
+    const bool op = isOperator(name);
+    if (op) {
+        located(fn.name(), [&] { validateOperator(name, sig); });
+        for (auto& param : metadata)
+            if (param.fallback) throw std::invalid_argument("Operator parameters cannot have defaults");
+    }
+    auto linkName = op || run.counts[name] > 1 ? mangle(name, sig.parameters) : name;
+    if (linkName != name && run.counts.contains(linkName))
+        throw std::invalid_argument("Conflicting overload symbol: " + linkName);
+    candidate.function = &context.create<I::FunctionSymbol>(source(fn), linkName, sig, run.module);
     for (const auto& modifier : hooks) {
         auto record = sig.parameters.size() == 1 ? dynamic_cast<const I::StructType*>(sig.parameters[0]) : nullptr;
         if (!record || record->symbol.owner != run.module || !fn.body() ||
             result.kind != I::TypeKind::Void || metadata.front().fallback)
             throw std::invalid_argument("Expected @" + modifier + " on func(local record) -> Void");
-        run.lifecycle.bind(modifier, *record, sym);
+        run.lifecycle.bind(modifier, *record, *candidate.function);
     }
-    entry->second.function = &sym;
-    entry->second.definingUnit = &run;
-    if (isPublic)
-        run.exports.emplace(name, &entry->second);
+    candidate.definingUnit = &run;
+    candidate.exported = isPublic;
+    auto& stored = set.emplace_back(std::move(candidate));
+    run.declarations.emplace(fn.node(), &stored);
+    run.sources.emplace(stored.function, fn);
+    if (isPublic) run.exports[name].push_back(&stored);
 }
 
 void Translation::checkOwnership(const I::IRNode& node) {
     run.ownership.check(node, [&](const char* rule, int state, int slot) {
         auto& package = visible.imported(rule, &Run::exports, "ownership rule", "ownership");
-        auto fn = package.exports.at(rule)->function;
+        const auto& rules = package.exports.at(rule);
+        if (rules.size() != 1) throw std::invalid_argument("Ambiguous ownership rule: " + std::string(rule));
+        auto fn = rules.front()->function;
         if (!fn) throw std::invalid_argument("Expected ownership function");
         const auto& integer = builder.types.integer(32);
         I::Values args{&builder.integer(integer, state)};
@@ -761,7 +790,8 @@ void Translation::checkOwnership(const I::IRNode& node) {
 
 const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
     Translation body(run);
-    body.function = run.callables.at(fn.name().name()).function;
+    auto target = run.declarations.at(fn.node());
+    body.function = target->function;
     // A call from a constant can request a later definition before the module
     // walk reaches it. A null entry marks a body still being translated.
     auto [entry, fresh] = run.definitions.emplace(body.function, nullptr);
@@ -790,7 +820,7 @@ const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
             auto it = run.annotations.find(item.name());
             if (it == run.annotations.end()) continue;
             auto rule = it->second;
-            auto handler = run.callables.at(rule.handler().name()).function;
+            auto handler = run.callables.at(rule.handler().name()).front().function;
             const auto& action = context.create<I::ExprStmt>(source(item), body.builder.call(*handler, {}));
             if (rule.event().name() == "onEnter") {
                 prefix.push_back(&action);
@@ -804,7 +834,7 @@ const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
         if (run.fileImports.qualifiers.contains("ownership")) body.checkOwnership(*code);
     }
     entry->second = &context.create<I::FunctionDecl>(source(fn), *body.function, std::move(params), code,
-                                                    run.exports.contains(body.function->name));
+                                                    target->exported);
     return *entry->second;
 }
 
@@ -862,6 +892,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
         if (!d.is<A::FunctionDecl>()) continue;
         auto fn = d.as<A::FunctionDecl>();
         auto name = fn.name().name();
+        ++run.counts[name];
         bool generatesFunction = fn.result().is<A::ApplyType>() &&
             fn.result().as<A::ApplyType>().name() == "Fn" &&
             std::ranges::any_of(fn.parameters(), [](auto p) { return metaType(p.type(), false); });
@@ -914,16 +945,12 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
             }
         }
         located(d, [&] { t.prescan(d); });
-        if (d.is<A::FunctionDecl>()) {
-            auto fn = d.as<A::FunctionDecl>();
-            run.sources.emplace(run.callables.at(fn.name().name()).function, fn);
-        }
     }
 
     for (auto& [tag, rule] : run.annotations) {
         located(rule, [&] {
             auto it = run.callables.find(rule.handler().name());
-            auto fn = it == run.callables.end() ? nullptr : it->second.function;
+            auto fn = it == run.callables.end() || it->second.size() != 1 ? nullptr : it->second.front().function;
             if (!fn || !fn->signature.parameters.empty() || fn->signature.result.kind != I::TypeKind::Void)
                 throw std::invalid_argument("Expected local func() -> Void handler for @" + tag);
             for (auto mod : run.sources.at(fn).modifiers())
@@ -1261,19 +1288,145 @@ const I::Type& Translation::reflectionTarget(A::Expr expr) {
     throw std::invalid_argument("Expected a compile-time Type");
 }
 
-const Translation::Callable& Translation::lookupCallee(A::Expr callee) {
-    if (callee.is<A::MemberExpr>()) {
-        auto [package, name] = qualifiedName(callee.as<A::MemberExpr>());
-        return *visible.imported(name, &Run::exports, "function", package).exports.at(name);
+Translation::Candidates Translation::candidates(const std::string& name, const std::string& package) const {
+    Candidates result;
+    if (package.empty()) {
+        if (auto it = run.callables.find(name); it != run.callables.end())
+            for (auto& fn : it->second) result.push_back(&fn);
+    } else if (!visible.qualifiers.contains(package)) {
+        throw std::invalid_argument("Unknown package: " + package);
     }
-    auto name = identifier(callee);
-    if (auto binding = lookup(name)) {
-        if (auto arg = std::get_if<Argument>(binding))
-            return arg->caller.lookupCallee(arg->syntax);
-        throw std::invalid_argument("Not callable: " + name);
+    for (auto& [path, dep] : visible.units) {
+        if (!package.empty() && !visible.qualifiers.at(package).contains(path)) continue;
+        if (auto it = dep->exports.find(name); it != dep->exports.end())
+            result.insert(result.end(), it->second.begin(), it->second.end());
     }
-    if (auto local = run.callables.find(name); local != run.callables.end()) return local->second;
-    return *visible.imported(name, &Run::exports, "function").exports.at(name);
+    return result;
+}
+
+Translation::Candidates Translation::lookupCallee(A::Expr callee) {
+    auto [package, name] = callee.is<A::MemberExpr>() ? qualifiedName(callee.as<A::MemberExpr>())
+                                                    : std::pair{std::string{}, identifier(callee)};
+    if (package.empty()) {
+        if (auto binding = lookup(name)) {
+            if (auto arg = std::get_if<Argument>(binding))
+                return arg->caller.lookupCallee(arg->syntax);
+            throw std::invalid_argument("Not callable: " + name);
+        }
+    }
+    auto result = candidates(name, package);
+    if (result.empty())
+        throw std::invalid_argument("Unknown function: " + (package.empty() ? "" : package + ".") + name);
+    return result;
+}
+
+static A::Expr unsignedOperand(A::Expr expr) {
+    if (expr.is<A::UnaryExpr>()) {
+        auto unary = expr.as<A::UnaryExpr>();
+        if (unary.op() == "-" || unary.op() == "+") return unary.operand();
+    }
+    return expr;
+}
+
+static bool numericLiteral(A::Expr expr) {
+    auto atom = unsignedOperand(expr);
+    return atom.is<A::IntLiteral>() || atom.is<A::WideIntLiteral>() || atom.is<A::FloatLiteral>();
+}
+
+static std::string borrowMode(A::Expr expr) {
+    if (!expr.is<A::UnaryExpr>()) return {};
+    auto op = expr.as<A::UnaryExpr>().op();
+    return op == "ref" || op == "mut ref" ? op : "";
+}
+
+static bool readonlyConversion(const I::Type& source, const I::Type& target) {
+    auto from = dynamic_cast<const I::PointerType*>(&source);
+    auto to = dynamic_cast<const I::PointerType*>(&target);
+    return to && from && !to->writable && from->writable && &to->element == &from->element;
+}
+
+// Lower effectful arguments once. Context-dependent literals and lambdas
+// receive their expected type only after choosing a signature.
+const Translation::Callable& Translation::resolve(const std::string& name, const Candidates& choices,
+                                                  const std::vector<A::Expr>& args, I::Values& values) {
+    values.resize(args.size());
+    std::vector<std::string> keywords;
+    std::vector<A::Expr> operands;
+    bool named = false;
+    for (auto arg : args) {
+        std::string keyword;
+        if (arg.is<A::NamedArg>()) {
+            named = true;
+            keyword = arg.as<A::NamedArg>().name();
+            arg = arg.as<A::NamedArg>().value();
+        } else if (named) throw std::invalid_argument("Positional argument after named argument");
+        auto i = operands.size();
+        keywords.push_back(keyword);
+        operands.push_back(arg);
+        if (!values[i] && !arg.is<A::LambdaExpr>() && !arg.is<A::NullLiteral>() &&
+            !arg.is<A::ListNode>() && !numericLiteral(arg))
+            values[i] = borrowMode(arg).empty() ? &expression(arg) : &borrow(arg);
+    }
+
+    const Callable *best = nullptr, *tie = nullptr;
+    std::tuple<bool, size_t, size_t> rank;
+    for (auto fn : choices) {
+        auto& params = fn->parameters;
+        if (args.size() > params.size()) continue;
+        std::vector<bool> used(params.size());
+        size_t conversions = 0;
+        bool matches = true;
+        for (size_t i = 0; i < args.size(); ++i) {
+            auto j = i;
+            if (!keywords[i].empty())
+                j = std::ranges::find(params, keywords[i], &Callable::Parameter::name) - params.begin();
+            if (j == params.size() || used[j]) { matches = false; break; }
+            used[j] = true;
+            auto type = params[j].type;
+            auto arg = operands[i];
+            if (!params[j].mode.empty() && !run.fileImports.qualifiers.contains("ownership")) {
+                type = &static_cast<const I::PointerType&>(*type).element;
+                ++conversions;
+            }
+            if (values[i]) {
+                matches = &values[i]->type == type;
+                if (!matches && readonlyConversion(values[i]->type, *type) && params[j].mode.empty()) {
+                    matches = true;
+                    ++conversions;
+                }
+            }
+            else if (arg.is<A::LambdaExpr>()) matches = type->kind == I::TypeKind::Function;
+            else if (arg.is<A::NullLiteral>()) matches = type->kind == I::TypeKind::Pointer;
+            else if (arg.is<A::ListNode>()) matches = type->kind == I::TypeKind::Array;
+            else {
+                bool floating = unsignedOperand(arg).is<A::FloatLiteral>();
+                matches = type->kind == (floating ? I::TypeKind::Float : I::TypeKind::Integer);
+                if (matches) {
+                    // Only literals are probed here, never calls or other effectful expressions.
+                    try { expected(arg, *type); }
+                    catch (const std::invalid_argument&) { matches = false; }
+                    conversions += floating ? type != &builder.types.floating() : type != &builder.types.integer(32);
+                }
+            }
+            if (!matches) break;
+        }
+        for (size_t i = 0; matches && i < params.size(); ++i)
+            if (!used[i] && !params[i].fallback) matches = false;
+        if (!matches) continue;
+        auto score = std::tuple{fn->module != run.module, conversions, params.size() - args.size()};
+        if (!best || score < rank) {
+            rank = score;
+            best = fn;
+            tie = nullptr;
+        } else if (score == rank) tie = fn;
+    }
+    if (!best) throw std::invalid_argument("No matching overload: " + name);
+    if (tie) {
+        if (tie->module != best->module)
+            throw std::invalid_argument("Ambiguous function: " + name + " in " + best->module->name + " and " + tie->module->name);
+        throw std::invalid_argument("Ambiguous overload: " + name);
+    }
+    return *best;
 }
 
 const I::ValueExpr& Translation::bindArguments(I::Values values, const std::vector<size_t>& order,
@@ -1426,13 +1579,14 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
             }
         }
     }
-    return apply(lookupCallee(callee), syntax.arguments(), receiver);
-}
-
-static std::string borrowMode(A::Expr expr) {
-    if (!expr.is<A::UnaryExpr>()) return {};
-    auto op = expr.as<A::UnaryExpr>().op();
-    return op == "ref" || op == "mut ref" ? op : "";
+    auto choices = lookupCallee(callee);
+    auto args = syntax.arguments();
+    if (choices.size() == 1) return apply(*choices.front(), args, {}, receiver);
+    auto name = callee.is<A::MemberExpr>() ? callee.as<A::MemberExpr>().member().name() : identifier(callee);
+    if (receiver) args.insert(args.begin(), *receiver);
+    I::Values prepared;
+    auto& target = resolve(name, choices, args, prepared);
+    return apply(target, args, prepared);
 }
 
 const I::ValueExpr& Translation::borrow(A::Expr expr) {
@@ -1444,7 +1598,7 @@ const I::ValueExpr& Translation::borrow(A::Expr expr) {
 }
 
 const I::ValueExpr& Translation::apply(const Callable& target, const std::vector<A::Expr>& arguments,
-                                       std::optional<A::Expr> receiver) {
+                                       const I::Values& prepared, std::optional<A::Expr> receiver) {
     const auto& params = target.parameters;
     const auto& name = target.record ? target.record->symbol.name : target.function->name;
     auto invoke = [&](I::Values args) -> const I::ValueExpr& {
@@ -1480,13 +1634,14 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
         }
         if (index >= params.size()) throw std::invalid_argument("Too many arguments: " + name);
         if (values[index]) throw std::invalid_argument("Duplicate argument: " + params[index].name);
+        auto cached = prepared.empty() ? nullptr : prepared[order.size()];
         auto mode = borrowMode(arg);
         const auto& param = params[index];
         if (!checked && !param.mode.empty()) {
             // A plain caller has no reference syntax. The signature selects the
             // access mode. Preserve the identity of the original place.
             const auto& pointer = dynamic_cast<const I::PointerType&>(*param.type);
-            const auto& value = checkedExpression(arg, pointer.element);
+            const auto& value = cached ? *cached : checkedExpression(arg, pointer.element);
             auto load = dynamic_cast<const I::LoadExpr*>(&value);
             if (pointer.writable && (!load || !load->place.writable))
                 throw std::invalid_argument("Expected writable storage for mut ref " + param.name);
@@ -1514,7 +1669,9 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
                 throw std::invalid_argument("Borrow mode mismatch for " + param.name +
                                             (param.mode.empty() ? "" : ": expected " + param.mode));
             }
-            values[index] = mode.empty() ? &checkedExpression(arg, *param.type) : &borrow(arg);
+            if (cached && readonlyConversion(cached->type, *param.type))
+                cached = &context.create<I::ConversionExpr>(source(arg), *param.type, I::Conversion::Upcast, *cached);
+            values[index] = cached ? cached : mode.empty() ? &checkedExpression(arg, *param.type) : &borrow(arg);
         }
         order.push_back(index);
     }
@@ -1599,9 +1756,7 @@ const I::ValueExpr& Translation::expected(A::Expr e, const I::Type& target) {
         }
     }
     const auto& value = expression(e);
-    auto to = dynamic_cast<const I::PointerType*>(&target);
-    auto from = dynamic_cast<const I::PointerType*>(&value.type);
-    if (to && from && !to->writable && from->writable && &to->element == &from->element)
+    if (readonlyConversion(value.type, target))
         return context.create<I::ConversionExpr>(source(e), target, I::Conversion::Upcast, value);
     return value;
 }
@@ -1727,9 +1882,12 @@ const I::ValueExpr& Translation::read(A::Identifier id) {
         return result;
     }
     if (run.callables.contains(id.name()) || std::any_of(visible.units.begin(), visible.units.end(),
-            [&](const auto& dep) { return dep.second->exports.contains(id.name()); }))
-        if (auto fn = lookupCallee(id).function)
+            [&](const auto& dep) { return dep.second->exports.contains(id.name()); })) {
+        auto choices = lookupCallee(id);
+        if (choices.size() != 1) throw std::invalid_argument("Ambiguous function reference: " + id.name());
+        if (auto fn = choices.front()->function)
             return context.create<I::FunctionRefExpr>(source(id), *fn);
+    }
     return builder.load(place(id));
 }
 
@@ -1802,6 +1960,13 @@ void IRTranslate::onMacro(std::string name, Macro rule) {
     macros[std::move(name)] = std::move(rule);
 }
 
+const I::ValueExpr& Translation::operatorCall(const std::string& op, const std::vector<A::Expr>& operands,
+                                              I::Values prepared) {
+    auto choices = candidates(op);
+    auto& target = resolve(op, choices, operands, prepared);
+    return apply(target, operands, prepared);
+}
+
 const I::ValueExpr& Translation::binary(A::Expr e) {
     static const std::map<std::string, I::BinaryOp> arithmetic = {
         {"**", I::BinaryOp::Power}, {"+", I::BinaryOp::Add}, {"-", I::BinaryOp::Subtract}, {"*", I::BinaryOp::Multiply},
@@ -1814,22 +1979,36 @@ const I::ValueExpr& Translation::binary(A::Expr e) {
         {"<=", I::CompareOp::LessEqual}, {">", I::CompareOp::Greater}, {">=", I::CompareOp::GreaterEqual}
     };
     auto x = e.as<A::BinaryExpr>();
-    // A literal can adopt the other operand's numeric type without changing
-    // the evaluation order of any effectful expressions.
-    auto literal = [](A::Expr expr) {
-        if (expr.is<A::UnaryExpr>() && expr.as<A::UnaryExpr>().op() == "-")
-            expr = expr.as<A::UnaryExpr>().operand();
-        return expr.is<A::IntLiteral>() || expr.is<A::WideIntLiteral>() || expr.is<A::FloatLiteral>();
+    auto op = x.op();
+    auto arith = arithmetic.find(op);
+    auto cmp = comparisons.find(op);
+    auto dispatch = [&](I::Values prepared) -> const I::ValueExpr& {
+        return operatorCall(op, {x.left(), x.right()}, std::move(prepared));
     };
-    bool rightFirst = x.left().is<A::NullLiteral>() || (literal(x.left()) && !literal(x.right()));
+    if (arith == arithmetic.end() && cmp == comparisons.end() && op != "&&" && op != "||")
+        return dispatch({});
+
+    // Give a literal its nonliteral peer's type for builtin operations.
+    bool rightFirst = x.left().is<A::NullLiteral>() || (numericLiteral(x.left()) && !numericLiteral(x.right()));
     const auto& first = expression(rightFirst ? x.right() : x.left());
+    if (first.type.kind == I::TypeKind::Struct) {
+        I::Values prepared(2);
+        prepared[rightFirst ? 1 : 0] = &first;
+        return dispatch(std::move(prepared));
+    }
     const auto& second = expected(rightFirst ? x.left() : x.right(), first.type);
     const auto& left = rightFirst ? second : first;
     const auto& right = rightFirst ? first : second;
-    auto op = x.op();
+    if (second.type.kind == I::TypeKind::Struct) return dispatch({&left, &right});
+    if (left.type.kind == I::TypeKind::Enum || right.type.kind == I::TypeKind::Enum) {
+        bool builtin = &left.type == &right.type && (op == "==" || op == "!=");
+        if (!builtin || std::ranges::any_of(candidates(op), [&](auto fn) {
+                return fn->parameters.size() == 2 && fn->parameters[0].type == &left.type &&
+                       fn->parameters[1].type == &right.type;
+            })) return dispatch({&left, &right});
+    }
     if ((x.left().is<A::NullLiteral>() || x.right().is<A::NullLiteral>()) && op != "==" && op != "!=")
         throw std::invalid_argument("Only equality comparisons are allowed with null");
-    auto arith = arithmetic.find(op);
     auto lhs = dynamic_cast<const I::PointerType*>(&left.type);
     auto rhs = dynamic_cast<const I::PointerType*>(&right.type);
     if (arith != arithmetic.end()) {
@@ -1840,7 +2019,6 @@ const I::ValueExpr& Translation::binary(A::Expr e) {
     if (&left.type == &boolean && &right.type == &boolean && (op == "&&" || op == "||"))
         return context.create<I::LogicalExpr>(builder.source(), boolean,
             op == "&&" ? I::LogicalOp::And : I::LogicalOp::Or, left, right);
-    auto cmp = comparisons.find(op);
     if (cmp != comparisons.end() && lhs && rhs && &lhs->element == &rhs->element) {
         return context.create<I::CompareExpr>(builder.source(), boolean, cmp->second, left, right);
     }
@@ -2010,7 +2188,7 @@ IRTranslate::IRTranslate() {
                 throw std::invalid_argument("No visible constructor: " + name);
             if (owner->callables.contains("$view$" + name))
                 throw std::invalid_argument("OO views use class factories, not new: " + name);
-            init = &t.apply(owner->callables.at(name), args);
+            init = &t.apply(owner->callables.at(name).front(), args);
         } else if (!args.empty()) {
             if (args.size() != 1) throw std::invalid_argument("Expected one initializer");
             init = &t.checkedExpression(args.front(), element);
@@ -2037,8 +2215,10 @@ IRTranslate::IRTranslate() {
         if (unary.op() == "*") return t.builder.load(t.place(e));
         if (!borrowMode(e).empty())
             throw std::invalid_argument("A borrow requires a local binding or a matching reference parameter");
-        const auto& value = t.expression(unary.operand());
         auto op = unary.op();
+        if (op != "+" && op != "-" && op != "!" && op != "~")
+            return t.operatorCall(op, {unary.operand()}, {});
+        const auto& value = t.expression(unary.operand());
         auto kind = value.type.kind;
         if (kind == I::TypeKind::Float && op == "-")
             return t.context.create<I::UnaryExpr>(source(e), value.type, I::UnaryOp::Negate, value);
@@ -2048,6 +2228,8 @@ IRTranslate::IRTranslate() {
                 op == "-" ? I::UnaryOp::Negate : I::UnaryOp::Complement, value);
         if (kind == I::TypeKind::Bool && op == "!")
             return t.context.create<I::UnaryExpr>(t.builder.source(), value.type, I::UnaryOp::Not, value);
+        if (kind == I::TypeKind::Struct || kind == I::TypeKind::Enum)
+            return t.operatorCall(op, {unary.operand()}, {&value});
         throw std::invalid_argument("Unsupported unary operation or operand type: " + op);
     });
     onExpr(A::IntLiteral::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {

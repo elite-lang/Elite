@@ -228,6 +228,52 @@ Scoped extensions can use existing priority groups. Global priorities,
 lexical restrictions and reject rules in syntax extensions are rejected
 because they could change parsing outside the importing block.
 
+## Function and operator overloads
+
+Ordinary functions and operators select a signature at compile time.
+
+```elite
+struct Box { let x: Int; }
+func read(a: Int) -> Int { return a; }
+func read(a: Box) -> Int { return a.x; }
+operator +(a: Box, b: Int) -> Box { return Box(a.x + b); }
+operator -(a: Box) -> Box { return Box(-a.x); }
+func main() -> Int { return read(-Box(2) + 44); }
+```
+
+The parameter types identify each overload. A different return type or
+parameter name alone cannot distinguish two declarations. Among viable
+candidates, local definitions take precedence over direct imports, then
+default numeric literal types and fewer omitted arguments win. Equal ranks
+are ambiguous. Use a qualified call such as `vector.operator <*>(a, b)`
+to select a module. Typed arguments require an exact match. Bind an array
+literal or lambda to a typed local to disambiguate contextual arguments.
+
+Use one or two required parameters for operators. Comparisons return
+`Bool`. Overloading a built-in arithmetic, comparison or bitwise operator
+requires a struct or enum operand. Assignment and short-circuit operators
+are reserved. Entry points, external declarations and compile-time
+generators have a single signature.
+
+To add a new symbol, define its grammar and bind the spelling in SDF3.
+
+```sdf3
+module Vector
+imports Elite
+// @ir Dot binary <*>
+context-free syntax
+  Expr.Dot = Expr "<*>" Expr {group Product, left}
+```
+
+Declare `operator <*>(a: Vec, b: Vec) -> Int` in the implementation
+module. Import the grammar with `import syntax Vector;` and the implementation
+with `import vector;`. The [working example](test/fixtures/overloads/main.e)
+also uses a custom prefix operator. Run it with
+`elite --run test/fixtures/overloads/main.e` for exit status 42.
+
+Overloads lower to direct calls. The C header uses distinct link names for
+overloads and preserves the names of ordinary single-signature functions.
+
 ## License
 
 Elite is distributed under the [MIT License](LICENSE). Copyright © 2018 Xiaofan Sun.

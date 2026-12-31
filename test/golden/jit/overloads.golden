@@ -1,0 +1,127 @@
+#case forward declarations, default and named arguments
+<<< dispatch
+func main() -> Int { return pick(true) + pick(b: 2, a: 30) + pick(3); }
+func pick(a: Int, b: Int = 1) -> Int { return a + b; }
+func pick(a: Bool) -> Int { return 6; }
+>>> --run
+exit 42
+#case end
+#case unary binary and comparison overloads preserve builtin comparisons
+<<< box
+struct Box { let x: Int; }
+operator +(a: Box, b: Box) -> Box { return Box(a.x + b.x); }
+operator -(a: Box) -> Box { return Box(-a.x); }
+operator -(a: Box, b: Int) -> Box { return Box(a.x - b); }
+operator ==(a: Box, b: Box) -> Bool { return a.x == b.x; }
+func main() -> Int {
+    let c = -Box(2) + Box(45) - 1;
+    if (c == Box(42)) { return c.x; }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case syntax and implementation imported inside a function
+<<< scoped
+>>> --run {root}/test/fixtures/overloads/main.e
+exit 42
+#case end
+#case qualified operator and merged direct imports
+<<< qualified
+>>> --run {root}/test/fixtures/overloads/qualified.e
+exit 42
+#case end
+#case return type cannot distinguish signatures
+<<< duplicate
+func f(a: Int) -> Int { return a; }
+func f(b: Int) -> Bool { return true; }
+>>> --check
+exit 1
+stderr:
+{input}: 2:6: Duplicate overload: f
+#case end
+#case ambiguous default arguments
+<<< ambiguity
+func f(a: Int = 1) -> Int { return a; }
+func f(b: Bool = true) -> Int { return 3; }
+func main() -> Int { return f(); }
+>>> --check
+exit 1
+stderr:
+{input}: 3:29: Ambiguous overload: f
+#case end
+#case builtin arithmetic protected
+<<< builtin
+operator +(a: Int, b: Int) -> Int { return 0; }
+>>> --check
+exit 1
+stderr:
+{input}: 1:1: Cannot overload built-in operator: +
+#case end
+#case implementation import ends at closing brace
+<<< outside
+>>> --check {root}/test/fixtures/overloads/outside.e
+exit 1
+stderr:
+{root}/test/fixtures/overloads/outside.e: overloads/outside.e: 4:12: No matching overload: %%
+#case end
+#case identical imports require qualification
+<<< conflict
+>>> --check {root}/test/fixtures/overloads/ambiguous.e
+exit 1
+stderr:
+{root}/test/fixtures/overloads/ambiguous.e: overloads/ambiguous.e: 4:29: Ambiguous function: <*> in overloads/clash.e and overloads/other.e
+#case end
+#case overloads preserve single evaluation and argument order
+<<< order
+func take(a: Int, b: Int) -> Int { return a * 10 + b; }
+func take(a: Bool) -> Int { return 0; }
+func main() -> Int {
+    let i = 2;
+    let value = take(b: i++, a: i++);
+    return value + i + 6;
+}
+>>> --run
+exit 42
+#case end
+#case no viable parameter type
+<<< mismatch
+func f(a: Int) -> Int { return a; }
+func f(a: Bool) -> Int { return 1; }
+func main() -> Int { return f(1.5); }
+>>> --check
+exit 1
+stderr:
+{input}: 3:29: No matching overload: f
+#case end
+#case comparisons require Bool
+<<< comparison
+struct X { let a: Int; }
+operator <(a: X, b: X) -> Int { return 0; }
+>>> --check
+exit 1
+stderr:
+{input}: 2:1: Comparison must return Bool: <
+#case end
+#case C names encode parameter types
+<<< header
+func pick(x: Int) -> Int { return x; }
+func pick(x: Int64) -> Int { return 42; }
+>>> --emit-c-header
+exit 0
+stdout:
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int32_t elite_fn_7069636b_i32(int32_t x);
+int32_t elite_fn_7069636b_i64(int64_t x);
+
+#ifdef __cplusplus
+}
+#endif
+#case end

@@ -146,15 +146,19 @@ private:
     void checkOwnership(const IR::IRNode&);
     void declareType(AST::Decl);
     const IR::ValueExpr* enumValue(AST::MemberExpr);
+    const IR::ValueExpr& operatorCall(const std::string&, const std::vector<AST::Expr>&, IR::Values);
     const IR::ValueExpr& binary(AST::Expr);
     const IR::Module& lowerModule(const std::vector<AST::Decl>&);
     void prescan(AST::Decl);
     const IR::FunctionDecl& define(AST::FunctionDecl);
     struct Callable;
-    const IR::ValueExpr& apply(const Callable&, const std::vector<AST::Expr>&, std::optional<AST::Expr> = {});
     const IR::ValueExpr& bindArguments(IR::Values, const std::vector<size_t>&, const Callable*,
                                        const std::function<const IR::ValueExpr&(IR::Values)>&);
-    const Callable& lookupCallee(AST::Expr);
+    using Candidates = std::vector<const Callable*>;
+    Candidates candidates(const std::string&, const std::string& package = {}) const;
+    Candidates lookupCallee(AST::Expr);
+    const Callable& resolve(const std::string&, const Candidates&, const std::vector<AST::Expr>&, IR::Values&);
+    const IR::ValueExpr& apply(const Callable&, const std::vector<AST::Expr>&, const IR::Values& prepared = {}, std::optional<AST::Expr> = {});
     const IR::ValueExpr* defaultValue(AST::OptionalChild<AST::Expr>, const IR::Type&,
                                        const std::string& name);
     const IR::ValueExpr& expected(AST::Expr, const IR::Type&);
