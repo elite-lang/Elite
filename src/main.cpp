@@ -3,6 +3,7 @@
 #ifdef ELITE_HAS_JIT
 #include "Elite/CodeGen/CodeGen.h"
 #include "Elite/JIT/JIT.h"
+#include "stdlib_api.h"
 #endif
 #include <iostream>
 #ifdef ELITE_LLC
@@ -60,12 +61,21 @@ static void buildExecutable(const std::string& ir, const fs::path& output) {
     file << ir;
     file.close();
     runTool({ELITE_LLC, "-filetype=obj", "-relocation-model=pic", source, "-o", object});
-    runTool({ELITE_CXX, object, ELITE_RUNTIME, "-o", binary});
+    runTool({ELITE_CXX, object, "-Wl,--wrap=main", ELITE_RUNTIME, "-o", binary});
     fs::rename(binary, output);
 }
 #endif
 
 int main(int argc, char* argv[]) {
+    if (argc >= 4 && std::string_view(argv[1]) == "--run") {
+        int separator = std::string_view(argv[2]) == "--load" ? 5 : 3;
+        if (argc > separator && std::string_view(argv[separator]) == "--") {
+#ifdef ELITE_HAS_JIT
+            elite_set_args(argc - separator - 1, argv + separator + 1);
+#endif
+            argc = separator;
+        }
+    }
     const bool load = argc == 5 && std::string_view(argv[1]) == "--run" &&
                       std::string_view(argv[2]) == "--load";
     const bool build = argc >= 2 && std::string_view(argv[1]) == "--build";
@@ -88,6 +98,7 @@ int main(int argc, char* argv[]) {
     if (!valid || ((build || lib) && !*output) || (!build && !lib && mode != "--inspect" && mode != "--run" && mode != "--check" &&
                    mode != "--emit-llvm" && mode != "--emit-c-header")) {
         std::cerr << "Usage: elite [--check|--run [--load library]|--emit-llvm|--emit-c-header] <input>\n"
+                     "       elite --run [--load library] <input> -- [args...]\n"
                      "       elite --build <package-directory|file.e> [-o executable]\n"
                      "       elite --lib <package-directory|file.e> [-o package.elp]\n"
                      "       elite --inspect <package.elp>\n";

@@ -24,3 +24,6 @@ lifecycle @__release = onScopeExit(exclusive, 0);
         if (p.refs == 0) { delete p; }
     }
 }
+
+// Internal accessor used only after testing the Result discriminant.
+func __payloadOf(x: Self) -> T { return x.__ptr.value; }

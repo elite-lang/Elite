@@ -17,6 +17,9 @@ struct Instance {
 
     std::string rename(const std::string& key) const {
         if (key == "Self") return name;
+        // Overloaded accessors reserved for the result syntax expansion.
+        if (key == "__payloadOf" || key == "__failed" || key == "__resultValue" || key == "__resultError")
+            return "$" + key.substr(2);
         for (std::string prefix : {"make", "some", "none", "ok", "err"})
             if (key == prefix + "Self") return prefix + name;
         for (std::string prefix : {"some", "none"})

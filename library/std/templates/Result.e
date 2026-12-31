@@ -6,3 +6,7 @@ func errSelf(error: U) -> Self { return Self(__noneValue(), __someError(error));
 func isOk(x: Self) -> Bool { return isSome(x.__value); }
 func valueOr(x: Self, fallback: T) -> T { return getOr(x.__value, fallback); }
 func errorOr(x: Self, fallback: U) -> U { return getOr(x.__error, fallback); }
+func isError(x: Self) -> Bool { return !isOk(x); }
+func __failed(x: Self) -> Bool { return isError(x); }
+func __resultValue(x: Self) -> T { return __payloadOf(x.__value); }
+func __resultError(x: Self) -> U { return __payloadOf(x.__error); }

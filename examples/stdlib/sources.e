@@ -2,11 +2,14 @@
 import std.fs;
 import std.strings;
 import std.io;
+import std.process;
 
 func main() -> Int {
     let root = "library/std/modules";
+    if (argCount() > 1) { eprintln("usage: sources [directory]"); return 1; }
+    if (argCount() == 1) { root = argument(0).text; }
     let files = listDirectory(root);
-    if (!files.ok) { return 1; }
+    if (!files.ok) { eprint("cannot list directory "); eprintln(root); return 1; }
     let output = stringBuilder();
     for (let i = 0; i < files.size(); i++) {
         let name = files.entryName(i);

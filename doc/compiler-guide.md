@@ -86,7 +86,13 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 | `std.vector` | Growable IntVector with indexed updates, insertion, removal and sorting |
 | `std.map` | StringMap with String keys and Int values, linear lookup |
 | `std.fs` | Path operations, canonical root checks, file metadata, sorted directory snapshots and file operations |
-| `std.io` | Console lines, whole text files and buffered file handles with byte access |
+| `std.io` | Console output, stderr, whole files, lines, text chunks and bytes |
+| `std.errors` | Error codes and messages with immutable context via `withContext` |
+| `std.process` | User arguments through `argCount()` and zero-based `argument(i)` |
+
+Run `build/bin/elite --run examples/stdlib/sources.e -- library/std/modules` to forward arguments after the separator. Native executables built with `--build` accept arguments directly through the Linux linker wrapper for main. Both omit the executable name. Check `.ok` to distinguish an empty argument from an invalid index. Standalone JIT hosts default to zero arguments.
+
+Use `eprint` or `eprintln` for flushed diagnostics. A positive `file.readChunk(limit)` byte limit can split UTF-8 characters. A final short chunk succeeds before the next call reports EOF. Embedded NUL is an error and may consume input.
 
 Copies of a container or file share its state. The last owner releases it automatically. Check `.ok` before reading `.value` or `.text`. For line input, `.eof` distinguishes end of input from an error. Use byte operations for embedded NULs. Returned strings share the runtime intern pool for the process lifetime. Link native objects with a C++ linker and `build/lib/libruntime.a`. See the [API reference in Chinese](standard-library.md).
 
@@ -95,6 +101,17 @@ Run [examples/stdlib/sources.e](../examples/stdlib/sources.e) from the checkout 
 ### Named standard library specializations
 
 Declare `specialize Tokens = std.Vector(Token);` at file scope and call `makeTokens()` to construct a vector. The source compiler expands the embedded Elite templates for Vector, Map, Set, Pair, Option and Result. Each declaration creates a distinct nominal type. Import its defining file to share that type. Maps and sets require a strict weak ordering via `<` and iterate by sorted index. Assignment shares a container. Use `clone()` for independent storage or `cloneWith(fn)` to copy nested vector elements or map values. See [the parser snapshot example](../examples/stdlib/snapshots.e) and [the API reference](standard-library.md).
+
+#### Propagating Result errors
+
+Import `syntax library.result` with `import syntax library.result;` to use
+`let text = readSource(path)?;` in a function block. The operation runs once.
+On success the local receives the payload. Failure returns through the normal
+cleanup path. For a function returning a named Result specialization R, the
+expansion calls `errR` with the error. Overload that constructor to adapt error
+types as in [the example](../examples/stdlib/results.e). Without an adapter the
+error types must match. The suffix applies only to a complete local initializer.
+Use `isError()` to inspect a result explicitly.
 
 ### Interfaces and single inheritance
 

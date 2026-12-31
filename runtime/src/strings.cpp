@@ -74,3 +74,41 @@ extern "C" const char* elite_text_copy(const uint8_t* data, int32_t length) noex
     if (length <= 0) return "";
     return elite_string_slice(reinterpret_cast<const char*>(data), length);
 }
+
+// The driver supplies process-lifetime argv storage before entering Elite.
+static int32_t argumentCount = 0;
+static char** arguments = nullptr;
+
+extern "C" void elite_set_args(int32_t count, char** values) noexcept {
+    arguments = values;
+    argumentCount = count;
+}
+
+extern "C" int32_t elite_arg_count() noexcept { return argumentCount; }
+
+extern "C" const char* elite_arg(int32_t index) noexcept {
+    return index >= 0 && index < argumentCount ? arguments[index] : "";
+}
+
+extern "C" int32_t elite_write_error(const char* text, int32_t newline) noexcept {
+    if (elite_write_text(stderr, text, newline)) return -1;
+    return std::fflush(stderr);
+}
+
+extern "C" const char* elite_read_chunk(std::FILE* stream, int32_t limit, int32_t* status) noexcept {
+    *status = -1;
+    if (!stream || limit <= 0) return "";
+    std::string text;
+    char buffer[8192];
+    while (limit > 0) {
+        auto count = static_cast<size_t>(limit);
+        if (count > sizeof buffer) count = sizeof buffer;
+        auto n = std::fread(buffer, 1, count, stream);
+        if (std::ferror(stream) || std::memchr(buffer, 0, n)) return "";
+        text.append(buffer, n);
+        if (n < count) break;
+        limit -= static_cast<int32_t>(n);
+    }
+    *status = text.empty() ? 1 : 0;
+    return intern(std::move(text));
+}

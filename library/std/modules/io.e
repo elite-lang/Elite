@@ -108,3 +108,17 @@ func appendFile(path: String, text: String) -> Bool {
     let ok = write(f, text);
     return close(f) && ok;
 }
+
+@private func elite_write_error(text: String, newline: Int) -> Int;
+@private func elite_read_chunk(stream: *Void, limit: Int, status: *Int) -> String;
+
+func eprint(text: String) -> Bool { return elite_write_error(text, 0) == 0; }
+func eprintln(text: String) -> Bool { return elite_write_error(text, 1) == 0; }
+
+// Read up to limit bytes without discarding line endings.
+func readChunk(f: File, limit: Int) -> TextResult {
+    if (!isOpen(f) || f.state.writable || limit <= 0) { return TextResult(false, false, ""); }
+    let status = 0;
+    let text = elite_read_chunk(f.state.stream, limit, &status);
+    return TextResult(status == 0, status == 1, text);
+}

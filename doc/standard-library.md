@@ -113,7 +113,7 @@ func main() -> Int {
 | `std.Set(K)` | `makeX()` | size、add、getOr、contains、erase、clear、clone |
 | `std.Pair(T, U)` | `X(first, second)` | 读取字段 first 和 second |
 | `std.Option(T)` | `someX(value)`、`noneX()` | isSome、getOr |
-| `std.Result(T, U)` | `okX(value)`、`errX(error)` | isOk、valueOr、errorOr |
+| `std.Result(T, U)` | `okX(value)`、`errX(error)` | isOk、isError、valueOr、errorOr |
 
 - 常规赋值共享容器。`clone()` 新建独立的容器，按元素自身的复制语义复制内容。记录内的共享对象仍然共享。Vector 和 Map 的 `cloneWith(fn)` 对元素或映射值应用复制函数，键仍按普通复制处理。函数签名分别为 `Fn(T, T)`、`Fn(V, V)`。原有的 IntVector 和 StringMap 也支持 `clone()`。
 - Vector 下标从 0 开始，`push(x)`、`insert(i,x)`、`set(i,x)`、`removeAt(i)`、`reserve(n)` 返回是否成功，越界不会修改内容。每个元素有一个独立分配的存储单元，扩容与移动只搬运指针，删除时触发元素的清理操作。代价是额外分配和间接访问。
@@ -157,6 +157,10 @@ func main() -> Int {
 
 ## 控制台与文件
 
+[std.process](../library/std/modules/process.e) 提供 `argCount()` 和 `argument(i)`。用户参数从 0 开始，排除程序名。越界时返回的 Argument 的 `ok` 为 false，合法的空参数则为 true。运行 `build/bin/elite --run examples/stdlib/sources.e -- library/std/modules` 可指定扫描目录。原生程序直接接收参数，无须添加分隔符。
+
+`eprint(text)` 和 `eprintln(text)` 写入并刷新标准错误流，后者追加换行。两者返回 Bool。
+
 [std.io](../library/std/modules/io.e) 的 `print(text)` 和 `println(text)` 写入并刷新标准输出，返回 Bool。`readLine()` 读取一行标准输入。文本结果为 TextResult。
 
 | 情况 | ok | eof | text |
@@ -164,6 +168,8 @@ func main() -> Int {
 | 成功 | true | false | 读取到的内容，可以为空串 |
 | 逐行读到末尾且没有新数据 | false | true | 空串 |
 | 打开、读取失败或遇到 NUL | false | false | 空串 |
+
+`f.readChunk(limit)` 读取最多 limit 个字节，保留换行，可能在 UTF-8 字符内部切分。最后一块即使不足 limit 字节也返回成功，读不到更多内容才返回 eof。非正长度、文件关闭、只写文件、I/O 错误或块内含 NUL 均返回错误。出错时流可能已前进。二进制数据请用 readByte。各块字符串仍会驻留到进程退出。
 
 逐行读取去掉 LF 或 CRLF，保留最后一个未以换行结尾的非空行。`readFile(path)` 保留原始换行，空文件读取成功。`writeFile(path, text)` 覆盖文件，`appendFile(path, text)` 追加。两者返回 Bool，包含关闭时的错误。
 
@@ -188,3 +194,22 @@ func main() -> Int {
 - `close()` 关闭所有别名共享的流，重复关闭返回 false。需要检查写入是否落到操作系统时，显式检查 `flush()` 和 `close()` 的结果。
 
 Elite 字符串以 NUL 结尾，二进制内容请使用字节 API。运行时会保留不同的字符串结果直到进程退出。逐行读取不需要一次读入整个文件，但大量不同文本仍可能持续占用内存。
+
+## Result 错误传播
+
+通过 `import syntax library.result;` 启用局部声明的问号写法。[示例](../examples/stdlib/results.e)展示读取源码和错误转换。
+
+```elite
+import syntax library.result;
+specialize Text = std.Result(String, String);
+specialize Size = std.Result(Int, String);
+
+func measure(input: Text) -> Size {
+    let text = input?;
+    return okSize(len(text));
+}
+```
+
+成功时取出值，失败时调用当前函数返回类型对应的 `errSize` 并提前返回，照常执行作用域清理。可通过重载 `errSize` 转换错误类型。问号只支持块内局部变量的完整初始化表达式。手动分支可用 `isOk()` 和 `isError()`。
+
+`import std.errors;` 提供 `Error(code, message)`。调用 `error.withContext("loading source")` 生成新错误，保留原错误码，并把上下文和原消息合并为多行文本。该操作不输出日志。

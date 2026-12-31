@@ -6,13 +6,15 @@
 
 ## P0a 后续进展
 
-首轮扫描之后已合入重载和编译期求值改动，并实现[标准库具名特化](../standard-library.md)。下方计数和差距按原始扫描基线保留。当前 Vector 可存记录，Map、Set 支持有序复合键，Pair、Option、Result 提供具名值类型。验证用例包括 [Token 扩容与独立复制](../../test/fixtures/stdlib/collections.e)、[复合键与错误载荷](../../test/fixtures/stdlib/values.e)和[嵌套集合快照](../../examples/stdlib/snapshots.e)。它们覆盖原计划中的部分数据结构，尚未迁移实际解析器。后续仍需统一错误传播、哈希索引和规模测试。
+首轮扫描之后已合入重载和编译期求值改动，并实现[标准库具名特化](../standard-library.md)。下方计数和差距按原始扫描基线保留。当前 Vector 可存记录，Map、Set 支持有序复合键，Pair、Option、Result 提供具名值类型。验证用例包括 [Token 扩容与独立复制](../../test/fixtures/stdlib/collections.e)、[复合键与错误载荷](../../test/fixtures/stdlib/values.e)和[嵌套集合快照](../../examples/stdlib/snapshots.e)。它们覆盖原计划中的部分数据结构，尚未迁移实际解析器。[Result 传播示例](../../examples/stdlib/results.e)已支持局部初始化时提前返回和错误类型适配。后续仍需为现有 I/O 接口提供更多适配、哈希索引和规模测试。
 
 ## P0b 后续进展
 
 [源码扫描示例](../../examples/stdlib/sources.e)已经能用 Elite 从目录快照中选出直接子文件，过滤链接与非源码项，检查规范路径并按确定顺序输出模块名。StringView 可借用原文并记录字节范围，StringBuilder 可在生成最终文本前复用缓冲区。路径、文件操作与目录枚举目前通过[宿主适配层](../../runtime/src/filesystem.cpp)调用 C++ 文件系统库。
 
-仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。实际包加载器仍由 C++ 实现，尚需命令行参数、stderr、导入优先级、循环检测和与现有加载器的对照测试。下一步应测量大量目录及重复扫描时的驻留字符串增长。
+仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。实际包加载器仍由 C++ 实现，尚需导入优先级、循环检测和与现有加载器的对照测试。下一步应测量大量目录及重复扫描时的驻留字符串增长。
+
+[命令行与 I/O](../standard-library.md) 已支持用户参数、标准错误和按字节分块读取文本。JIT 用 `--` 隔开编译器和用户参数，Linux 原生构建通过链接器包装入口，保持 Elite 的无参 main。参数越界与合法空串分别报告。文本块复用驻留字符串，限制单次读取量无法限制累计驻留量。后续应以大型源码验证内存开销。
 
 ## 实测范围
 

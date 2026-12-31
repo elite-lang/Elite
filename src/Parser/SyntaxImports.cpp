@@ -1,5 +1,6 @@
 #include "EliteGrammar.h"
 #include "EliteSource.h"
+#include "../../library/result/src/Expand.h"
 #include "../../library/variant/src/Expand.h"
 #include "../../library/oo/src/Expand.h"
 #include <algorithm>
@@ -197,10 +198,10 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
             throw std::invalid_argument("Invalid syntax module name: " + name);
         while (std::getline(parts, part, '.'))
             if (!identifier(part)) throw std::invalid_argument("Invalid syntax module name: " + name);
-        // The standard variant grammar travels with the compiler, but is
+        // Each standard grammar travels with the compiler, but is
         // activated only in source scopes that explicitly import it.
-        const bool builtin = name == "library.variant";
-        auto path = builtin ? fs::path("library/variant.sdf3") : locate(root, directory, name);
+        const bool builtin = name == "library.variant" || name == "library.result";
+        auto path = builtin ? fs::path("library/" + name.substr(8) + ".sdf3") : locate(root, directory, name);
         auto [node, fresh] = graph.try_emplace(name, Extension{path, {}});
         if (node->second.path != path)
             throw std::invalid_argument("Conflicting syntax module paths for " + name);
@@ -208,7 +209,7 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
         scopes[name].emplace_back(scope.begin, scope.end);
         if (fresh) {
             std::string source;
-            if (builtin) source = variantSource;
+            if (builtin) source = name == "library.result" ? resultSource : variantSource;
             else {
                 std::ifstream input(path, std::ios::binary);
                 if (!input) throw std::runtime_error("Cannot open " + path.string());
@@ -241,6 +242,8 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
         rootNode = Variant::expand(parser.astRegistry(), AST::Program(rootNode));
     if (graph.contains("library.oo"))
         rootNode = OO::expand(parser.astRegistry(), AST::Program(rootNode));
+    if (graph.contains("library.result"))
+        rootNode = Elite::Result::expand(parser.astRegistry(), AST::Program(rootNode));
     return specializeStandard(parser, rootNode);
 }
 }

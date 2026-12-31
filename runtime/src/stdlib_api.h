@@ -4,6 +4,11 @@
 
 // The JIT and the native runtime must agree on the scalar C ABI.
 extern "C" {
+void elite_set_args(int32_t, char**) noexcept;
+int32_t elite_arg_count() noexcept;
+const char* elite_arg(int32_t) noexcept;
+int32_t elite_write_error(const char*, int32_t) noexcept;
+const char* elite_read_chunk(std::FILE*, int32_t, int32_t*) noexcept;
 const char* elite_string_slice(const char*, int32_t) noexcept;
 const char* elite_string_concat(const char*, const char*) noexcept;
 const char* elite_format_int(int32_t) noexcept;

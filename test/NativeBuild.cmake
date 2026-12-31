@@ -37,3 +37,8 @@ file(GLOB staging "${work}/.elite-*")
 if(staging)
     message(FATAL_ERROR "Temporary build files left behind: ${staging}")
 endif()
+
+execute_process(COMMAND "${ELITE}" --build "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/process.e"
+    -o "${app}" COMMAND_ERROR_IS_FATAL ANY)
+set(program "${app}")
+include("${CMAKE_CURRENT_LIST_DIR}/ProcessArgs.cmake")

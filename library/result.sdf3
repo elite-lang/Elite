@@ -1,0 +1,7 @@
+module library.result
+imports Elite
+lexical syntax
+  LAYOUT = [\ \t\r\n]
+context-free syntax
+  Init.Propagate = "=" Expr "?"
+// @node Elite.Init.Propagate Elite.PostfixExpr op ?

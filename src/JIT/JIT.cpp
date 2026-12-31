@@ -94,6 +94,10 @@ struct Engine::Impl {
         runtime("elite_string_slice", &elite_string_slice);
         runtime("elite_string_concat", &elite_string_concat);
         runtime("elite_format_int", &elite_format_int);
+        runtime("elite_arg_count", &elite_arg_count);
+        runtime("elite_arg", &elite_arg);
+        runtime("elite_write_error", &elite_write_error);
+        runtime("elite_read_chunk", &elite_read_chunk);
         runtime("elite_read_text", &elite_read_text);
         runtime("elite_write_text", &elite_write_text);
         runtime("elite_text_data", &elite_text_data);
