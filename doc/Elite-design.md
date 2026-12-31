@@ -1406,7 +1406,7 @@ elite inspect graphics.elp              只读目录和公开描述
 elite link graphics.elp engine.elp      解析包间依赖
 elite test graphics.elp                 选择测试入口
 elite doc graphics.elp                  构建文档
-elite run compiler.elp build project.el 使用包中的编译器驱动
+elite run compiler.elp build project.e 使用包中的编译器驱动
 ```
 
 以上是命令接口设想。检查目录不应触发包初始化，运行测试或迁移需要单独授权。编译器作为包还允许用户组合自定义前端、类型规则和领域优化器，复用核心验证器与目标后端。若新前端不能满足同一核心语义，应声明新的语言配置，避免工具误用 Elite 的安全保证。
@@ -1501,7 +1501,7 @@ AI 与普通工具使用相同查询接口。`analyzeFragment(scope, text, snaps
     {"claim": "Device.Ready", "status": "counterexample", "path": ["condition=false", "draw"]},
     {"claim": "Thread.Main", "status": "unknown", "reason": "external callback"}
   ],
-  "source": {"file": "scene.el", "line": 42}
+  "source": {"file": "scene.e", "line": 42}
 }
 ```
 

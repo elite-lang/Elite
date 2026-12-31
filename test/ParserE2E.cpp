@@ -1,3 +1,4 @@
+#include "Translater/SourcePackages.h"
 #include "AST/EliteNodes.h"
 #include "FixtureGrammar.h"
 #include <zeroerr.h>
@@ -22,7 +23,7 @@ using fixtures::compile;
 
 TEST_CASE("Files to AST: statement lists, optional values and call arguments")
 {
-    AST::Program program(compile().parse(source("program.el")));
+    AST::Program program(compile().parse(source("program.e")));
     REQUIRE(program.statements().size() == 1u);
     auto statements = program.statements()[0].as<AST::Block>().statements();
     REQUIRE(statements.size() == 2u);
@@ -44,7 +45,7 @@ TEST_CASE("Files to AST: statement lists, optional values and call arguments")
 TEST_CASE("Files to AST: isolated operator extension and right associativity")
 {
     auto base = compile();
-    auto input = source("power.el");
+    auto input = source("power.e");
     CHECK_THROWS(base.parse(input));
     AST::Program program(compile(true).parse(input));
     auto product = program.statements().at(0).as<AST::ReturnStmt>().value().value().as<AST::BinaryExpr>();
@@ -63,7 +64,7 @@ TEST_CASE("Files to AST: isolated operator extension and right associativity")
 TEST_CASE("Files to AST: missing delimiter requires an explicit repair")
 {
     auto parser = compile();
-    auto input = source("missing-close.el");
+    auto input = source("missing-close.e");
     CHECK_THROWS(parser.parse(input));
     auto result = parser.recover(input, 1);
     REQUIRE(result.recovered());
@@ -79,3 +80,68 @@ TEST_CASE("Files to AST: missing delimiter requires an explicit repair")
     CHECK_EQ(call.arguments().size(), 2u);
 }
 } // namespace
+
+TEST_CASE("Package imports share function symbols across a diamond and macro expansion")
+{
+    using namespace Elite;
+    auto load = Translater::sourcePackages(directory / "packages", fixtures::compile());
+    IR::IRContext ctx;
+    Translater::IRTranslate pass;
+    std::map<std::string, int> loads;
+    auto modules = pass.translatePackage(ctx, "app", [&](const std::string& name) {
+        ++loads[name];
+        return load(name);
+    });
+    REQUIRE_EQ(modules.size(), 3u);
+    CHECK_EQ(loads.at("std.math"), 1);
+    CHECK_EQ(loads.at("tools"), 1);
+    REQUIRE_EQ(modules.at("app")->members.size(), 1u);
+    const auto& main = dynamic_cast<const IR::FunctionDecl&>(*modules.at("app")->members.at(0));
+    const auto& ret = dynamic_cast<const IR::ReturnStmt&>(*main.body->statements.at(0));
+    const auto& call = dynamic_cast<const IR::DirectCallExpr&>(*ret.result);
+    CHECK_EQ(&call.function, &modules.at("std.math")->members.at(0)->symbol);
+    const auto& inner = dynamic_cast<const IR::DirectCallExpr&>(*call.arguments.at(0));
+    CHECK_EQ(&inner.function, &call.function);
+    CHECK_THROWS(load("../app"));
+    CHECK_THROWS(load("std..math"));
+    CHECK_THROWS(load("unknown"));
+}
+
+TEST_CASE("Package imports restrict visibility and diagnose ambiguous names and cycles")
+{
+    using namespace Elite;
+    auto parser = fixtures::compile();
+    Translater::IRTranslate pass;
+    IR::IRContext ctx;
+    std::map<std::string, std::string> files{
+        {"left", "func f() -> Int { return 1; }"},
+        {"right", "func f() -> Int { return 2; }"},
+        {"bridge", "import left; macro get() { return f(); }"},
+        {"hidden", "func secret() -> Int { return 4; } @private macro reveal() { return secret(); }"},
+        {"cycle", "import app;"}};
+    auto translate = [&](std::string app) {
+        files["app"] = std::move(app);
+        return pass.translatePackage(ctx, "app", [&](const auto& path) {
+            return parser.parse(files.at(path));
+        });
+    };
+    auto error = [&](std::string app) -> std::string {
+        try { translate(std::move(app)); }
+        catch (const std::invalid_argument& e) {
+            std::string message = e.what();
+            auto prefix = message.find_first_not_of("0123456789: ");
+            return message.substr(prefix);
+        }
+        return {};
+    };
+    CHECK_EQ(error("import hidden; func main() -> Int { return secret(); }"), "Unknown function: secret");
+    CHECK_EQ(error("import hidden; func main() -> Int { return hidden.secret(); }"), "Unknown function: hidden.secret");
+    CHECK_EQ(translate("import hidden; func main() -> Int { return @reveal(); }").size(), 2u);
+    CHECK_EQ(error("import cycle;"), "Import cycle: app -> cycle -> app");
+    CHECK_EQ(error("import bridge; func main() -> Int { return f(); }"), "Unknown function: f");
+    CHECK_EQ(error("import bridge; func main() -> Int { return left.f(); }"), "Unknown package: left");
+    CHECK_EQ(error("import right; import left; func main() -> Int { return f(); }"),
+             "Ambiguous function: f in left and right");
+    CHECK_EQ(translate("import left; import right; func main() -> Int { return right.f(); }").size(), 3u);
+    CHECK_EQ(translate("import bridge; func main() -> Int { return @get(); }").size(), 3u);
+}

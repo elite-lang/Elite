@@ -1,0 +1,4 @@
+#pragma once
+namespace Elite::Sdf {
+inline constexpr char eliteSource[] = R"SDF(@ELITE_SOURCE@)SDF";
+}

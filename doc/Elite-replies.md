@@ -318,13 +318,13 @@ SQL 库可以在编译时完成：
 
 ```text
 database.sql/
-├── syntax.el
-├── semantics.el
-├── types.el
-├── checks.el
-├── lowering.el
-├── formatter.el
-└── tooling.el
+├── syntax.e
+├── semantics.e
+├── types.e
+├── checks.e
+├── lowering.e
+├── formatter.e
+└── tooling.e
 ```
 
 一个完整的 DSL 可以作为普通软件包进行发布。
@@ -3277,7 +3277,7 @@ elite specialize graphics.elp
 甚至：
 
 ```bash
-elite compiler.elp build project.el
+elite compiler.elp build project.e
 ```
 
 编译器自身也是一个 Elite Package。
@@ -3723,7 +3723,7 @@ export func Vector(T: Type, N: usize) -> Type {
 在库发布时：
 
 ```bash
-elite build vector.el --library
+elite build vector.e --library
 ```
 
 生成：
@@ -4400,7 +4400,7 @@ ELP 0.1
 编写一个库：
 
 ```elite
-// math.el
+// math.e
 
 export func add(int a, int b) -> int {
     return a + b;
@@ -4422,7 +4422,7 @@ export func main() {
 编译：
 
 ```bash
-elite build math.el -o math.elp
+elite build math.e -o math.elp
 ```
 
 直接执行：
@@ -4453,7 +4453,7 @@ func main() {
 - 将计算得到的类型用于静态检查。
 - 链接运行时使用的 `add`。
 - 删除最终程序不需要的生成器和其他入口。
-- 在完全没有 `math.el` 源码的情况下完成上述操作。
+- 在完全没有 `math.e` 源码的情况下完成上述操作。
 
 然后再加入语法扩展、编译器分析器、原生机器码缓存和动态特化。
 

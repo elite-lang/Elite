@@ -32,7 +32,7 @@ TEST_CASE("SemanticIR.SingleEvaluationAndResolvedIdentity") {
 
 TEST_CASE("SemanticIR.TypedCallAndRewrite") {
     IRContext ctx;
-    IRBuilder b(ctx, Origin{42, 0, "example.el", 1, 3});
+    IRBuilder b(ctx, Origin{42, 0, "example.e", 1, 3});
     const auto& i32 = b.types.integer(32);
     const auto& i64 = b.types.integer(64);
     const auto& sig = b.types.function({&i64}, i64);

@@ -16,6 +16,11 @@ public:
     using StmtRule = std::function<const IR::Stmt&(Translation&, AST::Stmt)>;
     using Macro = std::function<const IR::ValueExpr&(Translation&, AST::MacroCall)>;
 
+    // Loaders return a parsed Program or Module. IR nodes live in the caller's context.
+    using Loader = std::function<AST::NodeRef(const std::string&)>;
+    using Modules = std::map<std::string, const IR::Module*>;
+    Modules translatePackage(IR::IRContext&, const std::string& entry, const Loader&) const;
+
     IRTranslate();
     void onExpr(std::string kind, ExprRule rule);
     void onStmt(std::string kind, StmtRule rule);
@@ -69,6 +74,7 @@ private:
     const IR::BlockStmt& block(const std::vector<AST::Stmt>&);
     const IR::ValueExpr& call(AST::CallExpr);
     void declareStruct(AST::StructDecl);
+    const IR::Module& lowerModule(const std::vector<AST::Decl>&);
     void prescan(AST::Decl);
     const IR::FunctionDecl& define(AST::FunctionDecl);
     const IR::FunctionSymbol& lookupFunction(AST::Expr);

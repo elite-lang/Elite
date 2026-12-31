@@ -49,3 +49,8 @@ if(TARGET EliteJIT)
     target_link_libraries(jit_test PRIVATE EliteJIT zeroerr)
     add_test(NAME JIT COMMAND jit_test)
 endif()
+
+add_test(NAME PackageDirectory COMMAND Elite_exe "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/packages/app")
+set_tests_properties(PackageDirectory PROPERTIES PASS_REGULAR_EXPRESSION "std.math: 2 IR declarations")
+add_test(NAME RejectSourceFile COMMAND Elite_exe "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/packages/app/main.e")
+set_tests_properties(RejectSourceFile PROPERTIES WILL_FAIL TRUE)

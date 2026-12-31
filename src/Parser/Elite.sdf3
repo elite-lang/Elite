@@ -1,6 +1,6 @@
 module Elite
 context-free start-symbols Program
-context-free sorts Program Stmt Expr Name Type Init Annotation Param Body Otherwise Arg Modifier
+context-free sorts Program Stmt Expr Name Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword
 lexical syntax
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -26,12 +26,16 @@ lexical syntax
   ID = "macro" {reject}
   ID = "quote" {reject}
   ID = "cast" {reject}
+  PATH = ID
+  PATH = ID "." PATH
   INT = [0-9]+
   FLOAT = [0-9]+ "." [0-9]+
   TEXT = [a-zA-Z0-9_.,!\ \t]*
 lexical restrictions
   ID -/- [a-zA-Z_0-9]
   INT -/- [0-9]
+  PATH -/- [a-zA-Z_0-9.]
+  ImportKeyword -/- [a-zA-Z_0-9]
 context-free syntax
   Program.Program = Stmt*
   Name.Identifier = ID
@@ -64,7 +68,11 @@ context-free syntax
   Modifier = "@" Name
   Stmt.FunctionDecl = "func" Name "(" {Param ","}* ")" "->" Type Body Modifier*
   Stmt.StructDecl = "struct" Name Body
-  Stmt.ImportDecl = "import" "\"" TEXT "\"" ";"
+  ImportKeyword = "import"
+  Stmt.ImportDecl = ImportKeyword PackagePath ";"
+  Stmt.ImportBare = ImportKeyword PATH
+  PackagePath = "\"" PATH "\""
+  PackagePath = PATH
   Stmt.MacroDecl = "macro" Name "(" {Name ","}* ")" Body
   Body.Block = "{" Stmt* "}"
   Stmt = Body

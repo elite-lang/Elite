@@ -7,6 +7,15 @@ Elite.Program(statements=[Elite.ImportDecl(path="math")])
 import "std.io";
 >>> ast 2
 Elite.Program(statements=[Elite.ImportDecl(path="std.io")])
+<<< 3
+import std.io
+import util.math2;
+>>> ast 3
+Elite.Program(statements=[Elite.ImportDecl(path="std.io"), Elite.ImportDecl(path="util.math2")])
+<<< 4
+important;
+>>> ast 4
+Elite.Program(statements=[Elite.ExprStmt(expression=Elite.Identifier(name="important"))])
 #case end
 #case functions
 <<< 1

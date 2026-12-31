@@ -19,9 +19,15 @@ if(MSVC)
 endif()
 set_target_properties(Elite PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 
-target_sources(Elite PRIVATE src/IR/IRBuilder.cpp src/Translater/IRTranslate.cpp)
+target_sources(Elite PRIVATE src/IR/IRBuilder.cpp src/Translater/IRTranslate.cpp src/Translater/SourcePackages.cpp)
 target_sources(Elite PRIVATE src/Parser/Sdf.cpp src/Parser/Sglr.cpp src/Parser/Recovery.cpp src/Parser/Imploder.cpp)
 target_include_directories(Elite PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/Parser>")
+
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/Parser/Elite.sdf3)
+file(READ src/Parser/Elite.sdf3 ELITE_SOURCE)
+configure_file(src/Parser/EliteSource.h.in generated/EliteSource.h @ONLY)
+target_include_directories(Elite PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_sources(Elite PRIVATE src/Parser/EliteGrammar.cpp)
 
 add_executable(Elite_exe src/main.cpp)
 target_link_libraries(Elite_exe PRIVATE Elite)

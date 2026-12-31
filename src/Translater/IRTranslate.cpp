@@ -22,7 +22,26 @@ struct Translation::Run {
     std::map<std::string, std::vector<Parameter>> parameters;
     std::map<std::string, const I::StructType*> records;
     std::map<const I::TypeSymbol*, const I::StructDecl*> definitions;
+    std::map<std::string, const I::FunctionSymbol*> exports;
     std::map<std::string, A::MacroDecl> macros;
+    std::map<std::string, Run*> imports;
+
+    // Locals win. Search only direct imports, and allow qualified calls even
+    // when an unqualified reference would be ambiguous.
+    template<class Table>
+    Run& imported(const std::string& name, Table Run::*table, const std::string& kind) {
+        Run* match = nullptr;
+        for (auto& [path, dep] : imports) {
+            if (!(dep->*table).contains(name)) continue;
+            if (match)
+                throw std::invalid_argument("Ambiguous " + kind + ": " + name + " in " +
+                                            match->module->name + " and " + path);
+            match = dep;
+        }
+        if (!match) throw std::invalid_argument("Unknown " + kind + ": " + name);
+        return *match;
+    }
+
     unsigned depth = 0;
     unsigned remaining = 10000;
 
@@ -138,7 +157,10 @@ void Translation::prescan(A::Decl decl) {
         throw std::invalid_argument("Unsupported declaration: " + decl.kind());
     auto fn = decl.as<A::FunctionDecl>();
     auto name = fn.name().name();
-    if (!fn.modifiers().empty()) throw std::invalid_argument("Unsupported modifiers: " + name);
+    auto modifiers = fn.modifiers();
+    if (modifiers.size() > 1 || (!modifiers.empty() && modifiers.front().name() != "public"
+                               && modifiers.front().name() != "private"))
+        throw std::invalid_argument("Unsupported modifiers: " + name);
     I::Types params;
     auto& metadata = run.parameters[name];
     std::set<std::string> names;
@@ -163,6 +185,8 @@ void Translation::prescan(A::Decl decl) {
     const auto& sym = context.create<I::FunctionSymbol>(source(fn), name, sig, run.module);
     if (!run.functions.emplace(name, &sym).second)
         throw std::invalid_argument("Duplicate function: " + name);
+    if (modifiers.empty() || modifiers.front().name() == "public")
+        run.exports.emplace(name, &sym);
 }
 
 const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
@@ -203,8 +227,16 @@ const I::Module& IRTranslate::module(I::IRContext& ctx, const std::vector<A::Dec
     Translation::Run run(*this, ctx, &symbol);
     Translation t(run);
     for (auto d : declarations)
+        if (d.is<A::ImportDecl>()) throw std::invalid_argument("Missing package loader for " + d.as<A::ImportDecl>().path());
+    return t.lowerModule(declarations);
+}
+
+const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declarations) {
+    auto& t = *this;
+    for (auto d : declarations)
         if (d.is<A::StructDecl>()) located(d, [&] { t.declareStruct(d.as<A::StructDecl>()); });
-    for (auto d : declarations) located(d, [&] { t.prescan(d); });
+    for (auto d : declarations)
+        if (!d.is<A::ImportDecl>()) located(d, [&] { t.prescan(d); });
 
     // A cycle consisting entirely of by-value fields has no finite layout.
     std::set<const I::TypeSymbol*> active, complete;
@@ -228,7 +260,47 @@ const I::Module& IRTranslate::module(I::IRContext& ctx, const std::vector<A::Dec
             located(d, [&] { members.push_back(&t.define(d.as<A::FunctionDecl>())); });
         }
     }
-    return ctx.create<I::Module>({}, symbol, std::move(members));
+    return context.create<I::Module>({}, *run.module, std::move(members));
+}
+
+IRTranslate::Modules IRTranslate::translatePackage(I::IRContext& ctx, const std::string& entry,
+                                                 const Loader& load) const {
+    Modules modules;
+    std::map<std::string, Translation::Run> scopes;
+    std::vector<std::string> stack;
+    std::function<void(const std::string&)> visit = [&](const std::string& name) {
+        if (modules.contains(name)) return;
+        if (scopes.contains(name)) {
+            std::string chain;
+            for (const auto& item : stack) chain += item + " -> ";
+            throw std::invalid_argument("Import cycle: " + chain + name);
+        }
+        stack.push_back(name);
+        auto root = A::Syntax(load(name));
+        std::vector<A::Decl> declarations;
+        if (root.is<A::Module>()) declarations = root.as<A::Module>().declarations();
+        else {
+            for (auto stmt : root.as<A::Program>().statements())
+                declarations.emplace_back(stmt.node());
+        }
+
+        const auto& symbol = ctx.create<I::ModuleSymbol>({}, name);
+        auto& run = scopes.try_emplace(name, *this, ctx, &symbol).first->second;
+        Translation t(run);
+
+        // Only expose declarations owned by direct dependencies.
+        for (auto d : declarations) {
+            if (!d.is<A::ImportDecl>()) continue;
+            auto path = d.as<A::ImportDecl>().path();
+            if (run.imports.contains(path)) continue;
+            visit(path);
+            run.imports.emplace(path, &scopes.at(path));
+        }
+        modules.emplace(name, &t.lowerModule(declarations));
+        stack.pop_back();
+    };
+    visit(entry);
+    return modules;
 }
 
 const I::Module& IRTranslate::translateMain(I::IRContext& ctx, A::Program program) const {
@@ -318,6 +390,24 @@ const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items) {
 }
 
 const I::FunctionSymbol& Translation::lookupFunction(A::Expr callee) {
+    if (callee.is<A::MemberExpr>()) {
+        auto member = callee.as<A::MemberExpr>();
+        auto path = member.object();
+        std::string suffix;
+        while (path.is<A::MemberExpr>()) {
+            auto part = path.as<A::MemberExpr>();
+            suffix = "." + part.member().name() + suffix;
+            path = part.object();
+        }
+        auto package = identifier(path) + suffix;
+        auto dep = run.imports.find(package);
+        if (dep == run.imports.end()) throw std::invalid_argument("Unknown package: " + package);
+        auto name = member.member().name();
+        auto fn = dep->second->exports.find(name);
+        if (fn == dep->second->exports.end())
+            throw std::invalid_argument("Unknown function: " + package + "." + name);
+        return *fn->second;
+    }
     auto name = identifier(callee);
     for (auto scope = this; scope; scope = scope->parent) {
         if (scope->variables.count(name)) throw std::invalid_argument("Not callable: " + name);
@@ -325,14 +415,14 @@ const I::FunctionSymbol& Translation::lookupFunction(A::Expr callee) {
         if (arg != scope->arguments.end())
             return arg->second.caller.lookupFunction(arg->second.syntax);
     }
-    auto it = run.functions.find(name);
-    if (it == run.functions.end()) throw std::invalid_argument("Unknown function: " + name);
-    return *it->second;
+    if (auto local = run.functions.find(name); local != run.functions.end()) return *local->second;
+    return *run.imported(name, &Run::exports, "function").exports.at(name);
 }
 
 const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     const auto& f = lookupFunction(syntax.callee());
-    const auto& params = run.parameters.at(f.name);
+    const auto& owner = f.owner == run.module ? run : *run.imports.at(f.owner->name);
+    const auto& params = owner.parameters.at(f.name);
     I::Values values(params.size());
     std::vector<std::size_t> order;
     bool named = false;
@@ -431,19 +521,19 @@ const I::ValueExpr& Translation::expand(A::MacroCall call) {
 
     auto native = run.pass.macros.find(name);
     if (native != run.pass.macros.end()) return native->second(*this, call);
-    auto it = run.macros.find(name);
-    if (it == run.macros.end()) throw std::invalid_argument("Unknown macro: " + name);
-    auto params = it->second.parameters();
+    auto& origin = run.macros.contains(name) ? run : run.imported(name, &Run::macros, "macro");
+    auto& macro = origin.macros.at(name);
+    auto params = macro.parameters();
     auto args = call.arguments();
     if (call.body() || params.size() != args.size())
         throw std::invalid_argument("Macro argument mismatch: " + name);
 
-    Translation frame(run);
+    Translation frame(origin);
     // Generated locals belong to the enclosing function without capturing its scope.
     frame.localOwner = localOwner;
     for (std::size_t i = 0; i < params.size(); ++i)
         frame.arguments.emplace(params[i].name(), Argument{*this, args[i]});
-    auto items = it->second.body().statements();
+    auto items = macro.body().statements();
     if (items.empty()) throw std::invalid_argument("Empty macro: " + name);
     auto last = items.back();
     items.pop_back();

@@ -111,6 +111,7 @@ public:
         // Strict parsing requires a unique tree. Use parseForest for diagnostics
         // and recover for editor repairs; neither chooses a semantic interpretation.
         AST::NodeRef parse(std::string_view input) const;
+        const AST::Registry& astRegistry() const;
         Result parseForest(std::string_view input) const;
         Result recover(std::string_view input, size_t maxRepairs = 2) const;
 

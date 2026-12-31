@@ -210,6 +210,11 @@ AST::NodeRef Imploder::implode(const Result& forest, std::string_view input) con
     return registry.make("Elite.Sequence", {std::move(items)});
 }
 
+const AST::Registry& Grammar::Parser::astRegistry() const
+{
+    return imploder->astRegistry();
+}
+
 AST::NodeRef Grammar::Parser::parse(std::string_view input) const
 {
     return imploder->implode(parseForest(input), input);
