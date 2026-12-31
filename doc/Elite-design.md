@@ -1,6 +1,6 @@
 # Elite 语言与编译体系设计草案
 
-**0.3 · 按设计问题合并的讨论稿**　[历次回复原文](Elite-replies.md) · [待决问题](#elite-14) · [阅读路线](#elite-16)
+**0.3 · 按设计问题合并的讨论稿**　[专题详细设计](design/README.md) · [历次回复原文](Elite-replies.md) · [待决问题](#elite-14) · [阅读路线](#elite-16)
 
 ## 我们希望用 Elite 写出什么样的程序？
 
@@ -152,7 +152,7 @@ import hardware.simulation
 
 ### 1.3　历史起点
 
-[早期设计文档](设计文档.md)提出多返回值、重载、文件级宏环境、包内声明互见及基于 LLVM IR 的库。[语法文件](../src/Parser/parser.y)含宏定义与调用产生式，[宏翻译代码](../src/Translater/MacroTranslate.cpp)按名称替换节点，[预扫描代码](../src/Macro/Prescan.cpp)收集函数信息，[阶段管理器](../src/Translater/PassManager.cpp)顺序运行命名阶段列表。这些是静态源码证据。它们未证明卫生宏、动态语法组合、独立包格式或下述安全模型已经可用。
+早期设计文档（Git 版本 dbf08b0 中的 `doc/设计文档.md`）提出多返回值、重载、文件级宏环境、包内声明互见及基于 LLVM IR 的库。[语法文件](../src/Parser/parser.y)含宏定义与调用产生式，[宏翻译代码](../src/Translater/MacroTranslate.cpp)按名称替换节点，[预扫描代码](../src/Macro/Prescan.cpp)收集函数信息，[阶段管理器](../src/Translater/PassManager.cpp)顺序运行命名阶段列表。这些是静态源码证据。它们未证明卫生宏、动态语法组合、独立包格式或下述安全模型已经可用。
 
 ### 1.4　设计动机与问题的演变
 
@@ -183,6 +183,8 @@ import hardware.simulation
 <a id="elite-2"></a>
 
 ## 2　计算模型与编译器边界
+
+专题详析　[编译器核心与多阶段计算](design/core.md)
 
 讨论来源　[R2](Elite-replies.md#R2) · [R3](Elite-replies.md#R3) · [R4](Elite-replies.md#R4)
 
@@ -297,6 +299,8 @@ let addN = jit.compile(makeAdder(readInt()))
 
 ## 3　类型、布局与互操作
 
+专题详析　[类型、物理布局与 C 接口](design/layout.md)
+
 讨论来源　[R2](Elite-replies.md#R2) · [R3](Elite-replies.md#R3)
 
 一个带长度的缓冲区既希望像普通数组一样传给底层函数，又希望在 Elite 内部知道边界。原案给这个矛盾起了一个很具体的名字，`entry`。
@@ -402,6 +406,8 @@ long    [tag+length             ][pointer               ] ──► bytes
 
 ## 4　所有权、可变性与资源释放
 
+专题详析　[所有权、调用协议与并行效果](design/resources.md)
+
 讨论来源　[R2](Elite-replies.md#R2) · [R6](Elite-replies.md#R6)
 
 最初希望普通对象用起来无需操心分配，又要求能写无堆固件。这两个目标可以在调用同一算法时出现。设它要创建一幅图像。谁选择存储位置，谁又负责在失败时释放？
@@ -477,6 +483,8 @@ b = open("c")?    // 重新初始化后可用
 <a id="elite-5"></a>
 
 ## 5　函数契约、并行与失败
+
+专题详析　[所有权、调用协议与并行效果](design/resources.md)
 
 讨论来源　[R1](Elite-replies.md#R1) · [R6](Elite-replies.md#R6)
 
@@ -589,6 +597,8 @@ realtimeUpdate     要求 noalloc
 <a id="elite-6"></a>
 
 ## 6　对象、泛型与开放操作
+
+专题详析　[继承、组合与开放操作](design/objects.md)
 
 讨论来源　[R5](Elite-replies.md#R5) · [R6](Elite-replies.md#R6)
 
@@ -721,6 +731,8 @@ extend<T: Serializable> T {
 <a id="elite-7"></a>
 
 ## 7　组合、继承与内部类型
+
+专题详析　[继承、组合与开放操作](design/objects.md)
 
 讨论来源　[R5](Elite-replies.md#R5) · [R6](Elite-replies.md#R6)
 
@@ -883,6 +895,8 @@ protocol Traversable {
 
 ## 8　语法扩展与多阶段前端
 
+专题详析　[语法导入、语义检查与扩展调度](design/syntax.md)
+
 讨论来源　[R1](Elite-replies.md#R1) · [R2](Elite-replies.md#R2)
 
 如果引入库才知道 `func` 的含义，编译器又如何读到引入它的那一行？原案的两个解析阶段从这个问题出发。先看一段最普通的声明。
@@ -982,6 +996,8 @@ if   ─ Expression ─ Group{} ─ optional("else" Group{})
 
 ## 9　可组合的编译过程
 
+专题详析　[语法导入、语义检查与扩展调度](design/syntax.md)
+
 讨论来源　[R1](Elite-replies.md#R1) · [R2](Elite-replies.md#R2) · [R4](Elite-replies.md#R4)
 
 设 SQL 库提供了类型检查和优化。若二者都向编译器注册“解析后调用我”，先运行谁？如果另一库在中间改写了查询，已有的安全结论还成立吗？下面是讨论中为两个阶段写出的接口草图。
@@ -1074,6 +1090,8 @@ export compiler pass SqlOptimizer {
 <a id="elite-10"></a>
 
 ## 10　泛型、运行时类型与代码特化
+
+专题详析　[动态类型、泛型共享与运行时特化](design/runtime.md)
 
 讨论来源　[R2](Elite-replies.md#R2) · [R3](Elite-replies.md#R3)
 
@@ -1239,6 +1257,8 @@ SoA   [P₀ P₁ P₂] [V₀ V₁ V₂] [H₀ H₁ H₂]
 
 ## 11　统一软件包、链接与部署
 
+专题详析　[二进制包、链接与语义工具](design/packages.md)
+
 讨论来源　[R3](Elite-replies.md#R3) · [R4](Elite-replies.md#R4)
 
 以前，发布一个容器库可能还要附上模板定义、宏、构建脚本和一个单独运行的生成器。Elite 希望库的作者能够交付一个包。对使用者而言，理解这个包最直接的办法是问它能回答哪些请求。
@@ -1352,6 +1372,8 @@ elite run compiler.elp build project.el 使用包中的编译器驱动
 <a id="elite-12"></a>
 
 ## 12　端到端案例与工具接口
+
+专题详析　[二进制包、链接与语义工具](design/packages.md)
 
 讨论来源　[R1](Elite-replies.md#R1) · [R4](Elite-replies.md#R4) · [R6](Elite-replies.md#R6)
 
