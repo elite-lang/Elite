@@ -39,12 +39,14 @@ struct SemanticFile {
     }
 };
 
-TEST_CASE_FIXTURE(SemanticFile, "Slices check endpoints and produce strings or one-dimensional heap arrays") {
+TEST_CASE_FIXTURE(SemanticFile, "Slices check endpoints and produce strings or borrowed views") {
     auto& text = returned(translate(R"(func f() -> string { return eval("Elite"[1:4]); })"));
     CHECK_EQ(dynamic_cast<const IR::StringConstant&>(text).value, "lit");
-    auto& array = returned(translate("func f(a: [Int; 4], i: Int) -> [Int;] { return a[i:]; }"));
-    auto& slice = dynamic_cast<const IR::SliceExpr&>(array);
-    CHECK_EQ(dynamic_cast<const IR::HeapArrayType&>(slice.type).rank, 1u);
+    auto& array = returned(translate("func f(a: [Int; 4], i: Int) -> Int { return len(a[i:]); }"));
+    auto& slice = dynamic_cast<const IR::SliceExpr&>(dynamic_cast<const IR::UnaryExpr&>(array).operand);
+    CHECK(slice.type.kind == IR::TypeKind::Slice);
+    CHECK(!diagnostic("func f() -> [Int;] { let a = [1, 2]; return a[:]; }").empty());
+    CHECK(!diagnostic("func f() -> Void { let a = [1, 2]; delete[] a[:]; }").empty());
     CHECK(slice.lower != nullptr);
     CHECK(slice.upper == nullptr);
     auto rejects = [&](std::string expr, std::string error) {

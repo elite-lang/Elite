@@ -1135,6 +1135,8 @@ const I::CleanupStmt& Translation::cleanup(const I::Stmt& action) {
 // Calls and constructors yield owned values. A load borrows storage. Retain
 // only when that borrow crosses into another owning binding or return value.
 const I::ValueExpr& Translation::own(const I::ValueExpr& value) {
+    if (value.type.kind == I::TypeKind::Slice)
+        throw std::invalid_argument("Cannot store a borrowed slice in an owning value");
     if (!dynamic_cast<const I::LoadExpr*>(&value)) return value;
     return notifyBinding(value, Event::Copied);
 }
@@ -1307,7 +1309,8 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
             if (args.size() != 1) throw std::invalid_argument("Expected one argument to len");
             const auto& object = expression(args.front());
             auto kind = object.type.kind;
-            if (kind != I::TypeKind::String && kind != I::TypeKind::Array && kind != I::TypeKind::HeapArray)
+            if (kind != I::TypeKind::String && kind != I::TypeKind::Array && kind != I::TypeKind::HeapArray &&
+                kind != I::TypeKind::Slice)
                 throw std::invalid_argument("Expected string or array in len");
             return context.create<I::UnaryExpr>(source(syntax), builder.types.integer(32),
                                                 I::UnaryOp::Length, object);
@@ -1576,6 +1579,8 @@ const I::PlaceExpr& Translation::reference(A::Expr e, const I::VariableSymbol& v
     }
     for (auto scope = this; scope; scope = scope->insertionSite ? scope->insertionSite : scope->parent) {
         if (!scope->lambdaFrame) continue;
+        if (variable.type.kind == I::TypeKind::Slice)
+            throw std::invalid_argument("Cannot capture a borrowed slice");
         if (auto it = scope->captured.find(&variable); it != scope->captured.end())
             return context.create<I::ParameterRefExpr>(source(e), *it->second);
         const auto& outer = scope->parent->reference(e, variable);
@@ -1618,7 +1623,7 @@ const I::PlaceExpr& Translation::place(A::Expr e) {
         }
         if (auto array = dynamic_cast<const I::ArrayType*>(&base->type);
             (array && array->shape.size() > 1) || base->type.kind == I::TypeKind::String ||
-            base->type.kind == I::TypeKind::HeapArray) {
+            base->type.kind == I::TypeKind::HeapArray || base->type.kind == I::TypeKind::Slice) {
             I::Values coordinates;
             for (auto index : subscript.indices()) coordinates.push_back(&expression(index));
             return builder.index(*base, std::move(coordinates));
@@ -1886,7 +1891,7 @@ static const Match& lowerMatch(Translation& t, A::Expr input, const Arms& arms, 
 static const I::PlaceExpr& storageRoot(const I::PlaceExpr& place) {
     if (auto field = dynamic_cast<const I::FieldRefExpr*>(&place)) return storageRoot(field->object);
     if (auto item = dynamic_cast<const I::IndexExpr*>(&place);
-        item && item->object.type.kind == I::TypeKind::Array) return storageRoot(item->object);
+        item && (item->object.type.kind == I::TypeKind::Array || item->object.type.kind == I::TypeKind::Slice)) return storageRoot(item->object);
     return place;
 }
 
@@ -1965,6 +1970,8 @@ IRTranslate::IRTranslate() {
             if (!isPlaceSyntax(operand))
                 throw std::invalid_argument("Expected addressable operand");
             const auto& place = t.place(operand);
+            if (storageRoot(place).type.kind == I::TypeKind::Slice)
+                throw std::invalid_argument("Cannot take a raw address through a borrowed slice");
             if (dynamic_cast<const I::MaterializeExpr*>(&storageRoot(place)))
                 throw std::invalid_argument("Cannot take the address of a temporary");
             return t.builder.addressOf(place);
@@ -2005,6 +2012,8 @@ IRTranslate::IRTranslate() {
             length = array->length;
         } else if (auto heap = dynamic_cast<const I::HeapArrayType*>(&object.type)) {
             element = &heap->element;
+        } else if (object.type.kind == I::TypeKind::Slice) {
+            // Re-slicing preserves the original access mode.
         } else if (auto text = dynamic_cast<const I::StringConstant*>(&object)) {
             length = text->value.size();
         } else if (object.type.kind != I::TypeKind::String) {
@@ -2012,7 +2021,11 @@ IRTranslate::IRTranslate() {
         }
         if (element) {
             if (t.managed(*element)) throw std::invalid_argument("Cannot slice elements with lifecycle handlers");
-            result = &t.builder.types.heapArray(*element, 1);
+            auto load = dynamic_cast<const I::LoadExpr*>(&object);
+            if (!load || dynamic_cast<const I::MaterializeExpr*>(&storageRoot(load->place)))
+                throw std::invalid_argument("Cannot borrow a temporary array");
+            result = &t.builder.types.slice(*element, load->place.writable ||
+                                            object.type.kind == I::TypeKind::HeapArray);
         }
         auto bound = [&](auto syntax, std::optional<uint64_t>& known) -> const I::ValueExpr* {
             if (!syntax) return nullptr;
@@ -2079,6 +2092,8 @@ IRTranslate::IRTranslate() {
     onExpr(A::AssignExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto a = e.as<A::AssignExpr>();
         const auto& target = t.place(a.target());
+        if (target.type.kind == I::TypeKind::Slice)
+            throw std::invalid_argument("Cannot rebind a borrowed slice");
         if (!target.writable && t.run.fileImports.qualifiers.contains("ownership"))
             throw std::invalid_argument("ownership: cannot write through read-only access");
         if (target.type.kind == I::TypeKind::Pointer && (a.op() == "+=" || a.op() == "-="))
@@ -2211,6 +2226,7 @@ IRTranslate::IRTranslate() {
         if (!rhs.is<A::Identifier>())
             throw std::invalid_argument("Move requires a source binding");
         const auto& value = t.builder.load(t.place(rhs));
+        if (value.type.kind == I::TypeKind::Slice) throw std::invalid_argument("Cannot move a borrowed slice");
         if (t.managed(value.type)) throw std::invalid_argument("Cannot move a lifecycle-managed binding");
         t.run.ownership.moves.insert(&value);
         if (!fresh) {

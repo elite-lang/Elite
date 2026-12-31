@@ -29,6 +29,8 @@ std::string typeName(const Type& type) {
     if (auto s = dynamic_cast<const StructType*>(&type)) return s->symbol.name;
     if (auto p = dynamic_cast<const PointerType*>(&type))
         return (p->writable ? "*" : "*const ") + typeName(p->element);
+    if (auto a = dynamic_cast<const SliceType*>(&type))
+        return (a->writable ? "mut slice<" : "slice<") + typeName(a->element) + ">";
     if (auto a = dynamic_cast<const HeapArrayType*>(&type))
         return "[" + typeName(a->element) + ";" + std::string(a->rank - 1, ',') + "]";
     if (auto a = dynamic_cast<const ArrayType*>(&type)) {
@@ -69,6 +71,7 @@ struct LayoutQuery {
 
     Layout get(const Type& type) {
         switch (type.kind) {
+        case TypeKind::Slice: { struct View { void* data; std::uint64_t length; }; return scalar<View>(); }
         case TypeKind::Enum: return scalar<std::int32_t>();
         case TypeKind::Bool: return scalar<bool>();
         case TypeKind::Reference:

@@ -56,7 +56,7 @@ struct IndexExpr final : PlaceExpr {
     const PlaceExpr& object;
     const Values indices;
     IndexExpr(IRContext& c, Origin o, const Type& element, const PlaceExpr& base, Values coords)
-        : PlaceExpr(c, std::move(o), element, (base.writable && base.type.kind != TypeKind::String) || base.type.kind == TypeKind::HeapArray), object(base), indices(std::move(coords)) {}
+        : PlaceExpr(c, std::move(o), element, base.type.kind == TypeKind::Slice ? static_cast<const SliceType&>(base.type).writable : (base.writable && base.type.kind != TypeKind::String) || base.type.kind == TypeKind::HeapArray), object(base), indices(std::move(coords)) {}
     IndexExpr(IRContext& c, Origin o, const Type& element, const PlaceExpr& base, const ValueExpr& i)
         : IndexExpr(c, std::move(o), element, base, Values{&i}) {}
 };

@@ -432,12 +432,13 @@ The source, lower bound and upper bound are evaluated once in that order. Bounds
 
 String slices return immutable strings. Offsets count bytes, so slicing through a UTF-8 character can produce invalid UTF-8. Choose code point boundaries for text. String slices work in `const` and `eval`. Runtime results use the same pool as concatenation. Link the runtime library when emitted code calls `elite_string_slice`.
 
-Fixed and heap arrays produce a new one-dimensional heap array `[T;]`. Rectangular arrays use row-major linear offsets. The result owns a copy of the selected elements. Pointers inside elements still refer to the original targets. Elements with custom lifecycle handlers are unsupported. As with `new T[n]`, release the buffer once with `delete[]`. Bind a slice to a local before passing it to a borrowing function so that you can free it afterwards.
+Fixed and heap array slices borrow the original elements. Each view holds a pointer and a length. Rectangular arrays use row-major linear offsets. Slicing a view adjusts the pointer and length again. Only the original heap allocation needs `delete[]`. Keep it alive until the last use of every view. A local view cannot be returned as an owning array, captured by a closure or rebound. Elements with custom lifecycle handlers are currently unsupported.
+
+With `import ownership`, a writable source gives a named view an exclusive loan of the entire array. Read-only sources allow shared loans. A subview extends the parent loan until its own last use. The checker rejects conflicting accesses, moves and deletion during the loan. Without this import, the caller must enforce the lifetime.
 
 ```elite
 let a = [10, 20, 30];
 let b = a[1:];
-defer delete[] b;
 b[0] = 99;
-return a[1];  // 20
+return a[1];  // 99
 ```

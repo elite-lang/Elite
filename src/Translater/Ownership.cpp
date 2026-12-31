@@ -46,7 +46,10 @@ struct Trace {
             expr(x->pointer);
             return nullptr;
         }
-        if (auto x = dynamic_cast<const MaterializeExpr*>(&p)) expr(x->value);
+        if (auto x = dynamic_cast<const MaterializeExpr*>(&p)) {
+            if (p.type.kind == TypeKind::Slice) return sliceSource(x->value);
+            expr(x->value);
+        }
         return nullptr;
     }
 
@@ -73,7 +76,27 @@ struct Trace {
         return true;
     }
 
+    // Inline ranges share one loan. A named parent gets a reborrow so
+    // the existing backwards lifetime pass also extends its owner's loan.
+    Binding sliceSource(const ValueExpr& value) {
+        if (auto x = dynamic_cast<const SliceExpr*>(&value)) {
+            auto owner = sliceSource(x->object);
+            if (x->lower) expr(*x->lower);
+            if (x->upper) expr(*x->upper);
+            return owner;
+        }
+        if (auto load = dynamic_cast<const LoadExpr*>(&value))
+            if (auto owner = access(load->place, Op::Read)) return owner;
+        fail(value.origin, "cannot identify array slice owner");
+    }
+
     void expr(const Expr& e) {
+        if (auto x = dynamic_cast<const SliceExpr*>(&e)) {
+            expr(x->object);
+            if (x->lower) expr(*x->lower);
+            if (x->upper) expr(*x->upper);
+            return;
+        }
         if (dynamic_cast<const ConstantExpr*>(&e) || dynamic_cast<const FunctionRefExpr*>(&e)) return;
         if (auto x = dynamic_cast<const AddressOfExpr*>(&e)) {
             if (confined) fail(e.origin, "cannot prove non-escaping pointer " + confined->name);
@@ -171,7 +194,12 @@ struct Trace {
                     events.push_back({Op::Forget, decl->origin, &decl->variable});
         } else if (auto x = dynamic_cast<const VariableDeclStmt*>(&s)) {
             if (auto a = dynamic_cast<const BorrowExpr*>(x->initializer)) borrow(*a, &x->variable);
-            else if (x->initializer) expr(*x->initializer);
+            else if (auto view = dynamic_cast<const SliceType*>(&x->variable.type)) {
+                auto owner = sliceSource(*x->initializer);
+                auto key = &x->variable;
+                created[key] = last[key] = events.size();
+                events.push_back({view->writable ? Op::Exclusive : Op::Shared, s.origin, owner, key});
+            } else if (x->initializer) expr(*x->initializer);
         } else if (auto x = dynamic_cast<const ExprStmt*>(&s)) expr(x->expression);
         else if (auto x = dynamic_cast<const FreeStmt*>(&s)) {
             if (auto load = dynamic_cast<const LoadExpr*>(&x->target)) access(load->place, Op::Drop);

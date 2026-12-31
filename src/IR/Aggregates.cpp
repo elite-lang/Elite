@@ -54,6 +54,17 @@ const PointerType& TypeContext::pointer(const Type& element, bool writable) {
     return result;
 }
 
+const SliceType& TypeContext::slice(const Type& element, bool writable) {
+    ctx.check(element);
+    for (auto type : ctx.types) {
+        auto ptr = dynamic_cast<const SliceType*>(type);
+        if (ptr && &ptr->element == &element && ptr->writable == writable) return *ptr;
+    }
+    const auto& result = ctx.create<SliceType>({}, element, writable);
+    ctx.types.push_back(&result);
+    return result;
+}
+
 const HeapArrayType& TypeContext::heapArray(const Type& element, size_t rank) {
     ctx.check(element);
     if (!rank || element.kind == TypeKind::Void) throw std::invalid_argument("Invalid heap array type");
@@ -165,6 +176,11 @@ const IndexExpr& IRBuilder::index(const PlaceExpr& base, Values coords) {
         auto text = temp ? dynamic_cast<const StringConstant*>(&temp->value) : nullptr;
         checkIndex(*coords.front(), text ? text->value.size() : UINT64_MAX, "String index out of bounds");
         return ctx.create<IndexExpr>(origin, types.integer(8, false), base, std::move(coords));
+    }
+    if (auto view = dynamic_cast<const SliceType*>(&base.type)) {
+        if (coords.size() != 1 || !coords.front()) throw std::invalid_argument("Slice requires one index");
+        checkIndex(*coords.front(), UINT64_MAX);
+        return ctx.create<IndexExpr>(origin, view->element, base, std::move(coords));
     }
     auto heap = dynamic_cast<const HeapArrayType*>(&base.type);
     auto array = dynamic_cast<const ArrayType*>(&base.type);

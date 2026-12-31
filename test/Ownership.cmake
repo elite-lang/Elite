@@ -101,6 +101,13 @@ boundary(external "${managed}" "return legacy.external(mut ref x);" "Cannot veri
 boundary(existing_loan "${managed}" "let view = ref x; legacy.inc(mut ref x); return view;" "conflicting borrow for x")
 boundary(moved_legacy "${managed}" "let next := x; return legacy.add(x);" "use after move for x")
 
+check_case(slice_last_use "let a = new Int[2]; let b = a[:]; b[1] = 42; let n = a[1]; delete[] a; return n;" ok)
+check_case(slice_drop "let a = new Int[2]; let b = a[:]; delete[] a; return b[0];" "conflicting borrow")
+check_case(slice_move "let a = [1, 2]; let b = a[:]; let c := a; return len(b);" "conflicting borrow")
+check_case(slice_nested "let a = [1, 2]; let b = a[:]; let c = b[1:]; a[1] = 0; return c[0];" "conflicting borrow")
+check_case(slice_reborrow "let a = [1, 2]; let b = a[:]; let r = mut ref b[0]; r = 42; return a[0];" ok)
+check_case(slice_string "let s = \"abc\"; return len(s[1:]);" ok)
+
 # Replacing the rule in the copied Elite package must change the decision.
 file(READ "${root}/ownership/check.e" rules)
 string(REPLACE "func moveOut(s: Int) -> Int {" "func moveOut(s: Int) -> Int { if (s == 0) { return -3; }" rules "${rules}")

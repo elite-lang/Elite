@@ -16,31 +16,28 @@ func main() -> Int {
 >>> --run
 exit 42
 #case end
-#case independent heap result survives stack frame
-<<< copy
-func part(i: Int) -> [Int;] {
-    let a = [3, 4, 5, 6];
-    let b = a[i:];
-    b[0] = 37;
-    if (a[i] != 4) { b[0] = 0; }
-    return b;
-}
+#case fixed array and nested view share storage
+<<< alias
 func main() -> Int {
-    let b = part(1);
-    defer delete[] b;
-    return b[0] + b[1];
+    let a = [3, 4, 5, 6];
+    let b = a[1:];
+    b[1:][0] = 37;
+    a[1] = 5;
+    return a[2] + b[0];
 }
 >>> --run
 exit 42
 #case end
-#case rectangular storage and chained slice copies
+#case rectangular storage and chained views
 <<< matrix
 func main() -> Int {
     let m = new Int[2, 3];
     m[1, 0] = 40;
     let part = m[:][2:5][1:];
-    defer delete[] part;
-    delete[] m;
+    defer delete[] m;
+    part[0] = 39;
+    if (m[1, 0] != 39) { return 0; }
+    m[1, 0] = 40;
     if (len(part[:0]) == 0 && len(part[2:]) == 0) { return part[0] + len(part); }
     return 0;
 }
@@ -53,7 +50,6 @@ func main() -> Int {
     let i = 1;
     let a = [1, 39, 3];
     let b = a[i++:i++];
-    defer delete[] b;
     if (len(b) == 1 && len(a) == 3) { return b[0] + i; }
     return 0;
 }

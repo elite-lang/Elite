@@ -26,6 +26,15 @@ TEST_CASE("Closure storage follows layout and escape behavior") {
     CHECK(local.find("@calloc") == std::string::npos);
 }
 
+TEST_CASE("Fixed array views use the original storage") {
+    auto parser = fixtures::compile();
+    auto ir = CodeGen::emitIR(Program(parser.parse(
+        "func main() -> Int { let a = [1, 2]; let b = a[1:]; b[0] = 42; return a[1]; }")));
+    CHECK(ir.find("@calloc") == std::string::npos);
+    CHECK(ir.find("@llvm.memcpy") == std::string::npos);
+    CHECK(ir.find("load [2 x i32]") == std::string::npos);
+}
+
 TEST_CASE("Parsed program generates verified IR") {
     auto parser = fixtures::compile();
     Program program(parser.parse("{ return 2 + 3 * 4; }"));
