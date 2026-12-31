@@ -90,6 +90,11 @@ ELITE_NODE(IndexExpr, Expr,
     (object, Object, Expr, One),
     (indices, Indices, Expr, OneOrMore))
 
+ELITE_NODE(NewRows, Expr,
+    (type, Type, TypeExpr, One),
+    (rows, Rows, Expr, One),
+    (columns, Columns, Expr, One))
+
 ELITE_NODE(NewExpr, Expr,
     (type, Type, TypeExpr, One),
     (arguments, Arguments, Expr, Many),

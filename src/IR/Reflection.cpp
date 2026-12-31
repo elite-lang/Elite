@@ -14,7 +14,7 @@ const Type* builtinType(TypeContext& types, const std::string& name) {
         if (name == "UInt" + suffix) return &types.integer(bits, false);
     }
     if (name == "Float32") return &types.floating(32);
-    if (name == "Float" || name == "Float64") return &types.floating();
+    if (name == "float" || name == "Float" || name == "Float64") return &types.floating();
     if (name == "Bool") return &types.primitive(TypeKind::Bool);
     if (name == "String") return &types.primitive(TypeKind::String);
     if (name == "Void" || name == "void") return &types.primitive(TypeKind::Void);
@@ -29,6 +29,8 @@ std::string typeName(const Type& type) {
     if (auto s = dynamic_cast<const StructType*>(&type)) return s->symbol.name;
     if (auto p = dynamic_cast<const PointerType*>(&type))
         return (p->writable ? "*" : "*const ") + typeName(p->element);
+    if (auto a = dynamic_cast<const HeapArrayType*>(&type))
+        return "[" + typeName(a->element) + ";" + std::string(a->rank - 1, ',') + "]";
     if (auto a = dynamic_cast<const ArrayType*>(&type)) {
         auto text = "[" + typeName(a->element) + "; ";
         for (size_t i = 0; i < a->shape.size(); ++i)
@@ -70,6 +72,7 @@ struct LayoutQuery {
         case TypeKind::Enum: return scalar<std::int32_t>();
         case TypeKind::Bool: return scalar<bool>();
         case TypeKind::Reference:
+        case TypeKind::HeapArray:
         case TypeKind::Pointer:
         case TypeKind::String:
         case TypeKind::Function: return scalar<void*>();

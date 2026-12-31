@@ -54,6 +54,18 @@ const PointerType& TypeContext::pointer(const Type& element, bool writable) {
     return result;
 }
 
+const HeapArrayType& TypeContext::heapArray(const Type& element, size_t rank) {
+    ctx.check(element);
+    if (!rank || element.kind == TypeKind::Void) throw std::invalid_argument("Invalid heap array type");
+    for (auto type : ctx.types) {
+        auto arr = dynamic_cast<const HeapArrayType*>(type);
+        if (arr && &arr->element == &element && arr->rank == rank) return *arr;
+    }
+    const auto& result = ctx.create<HeapArrayType>({}, element, rank);
+    ctx.types.push_back(&result);
+    return result;
+}
+
 static std::uint64_t elementCount(const Shape& shape) {
     if (shape.empty()) throw std::invalid_argument("Empty array shape");
     std::uint64_t total = 1;
@@ -146,15 +158,18 @@ const IndexExpr& IRBuilder::index(const PlaceExpr& base, const ValueExpr& index)
 }
 
 const IndexExpr& IRBuilder::index(const PlaceExpr& base, Values coords) {
+    auto heap = dynamic_cast<const HeapArrayType*>(&base.type);
     auto array = dynamic_cast<const ArrayType*>(&base.type);
-    if (!array) throw std::invalid_argument("Indexing requires an array");
-    if (coords.size() != 1 && coords.size() != array->shape.size())
+    if (!array && !heap) throw std::invalid_argument("Indexing requires an array");
+    auto rank = heap ? heap->rank : array->shape.size();
+    if (coords.size() != 1 && coords.size() != rank)
         throw std::invalid_argument("Array index rank mismatch");
     for (size_t i = 0; i < coords.size(); ++i) {
         if (!coords[i]) throw std::invalid_argument("Null array index");
-        checkIndex(*coords[i], coords.size() == 1 ? array->length : array->shape[i]);
+        auto limit = heap ? UINT64_MAX : (coords.size() == 1 ? array->length : array->shape[i]);
+        checkIndex(*coords[i], limit);
     }
-    return ctx.create<IndexExpr>(origin, array->element, base, std::move(coords));
+    return ctx.create<IndexExpr>(origin, heap ? heap->element : array->element, base, std::move(coords));
 }
 
 }

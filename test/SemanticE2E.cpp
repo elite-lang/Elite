@@ -631,4 +631,33 @@ TEST_CASE_FIXTURE(SemanticFile, "Eval.Diagnostics") {
     rejects("func f() -> Int { return f(); } const n = f();", "call depth limit");
     rejects("func f() -> Int { while (true) {} return 0; } const n = f();", "step limit");
 }
+
+TEST_CASE_FIXTURE(SemanticFile, "Heap.AllocationTypes") {
+    const auto& object = dynamic_cast<const IR::AllocateExpr&>(returned(translate(
+        "func make() -> *Int { return new Int(42); }")));
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(*object.initial).value, 42);
+    CHECK(&dynamic_cast<const IR::PointerType&>(object.type).element == &object.element);
+    const auto& array = dynamic_cast<const IR::AllocateExpr&>(returned(translate(
+        "func make(n: Int) -> [Int;] { return new Int[n]; }")));
+    CHECK_EQ(dynamic_cast<const IR::HeapArrayType&>(array.type).rank, 1u);
+    CHECK_EQ(array.dimensions.size(), 1u);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Heap.InvalidOperations") {
+    auto rejects = [&](std::string stmt, std::string message) {
+        CHECK(diagnostic("func f() -> Void { " + stmt + " }").find(message) != std::string::npos);
+    };
+    rejects("delete 1;", "requires a pointer");
+    rejects("delete[] [1, 2];", "requires a heap array");
+    rejects("delete[] new Int();", "requires a heap array");
+    rejects("delete new Int[2];", "requires a pointer");
+    rejects("let a = new Void();", "allocate Void");
+    rejects("let a = new Int[-1];", "Negative array length");
+    rejects("let a = new Int[true];", "integer array length");
+    rejects("let a = new Int(1, 2);", "one initializer");
+    rejects("let a = new Int(true);", "type mismatch");
+    rejects("let a = new Int[2, 3]; a[1, 1, 1] = 1;", "rank mismatch");
+    rejects("let a = new Int[2]; a[false] = 1;", "integer index");
+    rejects("let a = *1;", "Expected pointer");
+}
 }

@@ -56,9 +56,22 @@ struct IndexExpr final : PlaceExpr {
     const PlaceExpr& object;
     const Values indices;
     IndexExpr(IRContext& c, Origin o, const Type& element, const PlaceExpr& base, Values coords)
-        : PlaceExpr(c, std::move(o), element, base.writable), object(base), indices(std::move(coords)) {}
+        : PlaceExpr(c, std::move(o), element, base.writable || base.type.kind == TypeKind::HeapArray), object(base), indices(std::move(coords)) {}
     IndexExpr(IRContext& c, Origin o, const Type& element, const PlaceExpr& base, const ValueExpr& i)
         : IndexExpr(c, std::move(o), element, base, Values{&i}) {}
+};
+
+struct AllocateExpr final : ValueExpr {
+    const Type& element;
+    const ValueExpr* initial;
+    const Values dimensions;
+    AllocateExpr(IRContext& c, Origin o, const Type& result, const Type& element,
+                 const ValueExpr* init, Values dims)
+        : ValueExpr(c, std::move(o), result), element(element), initial(init), dimensions(std::move(dims)) {
+        c.check(element);
+        if (initial) c.check(*initial);
+        for (auto dim : dimensions) c.check(*dim);
+    }
 };
 
 struct DereferenceExpr final : PlaceExpr {

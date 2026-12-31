@@ -1,6 +1,6 @@
 module Elite
 context-free start-symbols Program
-context-free sorts Program Stmt Expr Name Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm
+context-free sorts Program Stmt Expr Name Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm
 lexical syntax
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -22,6 +22,7 @@ lexical syntax
   ID = "struct" {reject}
   ID = "import" {reject}
   ID = "defer" {reject}
+  ID = "new" {reject}
   ID = "delete" {reject}
   ID = "null" {reject}
   ID = "true" {reject}
@@ -34,6 +35,7 @@ lexical syntax
   FLOAT = [0-9]+ "." [0-9]+
   TEXT = [a-zA-Z0-9_.,!\ \t]*
 lexical restrictions
+  MultiplyToken -/- [*]
   ID -/- [a-zA-Z_0-9]
   INT -/- [0-9]
   PATH -/- [a-zA-Z_0-9.]
@@ -41,6 +43,7 @@ lexical restrictions
   ConstKeyword -/- [a-zA-Z_0-9]
   DeferKeyword -/- [a-zA-Z_0-9]
   ReturnKeyword -/- [a-zA-Z_0-9]
+  NewKeyword -/- [a-zA-Z_0-9]
   DeleteKeyword -/- [a-zA-Z_0-9]
   ElseKeyword -/- [a-zA-Z_0-9]
   LetKeyword -/- [a-zA-Z_0-9]
@@ -55,9 +58,15 @@ context-free syntax
   Expr.False = "false"
   Expr.NullLiteral = "null"
   Expr = "(" Expr ")" {bracket}
-  Expr.ListNode = "[" {Expr ","}* "]"
+  Expr.ListNode = "[" {Expr ","}+ "]"
+  Expr.EmptyList = "[" "]" {group EmptyList}
   Expr.MemberExpr = Expr "." Name {group Call}
   Expr.IndexExpr = Expr "[" {Expr ","}+ "]" {group Call}
+  NewKeyword = "new"
+  AllocType.NamedType = PATH
+  Expr.NewExpr = NewKeyword AllocType "(" {Arg ","}* ")"
+  Expr.NewArray = NewKeyword AllocType "[" {Expr ","}+ "]" {group Allocation}
+  Expr.NewRows = NewKeyword AllocType "[" Expr "]" "[" Expr "]" {group Allocation}
   Expr.CallExpr = Expr "(" {Arg ","}* ")" {group Call}
   Arg = Expr
   Arg.NamedArg = ID ":" Expr
@@ -118,11 +127,13 @@ context-free syntax
   Stmt.ForStmt = "for" "(" Stmt Expr ";" Expr ")" Body
   Expr.Increment = Expr "++" {group Post}
   Expr.Decrement = Expr "--" {group Post}
+  Expr.Deref = "*" Expr {group Unary}
   Expr.Negate = "-" Expr {group Unary}
   Expr.Positive = "+" Expr {group Unary}
   Expr.Not = "!" Expr {group Unary}
   Expr.Complement = "~" Expr {group Unary}
-  Expr.Multiply = Expr "*" Expr {group Product, left}
+  MultiplyToken = "*"
+  Expr.Multiply = Expr MultiplyToken Expr {group Product, left}
   Expr.Divide = Expr "/" Expr {group Product, left}
   Expr.Remainder = Expr "%" Expr {group Product, left}
   Expr.Add = Expr "+" Expr {group Sum, left}
@@ -147,4 +158,6 @@ context-free syntax
   Expr.DivAssign = Expr "/=" Expr {group Assign, right}
   Expr.ModAssign = Expr "%=" Expr {group Assign, right}
 context-free priorities
+  Call > EmptyList
+  Call > Allocation
   Call > Post > Power > Unary > Product > Sum > Shift > Compare > Equality > BitAnd > BitXor > BitOr > And > Or > Assign > Lambda

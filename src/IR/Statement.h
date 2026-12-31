@@ -29,6 +29,12 @@ struct BlockStmt final : Stmt {
     }
 };
 
+struct FreeStmt final : Stmt {
+    const ValueExpr& target;
+    FreeStmt(IRContext& c, Origin o, const ValueExpr& target)
+        : Stmt(c, std::move(o)), target(target) { c.check(target); }
+};
+
 struct ExprStmt final : Stmt {
     const Expr& expression;
     ExprStmt(IRContext& c, Origin o, const Expr& e)

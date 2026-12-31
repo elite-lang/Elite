@@ -249,10 +249,11 @@ static bool summarize(const Table& table, size_t id, const std::vector<size_t>& 
                     return false;
     }
     if (table.tracked.contains(p.group)) {
-        if (!p.left.empty())
-            result.left.insert(id);
-        if (!p.right.empty())
-            result.right.insert(id);
+        // Explicit priorities can also exclude a closed production as a
+        // direct operand (e.g. indexing an unparenthesized allocation).
+        bool closed = p.left.empty() && p.right.empty() && !p.bracket;
+        if (closed || !p.left.empty()) result.left.insert(id);
+        if (closed || !p.right.empty()) result.right.insert(id);
     }
     return result.cost <= budget;
 }

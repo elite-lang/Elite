@@ -1,0 +1,28 @@
+#case allocation
+<<< 1
+delete new Int(42);
+>>> ast 1
+Elite.Program(statements=[Elite.DeleteStmt(target=Elite.NewExpr(type=Elite.NamedType(name="Int"), arguments=[Elite.IntLiteral(value=42)], dimensions=[]))])
+>>> ir 1
+%0 = const 42
+%1 = new Int %0
+delete %1
+<<< 2
+delete[] new float[n, 10];
+>>> ast 2
+Elite.Program(statements=[Elite.DeleteArrayStmt(target=Elite.NewExpr(type=Elite.NamedType(name="float"), arguments=[], dimensions=[Elite.Identifier(name="n"), Elite.IntLiteral(value=10)]))])
+>>> ir 2
+%0 = name n
+%1 = const 10
+%2 = new array float %0, %1
+delete[] %2
+<<< 3
+return new Int[n][m];
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.NewRows(type=Elite.NamedType(name="Int"), rows=Elite.Identifier(name="n"), columns=Elite.Identifier(name="m")))])
+>>> ir 3
+%0 = name n
+%1 = name m
+%2 = new rows Int %0, %1
+ret %2
+#case end

@@ -54,6 +54,18 @@ struct Builder {
             auto arg = expr.as<AST::NamedArg>();
             return emit(Op::NamedArg, {expression(arg.value())}, arg.name());
         }
+        if (expr.is<AST::NewRows>()) {
+            auto a = expr.as<AST::NewRows>();
+            return emit(Op::Allocate, {expression(a.rows()), expression(a.columns())},
+                        "rows " + a.type().as<AST::NamedType>().name());
+        }
+        if (expr.is<AST::NewExpr>()) {
+            auto a = expr.as<AST::NewExpr>();
+            bool array = !a.dimensions().empty();
+            std::vector<size_t> args;
+            for (auto arg : array ? a.dimensions() : a.arguments()) args.push_back(expression(arg));
+            return emit(Op::Allocate, std::move(args), (array ? "array " : "") + a.type().as<AST::NamedType>().name());
+        }
         if (expr.is<AST::IndexExpr>()) {
             auto index = expr.as<AST::IndexExpr>();
             std::vector<size_t> args{expression(index.object())};
@@ -99,6 +111,11 @@ struct Builder {
             for (auto& child : stmt.as<AST::Block>().statements())
                 statement(child);
             code.push_back({Op::EndBlock, {}, {}, {}});
+        } else if (stmt.is<AST::DeleteStmt>() || stmt.is<AST::DeleteArrayStmt>()) {
+            bool array = stmt.is<AST::DeleteArrayStmt>();
+            auto target = array ? stmt.as<AST::DeleteArrayStmt>().target() : stmt.as<AST::DeleteStmt>().target();
+            auto value = expression(target);
+            code.push_back({Op::Free, {}, array ? "[]" : "", {value}});
         } else if (stmt.is<AST::ExprStmt>()) {
             expression(stmt.as<AST::ExprStmt>().expression());
         } else if (stmt.is<AST::ReturnStmt>()) {
@@ -134,6 +151,8 @@ std::string print(const Program& program)
         case Op::Assign: text += "assign " + inst.literal; break;
         case Op::Member: text += "member " + inst.literal; break;
         case Op::NamedArg: text += "arg " + inst.literal; break;
+        case Op::Allocate: text += "new " + inst.literal; break;
+        case Op::Free: text += "delete" + inst.literal; break;
         case Op::Index: text += "index"; break;
         case Op::List: text += "list"; break;
         case Op::Literal:

@@ -361,7 +361,8 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
     if (syntax.is<A::ArrayType>()) {
         auto array = syntax.as<A::ArrayType>();
         auto size = array.size();
-        auto length = size ? dynamic_cast<const I::IntegerConstant*>(&fold(expression(size.value()))) : nullptr;
+        if (!size) return builder.types.heapArray(type(array.element()), 1);
+        auto length = dynamic_cast<const I::IntegerConstant*>(&fold(expression(size.value())));
         if (!length || length->value < 0)
             throw std::invalid_argument("Expected a non-negative fixed array length");
         return builder.types.array(type(array.element()), length->value);
@@ -917,7 +918,10 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
             args.push_back(&checkedExpression(actual[i], *signature->parameters[i]));
         return context.create<I::IndirectCallExpr>(source(syntax), target, std::move(args));
     }
-    const auto& target = lookupCallee(syntax.callee());
+    return apply(lookupCallee(syntax.callee()), syntax.arguments());
+}
+
+const I::ValueExpr& Translation::apply(const Callable& target, const std::vector<A::Expr>& arguments) {
     const auto& params = target.parameters;
     const auto& name = target.record ? target.record->symbol.name : target.function->name;
     auto invoke = [&](I::Values args) -> const I::ValueExpr& {
@@ -927,7 +931,7 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     I::Values values(params.size());
     std::vector<std::size_t> order;
     bool named = false;
-    for (auto arg : syntax.arguments()) {
+    for (auto arg : arguments) {
         std::size_t index = order.size();
         if (arg.is<A::NamedArg>()) {
             named = true;
@@ -1039,16 +1043,26 @@ const I::ValueExpr& Translation::expected(A::Expr e, const I::Type& target) {
 }
 
 const I::PlaceExpr& Translation::projectionBase(A::Expr e) {
-    if (e.is<A::Identifier>() || e.is<A::MemberExpr>() || e.is<A::IndexExpr>())
+    if (e.is<A::Identifier>() || e.is<A::MemberExpr>() || e.is<A::IndexExpr>() ||
+        (e.is<A::UnaryExpr>() && e.as<A::UnaryExpr>().op() == "*"))
         return place(e);
     return context.create<I::MaterializeExpr>(source(e), expression(e));
 }
 
 const I::PlaceExpr& Translation::place(A::Expr e) {
     SourceScope scopeOrigin(builder, e);
+    auto dereference = [&](const I::ValueExpr& value) -> const I::PlaceExpr& {
+        auto ptr = dynamic_cast<const I::PointerType*>(&value.type);
+        if (!ptr || ptr->element.kind == I::TypeKind::Void)
+            throw std::invalid_argument("Expected pointer to a value");
+        return context.create<I::DereferenceExpr>(source(e), ptr->element, ptr->writable, value);
+    };
+    if (e.is<A::UnaryExpr>() && e.as<A::UnaryExpr>().op() == "*")
+        return dereference(expression(e.as<A::UnaryExpr>().operand()));
     if (e.is<A::MemberExpr>()) {
         auto member = e.as<A::MemberExpr>();
-        const auto& base = projectionBase(member.object());
+        const auto& object = projectionBase(member.object());
+        const auto& base = object.type.kind == I::TypeKind::Pointer ? dereference(builder.load(object)) : object;
         return located(member.member(), [&]() -> const I::PlaceExpr& {
             return builder.field(base, member.member().name());
         });
@@ -1057,7 +1071,7 @@ const I::PlaceExpr& Translation::place(A::Expr e) {
         auto subscript = e.as<A::IndexExpr>();
         const auto* base = &projectionBase(subscript.object());
         if (auto array = dynamic_cast<const I::ArrayType*>(&base->type);
-            array && array->shape.size() > 1) {
+            (array && array->shape.size() > 1) || base->type.kind == I::TypeKind::HeapArray) {
             I::Values coordinates;
             for (auto index : subscript.indices()) coordinates.push_back(&expression(index));
             return builder.index(*base, std::move(coordinates));
@@ -1315,8 +1329,56 @@ IRTranslate::IRTranslate() {
     onExpr(A::BinaryExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         return t.binary(e);
     });
+    auto allocate = [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        bool rows = e.is<A::NewRows>();
+        const auto& element = t.type(rows ? e.as<A::NewRows>().type() : e.as<A::NewExpr>().type());
+        if (element.kind == I::TypeKind::Void) throw std::invalid_argument("Cannot allocate Void");
+        I::Values dims;
+        auto dimensions = rows ? std::vector<A::Expr>{e.as<A::NewRows>().rows(), e.as<A::NewRows>().columns()}
+                               : e.as<A::NewExpr>().dimensions();
+        for (auto dim : dimensions) {
+            const auto& value = t.expression(dim);
+            if (value.type.kind != I::TypeKind::Integer)
+                throw std::invalid_argument("Expected integer array length");
+            if (dim.is<A::UnaryExpr>() && dim.as<A::UnaryExpr>().op() == "-" &&
+                dim.as<A::UnaryExpr>().operand().is<A::IntLiteral>() &&
+                dim.as<A::UnaryExpr>().operand().as<A::IntLiteral>().value() > 0)
+                throw std::invalid_argument("Negative array length");
+            dims.push_back(&value);
+        }
+        if (rows) {
+            const auto& row = t.builder.types.heapArray(element, 1);
+            const auto& type = t.builder.types.heapArray(row, 1);
+            return t.context.create<I::AllocateExpr>(source(e), type, row, nullptr, std::move(dims));
+        }
+        auto args = e.as<A::NewExpr>().arguments();
+        if (!dims.empty()) {
+            if (!args.empty()) throw std::invalid_argument("Unexpected array initializer");
+            const auto& type = t.builder.types.heapArray(element, dims.size());
+            return t.context.create<I::AllocateExpr>(source(e), type, element, nullptr, std::move(dims));
+        }
+        const I::ValueExpr* init = nullptr;
+        if (auto record = dynamic_cast<const I::StructType*>(&element)) {
+            const auto& name = record->symbol.name;
+            auto* owner = &t.run;
+            for (const auto& [path, dep] : t.run.imports)
+                if (dep->module == record->symbol.owner) owner = dep;
+            if (owner->module != record->symbol.owner)
+                throw std::invalid_argument("No visible constructor: " + name);
+            init = &t.apply(owner->callables.at(name), args);
+        } else if (!args.empty()) {
+            if (args.size() != 1) throw std::invalid_argument("Expected one initializer");
+            init = &t.checkedExpression(args.front(), element);
+        }
+        if (init && &init->type != &element) throw std::invalid_argument("Allocation initializer type mismatch");
+        return t.context.create<I::AllocateExpr>(source(e), t.builder.types.pointer(element),
+                                                 element, init, I::Values{});
+    };
+    onExpr(A::NewExpr::kindName(), allocate);
+    onExpr(A::NewRows::kindName(), allocate);
     onExpr(A::UnaryExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto unary = e.as<A::UnaryExpr>();
+        if (unary.op() == "*") return t.builder.load(t.place(e));
         const auto& value = t.expression(unary.operand());
         auto op = unary.op();
         auto kind = value.type.kind;
@@ -1446,6 +1508,8 @@ IRTranslate::IRTranslate() {
         }
         const auto& type = declared ? *declared : value->type;
         if (type.kind == I::TypeKind::Void) throw std::invalid_argument("Void variable: " + name);
+        if (!value && type.kind == I::TypeKind::HeapArray)
+            throw std::invalid_argument("Uninitialized heap array: " + name);
         const auto& v = t.context.create<I::LocalSymbol>(t.builder.source(), name, type, writable, t.localOwner);
         const auto& decl = t.context.create<I::VariableDeclStmt>(t.builder.source(), v, value);
         t.variables.emplace(name, &v);
@@ -1453,17 +1517,26 @@ IRTranslate::IRTranslate() {
     };
     onStmt(A::VarDecl::kindName(), declareLocal);
     onStmt(A::DirectInit::kindName(), declareLocal);
+    auto release = [](Translation& t, A::Stmt s) -> const I::Stmt& {
+        bool array = s.is<A::DeleteArrayStmt>();
+        const auto& target = t.expression(array ? s.as<A::DeleteArrayStmt>().target()
+                                                : s.as<A::DeleteStmt>().target());
+        if (target.type.kind != (array ? I::TypeKind::HeapArray : I::TypeKind::Pointer))
+            throw std::invalid_argument(array ? "delete[] requires a heap array" : "delete requires a pointer");
+        return t.context.create<I::FreeStmt>(source(s), target);
+    };
+    onStmt(A::DeleteStmt::kindName(), release);
+    onStmt(A::DeleteArrayStmt::kindName(), release);
     onStmt(A::DeferStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto action = s.as<A::DeferStmt>().action();
-        if (!action.is<A::ExprStmt>())
+        if (!action.is<A::ExprStmt>() && !action.is<A::DeleteStmt>() && !action.is<A::DeleteArrayStmt>())
             throw std::invalid_argument("defer requires an expression statement");
         Translation cleanup(t.run, &t);
         cleanup.function = nullptr;
         cleanup.loop = nullptr;
-        const auto& expr = cleanup.expression(action.as<A::ExprStmt>().expression());
-        if (expr.type.kind != I::TypeKind::Void)
+        const auto& stmt = cleanup.statement(action);
+        if (auto expr = dynamic_cast<const I::ExprStmt*>(&stmt); expr && expr->expression.type.kind != I::TypeKind::Void)
             throw std::invalid_argument("defer requires a Void action");
-        const auto& stmt = t.context.create<I::ExprStmt>(source(action), expr);
         if (!t.region)
             t.region = &t.context.create<I::LabelSymbol>(source(s), "cleanup", t.localOwner);
         return t.context.create<I::CleanupStmt>(source(s), *t.region, stmt);

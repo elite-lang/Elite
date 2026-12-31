@@ -5,7 +5,7 @@ namespace Elite {
 namespace IR {
 
 enum class TypeKind {
-    Void, Bool, Integer, Float, String, Pointer, Reference, Array, Tuple,
+    Void, Bool, Integer, Float, String, Pointer, Reference, HeapArray, Array, Tuple,
     Function, Struct, Enum, Class, Interface, Variant, Closure, Dynamic, Parameter, Extension
 };
 
@@ -38,6 +38,13 @@ struct ElementType final : Type {
 };
 using PointerType = ElementType<TypeKind::Pointer>;
 using ReferenceType = ElementType<TypeKind::Reference>;
+struct HeapArrayType final : Type {
+    const Type& element;
+    const size_t rank;
+    HeapArrayType(IRContext& c, Origin o, const Type& t, size_t rank)
+        : Type(c, std::move(o), TypeKind::HeapArray), element(t), rank(rank) {}
+};
+
 using Shape = std::vector<std::uint64_t>;
 struct ArrayType final : Type {
     const Type& element;
@@ -103,6 +110,7 @@ public:
     void define(const StructDecl&);
     const StructDecl& definition(const StructType&) const;
     const PointerType& pointer(const Type& element, bool writable = true);
+    const HeapArrayType& heapArray(const Type& element, size_t rank);
     const ArrayType& array(const Type& element, std::uint64_t length);
     const ArrayType& array(const Type& element, Shape shape);
     const TupleType& tuple(Types elements);

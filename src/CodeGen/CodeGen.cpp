@@ -94,6 +94,7 @@ class Generator {
         case TypeKind::Bool: return b.getInt1Ty();
         case TypeKind::String:
         case TypeKind::Function:
+        case TypeKind::HeapArray:
         case TypeKind::Pointer:
         case TypeKind::Reference: return b.getPtrTy();
         case TypeKind::Integer:
@@ -166,6 +167,86 @@ class Generator {
         if (init) b.CreateStore(init, slot);
     }
 
+    void guard(Value* valid, const char* reason) {
+        if (auto c = llvm::dyn_cast<llvm::ConstantInt>(valid); c && c->isOne()) return;
+        auto* ok = block("checked");
+        auto* trap = block(reason);
+        b.CreateCondBr(valid, ok, trap);
+        b.SetInsertPoint(trap);
+        b.CreateIntrinsic(llvm::Intrinsic::trap, {});
+        b.CreateUnreachable();
+        b.SetInsertPoint(ok);
+    }
+
+    // A heap array points at its allocation base. The header stores total
+    // length followed by each extent, then padding for the element ABI.
+    uint64_t headerSize(llvm::Type* element, size_t rank) {
+        if (!rank) return 0;
+        return llvm::alignTo(8 * (rank + 1), module.getDataLayout().getABITypeAlign(element));
+    }
+
+    Value* buffer(llvm::Type* element, llvm::ArrayRef<Value*> shape) {
+        const auto& layout = module.getDataLayout();
+        auto stride = std::max<uint64_t>(1, layout.getTypeAllocSize(element).getFixedValue());
+        auto header = headerSize(element, shape.size());
+        auto* limit = b.getInt64((maxBytes() - header) / stride);
+        Value* total = b.getInt64(1);
+        for (auto* n : shape) {
+            guard(b.CreateICmpULE(n, limit), "invalid.length");
+            auto* divisor = b.CreateSelect(b.CreateIsNull(n), b.getInt64(1), n);
+            guard(b.CreateICmpULE(total, b.CreateUDiv(limit, divisor)), "array.overflow");
+            total = b.CreateMul(total, n);
+        }
+        auto* bytes = b.CreateAdd(b.getInt64(header), b.CreateMul(total, b.getInt64(stride)));
+        auto* word = layout.getIntPtrType(b.getContext());
+        auto callocFn = module.getOrInsertFunction("calloc", b.getPtrTy(), word, word);
+        auto* ptr = b.CreateCall(callocFn, {llvm::ConstantInt::get(word, 1), b.CreateZExtOrTrunc(bytes, word)});
+        guard(b.CreateIsNotNull(ptr), "allocation.failed");
+        if (header) {
+            b.CreateStore(total, ptr);
+            for (size_t i = 0; i < shape.size(); ++i)
+                b.CreateStore(shape[i], b.CreateInBoundsGEP(b.getInt64Ty(), ptr, b.getInt64(i + 1)));
+        }
+        return ptr;
+    }
+
+    Value* allocate(const AllocateExpr& x) {
+        std::vector<Value*> shape;
+        for (auto dim : x.dimensions)
+            shape.push_back(b.CreateIntCast(value(*dim), b.getInt64Ty(), signedInt(dim->type)));
+        auto* element = type(x.element);
+        auto row = dynamic_cast<const HeapArrayType*>(&x.element);
+        if (!row) {
+            auto* ptr = buffer(element, shape);
+            if (x.initial) b.CreateStore(value(*x.initial), ptr);
+            return ptr;
+        }
+
+        // Both dimensions are evaluated once, even when there are no rows.
+        auto* cell = type(row->element);
+        auto stride = std::max<uint64_t>(1, module.getDataLayout().getTypeAllocSize(cell).getFixedValue());
+        guard(b.CreateICmpULE(shape.at(1), b.getInt64((maxBytes() - headerSize(cell, 1)) / stride)),
+              "invalid.columns");
+        auto* ptr = buffer(element, {shape[0]});
+        auto* data = b.CreateInBoundsGEP(b.getInt8Ty(), ptr, b.getInt64(headerSize(element, 1)));
+        auto* start = b.GetInsertBlock();
+        auto* test = block("rows.test");
+        auto* body = block("rows.init");
+        auto* end = block("rows.done");
+        b.CreateBr(test);
+        b.SetInsertPoint(test);
+        auto* i = b.CreatePHI(b.getInt64Ty(), 2);
+        i->addIncoming(b.getInt64(0), start);
+        b.CreateCondBr(b.CreateICmpULT(i, shape[0]), body, end);
+        b.SetInsertPoint(body);
+        auto* cells = buffer(cell, {shape[1]});
+        b.CreateStore(cells, b.CreateInBoundsGEP(element, data, i));
+        i->addIncoming(b.CreateAdd(i, b.getInt64(1)), b.GetInsertBlock());
+        b.CreateBr(test);
+        b.SetInsertPoint(end);
+        return ptr;
+    }
+
     Value* address(const PlaceExpr& p) {
         if (auto* field = dynamic_cast<const FieldRefExpr*>(&p)) {
             const auto& decl = definition(field->object.type);
@@ -184,28 +265,35 @@ class Generator {
         if (auto* item = dynamic_cast<const IndexExpr*>(&p)) {
             auto* array = dynamic_cast<const ArrayType*>(&item->object.type);
             const auto rank = item->indices.size();
-            if (!array || &array->element != &p.type || (rank != 1 && rank != array->shape.size()))
+            auto* heap = dynamic_cast<const HeapArrayType*>(&item->object.type);
+            if ((!array && !heap) || &(heap ? heap->element : array->element) != &p.type ||
+                (rank != 1 && rank != (heap ? heap->rank : array->shape.size())))
                 fail(p, "invalid array projection");
-            auto* base = address(item->object);
+            Value* base = address(item->object);
+            if (heap) {
+                base = b.CreateLoad(b.getPtrTy(), base);
+                guard(b.CreateIsNotNull(base), "null.array");
+            }
             Value* index = b.getInt64(0);
             for (size_t axis = 0; axis < rank; ++axis) {
                 auto* coord = item->indices[axis];
                 if (!coord || coord->type.kind != TypeKind::Integer) fail(p, "invalid array index");
-                auto* extent = b.getInt64(rank == 1 ? array->length : array->shape[axis]);
+                Value* extent;
+                if (heap) {
+                    auto* offset = b.getInt64(rank == 1 ? 0 : axis + 1);
+                    extent = b.CreateLoad(b.getInt64Ty(), b.CreateInBoundsGEP(b.getInt64Ty(), base, offset));
+                } else {
+                    extent = b.getInt64(rank == 1 ? array->length : array->shape[axis]);
+                }
                 auto* part = b.CreateIntCast(value(*coord), b.getInt64Ty(), signedInt(coord->type));
                 // Unsigned comparison also rejects sign-extended negative indices.
-                auto* valid = b.CreateICmpULT(part, extent);
-                if (!llvm::isa<llvm::ConstantInt>(valid) || !llvm::cast<llvm::ConstantInt>(valid)->isOne()) {
-                    auto* ok = block("index.ok");
-                    auto* trap = block("index.out.of.bounds");
-                    b.CreateCondBr(valid, ok, trap);
-                    b.SetInsertPoint(trap);
-                    b.CreateIntrinsic(llvm::Intrinsic::trap, {});
-                    b.CreateUnreachable();
-                    b.SetInsertPoint(ok);
-                }
-                // Row-major offset. The shape product was checked when constructing the type.
+                guard(b.CreateICmpULT(part, extent), "index.out.of.bounds");
                 index = b.CreateAdd(b.CreateMul(index, extent), part);
+            }
+            if (heap) {
+                auto* element = type(heap->element);
+                auto* data = b.CreateInBoundsGEP(b.getInt8Ty(), base, b.getInt64(headerSize(element, heap->rank)));
+                return b.CreateInBoundsGEP(element, data, index);
             }
             return b.CreateInBoundsGEP(type(*array), base, {b.getInt32(0), index});
         }
@@ -215,6 +303,7 @@ class Generator {
         if (auto* x = dynamic_cast<const DereferenceExpr*>(&p)) {
             auto* ptr = value(x->pointer);
             if (!ptr->getType()->isPointerTy()) fail(p, "expected pointer");
+            guard(b.CreateIsNotNull(ptr), "null.pointer");
             return ptr;
         }
         if (!v || !slots.contains(v)) fail(p, "unbound or unsupported place");
@@ -374,6 +463,7 @@ class Generator {
     }
 
     Value* emit(const Expr& e) {
+        if (auto* x = dynamic_cast<const AllocateExpr*>(&e)) return allocate(*x);
         if (auto* aggregate = dynamic_cast<const AggregateExpr*>(&e)) {
             const StructDecl* decl = nullptr;
             const ArrayType* array = nullptr;
@@ -540,6 +630,9 @@ class Generator {
             else b.CreateRetVoid();
         } else if (auto* x = dynamic_cast<const VariableDeclStmt*>(&s)) {
             bind(x->variable, x->initializer ? value(*x->initializer) : nullptr);
+        } else if (auto* x = dynamic_cast<const FreeStmt*>(&s)) {
+            auto release = module.getOrInsertFunction("free", b.getVoidTy(), b.getPtrTy());
+            b.CreateCall(release, {value(x->target)});
         } else if (auto* x = dynamic_cast<const ExprStmt*>(&s)) {
             value(x->expression);
         } else if (auto* x = dynamic_cast<const MatchStmt*>(&s)) {
@@ -577,6 +670,7 @@ public:
     void declare(const FunctionDecl& d, const std::string& prefix) {
         const auto& f = d.function;
         const auto name = prefix + f.name;
+        if (name == "calloc" || name == "free") fail(f, "reserved allocator symbol " + name);
         if (f.name.empty() || name.starts_with("llvm.") || module.getNamedValue(name))
             fail(f, "invalid or duplicate function " + f.name);
         auto linkage = d.body && !d.isPublic ? llvm::Function::InternalLinkage

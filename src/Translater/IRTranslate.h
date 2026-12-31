@@ -106,6 +106,7 @@ private:
     void prescan(AST::Decl);
     const IR::FunctionDecl& define(AST::FunctionDecl);
     struct Callable;
+    const IR::ValueExpr& apply(const Callable&, const std::vector<AST::Expr>&);
     const Callable& lookupCallee(AST::Expr);
     const IR::ValueExpr* defaultValue(AST::OptionalChild<AST::Expr>, const IR::Type&,
                                        const std::string& name);

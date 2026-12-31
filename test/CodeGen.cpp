@@ -140,3 +140,23 @@ TEST_CASE("Each dynamic coordinate is checked before row-major addressing") {
     CHECK(second < text.find("getelementptr inbounds"));
     CHECK(text.find("[6 x i32]") != std::string::npos);
 }
+
+TEST_CASE("Heap dimensions are checked before allocation and both coordinates before access") {
+    using namespace Elite;
+    auto parser = fixtures::compile();
+    AST::Program root(parser.parse(
+        "func get(n: Int, m: Int, i: Int, j: Int) -> Int { "
+        "let a = new Int[n,m]; defer delete[] a; return a[i,j]; }"));
+    auto text = CodeGen::emitIR(root);
+    auto alloc = text.find("call ptr @calloc");
+    REQUIRE(alloc != std::string::npos);
+    CHECK(text.find("invalid.length") < alloc);
+    CHECK(text.find("array.overflow") < alloc);
+    auto first = text.find("icmp ult", alloc);
+    REQUIRE(first != std::string::npos);
+    auto second = text.find("icmp ult", first + 1);
+    REQUIRE(second != std::string::npos);
+    auto read = text.find("getelementptr inbounds i32", second);
+    REQUIRE(read != std::string::npos);
+    CHECK(text.find("call void @free", read) != std::string::npos);
+}

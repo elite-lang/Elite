@@ -54,7 +54,7 @@ Imploder::Imploder(std::span<const Production> productions, AstBindings bindings
         }
         for (const auto& name : binding.omitted) {
             auto field = std::ranges::find(schema.fields, name, &AST::Field::name);
-            if (field == schema.fields.end() || field->count != AST::Count::Optional ||
+            if (field == schema.fields.end() || (field->count != AST::Count::Optional && field->count != AST::Count::Many) ||
                 binding.constants.contains(name) || std::ranges::count(binding.omitted, name) != 1)
                 throw std::invalid_argument(key + ": invalid omitted field " + name);
         }

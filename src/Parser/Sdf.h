@@ -94,7 +94,7 @@ struct AstBinding {
     std::map<std::string, std::string> constants;
     // Optional permutation of grammar slots in nonconstant schema field order.
     std::vector<size_t> slotOrder = {};
-    // Optional schema fields absent from this production consume no slot.
+    // Optional and zero-or-more schema fields absent from this production consume no slot.
     std::vector<std::string> omitted = {};
     // Optional text constructor for integer tokens exceeding signed 64-bit storage.
     std::string overflowKind = {};

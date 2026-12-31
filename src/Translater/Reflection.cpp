@@ -78,7 +78,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
     if (name == "isInteger") return boolean(type->kind == I::TypeKind::Integer);
     if (name == "isFloat") return boolean(type->kind == I::TypeKind::Float);
     if (name == "isStruct") return boolean(type->kind == I::TypeKind::Struct);
-    if (name == "isArray") return boolean(type->kind == I::TypeKind::Array);
+    if (name == "isArray") return boolean(type->kind == I::TypeKind::Array || type->kind == I::TypeKind::HeapArray);
     if (name == "isPointer") return boolean(type->kind == I::TypeKind::Pointer);
     if (name == "isFunction") return boolean(type->kind == I::TypeKind::Function);
     if (name == "isSigned") {
