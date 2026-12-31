@@ -1,4 +1,5 @@
 #include "Elite/CodeGen/CodeGen.h"
+#include "IR/Traversal.h"
 #include "Translater/IRTranslate.h"
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Verifier.h>
@@ -28,7 +29,6 @@ bool signedInt(const Type& t) {
 bool callOnly(const IRNode& node, const LocalSymbol& local) {
     auto safe = [&](const IRNode& n) { return callOnly(n, local); };
     if (auto* v = dynamic_cast<const LocalRefExpr*>(&node)) return &v->variable != &local;
-    if (auto* load = dynamic_cast<const LoadExpr*>(&node)) return safe(load->place);
     if (auto* call = dynamic_cast<const CallExpr*>(&node)) {
         if (auto* indirect = dynamic_cast<const IndirectCallExpr*>(call)) {
             auto* load = dynamic_cast<const LoadExpr*>(&indirect->callee);
@@ -38,27 +38,12 @@ bool callOnly(const IRNode& node, const LocalSymbol& local) {
         for (auto* arg : call->arguments) if (!safe(*arg)) return false;
         return true;
     }
-    if (auto* block = dynamic_cast<const BlockStmt*>(&node)) {
-        if (!block->onFallthrough.empty()) return false;
-        for (auto* stmt : block->statements) if (!safe(*stmt)) return false;
-        return true;
-    }
-    if (auto* decl = dynamic_cast<const VariableDeclStmt*>(&node))
-        return !decl->initializer || safe(*decl->initializer);
-    if (auto* ret = dynamic_cast<const ReturnStmt*>(&node))
-        return ret->onExit.empty() && (!ret->result || safe(*ret->result));
-    if (auto* stmt = dynamic_cast<const ExprStmt*>(&node)) return safe(stmt->expression);
-    if (auto* branch = dynamic_cast<const IfStmt*>(&node))
-        return safe(branch->condition) && safe(branch->thenBranch) &&
-               (!branch->elseBranch || safe(*branch->elseBranch));
-    if (auto* bin = dynamic_cast<const BinaryExpr*>(&node)) return safe(bin->left) && safe(bin->right);
-    if (auto* cmp = dynamic_cast<const CompareExpr*>(&node)) return safe(cmp->left) && safe(cmp->right);
-    if (auto* agg = dynamic_cast<const AggregateExpr*>(&node)) {
-        for (auto* item : agg->elements) if (!safe(*item)) return false;
-        return true;
-    }
-    return dynamic_cast<const ConstantExpr*>(&node) || dynamic_cast<const ParameterRefExpr*>(&node) ||
-           dynamic_cast<const FunctionRefExpr*>(&node);
+    if (dynamic_cast<const CleanupStmt*>(&node)) return false;
+    bool result = true;
+    IR::forEachChild(node, [&](const IRNode& child) {
+        if (result) result = safe(child);
+    });
+    return result;
 }
 
 class Generator {
@@ -1237,6 +1222,7 @@ std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext&
     std::vector<const IR::FunctionDecl*> functions;
     // Resolve calls by symbol identity across the complete import graph.
     auto declareAll = [&](const IR::Module& package, const std::string& prefix) {
+        IR::verify(package);
         for (auto* member : package.members) {
             if (dynamic_cast<const IR::EnumDecl*>(member)) continue;
             if (auto* record = dynamic_cast<const IR::StructDecl*>(member)) {

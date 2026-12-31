@@ -249,8 +249,34 @@ Use `ref x` for shared access, `mut ref x` for exclusive access and
 `let y := x;` to consume a binding. Borrowed parameters use the same modifiers.
 The [example](../packages/ownership_example/main.e) uses a shared reference for
 the last time before mutating the owner. Fields and array elements share their
-root variable's state. Branches must agree at the join. Raw pointer aliases
+root variable's state. Only branches reaching a common continuation must agree. Raw pointer aliases
 and automatic destruction are outside this check. Release allocations explicitly.
+
+### Ownership data flow
+
+The checker expands the statement CFG into ordered access events during
+translation. It uses [solveFlow](../src/IR/DataFlow.h) twice. Backward liveness
+keeps parent loans alive through reborrows and releases each loan on edges
+where it has no future use. Forward analysis applies the imported Elite
+rules, including `joinOwner` at merges. Loop backedges participate until
+the state stabilizes. Exit edges run their own deferred actions.
+
+For example, this function passes because the write exits the loop.
+Changing `break` to `continue` would require another read through `v`.
+
+```elite
+import ownership;
+func main() -> Int {
+    let x = 1;
+    let v = ref x;
+    while (v > 0) { x = 2; break; }
+    return x;
+}
+```
+
+The analysis follows syntactic paths without proving relationships between
+conditions. It runs while the translator still has the imported rules and
+binding metadata. Module rewrites do not automatically rerun it.
 
 ### Mixing checked and ordinary source files
 
@@ -295,6 +321,80 @@ local updates, branches, loops and deferred cleanup. Runtime storage, external
 calls, indirect calls and aggregate values are unavailable during evaluation.
 Each source module has a budget of 100,000 evaluation steps and calls may nest
 64 levels. Evaluation errors are reported by `--check`.
+
+### Traversing and rewriting typed IR
+
+Include [IR/Traversal.h](../src/IR/Traversal.h) and link `Elite`. Use `IR::forEachChild`
+for direct structural edges. `IR::walk` visits each occurrence in preorder by
+default. Pass `IR::WalkOrder::PostOrder` for children first. A shared cleanup
+can occur on several exit paths. Symbols, types and operation descriptors
+are metadata. Structural order follows constructor fields, so a control-flow
+analysis must still model branches, short circuits and loop execution.
+
+Given a module and a literal from its context, this pass replaces that
+literal by identity wherever it appears.
+
+```cpp
+const auto& updated = IR::rewrite(ctx, module,
+    [&](const IR::IRNode& n) -> const IR::IRNode& {
+        if (&n == &original) return ir.integer(i32, 42);
+        return n;
+    });
+```
+
+The callback sees children already rewritten and runs once per original node.
+Use the supplied node for a no-op. Return a node owned by the same context.
+The pass preserves sharing, reuses unchanged subtrees and records the old
+node ID in `origin.generatedFrom` on rebuilt ancestors. Replacement subtrees
+are verified without running the callback again.
+
+`IR::verify` checks structural invariants after translation and rewriting and
+before LLVM lowering. Verify a complete function to check return and loop
+targets. Passes that change effects or bindings must separately recompute
+affected analyses such as ownership. Add new structural node kinds to the
+constructor schema in [Nodes.def](../src/IR/Nodes.def) and test both
+identity and changed rewrites in [ir.cpp](../test/ir.cpp).
+
+[Schema.h](../src/IR/Schema.h) exposes `kindOf`, `visit` and `rewriteTyped` for
+overloaded C++ visitors. Use `rewriteWithOriginal` to consult an analysis keyed
+by the original node while constructing a replacement from updated children.
+
+Golden files accept `>>> typed-ir` for a translated statement block. The
+`IR::print(const IRNode&)` overload assigns local numbers to nodes and bindings,
+so shared nodes print once. Existing `>>> ir` tests still print the linear
+front-end program. `CodeGen::emitIR` produces LLVM text.
+
+### Running module passes
+
+The [pass manager](../include/Elite/Translater/PassManager.h) runs the
+`module` pipeline after translation, once per module after late specializations
+have been added. The default pipeline only verifies the module. To enable
+statement-level unreachable code elimination, register the pass before translation.
+
+```cpp
+#include "Translater/IRTranslate.h"
+#include "Translater/Optimize.h"
+
+Elite::Translater::IRTranslate translator;
+translator.passes.add("prune", Elite::Translater::pruneUnreachable);
+```
+
+Use `addCheck` for read-only checks. Both registration methods take an optional
+pipeline name as the last argument. Invoke other pipelines explicitly with
+`passes.run(ctx, module, name)`. The old macro-oriented `RunPassList` API has
+been retired. Callbacks run in registration order and failures identify the stage.
+
+A callback gets the input through `analyses.module()`. Use
+`analyses.get<IR::ControlFlowAnalysis>()` with [ControlFlow.h](../src/IR/ControlFlow.h)
+to request per-function control-flow graphs. A new module must retain the
+context and module symbol. The manager verifies it and clears cached analyses
+before continuing. Analysis references expire on replacement or when the run
+ends. The cache covers analyses requested through this API. It does not refresh
+the translator's separate ownership facts.
+
+The CFG treats expressions as atomic and models both outcomes of a condition.
+It tracks cleanup occurrences separately on each exit. Lower exception and
+extension statements before requesting this analysis.
 
 ### LLVM library API
 

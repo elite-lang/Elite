@@ -1,68 +1,45 @@
-
 #include "Elite/Translater/PassManager.h"
-#include "Elite/CodeGen/ICodeGenContext.h"
+#include "IR/Traversal.h"
+#include <algorithm>
 
-
-PassManager::PassManager () {
-
+namespace Elite::Translater {
+void PassManager::add(std::string name, Transform pass, std::string pipeline) {
+    if (name.empty() || pipeline.empty() || !pass)
+        throw std::invalid_argument("Expected a named IR pass and pipeline");
+    auto& stages = pipelines[pipeline];
+    if (std::ranges::any_of(stages, [&](const Stage& s) { return s.name == name; }))
+        throw std::invalid_argument("Duplicate IR pass " + pipeline + "/" + name);
+    stages.push_back({std::move(name), std::move(pass)});
 }
 
-PassManager::~PassManager () {
-
+void PassManager::addCheck(std::string name, Check check, std::string pipeline) {
+    if (!check) throw std::invalid_argument("Empty IR check");
+    add(std::move(name), [check = std::move(check)](IR::IRContext&, ModuleAnalyses& a) -> const IR::Module& {
+        check(a);
+        return a.module();
+    }, std::move(pipeline));
 }
 
-
-void PassManager::NewPassList(const string& name, const vector<Pass*>& vec) {
-    NewPassList(name, list<Pass*>(vec.begin(), vec.end()));
-}
-
-
-void PassManager::NewPassList(const string& name, const list<Pass*>& lst) {
-    pass_lists[name] = lst;
-}
-
-
-list<Pass*>* PassManager::getPassList(const string& name) {
-    auto idx = pass_lists.find(name);
-    if (idx != pass_lists.end()) return &(idx->second);
-    return NULL;
-}
-
-
-void PassManager::RunPassList(const string& name, Node* node, ICodeGenContext* ctx) {
-    auto idx = pass_lists.find(name);
-    if (idx != pass_lists.end()) {
-        for (auto i : idx->second) {
-            // 设置i为活动pass
-            ctx->setNowPass(i);
-            ctx->MacroMake(node);
+const IR::Module& PassManager::run(IR::IRContext& ctx, const IR::Module& input,
+                                   const std::string& pipeline) const {
+    auto it = pipelines.find(pipeline);
+    if (it == pipelines.end()) throw std::invalid_argument("Unknown IR pipeline " + pipeline);
+    ctx.check(input);
+    IR::verify(input);
+    ModuleAnalyses analyses(input);
+    for (const auto& stage : it->second) {
+        try {
+            const auto& next = stage.apply(ctx, analyses);
+            if (&next == &analyses.module()) continue;
+            ctx.check(next);
+            if (&next.symbol != &input.symbol) throw std::invalid_argument("Changed module identity");
+            IR::verify(next);
+            analyses.cache.clear();
+            analyses.current = &next;
+        } catch (const std::exception& error) {
+            throw std::invalid_argument("IR pass " + pipeline + "/" + stage.name + ": " + error.what());
         }
     }
+    return analyses.module();
 }
-
-void PassManager::RunPassListWithSet(const string& name, set<Node*>& nodes, ICodeGenContext* ctx) {
-    auto idx = pass_lists.find(name);
-    if (idx != pass_lists.end()) {
-        for (auto i : idx->second) {
-            // 设置i为活动pass
-            ctx->setNowPass(i);
-            for (auto node : nodes)
-                ctx->MacroMake(node);
-        }
-    }
-}
-
-
-extern const FuncReg macro_funcs[];
-extern const FuncReg macro_classes[];
-extern const FuncReg macro_prescan[];
-extern const FuncReg macro_pretype[];
-extern const FuncReg macro_defmacro[];
-
-
-void PassManager::LoadDefaultLists() {
-    list<Pass*> prescan = { new Pass(macro_defmacro), new Pass(macro_prescan), new Pass(macro_pretype) };
-    list<Pass*> main = { new Pass(macro_funcs, macro_classes) };
-    NewPassList("prescan", prescan);
-    NewPassList("main", main);
 }

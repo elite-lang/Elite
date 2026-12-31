@@ -1,5 +1,6 @@
 #include "IRTranslate.h"
 #include "../../library/oo/src/Expand.h"
+#include "IR/Traversal.h"
 #include "IR/Reflection.h"
 #include "Comptime.h"
 #include "Ownership.h"
@@ -1127,7 +1128,7 @@ const I::Module& IRTranslate::module(I::IRContext& ctx, const std::vector<A::Dec
         if (d.is<A::ImportDecl>()) throw std::invalid_argument("Missing package loader for " + d.as<A::ImportDecl>().path());
     const auto& result = t.lowerModule(declarations);
     t.checkStages();
-    return result;
+    return passes.run(ctx, result);
 }
 
 const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declarations) {
@@ -1377,13 +1378,14 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
         unit.appendGenerated(members);
         modules.at(name) = &ctx.create<I::Module>({}, *unit.module, std::move(members));
     }
+    for (auto& [name, module] : modules) module = &passes.run(ctx, *module);
     return modules;
 }
 
 const I::Module& IRTranslate::translateMain(I::IRContext& ctx, A::Program program) const {
     const auto& owner = ctx.create<I::ModuleSymbol>({}, "Elite");
     Translation::Run run(*this, ctx, &owner);
-    return Translation(run).script(program);
+    return passes.run(ctx, Translation(run).script(program));
 }
 
 const I::Module& Translation::script(A::Program program) {
@@ -1417,12 +1419,16 @@ const I::BlockStmt& IRTranslate::translate(I::IRContext& ctx, A::Program program
         if (s.is<A::MacroDecl>()) t.prescan(s.as<A::MacroDecl>());
         else code.push_back(s);
     }
-    return t.block(code);
+    const auto& block = t.block(code);
+    I::verify(block);
+    return block;
 }
 
 const I::ValueExpr& IRTranslate::translate(I::IRContext& ctx, A::Expr e) const {
     Translation::Run run(*this, ctx);
-    return Translation(run).expression(e);
+    const auto& value = Translation(run).expression(e);
+    I::verify(value);
+    return value;
 }
 
 template<class RuleMap, class Node>

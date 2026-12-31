@@ -1,0 +1,347 @@
+#include "Traversal.h"
+#include "Schema.h"
+#include <typeindex>
+#include <algorithm>
+#include <unordered_set>
+
+namespace Elite::IR {
+namespace {
+[[noreturn]] void invalid(const IRNode& n, const std::string& why) {
+    const auto& o = n.origin;
+    auto where = o.file.empty() ? "" : o.file + ":" + std::to_string(o.line) + ":" +
+                                       std::to_string(o.column) + ": ";
+    throw std::invalid_argument(where + "IR node " + std::to_string(n.id) + ": " + why);
+}
+
+template<class T>
+constexpr bool structural = std::is_base_of_v<Expr, T> || std::is_base_of_v<Stmt, T> ||
+                            std::is_base_of_v<Declaration, T>;
+
+using Results = std::unordered_map<const IRNode*, const IRNode*>;
+
+// One constructor schema drives both edge enumeration and immutable rebuilding.
+// Only materialize replacement vectors when a child actually changed.
+struct Edges {
+    const Visit& visit;
+    IRContext* context = nullptr;
+    const Results* results = nullptr;
+    bool changed = false;
+
+    template<class T> void scan(const T& x) {
+        if constexpr (structural<T>) {
+            visit(x);
+            if (results && results->at(&x) != &x) changed = true;
+        }
+    }
+    template<class T> void scan(const T* p) { if (p) scan(*p); }
+    template<class T> void scan(const std::vector<const T*>& items) {
+        for (auto p : items) {
+            if (!p) throw std::invalid_argument("Null IR child");
+            scan(*p);
+        }
+    }
+    template<class Arm> void scan(const std::vector<Arm>& arms) {
+        for (auto& arm : arms) {
+            scan(arm.pattern);
+            scan(arm.body);
+        }
+    }
+
+    template<class T> const T& mapped(const T& x) const {
+        if constexpr (structural<T>) {
+            auto result = dynamic_cast<const T*>(results->at(&x));
+            if (!result) invalid(x, "replacement incompatible with parent");
+            return *result;
+        }
+        return x;
+    }
+    template<class T> const T* mapped(const T* p) const { return p ? &mapped(*p) : nullptr; }
+    template<class T> auto mapped(const std::vector<const T*>& items) const {
+        std::vector<const T*> out;
+        out.reserve(items.size());
+        for (auto p : items) out.push_back(mapped(p));
+        return out;
+    }
+    template<class Arm> auto mapped(const std::vector<Arm>& arms) const {
+        std::vector<Arm> out;
+        out.reserve(arms.size());
+        for (auto& arm : arms) out.push_back({mapped(arm.pattern), mapped(arm.body)});
+        return out;
+    }
+
+    template<class T, class... Args>
+    const IRNode& fields(const T& x, const Args&... args) {
+        (scan(args), ...);
+        if (!changed) return x;
+        auto origin = x.origin;
+        origin.generatedFrom = x.id;
+        return context->create<T>(std::move(origin), mapped(args)...);
+    }
+
+    const IRNode& apply(const IRNode& n) {
+        return describe(n, [&](const auto& node, const auto&... args) -> const IRNode& {
+            return fields(node, args...);
+        });
+    }
+};
+
+void compatible(const IRNode& old, const IRNode& next) {
+    old.context.check(next);
+    if (auto e = dynamic_cast<const Expr*>(&old)) {
+        auto replacement = dynamic_cast<const Expr*>(&next);
+        if (!replacement || &e->type != &replacement->type ||
+            bool(dynamic_cast<const ValueExpr*>(e)) != bool(dynamic_cast<const ValueExpr*>(replacement)))
+            invalid(old, "rewrite changes expression type or category");
+        if (auto place = dynamic_cast<const PlaceExpr*>(e)) {
+            auto other = dynamic_cast<const PlaceExpr*>(replacement);
+            if (!other || place->writable != other->writable) invalid(old, "rewrite changes access");
+        }
+    } else if (auto decl = dynamic_cast<const Declaration*>(&old)) {
+        auto other = dynamic_cast<const Declaration*>(&next);
+        if (!other || typeid(old) != typeid(next) || &decl->symbol != &other->symbol)
+            invalid(old, "rewrite changes declaration identity");
+    } else if (!dynamic_cast<const Stmt*>(&next)) invalid(old, "expected statement");
+}
+}
+
+NodeKind kindOf(const IRNode& n) {
+    static const std::unordered_map<std::type_index, NodeKind> kinds{
+#define ELITE_IR_NODE(T, ...) {typeid(T), NodeKind::T},
+#include "Nodes.def"
+#undef ELITE_IR_NODE
+    };
+    auto it = kinds.find(typeid(n));
+    if (it == kinds.end()) invalid(n, "unknown structural node");
+    return it->second;
+}
+
+std::string_view nodeName(NodeKind kind) {
+    switch (kind) {
+#define ELITE_IR_NODE(T, ...) case NodeKind::T: return #T;
+#include "Nodes.def"
+#undef ELITE_IR_NODE
+    }
+    throw std::invalid_argument("Unknown IR node kind");
+}
+
+void forEachChild(const IRNode& node, const Visit& visit) {
+    Edges{visit}.apply(node);
+}
+
+void walk(const IRNode& node, const Visit& visit, WalkOrder order) {
+    if (order == WalkOrder::PreOrder) visit(node);
+    forEachChild(node, [&](const IRNode& child) { walk(child, visit, order); });
+    if (order == WalkOrder::PostOrder) visit(node);
+}
+
+const IRNode& rewrite(IRContext& ctx, const IRNode& root, const Rewrite& rule) {
+    return rewriteWithOriginal(ctx, root, [&](const IRNode&, const IRNode& rebuilt) -> const IRNode& {
+        return rule(rebuilt);
+    });
+}
+
+const IRNode& rewriteWithOriginal(IRContext& ctx, const IRNode& root, const RewriteWithOriginal& rule) {
+    Results results;
+    Visit descend = [&](const IRNode& n) {
+        ctx.check(n);
+        if (auto [it, fresh] = results.emplace(&n, nullptr); !fresh) {
+            if (!it->second) invalid(n, "cyclic IR");
+            return;
+        }
+        const auto& rebuilt = Edges{descend, &ctx, &results}.apply(n);
+        const auto& next = rule(n, rebuilt);
+        compatible(n, next);
+        results.at(&n) = &next;
+    };
+    descend(root);
+    const auto& result = *results.at(&root);
+    verify(result);
+    return result;
+}
+
+namespace {
+const Type* arrayElement(const Type& t) {
+    if (auto a = dynamic_cast<const ArrayType*>(&t)) return &a->element;
+    if (auto a = dynamic_cast<const HeapArrayType*>(&t)) return &a->element;
+    if (auto a = dynamic_cast<const SliceType*>(&t)) return &a->element;
+    return nullptr;
+}
+
+void checkExpr(const Expr& e) {
+    auto require = [&](bool valid, const char* why) { if (!valid) invalid(e, why); };
+    auto kind = e.type.kind;
+    if (auto x = dynamic_cast<const LoadExpr*>(&e)) {
+        require(&x->place.type == &e.type && kind != TypeKind::Void, "invalid load");
+    } else if (auto x = dynamic_cast<const AddressOfExpr*>(&e)) {
+        auto p = dynamic_cast<const PointerType*>(&e.type);
+        require(p && &p->element == &x->place.type && (!p->writable || x->place.writable), "invalid address");
+    } else if (auto x = dynamic_cast<const BorrowExpr*>(&e)) {
+        auto p = dynamic_cast<const PointerType*>(&e.type);
+        auto r = dynamic_cast<const ReferenceType*>(&e.type);
+        require((p && &p->element == &x->place.type && (!p->writable || x->place.writable)) ||
+                (r && &r->element == &x->place.type && (!r->writable || x->place.writable)), "invalid borrow");
+    } else if (auto x = dynamic_cast<const BinaryExpr*>(&e)) {
+        require(&x->left.type == &e.type && &x->right.type == &e.type, "binary operand type mismatch");
+        auto op = x->operation;
+        require(kind == TypeKind::Integer || (kind == TypeKind::String && op == BinaryOp::Add) ||
+                (kind == TypeKind::Float && (op == BinaryOp::Add || op == BinaryOp::Subtract ||
+                 op == BinaryOp::Multiply || op == BinaryOp::Divide)), "invalid binary operation");
+    } else if (auto x = dynamic_cast<const LogicalExpr*>(&e)) {
+        require(kind == TypeKind::Bool && &x->left.type == &e.type && &x->right.type == &e.type,
+                "expected boolean operands");
+    } else if (auto x = dynamic_cast<const CompareExpr*>(&e)) {
+        auto a = dynamic_cast<const PointerType*>(&x->left.type);
+        auto b = dynamic_cast<const PointerType*>(&x->right.type);
+        require(kind == TypeKind::Bool && (&x->left.type == &x->right.type ||
+                (a && b && &a->element == &b->element)), "invalid comparison");
+    } else if (auto x = dynamic_cast<const UnaryExpr*>(&e)) {
+        if (x->operation == UnaryOp::Length)
+            require(kind == TypeKind::Integer && (arrayElement(x->operand.type) ||
+                    x->operand.type.kind == TypeKind::String), "invalid length");
+        else require(&x->operand.type == &e.type, "unary operand type mismatch");
+    } else if (auto x = dynamic_cast<const DereferenceExpr*>(&e)) {
+        auto p = dynamic_cast<const PointerType*>(&x->pointer.type);
+        require(p && &p->element == &e.type && (!x->writable || p->writable), "invalid dereference");
+    } else if (auto x = dynamic_cast<const ArrayExpr*>(&e)) {
+        auto a = dynamic_cast<const ArrayType*>(&e.type);
+        require(a && a->length == x->elements.size(), "array length mismatch");
+        for (auto item : x->elements) require(item && &item->type == &a->element, "array element mismatch");
+    } else if (auto x = dynamic_cast<const IndexExpr*>(&e)) {
+        const auto& base = x->object.type;
+        auto fixed = dynamic_cast<const ArrayType*>(&base);
+        auto heap = dynamic_cast<const HeapArrayType*>(&base);
+        auto rank = fixed ? fixed->shape.size() : heap ? heap->rank : 1;
+        require(x->indices.size() == 1 || x->indices.size() == rank, "invalid index rank");
+        for (auto i : x->indices) require(i && i->type.kind == TypeKind::Integer, "invalid index");
+        if (base.kind == TypeKind::String) {
+            auto byte = dynamic_cast<const IntegerType*>(&e.type);
+            require(byte && byte->bits == 8 && !byte->isSigned, "invalid string index type");
+        } else require(arrayElement(base) == &e.type, "invalid indexed element");
+    } else if (auto x = dynamic_cast<const SliceExpr*>(&e)) {
+        for (auto bound : {x->lower, x->upper})
+            require(!bound || bound->type.kind == TypeKind::Integer, "invalid slice bound");
+        const auto& base = x->object.type;
+        if (base.kind == TypeKind::String) require(&base == &e.type, "invalid string slice");
+        else {
+            auto view = dynamic_cast<const SliceType*>(&e.type);
+            require(view && &view->element == arrayElement(base), "invalid slice element");
+            if (auto parent = dynamic_cast<const SliceType*>(&base))
+                require(!view->writable || parent->writable, "slice increases write access");
+            else {
+                auto source = dynamic_cast<const LoadExpr*>(&x->object);
+                require(source && !dynamic_cast<const MaterializeExpr*>(&source->place) &&
+                        (!view->writable || source->place.writable || base.kind == TypeKind::HeapArray),
+                        "invalid slice storage");
+            }
+        }
+    } else if (auto x = dynamic_cast<const ExtensionExpr*>(&e)) {
+        require(x->operation.verify(e.type, x->operands), "extension verification failed");
+    }
+}
+
+struct Verifier {
+    const IRContext& context;
+    const FunctionSymbol* function = nullptr;
+    std::vector<const LabelSymbol*> loops;
+    // A shared subtree may have different valid control targets in another scope.
+    std::unordered_set<const IRNode*> checked;
+    std::unordered_set<const IRNode*> active;
+
+    std::vector<const VariableSymbol*> bindings;
+    std::unordered_map<const FunctionSymbol*, const FunctionDecl*> functions;
+
+    void bind(const VariableSymbol& v) {
+        if (function && v.owner && v.owner != &function->frame) invalid(v, "binding belongs to another function");
+        if (std::find(bindings.begin(), bindings.end(), &v) != bindings.end()) invalid(v, "duplicate binding");
+        bindings.push_back(&v);
+    }
+
+    void statement(const Stmt& s) {
+        check(s);
+        if (auto decl = dynamic_cast<const VariableDeclStmt*>(&s)) bind(decl->variable);
+    }
+
+    void block(const BlockStmt& b) {
+        context.check(b);
+        for (auto item : b.statements) statement(*item);
+        for (auto cleanup : b.onFallthrough) check(*cleanup);
+    }
+
+    void check(const IRNode& n) {
+        context.check(n);
+        if (checked.contains(&n)) return;
+        if (!active.insert(&n).second) invalid(n, "cyclic IR");
+        auto previous = function;
+        const auto depth = bindings.size();
+        if (auto fn = dynamic_cast<const FunctionDecl*>(&n)) {
+            function = &fn->function;
+            for (auto param : fn->parameters) bind(*param);
+            for (auto capture : fn->captures) bind(*capture);
+        }
+        auto loop = dynamic_cast<const LoopStmt*>(&n);
+        if (loop) loops.push_back(&loop->label);
+        std::unordered_set<const IRNode*> outer;
+        const bool nested = loop || previous != function || dynamic_cast<const BlockStmt*>(&n) ||
+                            dynamic_cast<const BlockExpr*>(&n) || dynamic_cast<const LetExpr*>(&n);
+        if (nested) checked.swap(outer);
+        if (auto e = dynamic_cast<const Expr*>(&n)) {
+            checkExpr(*e);
+            const VariableSymbol* binding = nullptr;
+            if (auto ref = dynamic_cast<const LocalRefExpr*>(e)) binding = &ref->variable;
+            if (auto ref = dynamic_cast<const ParameterRefExpr*>(e)) binding = &ref->variable;
+            if (function && binding && std::find(bindings.begin(), bindings.end(), binding) == bindings.end())
+                invalid(n, "binding outside its scope: " + binding->name);
+            if (auto closure = dynamic_cast<const ClosureExpr*>(e)) {
+                auto it = functions.find(&closure->function);
+                if (it != functions.end()) {
+                    const auto& captures = it->second->captures;
+                    if (captures.size() != closure->elements.size()) invalid(n, "closure capture count");
+                    for (size_t i = 0; i < captures.size(); ++i)
+                        if (&captures[i]->type != &closure->elements[i]->type) invalid(n, "closure capture type");
+                }
+            }
+        } else if (auto ret = dynamic_cast<const ReturnStmt*>(&n)) {
+            if (function && &ret->target != function) invalid(n, "wrong return target");
+        } else if (auto jump = dynamic_cast<const JumpStmt*>(&n)) {
+            if (function && std::find(loops.begin(), loops.end(), &jump->target) == loops.end())
+                invalid(n, "jump outside target loop");
+        } else if (auto drop = dynamic_cast<const FreeStmt*>(&n)) {
+            auto k = drop->target.type.kind;
+            if (k != TypeKind::Pointer && k != TypeKind::HeapArray) invalid(n, "invalid free target");
+        } else if (auto module = dynamic_cast<const Module*>(&n)) {
+            std::unordered_set<const Symbol*> declared;
+            for (auto member : module->members) {
+                if (!declared.insert(&member->symbol).second) invalid(*member, "duplicate declaration");
+                if (auto fn = dynamic_cast<const FunctionDecl*>(member)) functions.emplace(&fn->function, fn);
+            }
+        }
+        // Initializers cannot see their own binding. Block expressions keep
+        // block locals visible for their result, and counted loops for the step.
+        if (auto b = dynamic_cast<const BlockStmt*>(&n)) block(*b);
+        else if (auto x = dynamic_cast<const BlockExpr*>(&n)) {
+            block(x->body);
+            check(x->result);
+        } else if (auto x = dynamic_cast<const LetExpr*>(&n)) {
+            check(x->initializer);
+            bind(x->variable);
+            check(x->body);
+        } else if (auto x = dynamic_cast<const ForStmt*>(&n)) {
+            statement(x->init);
+            check(x->condition);
+            check(x->step);
+            check(x->body);
+        } else forEachChild(n, [&](const IRNode& child) { check(child); });
+        bindings.resize(depth);
+        if (nested) checked.swap(outer);
+        active.erase(&n);
+        checked.insert(&n);
+        if (loop) loops.pop_back();
+        function = previous;
+    }
+};
+}
+
+void verify(const IRNode& root) {
+    Verifier{root.context}.check(root);
+}
+}

@@ -1,4 +1,5 @@
 #pragma once
+#include "Elite/Translater/PassManager.h"
 #include "AST/EliteNodes.h"
 #include "IR/IRBuilder.h"
 #include "Lifecycle.h"
@@ -32,6 +33,7 @@ public:
     Modules translatePackage(IR::IRContext&, const std::string& entry, const Loader&) const;
 
     IRTranslate();
+    PassManager passes;
     void onExpr(std::string kind, ExprRule rule);
     void onStmt(std::string kind, StmtRule rule);
     void onMacro(std::string name, Macro rule);
