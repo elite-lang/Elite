@@ -13,6 +13,10 @@ file(GLOB model_sources CONFIGURE_DEPENDS src/Model/*.cpp)
 add_library(Elite ${model_sources} src/AST/Schema.cpp)
 target_include_directories(Elite PUBLIC include header_libs "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 target_compile_features(Elite PUBLIC cxx_std_20)
+if(MSVC)
+    # EliteNodes.h forwards variadic field tuples through nested macros.
+    target_compile_options(Elite PUBLIC /Zc:preprocessor)
+endif()
 set_target_properties(Elite PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 
 target_sources(Elite PRIVATE src/Parser/Sdf.cpp src/Parser/Sglr.cpp src/Parser/Recovery.cpp src/Parser/Imploder.cpp)

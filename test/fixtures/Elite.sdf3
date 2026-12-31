@@ -1,0 +1,22 @@
+module Elite
+context-free start-symbols Program
+context-free sorts Program Stmt Expr
+lexical syntax
+  LAYOUT = [\ \t\r\n]
+  ID = [a-z]+
+  INT = [0-9]+
+lexical restrictions
+  ID -/- [a-z]
+  INT -/- [0-9]
+context-free syntax
+  Program.Program = Stmt*
+  Stmt.Block = "{" Stmt* "}"
+  Stmt.ReturnStmt = "return" Expr? ";"
+  Expr.Identifier = ID
+  Expr.IntLiteral = INT
+  Expr.CallExpr = Expr "(" {Expr ","}* ")" {group Call}
+  Expr.Add = Expr "+" Expr {group Sum, left}
+  Expr.Multiply = Expr "*" Expr {group Product, left}
+  Expr = "(" Expr ")" {bracket}
+context-free priorities
+  Call > Power > Product > Sum
