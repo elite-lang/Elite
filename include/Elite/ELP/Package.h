@@ -20,7 +20,8 @@ struct Record {
 
 class Package {
 public:
-    static constexpr std::uint32_t formatVersion = 1;
+    static constexpr std::uint32_t formatVersion = 2;
+    std::uint32_t version() const { return inputVersion; }
     static Package open(const std::filesystem::path&);
     void save(const std::filesystem::path&) const;
 
@@ -31,12 +32,15 @@ public:
     std::vector<std::string> units() const;
     std::vector<std::string> dependencies() const;
     std::vector<std::string> grammars() const;
+    void addIR(const std::string& name, std::string bytes);
+    std::string_view ir(const std::string& name) const;
     void addUnit(const std::string& name, const AST::Node& tree);
     std::shared_ptr<const AST::Node> unit(const std::string& name, const AST::Registry&) const;
     // Reject required records unsupported by the standard Elite importer.
     void checkCompatibility() const;
 private:
     std::vector<std::string> names(std::string_view prefix) const;
+    std::uint32_t inputVersion = formatVersion;
     Directory directory;
 };
 }

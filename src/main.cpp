@@ -110,6 +110,7 @@ int main(int argc, char* argv[]) {
         auto entry = fs::canonical(path);
         if (mode == "--inspect") {
             auto package = ELP::Package::open(entry);
+            std::cout << "ELP v" << package.version() << '\n';
             for (const auto& [name, record] : package.records())
                 std::cout << name << " v" << record.version << (record.required ? " required " : " optional ")
                           << record.bytes.size() << " bytes\n";

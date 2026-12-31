@@ -28,9 +28,15 @@ public:
     using Units = std::vector<std::string>;
     // Map an import in a given unit to one or more independent source units.
     using Resolver = std::function<Units(const std::string&, const std::string&)>;
+    struct UnitIO {
+        std::function<std::string_view(const std::string&)> loadIR;
+        std::function<bool(const std::string&)> publishing;
+        std::function<void(const std::string&, std::string, const std::vector<AST::Decl>&)> publish;
+    };
     Modules translateUnits(IR::IRContext&, const Units&, const Loader&, const Resolver&,
                            bool allowScript = false,
-                           const std::set<std::string>& ownershipProviders = {}) const;
+                           const std::set<std::string>& ownershipProviders = {},
+                           const UnitIO* io = nullptr) const;
     Modules translatePackage(IR::IRContext&, const std::string& entry, const Loader&) const;
 
     IRTranslate();

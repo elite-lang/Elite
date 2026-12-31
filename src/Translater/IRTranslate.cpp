@@ -1,5 +1,6 @@
 #include "IRTranslate.h"
 #include "ValueFlow.h"
+#include "Elite/IR/Binary.h"
 #include "../../library/oo/src/Expand.h"
 #include "IR/Traversal.h"
 #include "IR/Reflection.h"
@@ -81,6 +82,11 @@ struct Translation::Run {
         }
         ~Expansion() { --run.depth; }
     };
+
+    I::Binary::Dependencies links(const IRTranslate::Modules&) const;
+    void publish(const std::string&, const I::Module&, const std::vector<A::Decl>&,
+                 const IRTranslate::Modules&, const IRTranslate::UnitIO&) const;
+    void install(const I::Binary::Image&);
 
     Run(const IRTranslate& p, I::IRContext& c, const I::ModuleSymbol* m = nullptr)
         : pass(p), context(c), module(m) {}
@@ -587,8 +593,18 @@ const I::ConstantExpr& Translation::fold(const I::ValueExpr& expr, bool staged) 
             return *it->second;
         }
         Run* owner = &run;
-        for (auto& [path, dep] : visible.units)
-            if (dep->module == fn.owner) owner = dep;
+        // Nested compile-time calls can reach private dependencies of a
+        // direct import. Follow symbol ownership without exporting their names.
+        std::set<Run*> visited;
+        auto findOwner = [&](auto& visit, const Imports& imports) -> Run* {
+            for (auto& [path, dep] : imports.units) {
+                if (dep->module == fn.owner) return dep;
+                if (visited.insert(dep).second)
+                    if (auto found = visit(visit, dep->fileImports)) return found;
+            }
+            return nullptr;
+        };
+        if (auto found = findOwner(findOwner, visible)) owner = found;
         if (auto found = owner->definitions.find(&fn); found != owner->definitions.end() && found->second)
             return *found->second;
         if (auto it = owner->sources.find(&fn); it != owner->sources.end()) {
@@ -1370,9 +1386,122 @@ IRTranslate::Modules IRTranslate::translatePackage(I::IRContext& ctx, const std:
     return translateUnits(ctx, {entry}, load, [](const auto&, const auto& path) { return Units{path}; });
 }
 
+// Keep dependency keys independent of the package's installation directory.
+I::Binary::Dependencies Translation::Run::links(const IRTranslate::Modules& modules) const {
+    I::Binary::Dependencies result;
+    for (const auto& [path, targets] : fileImports.qualifiers)
+        for (const auto& id : targets) {
+            auto unit = fileImports.units.at(id);
+            auto module = modules.at(id);
+            // The linker's view also exposes host-only bodies. Never append
+            // these to the actual target module sent to the backend.
+            I::Declarations host;
+            for (const auto& [key, choices] : unit->callables)
+                for (const auto& choice : choices) {
+                    if (!choice.comptime) continue;
+                    auto fn = choice.function;
+                    host.push_back(unit->definitions.contains(fn) ? unit->definitions.at(fn)
+                                                                  : unit->interpreted.at(fn));
+                }
+            if (!host.empty()) {
+                host.insert(host.end(), module->members.begin(), module->members.end());
+                module = &context.create<I::Module>({}, *unit->module, std::move(host));
+            }
+            result.emplace(path + "/" + id.substr(id.find_last_of('/') + 1), module);
+        }
+    return result;
+}
+
+void Translation::Run::publish(const std::string& name, const I::Module& result,
+                              const std::vector<A::Decl>& declarations,
+                              const IRTranslate::Modules& modules, const IRTranslate::UnitIO& io) const {
+    // Lifecycle and partial-evaluation rules currently consult their defining
+    // syntax. Keep those units intact until these rules have a portable form.
+    auto syntaxOnly = [&] { io.publish(name, {}, declarations); };
+    if (!interpreterOnly.empty() || !annotations.empty()) return syntaxOnly();
+    // Already materialized specializations may share generated declarations.
+    // Preserve their generating unit when that relationship is not portable.
+    for (auto& [fn, demand] : demands)
+        if (!demand.variants.empty()) return syntaxOnly();
+    std::vector<A::Decl> residual;
+    I::Binary::Image image{&result};
+    image.nextGenerated = serial;
+    for (auto d : declarations) {
+        if (d.is<A::ImportDecl>()) {
+            image.imports.push_back(d.as<A::ImportDecl>().path());
+            continue;
+        }
+        if (d.is<A::LifecycleDecl>()) return syntaxOnly();
+        if (d.is<A::StructDecl>() || d.is<A::UnionDecl>() || d.is<A::EnumDecl>()) continue;
+        if (auto it = this->declarations.find(d.node()); it != this->declarations.end() &&
+            !demands.contains(it->second->function)) continue;
+        residual.push_back(d);
+    }
+    for (const auto& [key, overloads] : callables) {
+        for (const auto& c : overloads) {
+            if (c.generic || demands.contains(c.function)) continue;
+            const I::Symbol* symbol = c.function;
+            bool visible = c.exported;
+            if (c.record) {
+                symbol = &c.record->symbol;
+                visible = exports.contains(key);
+            }
+            if (!symbol) return syntaxOnly();
+            if (c.comptime) image.compileTime.push_back(interpreted.at(c.function));
+            I::Binary::Binding binding{key, symbol, visible, c.comptime};
+            for (auto& p : c.parameters)
+                binding.parameters.push_back({p.name, p.mode, p.type, p.fallback});
+            image.bindings.push_back(std::move(binding));
+        }
+    }
+    try {
+        io.publish(name, I::Binary::encode(image, links(modules)), residual);
+    } catch (const I::Binary::Unsupported&) {
+        syntaxOnly();
+    }
+}
+
+void Translation::Run::install(const I::Binary::Image& image) {
+    I::TypeContext types(context);
+    serial = image.nextGenerated;
+    for (auto d : image.runtime->members) {
+        if (auto fn = dynamic_cast<const I::FunctionDecl*>(d))
+            definitions.emplace(&fn->function, fn);
+        else if (auto record = dynamic_cast<const I::StructDecl*>(d))
+            namedTypes.emplace(record->record.name, &types.record(record->record));
+        else if (auto e = dynamic_cast<const I::EnumDecl*>(d))
+            namedTypes.emplace(e->symbol.name, &e->type);
+    }
+    // The evaluator can resolve these bodies, but they are not runtime members.
+    for (auto fn : image.compileTime) definitions.emplace(&fn->function, fn);
+    for (auto& b : image.bindings) {
+        auto& c = callables[b.name].emplace_back();
+        c.module = module;
+        c.exported = b.exported;
+        c.comptime = b.comptime;
+        if (auto fn = dynamic_cast<const I::FunctionSymbol*>(b.symbol)) {
+            c.function = fn;
+            c.definingUnit = this;
+            if (!fn->signature.parameters.empty() &&
+                fn->signature.parameters.front()->kind == I::TypeKind::RuntimeType) {
+                c.parameter = dynamic_cast<const I::TypeParameter*>(&fn->signature.result);
+                for (auto t : fn->signature.parameters)
+                    if (auto p = dynamic_cast<const I::TypeParameter*>(t)) c.parameter = p;
+                if (!c.parameter) {
+                    auto& tag = context.create<I::TypeParameterSymbol>({}, "$T", module);
+                    c.parameter = &context.create<I::TypeParameter>({}, tag);
+                }
+            }
+        } else c.record = &types.record(dynamic_cast<const I::TypeSymbol&>(*b.symbol));
+        for (auto& p : b.parameters) c.parameters.push_back({p.name, p.type, p.fallback, p.mode});
+        if (b.exported) exports[b.name].push_back(&c);
+    }
+}
+
 IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units& entries,
                                                const Loader& load, const Resolver& resolve,
-                                               bool allowScript, const std::set<std::string>& ownershipProviders) const {
+                                               bool allowScript, const std::set<std::string>& ownershipProviders,
+                                               const UnitIO* io) const {
     Modules modules;
     std::map<std::string, Translation::Run> scopes;
     std::vector<std::string> stack;
@@ -1425,9 +1554,27 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
         };
         for (auto d : declarations)
             if (d.is<A::ImportDecl>()) run.addImport(run.fileImports, d.as<A::ImportDecl>().path());
-        Translation t(run);
         try {
-            modules.emplace(name, script ? &t.script(root.as<A::Program>()) : &t.lowerModule(declarations));
+            auto bytes = io ? io->loadIR(name) : std::string_view{};
+            const I::Module* restored = nullptr;
+            if (!bytes.empty()) {
+                for (auto& path : I::Binary::imports(bytes)) run.addImport(run.fileImports, path);
+                auto image = I::Binary::decode(bytes, ctx, symbol, run.links(modules));
+                run.install(image);
+                restored = image.runtime;
+            }
+            Translation t(run);
+            auto result = restored;
+            if (!restored || !declarations.empty()) {
+                result = script ? &t.script(root.as<A::Program>()) : &t.lowerModule(declarations);
+                if (restored) {
+                    auto members = restored->members;
+                    members.insert(members.end(), result->members.begin(), result->members.end());
+                    result = &ctx.create<I::Module>({}, symbol, std::move(members));
+                }
+            }
+            modules.emplace(name, result);
+            if (io && io->publishing(name)) run.publish(name, *result, declarations, modules, *io);
         } catch (const std::invalid_argument& error) {
             throw std::invalid_argument(name + ": " + error.what());
         }

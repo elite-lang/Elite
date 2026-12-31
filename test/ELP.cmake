@@ -13,7 +13,7 @@ endfunction()
 # The consumer's import root has no source copy of any published module.
 elite(0 --lib "${root}/packages/ownership" -o loans.elp)
 elite(0 --inspect loans.elp)
-foreach(key ast/check.e grammar/Ownership.sdf3 semantic/ownership)
+foreach(key ir/check.e grammar/Ownership.sdf3 semantic/ownership)
     if(NOT log MATCHES "${key}")
         message(FATAL_ERROR "Missing record ${key}: ${log}")
     endif()
@@ -71,4 +71,58 @@ file(WRITE "${work}/broken.elp" "ELP")
 elite(1 --inspect broken.elp)
 if(NOT log MATCHES "invalid header")
     message(FATAL_ERROR "Invalid header not diagnosed")
+endif()
+
+# Ordinary bodies must not survive as AST. A mixed unit keeps just its macro.
+elite(0 --inspect operations.elp)
+if(log MATCHES "ast/" OR NOT log MATCHES "ir/operations.e")
+    message(FATAL_ERROR "Expected an IR-only generic unit: ${log}")
+endif()
+set(elp "${CMAKE_CURRENT_LIST_DIR}/fixtures/elp")
+elite(0 --lib "${elp}/mixed.e")
+elite(0 --lib "${elp}/data.e")
+file(WRITE "${work}/client/useMixed.e" [=[import mixed;
+func main() -> Int { return @twiceMacro(10) + compileValue(10) + plus(1); }
+]=])
+file(WRITE "${work}/client/closure.e" "import data; func main() -> Int { return answer(); }")
+elite(0 --check client/useMixed.e)
+elite(0 --check client/closure.e)
+file(WRITE "${work}/client/private.e" "import mixed; func main() -> Int { return mixed.twice(21); }")
+elite(1 --check client/private.e)
+
+# Rebind a generic descriptor and a nested compile-time dependency across archives.
+file(MAKE_DIRECTORY "${work}/producer")
+file(WRITE "${work}/producer/base.e" [=[
+func identity(T: Type, x: T) -> T { return x; }
+@comptime func bump(x: Int) -> Int { return x + 2; }
+]=])
+file(WRITE "${work}/producer/bridge.e" [=[
+import base;
+@comptime func outer(x: Int) -> Int { return bump(x); }
+func wrap(x: Int) -> Int { return identity(Int, x); }
+]=])
+elite(0 --lib producer/base.e)
+elite(0 --lib producer/bridge.e)
+file(WRITE "${work}/client/cross.e" "import bridge; func main() -> Int { return wrap(outer(40)); }")
+elite(0 --check client/cross.e)
+if(jit)
+    elite(42 --run client/useMixed.e)
+    elite(42 --run client/closure.e)
+    elite(42 --run client/cross.e)
+    elite(0 --emit-llvm client/useMixed.e)
+    if(log MATCHES "compileValue")
+        message(FATAL_ERROR "Host function leaked into runtime module")
+    endif()
+endif()
+
+# Even when its name is unchanged, a dependency with a new signature cannot
+# silently bind an existing call to a different ABI.
+file(WRITE "${work}/producer/base.e" [=[
+func identity(x: Float) -> Float { return x; }
+@comptime func bump(x: Int) -> Int { return x + 2; }
+]=])
+elite(0 --lib producer/base.e)
+elite(1 --check client/cross.e)
+if(NOT log MATCHES "incompatible function identity")
+    message(FATAL_ERROR "Expected signature mismatch, got ${log}")
 endif()

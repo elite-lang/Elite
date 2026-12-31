@@ -118,8 +118,12 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     auto load = [&](const std::string& unit) -> AST::NodeRef {
         try {
             if (unit.starts_with("@std.")) return parser.parse(standardLibrary.at(unit.substr(1)));
-            if (owners.contains(unit))
-                return archive(owners.at(unit)).unit(fs::path(unit).filename().string(), parser.astRegistry());
+            if (owners.contains(unit)) {
+                const auto& package = archive(owners.at(unit));
+                auto name = fs::path(unit).filename().string();
+                if (package.find("ast/" + name)) return package.unit(name, parser.astRegistry());
+                return parser.astRegistry().make("Elite.Program", AST::Fields(1));
+            }
             auto text = readFile(root / unit);
             Sdf::Extensions extensions;
             for (const auto& name : Sdf::packageImports(text)) {
@@ -134,7 +138,6 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
                 }
             }
             auto tree = Sdf::parseSource(parser, std::move(text), root, root / unit, extensions);
-            if (publishing(unit)) output->addUnit(fs::path(unit).filename().string(), *tree);
             return tree;
         } catch (const std::exception& e) {
             throw std::invalid_argument(unit + ": " + e.what());
@@ -143,7 +146,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     auto resolve = [&](const std::string& unit, const std::string& name) {
         if (owners.contains(unit)) {
             auto file = owners.at(unit);
-            if (archive(file).find("ast/" + name + ".e"))
+            if (archive(file).find("ast/" + name + ".e") || archive(file).find("ir/" + name + ".e"))
                 return IRTranslate::Units{(file.lexically_relative(root) / (name + ".e")).generic_string()};
         }
         auto file = locate(unit, name);
@@ -173,7 +176,23 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             ownershipProviders.insert(units.begin(), units.end());
         return units;
     };
+    IRTranslate::UnitIO io;
+    io.publishing = publishing;
+    io.loadIR = [&](const std::string& unit) -> std::string_view {
+        if (!owners.contains(unit)) return {};
+        return archive(owners.at(unit)).ir(fs::path(unit).filename().string());
+    };
+    io.publish = [&](const std::string& unit, std::string bytes, const std::vector<AST::Decl>& syntax) {
+        auto name = fs::path(unit).filename().string();
+        bool hasIR = !bytes.empty();
+        if (hasIR) output->addIR(name, std::move(bytes));
+        if (!syntax.empty() || !hasIR) {
+            AST::Fields fields(1);
+            for (auto& d : syntax) fields.front().emplace_back(d.node());
+            output->addUnit(name, *parser.astRegistry().make("Elite.Program", std::move(fields)));
+        }
+    };
     return IRTranslate().translateUnits(context, entries, load, resolve, !output && fs::is_regular_file(path),
-                                        ownershipProviders);
+                                        ownershipProviders, &io);
 }
 }

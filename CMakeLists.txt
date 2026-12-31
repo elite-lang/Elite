@@ -22,7 +22,7 @@ if(MSVC)
 endif()
 set_target_properties(Elite PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 
-target_sources(Elite PRIVATE src/ELP/Package.cpp)
+target_sources(Elite PRIVATE src/ELP/Package.cpp src/IR/Binary/Codec.cpp)
 target_sources(Elite PRIVATE library/variant/src/Expand.cpp)
 target_sources(Elite PRIVATE
     library/oo/src/Expand.cpp

@@ -23,9 +23,10 @@ Publish dependencies separately, keeping the import hierarchy. Each search
 location prefers a .e file, then a source directory, then an .elp archive.
 A top-level import enables the package's grammar for that file.
 
-The [ELP v1 API and format](../src/ELP/README.md) preserve binary syntax trees
-including private definitions. The consuming compiler reconstructs compile-time
-and runtime behavior. Inspecting records does not evaluate library code.
+The [ELP v2 format](../src/ELP/README.md) stores resolved functions and types
+in `ir/` records. A mixed module can also contain `ast/` for macros, generators
+and other declarations that require source semantics. The loader still accepts
+v1 syntax packages. Inspecting records does not evaluate library code.
 Compile only trusted packages.
 
 ## Build a native executable

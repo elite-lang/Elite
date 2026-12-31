@@ -1,6 +1,7 @@
 #include "Elite/ELP/Package.h"
 #include "AST/Registry.h"
 #include <bit>
+#include <algorithm>
 #include <fstream>
 #include <random>
 #include <stdexcept>
@@ -88,9 +89,18 @@ struct Reader {
         range.end = number(8);
         range.line = number();
         range.column = number();
-        if (range.end < range.begin || number() != schema.fields.size()) invalid("invalid node " + schema.kind);
+        auto fieldCount = number();
+        // Early v1 ASTs predate parameter modifiers and fixed-width enums.
+        bool oldParameter = schema.kind == "Elite.Parameter" && fieldCount == 3;
+        bool oldEnum = schema.kind == "Elite.EnumDecl" && fieldCount == 2;
+        if (range.end < range.begin || fieldCount + oldParameter + oldEnum != schema.fields.size())
+            invalid("invalid node " + schema.kind);
         AST::Fields fields;
         for (const auto& field : schema.fields) {
+            if ((oldParameter && field.name == "modifiers") || (oldEnum && field.name == "underlying")) {
+                fields.emplace_back();
+                continue;
+            }
             if (string() != field.name || number() != static_cast<unsigned>(field.type))
                 invalid("incompatible field " + schema.kind + "." + field.name);
             auto count = number();
@@ -101,7 +111,13 @@ struct Reader {
                 switch (field.type) {
                 case AST::Type::Text: slot.emplace_back(string()); break;
                 case AST::Type::Integer: slot.emplace_back(std::bit_cast<int64_t>(number(8))); break;
-                case AST::Type::Child: slot.emplace_back(node(registry, depth + 1)); break;
+                case AST::Type::Child: {
+                    auto child = node(registry, depth + 1);
+                    if (oldEnum && field.name == "variants")
+                        child = registry.make("Elite.EnumCase", {{AST::Value(child)}, {}}, child->source);
+                    slot.emplace_back(std::move(child));
+                    break;
+                }
                 case AST::Type::Reference: slot.emplace_back(AST::Reference{string(), number(8)}); break;
                 }
             }
@@ -134,7 +150,25 @@ std::vector<std::string> Package::names(std::string_view prefix) const {
     return result;
 }
 
-std::vector<std::string> Package::units() const { return names("ast/"); }
+std::vector<std::string> Package::units() const {
+    auto result = names("ir/");
+    for (auto& name : names("ast/"))
+        if (!find("ir/" + name)) result.push_back(name);
+    std::sort(result.begin(), result.end());
+    return result;
+}
+
+void Package::addIR(const std::string& name, std::string bytes) {
+    if (!unitName(name) || bytes.empty()) invalid("invalid IR unit");
+    add("ir/" + name, {1, true, std::move(bytes)});
+}
+
+std::string_view Package::ir(const std::string& name) const {
+    auto record = find("ir/" + name);
+    if (!record) return {};
+    if (record->version != 1 || record->bytes.empty()) invalid("invalid IR unit " + name);
+    return record->bytes;
+}
 std::vector<std::string> Package::dependencies() const { return names("import/"); }
 std::vector<std::string> Package::grammars() const { return names("grammar/"); }
 
@@ -156,6 +190,11 @@ AST::NodeRef Package::unit(const std::string& name, const AST::Registry& registr
 
 void Package::checkCompatibility() const {
     for (const auto& [key, record] : directory) {
+        if (key.starts_with("ir/")) {
+            if (!unitName(key.substr(3))) invalid("invalid IR unit name");
+            ir(key.substr(3));
+            continue;
+        }
         if (key.starts_with("ast/") && !unitName(key.substr(4))) invalid("invalid unit name");
         if (key.starts_with("ast/") || key.starts_with("grammar/") || key.starts_with("import/") ||
             key == "semantic/ownership") {
@@ -172,10 +211,12 @@ Package Package::open(const fs::path& path) {
     std::string bytes(size, '\0');
     if (!input.read(bytes.data(), size) || !bytes.starts_with("ELP\x1a")) invalid("invalid header");
     Reader reader{std::string_view(bytes).substr(4)};
-    if (reader.number() != formatVersion) invalid("unsupported format version");
+    auto version = reader.number();
+    if (version != 1 && version != formatVersion) invalid("unsupported format version");
     auto count = reader.number();
     if (count > maxRecords) invalid("too many records");
     Package result;
+    result.inputVersion = version;
     while (count--) {
         auto key = reader.string();
         auto version = static_cast<uint32_t>(reader.number());
