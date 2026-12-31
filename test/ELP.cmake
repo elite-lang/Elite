@@ -144,3 +144,27 @@ elite(0 --check callback-root/app/main.e)
 if(jit)
     elite(42 --run callback-root/app/main.e)
 endif()
+
+# Reuse the producer’s instance and instantiate a new type from the archive.
+file(WRITE "${work}/producer/entries.e" [=[
+struct Pair(T: Type, U: Type) { let x: T; let y: U; }
+specialize Score = Pair(Int, Int);
+func sum(p: Score) -> Int { return p.x + p.y; }
+func total(p: Pair(Int, Int)) -> Int { return p.x + p.y; }
+]=])
+elite(0 --lib producer/entries.e -o entries.elp)
+file(WRITE "${work}/client/entries_test.e" [=[
+import entries;
+func main() -> Int {
+    let p = Score(30, 8);
+    p.y += 2;
+    let q: entries.Pair(Int, Int) = entries.Pair(1, 1);
+    let flag = entries.Pair(Bool, Int)(true, 42);
+    if (!flag.x || flag.y != 42) { return 0; }
+    return sum(p) + total(q);
+}
+]=])
+elite(0 --check client/entries_test.e)
+if(jit)
+    elite(42 --run client/entries_test.e)
+endif()

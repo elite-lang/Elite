@@ -135,6 +135,17 @@ set(overloads "import ownership; import overloaded;")
 boundary(overloaded_slice "${overloads}" "let a = [1, x]; let v = a[1:]; overloaded.change(mut ref v[0]); return a[1];" ok)
 boundary(overloaded_alias "${overloads}" "let v = ref x; overloaded.change(mut ref x); return v;" "conflicting borrow for x")
 
+# Managed moves keep the same loan and use-after-move checks as plain records.
+set(managedBox "import ownership;
+lifecycle @drop = onScopeExit(exclusive, 0);
+struct Box(T: Type) { let value: T; }
+@drop func releaseBox(b: Box(Int)) -> Void {}")
+boundary(managed_use "${managedBox}" "let a = Box(Int)(x); let b := a; return a.value;" "use after move for a")
+boundary(managed_loan "${managedBox}" "let a = Box(Int)(x); let r = ref a; let b := a; return r.value;" "conflicting borrow for a")
+boundary(managed_self "${managedBox}" "let a = Box(Int)(x); a := a; return 0;" "overlapping move")
+boundary(managed_branch "${managedBox}" "let a = Box(Int)(x); if (x > 0) { let b := a; } return a.value;" "inconsistent ownership")
+boundary(managed_restore "${managedBox}" "let a = Box(Int)(x); { let b := a; a = Box(Int)(b.value); } return a.value;" ok)
+
 # Replacing the rule in the copied Elite package must change the decision.
 file(READ "${root}/ownership/check.e" rules)
 string(REPLACE "func moveOut(s: Int) -> Int {" "func moveOut(s: Int) -> Int { if (s == 0) { return -3; }" rules "${rules}")

@@ -40,6 +40,13 @@ struct Translation::Run {
     std::map<std::string, Meta> globals;
     Imports fileImports;
     std::function<void(Imports&, const std::string&)> addImport;
+    std::map<std::string, A::GenericStructDecl> families;
+    using RecordKey = std::pair<std::string, std::vector<uint64_t>>;
+    std::map<RecordKey, Callable> records;
+    std::map<RecordKey, Callable*> building;
+    bool layoutsReady = true;
+    std::vector<std::pair<A::Syntax, const I::StructType*>> pendingLayouts;
+    std::set<const I::StructType*> checkedLayouts;
     I::Declarations generated;
     void appendGenerated(I::Declarations& members) {
         members.insert(members.end(), generated.begin(), generated.end());
@@ -689,6 +696,14 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
     }
     if (syntax.is<A::ApplyType>()) {
         auto call = syntax.as<A::ApplyType>();
+        auto path = call.name();
+        auto dot = path.rfind('.');
+        auto local = path.substr(dot + 1);
+        if (auto unit = recordFamily(local, dot == std::string::npos ? "" : path.substr(0, dot))) {
+            I::Types args;
+            for (auto arg : call.arguments()) args.push_back(&type(arg));
+            return *instantiateRecord(*unit, local, args, syntax).record;
+        }
         std::vector<Meta> args;
         for (auto arg : call.arguments()) args.emplace_back(&type(arg));
         auto value = invoke(call.name(), std::move(args));
@@ -714,7 +729,112 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
 
 static bool numericLiteral(A::Expr);
 
+Translation::Run* Translation::recordFamily(const std::string& name, const std::string& package) const {
+    if (package.empty()) {
+        if (run.families.contains(name)) return &run;
+        if (run.callables.contains(name) || run.namedTypes.contains(name)) return nullptr;
+    } else if (!visible.qualifiers.contains(package)) return nullptr;
+    for (auto& [path, unit] : visible.units)
+        if (unit->families.contains(name) && (package.empty() || visible.qualifiers.at(package).contains(path)))
+            return &visible.imported(name, &Run::families, "record template", package);
+    return nullptr;
+}
+
+Translation::Run* Translation::recordFamily(A::Expr callee, std::string& name) const {
+    if (callee.is<A::Identifier>()) {
+        name = identifier(callee);
+        return lookup(name) ? nullptr : recordFamily(name);
+    }
+    if (!callee.is<A::MemberExpr>()) return nullptr;
+    auto root = callee;
+    while (root.is<A::MemberExpr>()) root = root.as<A::MemberExpr>().object();
+    if (!root.is<A::Identifier>() || lookup(identifier(root))) return nullptr;
+    std::string package;
+    std::tie(package, name) = qualifiedName(callee.as<A::MemberExpr>());
+    return recordFamily(name, package);
+}
+
+const Translation::Callable& Translation::instantiateRecord(Run& unit, const std::string& name,
+        const I::Types& args, A::Syntax site, Callable* named) {
+    auto decl = unit.families.at(name);
+    auto params = decl.parameters();
+    if (params.size() != args.size()) throw std::invalid_argument("Wrong type argument count: " + name);
+    Run::RecordKey key{name, {}};
+    for (auto t : args) key.second.push_back(t->id);
+    if (!named) {
+        if (auto it = unit.building.find(key); it != unit.building.end()) return *it->second;
+        if (auto it = unit.records.find(key); it != unit.records.end()) return it->second;
+    }
+    Run::Expansion guard(unit);
+    Translation frame(unit);
+    // The caller may still be declaring local types passed to an imported family.
+    frame.layoutOwner = layoutOwner ? layoutOwner : this;
+    for (size_t i = 0; i < args.size(); ++i)
+        frame.symbols.emplace(params[i].name(), Meta{args[i]});
+    auto& ctor = named ? *named : unit.records[key];
+    if (!named) {
+        auto& symbol = context.create<I::TypeSymbol>(source(site), name + "$" + std::to_string(unit.serial++), unit.module);
+        ctor.record = &builder.types.record(symbol);
+        ctor.module = unit.module;
+    }
+    // Publish the shell before resolving fields so self pointers can refer to it.
+    unit.building.emplace(key, &ctor);
+    frame.defineFields(ctor, decl.body(), false, source(site));
+    unit.building.erase(key);
+    if (!named) unit.generated.push_back(&builder.types.definition(*ctor.record));
+    if (!named) {
+        auto& owner = *frame.layoutOwner;
+        owner.run.pendingLayouts.emplace_back(site, ctor.record);
+        if (!layoutOwner && owner.run.layoutsReady) {
+            for (auto& [at, record] : owner.run.pendingLayouts)
+                located(at, [&] { owner.checkLayout(*record); });
+            owner.run.pendingLayouts.clear();
+        }
+    }
+    return ctor;
+}
+
+const Translation::Callable& Translation::recordConstructor(Run& unit, const std::string& name,
+        A::CallExpr call, I::Values& prepared) {
+    auto decl = unit.families.at(name);
+    auto fields = decl.body().statements();
+    auto args = call.arguments();
+    prepared.resize(args.size());
+    std::map<std::string, const I::Type*> bindings;
+    for (auto param : decl.parameters()) bindings.emplace(param.name(), nullptr);
+    for (size_t i = 0; i < args.size(); ++i) {
+        auto arg = args[i];
+        size_t index = i;
+        if (arg.is<A::NamedArg>()) {
+            auto named = arg.as<A::NamedArg>();
+            arg = named.value();
+            index = 0;
+            while (index < fields.size() && fields[index].as<A::VarDecl>().name().name() != named.name()) ++index;
+            if (index == fields.size()) throw std::invalid_argument("Unknown field: " + named.name());
+        }
+        if (index >= fields.size()) throw std::invalid_argument("Too many arguments: " + name);
+        auto pattern = fields[index].as<A::VarDecl>().type().value();
+        if (pattern.is<A::ConstType>()) pattern = pattern.as<A::ConstType>().base();
+        if (!pattern.is<A::NamedType>() || arg.is<A::NullLiteral>()) continue;
+        auto it = bindings.find(pattern.as<A::NamedType>().name());
+        if (it == bindings.end()) continue;
+        prepared[i] = &expression(arg);
+        auto type = &prepared[i]->type;
+        if (it->second && it->second != type)
+            throw std::invalid_argument("Conflicting types for " + name + "." + it->first);
+        it->second = type;
+    }
+    I::Types types;
+    for (auto param : decl.parameters()) {
+        auto t = bindings.at(param.name());
+        if (!t) throw std::invalid_argument("Cannot infer type argument: " + name + "." + param.name());
+        types.push_back(t);
+    }
+    return instantiateRecord(unit, name, types, call);
+}
+
 static A::Identifier recordName(A::Decl decl) {
+    if (decl.is<A::RecordSpecialization>()) return decl.as<A::RecordSpecialization>().name();
     return decl.is<A::UnionDecl>() ? decl.as<A::UnionDecl>().name() : decl.as<A::StructDecl>().name();
 }
 
@@ -763,7 +883,7 @@ void Translation::declareType(A::Decl decl) {
     run.namedTypes.emplace(name, &type);
     // Only generated view constructors accept a raw owner and method slots.
     // The public class name is reserved for its field-based factory.
-    auto body = decl.is<A::UnionDecl>() ? A::OptionalChild<A::Block>{} : decl.as<A::StructDecl>().body();
+    auto body = decl.is<A::StructDecl>() ? decl.as<A::StructDecl>().body() : A::OptionalChild<A::Block>{};
     auto fields = body ? body.value().statements() : std::vector<A::Stmt>{};
     bool view = !fields.empty() && fields.front().is<A::VarDecl>() &&
                 fields.front().as<A::VarDecl>().name().name() == "$owner";
@@ -788,30 +908,45 @@ const I::ValueExpr* Translation::defaultValue(A::OptionalChild<A::Expr> syntax,
     });
 }
 
+void Translation::defineFields(Callable& ctor, A::Block body, bool overlap, I::Origin at) {
+    auto& symbol = ctor.record->symbol;
+    std::vector<const I::FieldSymbol*> fields;
+    for (auto s : body.statements()) {
+        auto field = s.as<A::VarDecl>();
+        auto name = field.name().name();
+        if (!field.type())
+            throw std::invalid_argument("Expected explicitly typed field: " + name);
+        auto syntax = field.type().value();
+        const bool writable = !syntax.is<A::ConstType>();
+        if (!writable) syntax = syntax.as<A::ConstType>().base();
+        if (syntax.is<A::RefType>()) throw std::invalid_argument("Reference fields are unsupported");
+        const auto& t = type(syntax);
+        if (!overlap) ctor.parameters.push_back({name, &t, defaultValue(field.initializer(), t, name)});
+        fields.push_back(&context.create<I::FieldSymbol>(source(field), name, t, writable, &symbol));
+    }
+    builder.types.define(context.create<I::StructDecl>(at, symbol, std::move(fields), overlap));
+}
+
 void Translation::prescan(A::Decl decl) {
+    if (decl.is<A::RecordSpecialization>()) {
+        auto spec = decl.as<A::RecordSpecialization>();
+        auto name = spec.family().name();
+        auto unit = recordFamily(name);
+        if (!unit) throw std::invalid_argument("Unknown record template: " + name);
+        I::Types args;
+        for (auto arg : spec.arguments()) args.push_back(&type(arg));
+        instantiateRecord(*unit, name, args, decl, &run.callables.at(spec.name().name()).front());
+        return;
+    }
     if (decl.is<A::StructDecl>() || decl.is<A::UnionDecl>()) {
         const bool overlap = decl.is<A::UnionDecl>();
         const auto& symbol = static_cast<const I::StructType&>(*run.namedTypes.at(recordName(decl).name())).symbol;
         if (!overlap && !decl.as<A::StructDecl>().body())
             throw std::invalid_argument("Missing struct body: " + symbol.name);
         auto body = overlap ? decl.as<A::UnionDecl>().body() : decl.as<A::StructDecl>().body().value();
-        std::vector<const I::FieldSymbol*> fields;
         auto hidden = "$view$" + symbol.name;
         auto& ctor = run.callables.at(run.callables.contains(hidden) ? hidden : symbol.name).front();
-        for (auto s : body.statements()) {
-            auto field = s.as<A::VarDecl>();
-            auto name = field.name().name();
-            if (!field.type())
-                throw std::invalid_argument("Expected explicitly typed field: " + name);
-            auto syntax = field.type().value();
-            const bool writable = !syntax.is<A::ConstType>();
-            if (!writable) syntax = syntax.as<A::ConstType>().base();
-            if (syntax.is<A::RefType>()) throw std::invalid_argument("Reference fields are unsupported");
-            const auto& t = type(syntax);
-            if (!overlap) ctor.parameters.push_back({name, &t, defaultValue(field.initializer(), t, name)});
-            fields.push_back(&context.create<I::FieldSymbol>(source(field), name, t, writable, &symbol));
-        }
-        builder.types.define(context.create<I::StructDecl>(source(decl), symbol, std::move(fields), overlap));
+        defineFields(ctor, body, overlap, source(decl));
         return;
     }
     if (decl.is<A::MacroDecl>()) {
@@ -1196,10 +1331,47 @@ const I::Module& IRTranslate::module(I::IRContext& ctx, const std::vector<A::Dec
     return passes.run(ctx, result);
 }
 
+void Translation::checkLayout(const I::StructType& root) {
+    // Pointer fields break cycles. Arrays still embed their elements by value.
+    std::set<const I::StructType*> active;
+    auto visit = [&](auto& self, const I::StructType& record) -> void {
+        if (run.checkedLayouts.contains(&record)) return;
+        if (!active.insert(&record).second)
+            throw std::invalid_argument("Recursive value field in " + record.symbol.name);
+        for (auto field : builder.types.definition(record).fields) {
+            auto member = &field->type;
+            while (auto array = dynamic_cast<const I::ArrayType*>(member))
+                member = &array->element;
+            if (auto nested = dynamic_cast<const I::StructType*>(member)) self(self, *nested);
+        }
+        active.erase(&record);
+        run.checkedLayouts.insert(&record);
+    };
+    visit(visit, root);
+}
+
 const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declarations) {
+    run.layoutsReady = false;
     auto& t = *this;
     for (auto d : declarations)
-        if (d.is<A::UnionDecl>() || d.is<A::StructDecl>() || d.is<A::EnumDecl>()) located(d, [&] { t.declareType(d); });
+        if (d.is<A::RecordSpecialization>() || d.is<A::UnionDecl>() || d.is<A::StructDecl>() || d.is<A::EnumDecl>())
+            located(d, [&] { t.declareType(d); });
+    for (auto d : declarations) {
+        if (!d.is<A::GenericStructDecl>()) continue;
+        located(d, [&] {
+            auto family = d.as<A::GenericStructDecl>();
+            auto name = family.name().name();
+            if (run.namedTypes.contains(name) || !run.families.emplace(name, family).second)
+                throw std::invalid_argument("Duplicate type: " + name);
+            std::set<std::string> parameters;
+            for (auto param : family.parameters())
+                if (!parameters.insert(param.name()).second)
+                    throw std::invalid_argument("Duplicate type parameter: " + param.name());
+            for (auto field : family.body().statements())
+                if (!field.is<A::VarDecl>() || !field.as<A::VarDecl>().type())
+                    throw std::invalid_argument("Expected explicitly typed field in " + name);
+        });
+    }
     // Resolve annotation definitions independently of declaration order.
     for (auto d : declarations) {
         if (d.is<A::AnnotationDecl>()) {
@@ -1274,7 +1446,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
             continue;
         }
         if (d.is<A::ImportDecl>() || d.is<A::EnumDecl>() ||
-            d.is<A::LifecycleDecl>() || d.is<A::AnnotationDecl>()) continue;
+            d.is<A::GenericStructDecl>() || d.is<A::LifecycleDecl>() || d.is<A::AnnotationDecl>()) continue;
         if (d.is<A::VarDecl>()) {
             located(d, [&] {
                 auto decl = d.as<A::VarDecl>();
@@ -1315,30 +1487,20 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
         if (!run.globals.contains(name)) located(decl, [&] { t.read(decl.name()); });
     }
 
-    // A cycle consisting entirely of by-value fields has no finite layout.
-    std::set<const I::TypeSymbol*> active, complete;
-    auto visit = [&](auto& self, const I::TypeSymbol* record) -> void {
-        if (complete.count(record)) return;
-        if (!active.insert(record).second)
-            throw std::invalid_argument("Recursive value field in " + record->name);
-        for (auto field : builder.types.definition(builder.types.record(*record)).fields) {
-            auto member = &field->type;
-            while (auto array = dynamic_cast<const I::ArrayType*>(member))
-                member = &array->element;
-            if (auto nested = dynamic_cast<const I::StructType*>(member))
-                self(self, &nested->symbol);
-        }
-        active.erase(record);
-        complete.insert(record);
-    };
+    run.layoutsReady = true;
+    for (auto d : declarations)
+        if (d.is<A::RecordSpecialization>() || d.is<A::UnionDecl>() || d.is<A::StructDecl>())
+            located(d, [&] { checkLayout(static_cast<const I::StructType&>(*run.namedTypes.at(recordName(d).name()))); });
+    for (auto& [at, record] : run.pendingLayouts)
+        located(at, [&] { checkLayout(*record); });
+    run.pendingLayouts.clear();
     I::Declarations members;
     for (auto d : declarations) {
         if (d.is<A::EnumDecl>()) {
             auto type = run.namedTypes.at(d.as<A::EnumDecl>().name().name());
             members.push_back(&context.create<I::EnumDecl>(source(d), static_cast<const I::EnumType&>(*type)));
-        } else if (d.is<A::UnionDecl>() || d.is<A::StructDecl>()) {
+        } else if (d.is<A::RecordSpecialization>() || d.is<A::UnionDecl>() || d.is<A::StructDecl>()) {
             const auto& record = static_cast<const I::StructType&>(*run.namedTypes.at(recordName(d).name())).symbol;
-            located(d, [&] { visit(visit, &record); });
             const auto& layout = builder.types.definition(builder.types.record(record));
             if (layout.isUnion) {
                 auto check = [&](auto& self, const I::Type& type) -> void {
@@ -1418,7 +1580,7 @@ void Translation::Run::publish(const std::string& name, const I::Module& result,
     // Lifecycle and partial-evaluation rules currently consult their defining
     // syntax. Keep those units intact until these rules have a portable form.
     auto syntaxOnly = [&] { io.publish(name, {}, declarations); };
-    if (!interpreterOnly.empty() || !annotations.empty()) return syntaxOnly();
+    if (!families.empty() || !interpreterOnly.empty() || !annotations.empty()) return syntaxOnly();
     // Already materialized specializations may share generated declarations.
     // Preserve their generating unit when that relationship is not portable.
     for (auto& [fn, demand] : demands)
@@ -1431,7 +1593,7 @@ void Translation::Run::publish(const std::string& name, const I::Module& result,
             image.imports.push_back(d.as<A::ImportDecl>().path());
             continue;
         }
-        if (d.is<A::LifecycleDecl>()) return syntaxOnly();
+        if (d.is<A::RecordSpecialization>() || d.is<A::LifecycleDecl>()) return syntaxOnly();
         if (d.is<A::StructDecl>() || d.is<A::UnionDecl>() || d.is<A::EnumDecl>()) continue;
         if (auto it = this->declarations.find(d.node()); it != this->declarations.end() &&
             !demands.contains(it->second->function)) continue;
@@ -1523,7 +1685,8 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
             // retain module semantics, even if reached through a local import.
             bool hasFunctionOrRecord = false, hasImport = false, hasStatement = false;
             for (auto item : items) {
-                if (item.is<A::FunctionDecl>() || item.is<A::UnionDecl>() || item.is<A::StructDecl>() || item.is<A::EnumDecl>()) hasFunctionOrRecord = true;
+                if (item.is<A::GenericStructDecl>() || item.is<A::RecordSpecialization>() ||
+                    item.is<A::FunctionDecl>() || item.is<A::UnionDecl>() || item.is<A::StructDecl>() || item.is<A::EnumDecl>()) hasFunctionOrRecord = true;
                 else if (item.is<A::ImportDecl>()) hasImport = true;
                 else if (!item.is<A::MacroDecl>() && !item.is<A::VarDecl>()) hasStatement = true;
             }
@@ -1769,12 +1932,76 @@ const I::Stmt& Translation::lifetime(const I::PlaceExpr& place, Event event) {
     };
     if (event != Event::Exit) appendFields();
     for (auto& [priority, fn] : run.lifecycle.handlers(place.type, event)) {
-        const auto& call = builder.call(*fn, {&builder.load(place)});
+        const auto& load = builder.load(place);
+        // Compiler-generated guarded drops are not user reads of moved storage.
+        if (event == Event::Exit && !run.ownershipProvider.empty()) run.ownership.implicitDrops.insert(&load);
+        const auto& call = builder.call(*fn, {&load});
         actions.push_back(&context.create<I::ExprStmt>(origin, call));
     }
     if (event == Event::Exit) appendFields();
     if (actions.size() == 1) return *actions.front();
     return context.create<I::BlockStmt>(origin, std::move(actions));
+}
+
+// A checked move transfers the exit action to the destination. A per-binding
+// flag keeps previously emitted returns, loop exits and reinitialization correct.
+const I::LocalSymbol* Translation::liveFlag(const I::LocalSymbol& variable) const {
+    for (auto scope = this; scope; scope = scope->parent)
+        if (auto it = scope->liveFlags.find(&variable); it != scope->liveFlags.end()) return it->second;
+    return nullptr;
+}
+
+const I::Stmt& Translation::releaseOwner(const I::PlaceExpr& place) {
+    const auto& action = lifetime(place, Event::Exit);
+    if (auto local = dynamic_cast<const I::LocalRefExpr*>(&place))
+        if (auto flag = liveFlag(local->variable))
+            return context.create<I::IfStmt>(place.origin, builder.load(builder.local(*flag)), action);
+    return action;
+}
+
+const I::Stmt& Translation::registerOwner(const I::VariableDeclStmt& decl) {
+    auto& local = decl.variable;
+    const I::CleanupStmt* action = nullptr;
+    if (managed(local.type, Event::Exit)) {
+        if (!run.ownershipProvider.empty()) {
+            auto& boolean = builder.types.primitive(I::TypeKind::Bool);
+            liveFlags.emplace(&local, &context.create<I::LocalSymbol>(decl.origin, "$live." + local.name,
+                                                                      boolean, true, localOwner));
+        }
+        action = &cleanup(releaseOwner(builder.local(local)));
+        registered.push_back(action);
+    }
+    owners.emplace(&local, action);
+    return decl;
+}
+
+void Translation::appendLocal(I::Statements& stmts, const I::Stmt& stmt) {
+    if (auto decl = dynamic_cast<const I::VariableDeclStmt*>(&stmt)) {
+        if (auto flag = liveFlag(decl->variable)) {
+            auto& initial = context.create<I::BoolConstant>(stmt.origin, flag->type, true);
+            stmts.push_back(&context.create<I::VariableDeclStmt>(stmt.origin, *flag, &initial));
+        }
+    }
+    stmts.push_back(&stmt);
+}
+
+const I::ValueExpr& Translation::replace(const I::PlaceExpr& target, const I::ValueExpr& rhs, bool move) {
+    if (!managed(target.type)) return builder.assign(target, rhs);
+    if (!function && localOwner) throw std::invalid_argument("Cannot defer managed reassignment");
+    auto local = dynamic_cast<const I::LocalRefExpr*>(&target);
+    if (!local) throw std::invalid_argument("Managed reassignment requires a local variable");
+    if (&rhs.type != &target.type) throw std::invalid_argument("Invalid assignment");
+    // Evaluate and retain the incoming value before releasing the old one.
+    const auto& tmp = context.create<I::LocalSymbol>(target.origin, "replacement", target.type, false, localOwner);
+    I::Statements actions;
+    if (managed(target.type, Event::Exit)) actions.push_back(&releaseOwner(target));
+    if (auto flag = liveFlag(local->variable)) {
+        auto& yes = context.create<I::BoolConstant>(target.origin, flag->type, true);
+        actions.push_back(&context.create<I::ExprStmt>(target.origin, builder.assign(builder.local(*flag), yes)));
+    }
+    auto& body = context.create<I::BlockStmt>(target.origin, std::move(actions));
+    auto& store = builder.assign(target, builder.load(builder.local(tmp)));
+    return builder.let(tmp, move ? rhs : own(rhs), context.create<I::BlockExpr>(target.origin, body, store));
 }
 
 const I::CleanupStmt& Translation::cleanup(const I::Stmt& action) {
@@ -1816,7 +2043,9 @@ const I::Stmt& Translation::branch(A::Stmt item) {
     if (item.is<A::DeferStmt>()) return scope.block({item});
     const auto& stmt = scope.statement(item);
     if (scope.registered.empty()) return stmt;
-    return context.create<I::BlockStmt>(source(item), I::Statements{&stmt}, scope.registered);
+    I::Statements statements;
+    scope.appendLocal(statements, stmt);
+    return context.create<I::BlockStmt>(source(item), std::move(statements), scope.registered);
 }
 
 const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items, I::Statements stmts) {
@@ -1841,7 +2070,7 @@ const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items, I::Sta
         if (item.is<A::VarDecl>() && located(item, [&] { return bindConstant(item.as<A::VarDecl>()); }))
             continue;
         const auto& lowered = statement(item);
-        stmts.push_back(&lowered);
+        appendLocal(stmts, lowered);
         // Snapshot only after registration. Earlier exits must not run this action.
         if (auto cleanup = dynamic_cast<const I::CleanupStmt*>(&lowered))
             registered.push_back(cleanup);
@@ -1862,6 +2091,15 @@ static std::pair<std::string, std::string> qualifiedName(A::MemberExpr member) {
 }
 
 const I::Type& Translation::reflectionTarget(A::Expr expr) {
+    if (expr.is<A::CallExpr>()) {
+        auto call = expr.as<A::CallExpr>();
+        std::string family;
+        if (auto unit = recordFamily(call.callee(), family)) {
+            I::Types args;
+            for (auto arg : call.arguments()) args.push_back(&reflectionTarget(arg));
+            return *instantiateRecord(*unit, family, args, expr).record;
+        }
+    }
     if (auto value = evaluate(expr)) {
         if (auto type = std::get_if<const I::Type*>(&*value)) return **type;
         throw std::invalid_argument("Expected a compile-time Type");
@@ -2105,6 +2343,20 @@ const I::ValueExpr& Translation::genericCall(const I::FunctionSymbol& fn, const 
 
 const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     auto callee = syntax.callee();
+    std::string family;
+    if (callee.is<A::CallExpr>()) {
+        auto inner = callee.as<A::CallExpr>();
+        if (auto unit = recordFamily(inner.callee(), family)) {
+            I::Types args;
+            for (auto arg : inner.arguments()) args.push_back(&reflectionTarget(arg));
+            return apply(instantiateRecord(*unit, family, args, inner), syntax.arguments());
+        }
+    }
+    if (auto unit = recordFamily(callee, family)) {
+        I::Values prepared;
+        auto& ctor = recordConstructor(*unit, family, syntax, prepared);
+        return apply(ctor, syntax.arguments(), prepared);
+    }
     auto convert = [&](const Meta& target, A::Expr operand) -> const I::ValueExpr& {
         auto type = std::get_if<const I::Type*>(&target);
         if (!type) throw std::invalid_argument("Expected Type as conversion target");
@@ -3154,23 +3406,32 @@ IRTranslate::IRTranslate() {
         if (target.type.kind == I::TypeKind::Pointer && (a.op() == "+=" || a.op() == "-="))
             return t.context.create<I::PointerUpdateExpr>(source(e), t.builder.types.primitive(I::TypeKind::Void),
                                                            target, t.expression(a.value()), a.op() == "-=");
-        if (a.op() == "+=" && a.target().is<A::Identifier>() && !t.run.ownershipProvider.empty()) {
-            const auto& value = t.checkedExpression(a.value(), target.type);
-            return t.builder.assign(target, t.builder.binary(I::BinaryOp::Add, t.builder.load(target), value));
-        }
-        if (a.op() != "=") throw std::invalid_argument("Unsupported assignment: " + a.op());
-        const auto& rhs = t.checkedExpression(a.value(), target.type);
-        if (!t.managed(target.type)) return t.builder.assign(target, rhs);
-        if (!t.function && t.localOwner)
-            throw std::invalid_argument("Cannot defer managed reassignment");
-        if (!dynamic_cast<const I::LocalRefExpr*>(&target))
-            throw std::invalid_argument("Managed reassignment requires a local variable");
-        // Acquire first so self-assignment cannot destroy the incoming value.
-        const auto& tmp = t.context.create<I::LocalSymbol>(source(e), "replacement", target.type, false, t.localOwner);
-        const auto& body = t.context.create<I::BlockStmt>(source(e), I::Statements{&t.lifetime(target, Translation::Event::Exit)});
-        const auto& store = t.builder.assign(target, t.builder.load(t.builder.local(tmp)));
-        if (&rhs.type != &target.type) throw std::invalid_argument("Invalid assignment");
-        return t.builder.let(tmp, t.own(rhs), t.context.create<I::BlockExpr>(source(e), body, store));
+        if (a.op() == "=") return t.replace(target, t.checkedExpression(a.value(), target.type), false);
+        static const std::map<std::string, I::BinaryOp> operations{
+            {"+=", I::BinaryOp::Add}, {"-=", I::BinaryOp::Subtract}, {"*=", I::BinaryOp::Multiply},
+            {"/=", I::BinaryOp::Divide}, {"%=", I::BinaryOp::Remainder}
+        };
+        auto op = operations.find(a.op());
+        if (op == operations.end()) throw std::invalid_argument("Unsupported assignment: " + a.op());
+        auto update = [&](const I::PlaceExpr& slot) -> const I::ValueExpr& {
+            auto& old = t.builder.load(slot);
+            if (slot.type.kind == I::TypeKind::Struct || slot.type.kind == I::TypeKind::Enum) {
+                auto& next = t.operatorCall(a.op().substr(0, 1), {a.target(), a.value()}, {&old, nullptr});
+                return t.replace(slot, next, false);
+            }
+            auto& value = t.checkedExpression(a.value(), slot.type);
+            return t.builder.assign(slot, t.builder.binary(op->second, old, value));
+        };
+        // A subscript, field base or dereference may have observable effects.
+        // Bind its address once, before both the old value and the RHS.
+        if (dynamic_cast<const I::LocalRefExpr*>(&target) || dynamic_cast<const I::ParameterRefExpr*>(&target) ||
+            (a.target().is<A::Identifier>() && dynamic_cast<const I::DereferenceExpr*>(&target)))
+            return update(target);
+        auto& address = t.builder.addressOf(target);
+        auto& temp = t.context.create<I::LocalSymbol>(source(e), "$slot", address.type, false, t.localOwner);
+        auto& slot = t.context.create<I::DereferenceExpr>(source(e), target.type, target.writable,
+                                                         t.builder.load(t.builder.local(temp)));
+        return t.builder.let(temp, address, update(slot));
     });
     onExpr(A::CastExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto cast = e.as<A::CastExpr>();
@@ -3265,14 +3526,7 @@ IRTranslate::IRTranslate() {
         const auto& decl = t.context.create<I::VariableDeclStmt>(t.builder.source(), v, value);
         if (reference) t.run.ownership.references.insert(&v);
         t.symbols.emplace(name, &v);
-        if (managed) {
-            const I::CleanupStmt* action = nullptr;
-            if (t.managed(type, Translation::Event::Exit)) {
-                action = &t.cleanup(t.lifetime(t.builder.local(v), Translation::Event::Exit));
-                t.registered.push_back(action);
-            }
-            t.owners.emplace(&v, action);
-        }
+        if (managed) return t.registerOwner(decl);
         return decl;
     };
     onStmt(A::VarDecl::kindName(), declareLocal);
@@ -3284,11 +3538,35 @@ IRTranslate::IRTranslate() {
             throw std::invalid_argument("Move requires a source binding");
         const auto& value = t.builder.load(t.place(rhs));
         if (value.type.kind == I::TypeKind::Slice) throw std::invalid_argument("Cannot move a borrowed slice");
-        if (t.managed(value.type)) throw std::invalid_argument("Cannot move a lifecycle-managed binding");
+        bool managed = t.managed(value.type);
+        const I::ValueExpr* incoming = &value;
+        if (managed) {
+            auto from = dynamic_cast<const I::LocalRefExpr*>(&value.place);
+            if (!from || t.run.ownershipProvider.empty())
+                throw std::invalid_argument("Managed move requires an owned local");
+            bool owned = false;
+            for (auto scope = &t; scope; scope = scope->parent)
+                if (scope->owners.contains(&from->variable)) { owned = true; break; }
+            if (!owned) throw std::invalid_argument("Cannot move borrowed storage");
+            incoming = &t.notifyBinding(value, Translation::Event::Moved);
+            if (auto flag = t.liveFlag(from->variable)) {
+                auto& no = t.context.create<I::BoolConstant>(source(s), flag->type, false);
+                auto& clear = t.builder.assign(t.builder.local(*flag), no);
+                auto& stmt = t.context.create<I::ExprStmt>(source(s), clear);
+                auto& body = t.context.create<I::BlockStmt>(source(s), I::Statements{&stmt});
+                incoming = &t.context.create<I::BlockExpr>(source(s), body, *incoming);
+            }
+        }
         t.run.ownership.moves.insert(&value);
         if (!fresh) {
             const auto& target = t.place(s.as<A::MoveStmt>().target());
-            return t.context.create<I::ExprStmt>(source(s), t.builder.assign(target, value));
+            if (managed) {
+                auto dest = dynamic_cast<const I::LocalRefExpr*>(&target);
+                if (!dest) throw std::invalid_argument("Managed move requires a local destination");
+                if (&dest->variable == &dynamic_cast<const I::LocalRefExpr&>(value.place).variable)
+                    throw std::invalid_argument("overlapping move");
+            }
+            return t.context.create<I::ExprStmt>(source(s), t.replace(target, *incoming, true));
         }
         auto decl = s.as<A::MoveDecl>();
         auto name = decl.name().name();
@@ -3298,7 +3576,9 @@ IRTranslate::IRTranslate() {
         const auto& local = t.context.create<I::LocalSymbol>(source(s), name, type, true, t.localOwner);
         if (!t.symbols.emplace(name, &local).second)
             throw std::invalid_argument("Duplicate variable: " + name);
-        return t.context.create<I::VariableDeclStmt>(source(s), local, &value);
+        auto& binding = t.context.create<I::VariableDeclStmt>(source(s), local, incoming);
+        if (managed) return t.registerOwner(binding);
+        return binding;
     };
     onStmt(A::MoveDecl::kindName(), move);
     onStmt(A::MoveStmt::kindName(), move);
@@ -3421,7 +3701,10 @@ IRTranslate::IRTranslate() {
         // Keep initializer storage alive through the exit edge of the loop.
         const auto& empty = t.context.create<I::BlockStmt>(source(s), I::Statements{});
         const auto& counted = t.context.create<I::ForStmt>(source(s), *iteration.loop, empty, cond, step, body);
-        return t.context.create<I::BlockStmt>(source(s), I::Statements{&init, &counted}, scope.registered);
+        I::Statements statements;
+        scope.appendLocal(statements, init);
+        statements.push_back(&counted);
+        return t.context.create<I::BlockStmt>(source(s), std::move(statements), scope.registered);
     });
     onStmt(A::BreakStmt::kindName(), [](Translation& t, A::Stmt) -> const I::Stmt& {
         if (!t.loop) throw std::invalid_argument("Break outside loop");

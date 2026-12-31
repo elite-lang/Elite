@@ -75,6 +75,7 @@ private:
     friend class IRTranslate;
     struct Run;
     Run& run;
+    Translation* layoutOwner = nullptr;
     struct Imports {
         std::map<std::string, Run*> units;
         std::map<std::string, std::set<std::string>> qualifiers;
@@ -97,6 +98,12 @@ private:
     const IR::LabelSymbol* region = nullptr;
     IR::Cleanups registered;
     std::map<const IR::LocalSymbol*, const IR::CleanupStmt*> owners;
+    std::map<const IR::LocalSymbol*, const IR::LocalSymbol*> liveFlags;
+    const IR::LocalSymbol* liveFlag(const IR::LocalSymbol&) const;
+    void appendLocal(IR::Statements&, const IR::Stmt&);
+    const IR::Stmt& registerOwner(const IR::VariableDeclStmt&);
+    const IR::Stmt& releaseOwner(const IR::PlaceExpr&);
+    const IR::ValueExpr& replace(const IR::PlaceExpr&, const IR::ValueExpr&, bool move);
     using Event = Lifecycle::Event;
     bool managed(const IR::Type&, std::optional<Event> = {}) const;
     const IR::Stmt& lifetime(const IR::PlaceExpr&, Event);
@@ -196,6 +203,12 @@ private:
         std::vector<std::pair<std::string, std::string>> variables;
         IR::Types placeholders;
     };
+    Run* recordFamily(const std::string& name, const std::string& package = {}) const;
+    Run* recordFamily(AST::Expr callee, std::string& name) const;
+    const Callable& instantiateRecord(Run&, const std::string&, const IR::Types&, AST::Syntax, Callable* = nullptr);
+    const Callable& recordConstructor(Run&, const std::string&, AST::CallExpr, IR::Values&);
+    void defineFields(Callable&, AST::Block, bool, IR::Origin);
+    void checkLayout(const IR::StructType&);
     const IR::Type& placeholder(size_t index);
     bool declareGeneric(Callable&, AST::FunctionDecl);
     bool satisfies(const IR::Type&, const std::string&);

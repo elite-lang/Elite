@@ -1,0 +1,168 @@
+#case nested record instances and a pointer back to the named specialization
+<<< node
+struct Box(T: Type) { let value: T; }
+struct Node(T: Type) { let value: T; let next: *Node(T); }
+specialize IntNode = Node(Int);
+func get(x: Box(Box(Int))) -> Int { return x.value.value; }
+func main() -> Int {
+    let tail = IntNode(2, null);
+    let head = IntNode(40, &tail);
+    let b = Box(Box(Int))(Box(Int)(head.value));
+    return get(b) + head.next.value;
+}
+>>> --run
+exit 42
+#case end
+#case named type arguments compose with standard vector and retain field names
+<<< pair
+struct Duo(T: Type, U: Type) { let T: T; let other: U; }
+specialize Entry = Duo(Int, String);
+specialize Entries = std.Vector(Entry);
+func main() -> Int {
+    let xs = makeEntries();
+    xs.push(Entry(40, "ab"));
+    let first = xs.getOr(0, Entry(0, ""));
+    return first.T + len(first.other);
+}
+>>> --run
+exit 42
+#case end
+#case compound assignments evaluate the place once and dispatch overloads
+<<< assignment
+struct Box(T: Type) { let n: T; }
+operator +(a: Box(Int), b: Int) -> Box(Int) { return Box(Int)(a.n + b); }
+func main() -> Int {
+    let i = 0;
+    let a = [2, 12, 3];
+    a[i++] *= 10;
+    a[i++] /= 2;
+    a[i++] %= 2;
+    let b = Box(Int)(a[0] + a[1] + a[2]);
+    b += 18;
+    b.n -= i;
+    if (i != 3) { return 1; }
+    return b.n;
+}
+>>> --run
+exit 42
+#case end
+#case compound arithmetic agrees at compile time and runtime
+<<< arithmetic
+func f(x: Int) -> Int {
+    let n = x;
+    n += 3;
+    n *= 5;
+    n -= 1;
+    n /= 2;
+    n %= 50;
+    return n;
+}
+func main() -> Int {
+    const expected = eval(f(14));
+    let n = 14;
+    if (f(n) != expected) { return 0; }
+    return expected;
+}
+>>> --run
+exit 42
+#case end
+#case moving and replacing managed wrappers fires one drop per owned value
+<<< managed
+>>> --run {root}/packages/managed_example/main.e
+exit 42
+stdout:
+MCMABA
+#case end
+#case direct recursive value has no finite layout
+<<< recursive
+struct Link(T: Type) { let next: Link(T); }
+specialize Bad = Link(Int);
+>>> --check
+exit 1
+stderr:
+{input}: 2:1: Recursive value field in Bad
+#case end
+#case reject incorrect record argument count
+<<< arity
+struct Pair(A: Type, B: Type) { let x: A; let y: B; }
+specialize Bad = Pair(Int);
+>>> --check
+exit 1
+stderr:
+{input}: 2:1: Wrong type argument count: Pair
+#case end
+#case target address and old value precede a side-effecting right side
+<<< once
+func change(p: *Int) -> Int { *p = 99; return 2; }
+func main() -> Int {
+    let i = 0;
+    let a = [40, 0];
+    a[i++] += change(&a[0]);
+    if (i != 1 || a[1] != 0) { return 1; }
+    return a[0];
+}
+>>> --run
+exit 42
+#case end
+#case immutable record fields cannot be modified by a compound operation
+<<< readonly
+struct Box(T: Type) { let value: T; }
+func main() -> Int {
+    let b: const Box(Int) = Box(Int)(40);
+    b.value += 2;
+    return b.value;
+}
+>>> --check
+exit 1
+stderr:
+{input}: 4:5: Invalid assignment
+#case end
+#case infer distinct instances from named arguments and evaluate each initializer once
+<<< infer
+struct Pair(T: Type, U: Type) { let x: T; let y: U; let n: Int = 1; }
+func total(p: Pair(Int, Bool)) -> Int {
+    if (p.y) { return p.x + p.n; }
+    return 0;
+}
+func main() -> Int {
+    let i = 40;
+    let p = Pair(y: true, x: i++);
+    let q = Pair(false, i);
+    if (q.x || q.y != 41) { return 1; }
+    return total(p) + 1;
+}
+>>> --run
+exit 42
+#case end
+#case repeated type parameters must agree
+<<< mismatch
+struct Pair(T: Type) { let x: T; let y: T; }
+func main() -> Int {
+    let p = Pair(42, true);
+    return p.x;
+}
+>>> --check
+exit 1
+stderr:
+{input}: 3:13: Conflicting types for Pair.T
+#case end
+#case a parameter with no supplied value needs explicit type arguments
+<<< missing
+struct Defaulted(T: Type) { let value: T = 42; }
+func main() -> Int {
+    let x = Defaulted();
+    return x.value;
+}
+>>> --check
+exit 1
+stderr:
+{input}: 3:13: Cannot infer type argument: Defaulted.T
+#case end
+#case nested constructor inference reuses the explicit parameter type
+<<< nested
+struct Box(T: Type) { let value: T; }
+func read(box: Box(Box(Int))) -> Int { return box.value.value; }
+func main() -> Int { return read(Box(Box(42))); }
+>>> --run
+exit 42
+#case end

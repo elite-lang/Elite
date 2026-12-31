@@ -174,6 +174,7 @@ struct Trace {
             return expr(x->offset);
         }
         if (auto x = dynamic_cast<const LoadExpr*>(&e)) {
+            if (metadata.implicitDrops.contains(x)) return;
             access(x->place, metadata.moves.contains(x) ? Op::Move : Op::Read);
             return;
         }

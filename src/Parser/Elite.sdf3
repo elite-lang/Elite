@@ -1,6 +1,6 @@
 module Elite
 context-free start-symbols Program
-context-free sorts Program Stmt Expr Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
+context-free sorts Program Stmt Expr TypeParameterName Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
 lexical syntax
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -90,7 +90,7 @@ context-free syntax
   Fragment.Block = Stmt*
   Expr.SpliceExpr = "$" "(" Expr ")"
   Type.NamedType = PATH
-  Type.ApplyType = ID "(" {Type ","}* ")"
+  Type.ApplyType = PATH "(" {Type ","}* ")"
   Type.PointerType = "*" Type
   Type.ConstType = ConstKeyword Type
   Type.RectArrayType = "[" Type ";" Expr "," {Expr ","}+ "]"
@@ -121,6 +121,9 @@ context-free syntax
   Stmt.MatchStmtTrailing = "match" Expr "{" {BlockArm ","}+ "," "}"
   BlockArm.MatchStmtArm = Expr "=>" Body
   Stmt.StdSpecialization = "specialize" Name "=" "std" "." Name "(" {Type ","}+ ")" ";"
+  TypeParameterName.Identifier = ID ":" "Type"
+  Stmt.GenericStructDecl = "struct" Name "(" {TypeParameterName ","}+ ")" Body
+  Stmt.RecordSpecialization = "specialize" Name "=" Name "(" {Type ","}+ ")" ";"
   Stmt.StructDecl = "struct" Name Body
   ConstKeyword = "const"
   Stmt.ConstDecl = ConstKeyword Name Annotation? "=" Expr ";"

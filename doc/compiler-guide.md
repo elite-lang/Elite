@@ -92,6 +92,36 @@ Copies of a container or file share its state. The last owner releases it automa
 
 Run [examples/stdlib/sources.e](../examples/stdlib/sources.e) from the checkout root to scan the standard library. StringView operations use byte offsets and borrow immutable input. Bind the view to a local before calling its methods. A StringBuilder is shared on assignment, while `clone()` creates independent storage and `toString()` interns an immutable snapshot. Filesystem results expose `ok` and a host error `code`. `resolveWithin` compares canonical path components but cannot prevent a later symlink swap.
 
+### Generic records and compound assignment
+
+Declare type parameters on a struct. Use a type application in annotations
+and construct with either `Box(Int)(42)` or `Box(42)`. A named specialization is a
+distinct nominal record. Import its defining module to reuse it across files.
+
+```elite
+struct Box(T: Type) { let value: T; }
+struct Node(T: Type) { let value: T; let next: *Node(T); }
+specialize IntNode = Node(Int);
+func main() -> Int {
+    let tail = IntNode(2, null);
+    let head = IntNode(40, &tail);
+    let b: Box(Int) = Box(head.value);
+    b.value += head.next.value;
+    return b.value;
+}
+```
+
+Import a template with `import boxes;` and use `boxes.Box(Int)` or
+`boxes.Box(42)`. The same template and resolved type arguments share an
+instance across files. Inference uses supplied fields whose type is a
+type parameter. Repeated occurrences must agree. Supply explicit type
+arguments when a parameter appears only inside another type or when
+all corresponding fields are omitted. Recursive links require indirection. See the [record tests](../test/golden/jit/records.golden).
+
+The arithmetic assignments `+=`, `-=`, `*=`, `/=` and `%=` evaluate the target
+once. The corresponding binary operation must produce the target type.
+Pointer updates support addition and subtraction of integer offsets.
+
 ### Named standard library specializations
 
 Declare `specialize Tokens = std.Vector(Token);` at file scope and call `makeTokens()` to construct a vector. The source compiler expands the embedded Elite templates for Vector, Map, Set, Pair, Option and Result. Each declaration creates a distinct nominal type. Import its defining file to share that type. Maps and sets require a strict weak ordering via `<` and iterate by sorted index. Assignment shares a container. Use `clone()` for independent storage or `cloneWith(fn)` to copy nested vector elements or map values. See [the parser snapshot example](../examples/stdlib/snapshots.e) and [the API reference](standard-library.md).
@@ -269,7 +299,7 @@ are compile errors. The priority never changes the order of different objects.
 |---|---|
 | `onBindingCreated` | A local receives its initial value, after any copy handler. |
 | `onBindingCopied` | A load supplies a new owner, including a copy of a borrowed parameter. |
-| `onBindingMoved` | A direct return of an owning local transfers its cleanup to the caller. |
+| `onBindingMoved` | A direct return or checked move transfers an owning local to another binding. |
 | `onScopeExit` | An owned value is released, including replaced values and temporaries. |
 
 - A local registers its action after initialization. Automatic actions and
@@ -283,8 +313,11 @@ are compile errors. The priority never changes the order of different objects.
   hook runs before its fields are released in reverse order. Bind a managed
   temporary to a local before projecting a field or element.
 - Managed locals require initialization. Managed assignment currently targets
-  whole locals only. Explicit move assignment, cycle collection and unwinding
-  after a trap are outside this protocol.
+  whole locals only. With `import ownership;`, `let dst := src;` transfers
+  ownership without copying. `dst := src;` also drops the previous live value
+  of the destination. Reinitializing a moved local restores its exit action.
+  See the [trace example](../packages/managed_example/main.e). Cycle collection
+  and unwinding after a trap are outside this protocol.
 
 The [OO interface](../library/oo/api.e) defines its own annotation names.
 
