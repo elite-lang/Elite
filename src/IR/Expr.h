@@ -31,6 +31,13 @@ using LocalRefExpr = VariableRef<LocalSymbol>;
 using GlobalRefExpr = VariableRef<GlobalSymbol>;
 using ParameterRefExpr = VariableRef<ParameterSymbol>;
 
+// A temporary supplies a read-only place for projections such as makePoint().x.
+struct MaterializeExpr final : PlaceExpr {
+    const ValueExpr& value;
+    MaterializeExpr(IRContext& c, Origin o, const ValueExpr& v)
+        : PlaceExpr(c, std::move(o), v.type, false), value(v) {}
+};
+
 struct FieldRefExpr final : PlaceExpr {
     const PlaceExpr& object;
     const FieldSymbol& field;

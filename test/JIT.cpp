@@ -1,4 +1,6 @@
 #include "Elite/JIT/JIT.h"
+#include "Parser/EliteGrammar.h"
+#include "Translater/IRTranslate.h"
 #include "Elite/CodeGen/CFunction.h"
 #include <zeroerr.h>
 
@@ -50,5 +52,36 @@ TEST_CASE("JIT lowers and executes typed Elite IR") {
 TEST_CASE("JIT rejects malformed assembly and invalid SSA") {
     CHECK_THROWS((JIT::Engine("bad input"), true));
     CHECK_THROWS((JIT::Engine("define i32 @main() { %x = add i32 %x, 1 ret i32 %x }"), true));
+}
+
+TEST_CASE("JIT executes parsed records, named constructors and nested field updates") {
+    auto parser = Sdf::eliteParser();
+    auto syntax = AST::Program(parser.parse(R"(
+        struct Point { let x: Int; let y: Int; }
+        struct Row { let tag: Byte = 1; let points: [Point; 2]; }
+        func point(x: Int) -> Point { return Point(y: 2, x: x); }
+        func sum(p: Point) -> Int { return p.x + p.y; }
+        func read(i: Int) -> Int {
+            let row = Row(points: [point(10), point(20)]);
+            row.points[i].x = row.points[i].x + point(5).x;
+            return sum(row.points[i]);
+        }
+        func main() -> Int { return read(0) + read(1); }
+    )"));
+    IR::IRContext ctx;
+    const auto& module = Translater::IRTranslate{}.translate(ctx, syntax, "records");
+    JIT::Engine jit(module);
+    CHECK_EQ(jit.run("read", 0), 17);
+    CHECK_EQ(jit.run("read", 1), 27);
+    CHECK_EQ(jit.run(), 44);
+}
+
+TEST_CASE("JIT reads a recursive record's default null pointer") {
+    auto parser = Sdf::eliteParser();
+    auto syntax = AST::Program(parser.parse(
+        "struct Node { let next: *Node = null; } func next() -> *Node { return Node().next; }"));
+    IR::IRContext ctx;
+    JIT::Engine jit(Translater::IRTranslate{}.translate(ctx, syntax, "recursive"));
+    CHECK(jit.run<void*>("next") == nullptr);
 }
 }

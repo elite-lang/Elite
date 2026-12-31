@@ -1,5 +1,6 @@
 #include "Elite/CodeGen/CFunction.h"
 #include "Elite/CodeGen/CodeGen.h"
+#include "Translater/IRTranslate.h"
 #include "FixtureGrammar.h"
 #include <zeroerr.h>
 
@@ -74,5 +75,54 @@ TEST_CASE("Program generates loops, short circuit conditions and branches") {
     CHECK(output.find("br label %loop.step") != std::string::npos);
     CHECK(output.find("br label %loop.exit") != std::string::npos);
     CHECK(output.find("ret i32 0") != std::string::npos);
+}
+
+TEST_CASE("Struct layout follows target pointer size, alignment and tail padding") {
+    auto parser = fixtures::compile();
+    Program root(parser.parse("struct Node { let tag: Byte; let next: *Node; let data: [Byte; 3]; }"));
+    IR::IRContext ctx;
+    const auto& mod = Translater::IRTranslate{}.translate(ctx, root, "test");
+    const auto& record = dynamic_cast<const IR::StructDecl&>(*mod.members.front());
+    auto small = CodeGen::layoutOf(record, llvm::DataLayout("e-p:32:32"));
+    auto large = CodeGen::layoutOf(record, llvm::DataLayout("e-p:64:64"));
+    const std::vector<std::uint64_t> offsets32{0, 4, 8};
+    const std::vector<std::uint64_t> offsets64{0, 8, 16};
+    CHECK(small.offsets == offsets32);
+    CHECK_EQ(small.alignment, 4u);
+    CHECK_EQ(small.size, 12u);
+    CHECK(large.offsets == offsets64);
+    CHECK_EQ(large.alignment, 8u);
+    CHECK_EQ(large.size, 24u);
+}
+
+TEST_CASE("Dynamic indices are guarded before addressing the array") {
+    auto parser = fixtures::compile();
+    Program root(parser.parse("func get(a: [Int; 2], i: Int) -> Int { return a[i]; }"));
+    auto text = CodeGen::emitIR(root);
+    CHECK(text.find("icmp ult") != std::string::npos);
+    CHECK(text.find("llvm.trap") != std::string::npos);
+    CHECK(text.find("getelementptr inbounds") != std::string::npos);
+}
+
+TEST_CASE("Layout rejects oversized records for the selected target") {
+    auto parser = fixtures::compile();
+    Program root(parser.parse("struct Huge { let a: [Byte; 1073741824]; let b: [Byte; 1073741824]; }"));
+    IR::IRContext ctx;
+    const auto& mod = Translater::IRTranslate{}.translate(ctx, root, "test");
+    const auto& record = dynamic_cast<const IR::StructDecl&>(*mod.members.front());
+    CHECK_THROWS(CodeGen::layoutOf(record, llvm::DataLayout("e-p:32:32")));
+    CHECK_EQ(CodeGen::layoutOf(record, llvm::DataLayout("e-p:64:64")).size, 2147483648ULL);
+}
+
+TEST_CASE("By-value C aggregates require an ABI adapter") {
+    IR::IRContext ctx;
+    IR::TypeContext types(ctx);
+    const auto& owner = ctx.create<IR::ModuleSymbol>({}, "test");
+    const auto& symbol = ctx.create<IR::TypeSymbol>({}, "S", &owner);
+    const auto& decl = ctx.create<IR::StructDecl>({}, symbol, std::vector<const IR::FieldSymbol*>{});
+    types.define(decl);
+    CodeGen::CFunction fn(ctx, owner, "external", types.record(symbol), {});
+    const auto& module = ctx.create<IR::Module>({}, owner, IR::Declarations{&decl, &fn.external()});
+    CHECK_THROWS(CodeGen::emitIR(module));
 }
 }

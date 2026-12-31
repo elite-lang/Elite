@@ -81,7 +81,12 @@ private:
     const IR::Module& lowerModule(const std::vector<AST::Decl>&);
     void prescan(AST::Decl);
     const IR::FunctionDecl& define(AST::FunctionDecl);
-    const IR::FunctionSymbol& lookupFunction(AST::Expr);
+    struct Callable;
+    const Callable& lookupCallee(AST::Expr);
+    const IR::ValueExpr* defaultValue(AST::OptionalChild<AST::Expr>, const IR::Type&,
+                                       const std::string& name);
+    const IR::ValueExpr& expected(AST::Expr, const IR::Type&);
+    const IR::PlaceExpr& projectionBase(AST::Expr);
 };
 
 }

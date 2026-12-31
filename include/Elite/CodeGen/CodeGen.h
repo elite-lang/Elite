@@ -7,6 +7,15 @@
 #include <llvm/IR/Module.h>
 
 namespace Elite::CodeGen {
+// All sizes and offsets are in bytes. Offsets follow declaration order.
+struct StructLayout {
+    std::uint64_t size;
+    std::uint64_t alignment;
+    std::vector<std::uint64_t> offsets;
+};
+StructLayout layoutOf(const IR::StructDecl&, const llvm::DataLayout&);
+std::unique_ptr<llvm::Module> lower(const IR::Module&, llvm::LLVMContext&, const llvm::DataLayout&,
+                                    std::span<const IR::Module* const> dependencies = {});
 // The caller owns the context and must keep it alive for the lifetime of the module.
 std::unique_ptr<llvm::Module> lower(const IR::Module&, llvm::LLVMContext&,
                                     std::span<const IR::Module* const> dependencies = {});

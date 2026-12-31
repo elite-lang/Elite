@@ -18,6 +18,10 @@ public:
         : ctx(c), origin(std::move(source)), types(c) {}
 
     const IntegerConstant& integer(const IntegerType& type, std::int64_t value);
+    const ConstructExpr& construct(const StructType&, Values fields);
+    const ArrayExpr& array(Values elements);
+    const FieldRefExpr& field(const PlaceExpr&, const std::string& name);
+    const IndexExpr& index(const PlaceExpr&, const ValueExpr&);
     const LocalRefExpr& local(const LocalSymbol& variable);
     const LoadExpr& load(const PlaceExpr& place);
     const BorrowExpr& borrow(const PlaceExpr& place, bool writable = false);

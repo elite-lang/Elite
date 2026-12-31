@@ -7,6 +7,7 @@
 #include <utility>
 #include <type_traits>
 #include <vector>
+#include <unordered_map>
 
 namespace Elite {
 namespace IR {
@@ -33,6 +34,8 @@ protected:
 };
 
 struct Type;
+struct TypeSymbol;
+struct StructDecl;
 
 // Stable addresses for the entire compilation. References never own their targets.
 class IRContext {
@@ -41,6 +44,7 @@ class IRContext {
     std::uint64_t nextId = 1;
     std::vector<std::unique_ptr<IRNode>> nodes;
     std::vector<const Type*> types;
+    std::unordered_map<const TypeSymbol*, const StructDecl*> definitions;
 
     // Validate links before forwarding arguments into the node constructor.
     void checkLink(const IRNode& n) const { check(n); }
@@ -60,6 +64,7 @@ class IRContext {
     checkLink(const T&) const {}
 
 public:
+    const StructDecl& definition(const TypeSymbol& symbol) const;
     IRContext() = default;
     IRContext(const IRContext&) = delete;
     IRContext& operator=(const IRContext&) = delete;

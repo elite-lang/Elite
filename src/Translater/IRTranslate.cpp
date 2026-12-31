@@ -10,19 +10,24 @@ namespace Translater {
 namespace A = AST;
 namespace I = IR;
 
+struct Translation::Callable {
+    struct Parameter {
+        std::string name;
+        const I::Type* type;
+        const I::ValueExpr* fallback;
+    };
+    const I::FunctionSymbol* function = nullptr;
+    const I::StructType* record = nullptr;
+    std::vector<Parameter> parameters;
+};
+
 struct Translation::Run {
     const IRTranslate& pass;
     I::IRContext& context;
     const I::ModuleSymbol* module;
-    std::map<std::string, const I::FunctionSymbol*> functions;
-    struct Parameter {
-        std::string name;
-        const I::ValueExpr* fallback;
-    };
-    std::map<std::string, std::vector<Parameter>> parameters;
+    std::map<std::string, Callable> callables;
+    std::map<std::string, const Callable*> exports;
     std::map<std::string, const I::StructType*> records;
-    std::map<const I::TypeSymbol*, const I::StructDecl*> definitions;
-    std::map<std::string, const I::FunctionSymbol*> exports;
     std::map<std::string, A::MacroDecl> macros;
     std::map<std::string, Run*> imports;
     std::map<std::string, std::set<std::string>> qualifiers;
@@ -101,7 +106,27 @@ static std::string identifier(A::Expr e) {
 }
 
 const I::Type& Translation::type(A::TypeExpr syntax) {
+    if (syntax.is<A::PointerType>()) {
+        auto base = syntax.as<A::PointerType>().base();
+        bool writable = !base.is<A::ConstType>();
+        if (!writable) base = base.as<A::ConstType>().base();
+        return builder.types.pointer(type(base), writable);
+    }
+    if (syntax.is<A::ArrayType>()) {
+        auto array = syntax.as<A::ArrayType>();
+        auto size = array.size();
+        if (!size || !size.value().is<A::IntLiteral>() || size.value().as<A::IntLiteral>().value() < 0)
+            throw std::invalid_argument("Expected a non-negative fixed array length");
+        return builder.types.array(type(array.element()), size.value().as<A::IntLiteral>().value());
+    }
+    if (syntax.is<A::FunctionType>()) {
+        auto fn = syntax.as<A::FunctionType>();
+        I::Types args;
+        for (auto p : fn.parameters()) args.push_back(&type(p));
+        return builder.types.function(std::move(args), type(fn.result()));
+    }
     auto name = syntax.as<A::NamedType>().name();
+    if (name == "Byte") return builder.types.integer(8, false);
     if (name == "Int" || name == "Int32" || name == "int") return builder.types.integer(32);
     if (name == "Int64") return builder.types.integer(64);
     if (name == "Float" || name == "Float64") return builder.types.floating();
@@ -109,20 +134,44 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
     if (name == "String") return builder.types.primitive(I::TypeKind::String);
     if (name == "Void" || name == "void") return builder.types.primitive(I::TypeKind::Void);
     if (auto it = run.records.find(name); it != run.records.end()) return *it->second;
-    if (syntax.node()->source.line)
-        throw LocatedError(syntax.node()->source, "Unknown type: " + name);
-    throw std::invalid_argument("Unknown type: " + name);
+    return located(syntax, [&]() -> const I::Type& {
+        auto separator = name.rfind('.');
+        if (separator == std::string::npos)
+            return *run.imported(name, &Run::records, "type").records.at(name);
+        auto path = name.substr(0, separator);
+        auto local = name.substr(separator + 1);
+        return *run.imported(local, &Run::records, "type", path).records.at(local);
+    });
 }
 
 void Translation::declareStruct(A::StructDecl decl) {
     auto name = decl.name().name();
     static const std::set<std::string> reserved{
-        "Int", "Int32", "int", "Int64", "Float", "Float64", "Bool", "String", "Void", "void"
+        "Byte", "Int", "Int32", "int", "Int64", "Float", "Float64", "Bool", "String", "Void", "void"
     };
     if (reserved.count(name) || run.records.count(name))
         throw std::invalid_argument("Duplicate type: " + name);
     const auto& symbol = context.create<I::TypeSymbol>(source(decl), name, run.module);
-    run.records.emplace(name, &context.create<I::StructType>(source(decl), symbol));
+    const auto& type = builder.types.record(symbol);
+    run.records.emplace(name, &type);
+    auto& ctor = run.callables[name];
+    ctor.record = &type;
+    run.exports.emplace(name, &ctor);
+}
+
+const I::ValueExpr* Translation::defaultValue(A::OptionalChild<A::Expr> syntax,
+                                              const I::Type& type, const std::string& name) {
+    if (!syntax) return nullptr;
+    auto value = syntax.value();
+    return located(value, [&]() -> const I::ValueExpr* {
+        if (!value.is<A::IntLiteral>() && !value.is<A::FloatLiteral>() &&
+            !value.is<A::BoolLiteral>() && !value.is<A::StringLiteral>() &&
+            !value.is<A::NullLiteral>())
+            throw std::invalid_argument("Expected literal default: " + name);
+        const auto& result = expected(value, type);
+        if (&result.type != &type) throw std::invalid_argument("Default type mismatch: " + name);
+        return &result;
+    });
 }
 
 void Translation::prescan(A::Decl decl) {
@@ -131,20 +180,20 @@ void Translation::prescan(A::Decl decl) {
         const auto& symbol = run.records.at(record.name().name())->symbol;
         if (!record.body()) throw std::invalid_argument("Missing struct body: " + symbol.name);
         std::vector<const I::FieldSymbol*> fields;
-        std::set<std::string> names;
+        auto& ctor = run.callables.at(symbol.name);
         for (auto s : record.body().value().statements()) {
             auto field = s.as<A::VarDecl>();
             auto name = field.name().name();
-            if (!names.insert(name).second)
-                throw std::invalid_argument("Duplicate field: " + symbol.name + "." + name);
-            if (!field.type() || field.initializer())
-                throw std::invalid_argument("Expected explicitly typed field without initializer: " + name);
-            const auto& t = type(field.type().value());
-            if (t.kind == I::TypeKind::Void) throw std::invalid_argument("Void field: " + name);
-            fields.push_back(&context.create<I::FieldSymbol>(source(field), name, t, true, &symbol));
+            if (!field.type())
+                throw std::invalid_argument("Expected explicitly typed field: " + name);
+            auto syntax = field.type().value();
+            const bool writable = !syntax.is<A::ConstType>();
+            if (!writable) syntax = syntax.as<A::ConstType>().base();
+            const auto& t = type(syntax);
+            ctor.parameters.push_back({name, &t, defaultValue(field.initializer(), t, name)});
+            fields.push_back(&context.create<I::FieldSymbol>(source(field), name, t, writable, &symbol));
         }
-        run.definitions.emplace(&symbol, &context.create<I::StructDecl>(source(record), symbol,
-                                                                       std::move(fields)));
+        builder.types.define(context.create<I::StructDecl>(source(record), symbol, std::move(fields)));
         return;
     }
     if (decl.is<A::MacroDecl>()) {
@@ -167,41 +216,36 @@ void Translation::prescan(A::Decl decl) {
                                && modifiers.front().name() != "private"))
         throw std::invalid_argument("Unsupported modifiers: " + name);
     I::Types params;
-    auto& metadata = run.parameters[name];
+    auto [entry, inserted] = run.callables.try_emplace(name);
+    if (!inserted) throw std::invalid_argument("Duplicate function or constructor: " + name);
+    auto& metadata = entry->second.parameters;
     std::set<std::string> names;
     for (auto p : fn.parameters()) {
         if (!names.insert(p.name().name()).second)
             throw std::invalid_argument("Duplicate parameter: " + p.name().name());
-        const auto& t = type(p.type());
+        auto syntax = p.type();
+        if (syntax.is<A::ConstType>()) syntax = syntax.as<A::ConstType>().base();
+        const auto& t = type(syntax);
         params.push_back(&t);
-        const I::ValueExpr* fallback = nullptr;
-        if (p.defaultValue()) {
-            auto value = p.defaultValue().value();
-            if (!value.is<A::IntLiteral>() && !value.is<A::FloatLiteral>() &&
-                !value.is<A::BoolLiteral>() && !value.is<A::StringLiteral>())
-                throw std::invalid_argument("Expected literal default: " + p.name().name());
-            fallback = &expression(value);
-            if (&fallback->type != &t)
-                throw std::invalid_argument("Default type mismatch: " + p.name().name());
-        }
-        metadata.push_back({p.name().name(), fallback});
+        auto name = p.name().name();
+        metadata.push_back({name, &t, defaultValue(p.defaultValue(), t, name)});
     }
     const auto& sig = builder.types.function(std::move(params), type(fn.result()));
     const auto& sym = context.create<I::FunctionSymbol>(source(fn), name, sig, run.module);
-    if (!run.functions.emplace(name, &sym).second)
-        throw std::invalid_argument("Duplicate function: " + name);
+    entry->second.function = &sym;
     if (modifiers.empty() || modifiers.front().name() == "public")
-        run.exports.emplace(name, &sym);
+        run.exports.emplace(name, &entry->second);
 }
 
 const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
     Translation body(run);
-    body.function = run.functions.at(fn.name().name());
+    body.function = run.callables.at(fn.name().name()).function;
     body.localOwner = body.function;
     I::Parameters params;
     for (auto p : fn.parameters()) {
         auto name = p.name().name();
-        const auto& sym = context.create<I::ParameterSymbol>(source(p), name, type(p.type()), false,
+        const auto& type = *body.function->signature.parameters.at(params.size());
+        const auto& sym = context.create<I::ParameterSymbol>(source(p), name, type, false,
                                                              body.function);
         if (!body.variables.emplace(name, &sym).second)
             throw std::invalid_argument("Duplicate parameter: " + name);
@@ -249,9 +293,13 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
         if (complete.count(record)) return;
         if (!active.insert(record).second)
             throw std::invalid_argument("Recursive value field in " + record->name);
-        for (auto field : run.definitions.at(record)->fields)
-            if (auto nested = dynamic_cast<const I::StructType*>(&field->type))
+        for (auto field : builder.types.definition(builder.types.record(*record)).fields) {
+            auto member = &field->type;
+            while (auto array = dynamic_cast<const I::ArrayType*>(member))
+                member = &array->element;
+            if (auto nested = dynamic_cast<const I::StructType*>(member))
                 self(self, &nested->symbol);
+        }
         active.erase(record);
         complete.insert(record);
     };
@@ -260,7 +308,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
         if (d.is<A::StructDecl>()) {
             const auto& record = run.records.at(d.as<A::StructDecl>().name().name())->symbol;
             located(d, [&] { visit(visit, &record); });
-            members.push_back(run.definitions.at(&record));
+            members.push_back(&builder.types.definition(builder.types.record(record)));
         } else if (d.is<A::FunctionDecl>()) {
             located(d, [&] { members.push_back(&t.define(d.as<A::FunctionDecl>())); });
         }
@@ -408,7 +456,7 @@ const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items) {
     return context.create<I::BlockStmt>(builder.source(), std::move(stmts), std::move(normal));
 }
 
-const I::FunctionSymbol& Translation::lookupFunction(A::Expr callee) {
+const Translation::Callable& Translation::lookupCallee(A::Expr callee) {
     if (callee.is<A::MemberExpr>()) {
         auto member = callee.as<A::MemberExpr>();
         auto path = member.object();
@@ -427,16 +475,20 @@ const I::FunctionSymbol& Translation::lookupFunction(A::Expr callee) {
         if (scope->variables.count(name)) throw std::invalid_argument("Not callable: " + name);
         auto arg = scope->arguments.find(name);
         if (arg != scope->arguments.end())
-            return arg->second.caller.lookupFunction(arg->second.syntax);
+            return arg->second.caller.lookupCallee(arg->second.syntax);
     }
-    if (auto local = run.functions.find(name); local != run.functions.end()) return *local->second;
+    if (auto local = run.callables.find(name); local != run.callables.end()) return local->second;
     return *run.imported(name, &Run::exports, "function").exports.at(name);
 }
 
 const I::ValueExpr& Translation::call(A::CallExpr syntax) {
-    const auto& f = lookupFunction(syntax.callee());
-    const auto& owner = f.owner == run.module ? run : *run.imports.at(f.owner->name);
-    const auto& params = owner.parameters.at(f.name);
+    const auto& target = lookupCallee(syntax.callee());
+    const auto& params = target.parameters;
+    const auto& name = target.record ? target.record->symbol.name : target.function->name;
+    auto invoke = [&](I::Values args) -> const I::ValueExpr& {
+        if (target.record) return builder.construct(*target.record, std::move(args));
+        return builder.call(*target.function, std::move(args));
+    };
     I::Values values(params.size());
     std::vector<std::size_t> order;
     bool named = false;
@@ -454,18 +506,18 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
         } else if (named) {
             throw std::invalid_argument("Positional argument after named argument");
         }
-        if (index >= params.size()) throw std::invalid_argument("Too many arguments: " + f.name);
+        if (index >= params.size()) throw std::invalid_argument("Too many arguments: " + name);
         if (values[index]) throw std::invalid_argument("Duplicate argument: " + params[index].name);
-        values[index] = &expression(arg);
+        values[index] = &expected(arg, *params[index].type);
         order.push_back(index);
     }
     for (std::size_t i = 0; i < params.size(); ++i) {
         if (!values[i]) values[i] = params[i].fallback;
         if (!values[i]) throw std::invalid_argument("Missing argument: " + params[i].name);
-        if (&values[i]->type != f.signature.parameters[i])
+        if (&values[i]->type != params[i].type)
             throw std::invalid_argument("Argument type mismatch: " + params[i].name);
     }
-    if (std::is_sorted(order.begin(), order.end())) return builder.call(f, std::move(values));
+    if (std::is_sorted(order.begin(), order.end())) return invoke(std::move(values));
 
     // Bind explicit arguments in lexical order before placing them in signature order.
     auto original = values;
@@ -476,27 +528,61 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
         temps.push_back(&temp);
         values[i] = &builder.load(builder.local(temp));
     }
-    const I::ValueExpr* result = &builder.call(f, std::move(values));
+    const I::ValueExpr* result = &invoke(std::move(values));
     for (std::size_t i = order.size(); i-- > 0;)
         result = &builder.let(*temps[i], *original[order[i]], *result);
     return *result;
+}
+
+const I::ValueExpr& Translation::expected(A::Expr e, const I::Type& target) {
+    auto integer = dynamic_cast<const I::IntegerType*>(&target);
+    if (e.is<A::IntLiteral>() && integer && !integer->isSigned && integer->bits == 8) {
+        SourceScope scope(builder, e);
+        return builder.integer(*integer, e.as<A::IntLiteral>().value());
+    }
+    if (e.is<A::NullLiteral>() && target.kind == I::TypeKind::Pointer)
+        return context.create<I::NullConstant>(source(e), target);
+    if (e.is<A::ListNode>()) {
+        if (auto array = dynamic_cast<const I::ArrayType*>(&target)) {
+            auto items = e.as<A::ListNode>().items();
+            if (items.size() != array->length)
+                throw std::invalid_argument("Array length mismatch");
+            I::Values elements;
+            for (auto item : items) {
+                const auto& element = expected(A::Expr(item.node()), array->element);
+                if (&element.type != &array->element)
+                    throw std::invalid_argument("Array element type mismatch");
+                elements.push_back(&element);
+            }
+            return context.create<I::ArrayExpr>(source(e), target, std::move(elements));
+        }
+    }
+    return expression(e);
+}
+
+const I::PlaceExpr& Translation::projectionBase(A::Expr e) {
+    if (e.is<A::Identifier>() || e.is<A::MemberExpr>() || e.is<A::IndexExpr>())
+        return place(e);
+    return context.create<I::MaterializeExpr>(source(e), expression(e));
 }
 
 const I::PlaceExpr& Translation::place(A::Expr e) {
     SourceScope scopeOrigin(builder, e);
     if (e.is<A::MemberExpr>()) {
         auto member = e.as<A::MemberExpr>();
-        const auto& base = place(member.object());
-        auto record = dynamic_cast<const I::StructType*>(&base.type);
-        if (!record) throw std::invalid_argument("Member access requires a struct place");
-        auto name = member.member().name();
-        for (auto field : run.definitions.at(&record->symbol)->fields)
-            if (field->name == name)
-                return context.create<I::FieldRefExpr>(source(e), base, *field);
-        auto message = "Unknown field: " + record->symbol.name + "." + name;
-        if (member.member().node()->source.line)
-            throw LocatedError(member.member().node()->source, message);
-        throw std::invalid_argument(message);
+        const auto& base = projectionBase(member.object());
+        return located(member.member(), [&]() -> const I::PlaceExpr& {
+            return builder.field(base, member.member().name());
+        });
+    }
+    if (e.is<A::IndexExpr>()) {
+        auto subscript = e.as<A::IndexExpr>();
+        const auto* base = &projectionBase(subscript.object());
+        for (auto index : subscript.indices()) {
+            const auto& value = expression(index);
+            base = &builder.index(*base, value);
+        }
+        return *base;
     }
     auto name = identifier(e);
     for (auto scope = this; scope; scope = scope->parent) {
@@ -627,6 +713,15 @@ IRTranslate::IRTranslate() {
     onExpr(A::IntLiteral::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         return t.builder.integer(t.builder.types.integer(32), e.as<A::IntLiteral>().value());
     });
+    onExpr(A::ListNode::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        I::Values items;
+        for (auto item : e.as<A::ListNode>().items())
+            items.push_back(&t.expression(A::Expr(item.node())));
+        return t.builder.array(std::move(items));
+    });
+    onExpr(A::IndexExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        return t.builder.load(t.place(e));
+    });
     onExpr(A::MemberExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         return t.builder.load(t.place(e));
     });
@@ -671,7 +766,7 @@ IRTranslate::IRTranslate() {
         auto a = e.as<A::AssignExpr>();
         if (a.op() != "=") throw std::invalid_argument("Unsupported assignment: " + a.op());
         const auto& target = t.place(a.target());
-        return t.builder.assign(target, t.expression(a.value()));
+        return t.builder.assign(target, t.expected(a.value(), target.type));
     });
     onExpr(A::CastExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto cast = e.as<A::CastExpr>();
@@ -698,10 +793,19 @@ IRTranslate::IRTranslate() {
         auto init = d.initializer();
         auto annotation = d.type();
         if (!init && !annotation) throw std::invalid_argument("Cannot infer type: " + name);
-        const auto* value = init ? &t.expression(init.value()) : nullptr;
-        const auto& type = annotation ? t.type(annotation.value()) : value->type;
+        bool writable = !annotation || !annotation.value().is<A::ConstType>();
+        const I::Type* declared = nullptr;
+        if (annotation) {
+            auto syntax = annotation.value();
+            if (!writable) syntax = syntax.as<A::ConstType>().base();
+            declared = &t.type(syntax);
+        }
+        if (!writable && !init) throw std::invalid_argument("Uninitialized const: " + name);
+        const I::ValueExpr* value = nullptr;
+        if (init) value = declared ? &t.expected(init.value(), *declared) : &t.expression(init.value());
+        const auto& type = declared ? *declared : value->type;
         if (type.kind == I::TypeKind::Void) throw std::invalid_argument("Void variable: " + name);
-        const auto& v = t.context.create<I::LocalSymbol>(t.builder.source(), name, type, true, t.localOwner);
+        const auto& v = t.context.create<I::LocalSymbol>(t.builder.source(), name, type, writable, t.localOwner);
         const auto& decl = t.context.create<I::VariableDeclStmt>(t.builder.source(), v, value);
         t.variables.emplace(name, &v);
         return decl;
@@ -725,7 +829,7 @@ IRTranslate::IRTranslate() {
         if (!t.function) throw std::invalid_argument("Return outside function");
         auto result = s.as<A::ReturnStmt>().value();
         return t.context.create<I::ReturnStmt>(t.builder.source(), *t.function,
-                                               result ? &t.expression(result.value()) : nullptr, t.cleanups(false));
+                                               result ? &t.expected(result.value(), t.function->signature.result) : nullptr, t.cleanups(false));
     });
     onStmt(A::IfStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto branch = s.as<A::IfStmt>();

@@ -83,6 +83,12 @@ public:
     const IntegerType& integer(unsigned bits, bool sign = true);
     const FunctionType& function(Types params, const Type& result,
                                  Convention cc = Convention::Elite);
+    const StructType& record(const TypeSymbol& symbol);
+    void define(const StructDecl&);
+    const StructDecl& definition(const StructType&) const;
+    const PointerType& pointer(const Type& element, bool writable = true);
+    const ArrayType& array(const Type& element, std::uint64_t length);
+    const TupleType& tuple(Types elements);
     const ReferenceType& reference(const Type& element, bool writable);
 };
 

@@ -115,3 +115,23 @@ TEST_CASE("SemanticIR.RejectsFieldFromAnotherRecord") {
     const auto& field = ctx.create<FieldSymbol>({}, "x", types.integer(32), true, &b);
     CHECK(throwsInvalidArgument([&] { (void)ctx.create<FieldRefExpr>({}, place, field); }));
 }
+
+TEST_CASE("SemanticIR.CompositeTypeIdentity") {
+    using namespace Elite::IR;
+    IRContext ctx, other;
+    TypeContext a(ctx), b(ctx);
+    const auto& x = ctx.create<TypeSymbol>({}, "Item");
+    const auto& y = ctx.create<TypeSymbol>({}, "Item");
+    const auto& item = a.record(x);
+    CHECK_EQ(&item, &b.record(x));
+    CHECK_NE(&item, &b.record(y));
+    CHECK_EQ(&a.pointer(item), &b.pointer(item));
+    CHECK_NE(&a.pointer(item), &b.pointer(item, false));
+    CHECK_EQ(&a.array(item, 4), &b.array(item, 4));
+    CHECK_NE(&a.array(item, 4), &b.array(item, 3));
+    CHECK_EQ(&a.tuple({&item, &a.integer(32)}), &b.tuple({&item, &b.integer(32)}));
+    CHECK_NE(&a.tuple({&item, &a.integer(32)}), &b.tuple({&b.integer(32), &item}));
+    CHECK_THROWS(a.definition(item));
+    CHECK_THROWS(a.pointer(TypeContext(other).integer(32)));
+    CHECK_THROWS(a.array(a.primitive(TypeKind::Void), 2));
+}

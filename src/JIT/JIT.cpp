@@ -26,7 +26,7 @@ struct Engine::Impl {
         std::vector<Kind> args;
     };
     std::unordered_map<std::string, Signature> entries;
-    std::unique_ptr<llvm::orc::LLJIT> jit;
+    std::unique_ptr<llvm::orc::LLJIT> jit = createJIT();
 
     static Kind classify(llvm::Type* type) {
         if (type->isVoidTy()) return Kind::Void;
@@ -38,11 +38,24 @@ struct Engine::Impl {
         return Kind::Unsupported;
     }
 
+    explicit Impl(const IR::Module& source, std::span<const IR::Module* const> dependencies) {
+        auto ctx = std::make_unique<llvm::LLVMContext>();
+        auto module = CodeGen::lower(source, *ctx, jit->getDataLayout(), dependencies);
+        install(std::move(module), std::move(ctx));
+    }
+
     Impl(std::unique_ptr<llvm::Module>&& module, std::unique_ptr<llvm::LLVMContext>&& ctx) {
+        install(std::move(module), std::move(ctx));
+    }
+
+    static std::unique_ptr<llvm::orc::LLJIT> createJIT() {
         static const bool ready = !llvm::InitializeNativeTarget() &&
                                   !llvm::InitializeNativeTargetAsmPrinter();
         if (!ready) throw std::runtime_error("LLVM native target unavailable");
-        jit = unwrap(llvm::orc::LLJITBuilder().create());
+        return unwrap(llvm::orc::LLJITBuilder().create());
+    }
+
+    void install(std::unique_ptr<llvm::Module>&& module, std::unique_ptr<llvm::LLVMContext>&& ctx) {
         const auto& triple = module->getTargetTriple();
         if (!triple.str().empty() && !triple.isCompatibleWith(jit->getTargetTriple()))
             throw std::invalid_argument("Module target incompatible with host: " + triple.str());
@@ -87,11 +100,8 @@ Engine::Engine(std::string_view assembly) {
     impl = std::make_unique<Impl>(std::move(module), std::move(context));
 }
 
-Engine::Engine(const IR::Module& source, std::span<const IR::Module* const> dependencies) {
-    auto context = std::make_unique<llvm::LLVMContext>();
-    auto module = CodeGen::lower(source, *context, dependencies);
-    impl = std::make_unique<Impl>(std::move(module), std::move(context));
-}
+Engine::Engine(const IR::Module& source, std::span<const IR::Module* const> dependencies)
+    : impl(std::make_unique<Impl>(source, dependencies)) {}
 
 Engine::~Engine() = default;
 

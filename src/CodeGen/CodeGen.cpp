@@ -4,6 +4,8 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/raw_ostream.h>
 #include <unordered_map>
+#include <algorithm>
+#include <limits>
 
 namespace Elite::CodeGen {
 namespace {
@@ -29,8 +31,64 @@ class Generator {
     std::unordered_map<const LabelSymbol*, Loop> loops;
     const FunctionSymbol* current = nullptr;
 
+    // Resolve nominal identity once per module. Pointer fields never recurse into
+    // their pointee. An opaque record reached by value is an illegal layout cycle.
+    std::unordered_map<const TypeSymbol*, llvm::StructType*> records;
+
+    std::uint64_t maxBytes() const {
+        // Object sizes must fit a signed GEP index and LLVM's fixed bit count.
+        const auto bits = std::min(61u, module.getDataLayout().getIndexSizeInBits(0) - 1);
+        return (std::uint64_t{1} << bits) - 1;
+    }
+
+    llvm::StructType* record(const StructDecl& decl) {
+        if (auto it = records.find(&decl.record); it != records.end()) {
+            if (it->second->isOpaque()) fail(decl, "recursive struct layout");
+            return it->second;
+        }
+        auto* result = llvm::StructType::create(b.getContext(), decl.record.name);
+        records.emplace(&decl.record, result);
+        std::vector<llvm::Type*> fields;
+        const auto& dl = module.getDataLayout();
+        std::uint64_t bytes = 0;
+        for (auto* field : decl.fields) {
+            auto* element = type(field->type);
+            if (!llvm::StructType::isValidElementType(element) || !element->isSized())
+                fail(*field, "unsized struct field");
+            // Bound the running size before LLVM computes offsets and bit sizes.
+            bytes = llvm::alignTo(bytes, dl.getABITypeAlign(element));
+            auto size = dl.getTypeAllocSize(element).getFixedValue();
+            if (bytes > maxBytes() || size > maxBytes() - bytes)
+                fail(*field, "struct layout overflow");
+            bytes += size;
+            fields.push_back(element);
+        }
+        result->setBody(fields, false);
+        if (dl.getTypeAllocSize(result).getFixedValue() > maxBytes())
+            fail(decl, "struct layout overflow");
+        return result;
+    }
+
+    const StructDecl& definition(const Type& t) {
+        auto* record = dynamic_cast<const StructType*>(&t);
+        if (!record || !record->arguments.empty()) fail(t, "expected concrete struct");
+        return t.context.definition(record->symbol);
+    }
+
     llvm::Type* type(const Type& t) {
         switch (t.kind) {
+        case TypeKind::Struct: return record(definition(t));
+        case TypeKind::Array: {
+            auto* array = dynamic_cast<const ArrayType*>(&t);
+            if (!array) fail(t, "invalid array type");
+            auto* element = type(array->element);
+            if (!llvm::ArrayType::isValidElementType(element) || !element->isSized())
+                fail(t, "unsized array element");
+            const auto stride = module.getDataLayout().getTypeAllocSize(element).getFixedValue();
+            if (stride && array->length > maxBytes() / stride)
+                fail(t, "array layout overflow");
+            return llvm::ArrayType::get(element, array->length);
+        }
         case TypeKind::Void: return b.getVoidTy();
         case TypeKind::Bool: return b.getInt1Ty();
         case TypeKind::String:
@@ -55,12 +113,18 @@ class Generator {
     }
 
     llvm::FunctionType* signature(const FunctionType& sig) {
+        auto abiType = [&](const Type& t) {
+            auto* ty = type(t);
+            if (sig.convention == Convention::C && ty->isAggregateType())
+                fail(t, "C aggregate by value requires target ABI classification");
+            return ty;
+        };
         std::vector<llvm::Type*> args;
         for (auto* p : sig.parameters) {
             if (!p || p->kind == TypeKind::Void) fail(sig, "invalid parameter type");
-            args.push_back(type(*p));
+            args.push_back(abiType(*p));
         }
-        return llvm::FunctionType::get(type(sig.result), args, false);
+        return llvm::FunctionType::get(abiType(sig.result), args, false);
     }
 
     // Narrow scalar ABI attributes belong on both declarations and call sites.
@@ -102,6 +166,39 @@ class Generator {
     }
 
     Value* address(const PlaceExpr& p) {
+        if (auto* field = dynamic_cast<const FieldRefExpr*>(&p)) {
+            const auto& decl = definition(field->object.type);
+            auto it = std::find(decl.fields.begin(), decl.fields.end(), &field->field);
+            if (it == decl.fields.end()) fail(p, "field not in record");
+            return b.CreateStructGEP(record(decl), address(field->object),
+                                     static_cast<unsigned>(it - decl.fields.begin()), field->field.name);
+        }
+        if (auto* tmp = dynamic_cast<const MaterializeExpr*>(&p)) {
+            auto& entry = function(*current)->getEntryBlock();
+            llvm::IRBuilder<> alloc(&entry, entry.begin());
+            auto* slot = alloc.CreateAlloca(type(tmp->type), nullptr, "temporary");
+            b.CreateStore(value(tmp->value), slot);
+            return slot;
+        }
+        if (auto* item = dynamic_cast<const IndexExpr*>(&p)) {
+            auto* array = dynamic_cast<const ArrayType*>(&item->object.type);
+            if (!array || &array->element != &p.type || item->index.type.kind != TypeKind::Integer)
+                fail(p, "invalid array projection");
+            auto* base = address(item->object);
+            auto* index = b.CreateIntCast(value(item->index), b.getInt64Ty(), signedInt(item->index.type));
+            // Unsigned comparison also rejects sign-extended negative indices.
+            auto* valid = b.CreateICmpULT(index, b.getInt64(array->length));
+            if (!llvm::isa<llvm::ConstantInt>(valid) || !llvm::cast<llvm::ConstantInt>(valid)->isOne()) {
+                auto* ok = block("index.ok");
+                auto* trap = block("index.out.of.bounds");
+                b.CreateCondBr(valid, ok, trap);
+                b.SetInsertPoint(trap);
+                b.CreateIntrinsic(llvm::Intrinsic::trap, {});
+                b.CreateUnreachable();
+                b.SetInsertPoint(ok);
+            }
+            return b.CreateInBoundsGEP(type(*array), base, {b.getInt32(0), index});
+        }
         const VariableSymbol* v = nullptr;
         if (auto* x = dynamic_cast<const LocalRefExpr*>(&p)) v = &x->variable;
         if (auto* x = dynamic_cast<const ParameterRefExpr*>(&p)) v = &x->variable;
@@ -227,6 +324,24 @@ class Generator {
     }
 
     Value* emit(const Expr& e) {
+        if (auto* aggregate = dynamic_cast<const AggregateExpr*>(&e)) {
+            const StructDecl* decl = nullptr;
+            const ArrayType* array = nullptr;
+            if (dynamic_cast<const ConstructExpr*>(&e)) decl = &definition(e.type);
+            if (dynamic_cast<const ArrayExpr*>(&e)) array = dynamic_cast<const ArrayType*>(&e.type);
+            if (!decl && !array) fail(e, "unsupported aggregate");
+            const auto count = decl ? decl->fields.size() : array->length;
+            if (count != aggregate->elements.size() || count > std::numeric_limits<unsigned>::max())
+                fail(e, "invalid aggregate length");
+            Value* result = llvm::Constant::getNullValue(type(e.type));
+            for (unsigned i = 0; i < count; ++i) {
+                auto* element = aggregate->elements[i];
+                auto* expected = decl ? &decl->fields[i]->type : &array->element;
+                if (!element || &element->type != expected) fail(e, "invalid aggregate element");
+                result = b.CreateInsertValue(result, value(*element), {i});
+            }
+            return result;
+        }
         if (auto* x = dynamic_cast<const IntegerConstant*>(&e)) {
             if (e.type.kind != TypeKind::Integer) fail(e, "expected integer");
             return llvm::ConstantInt::get(type(e.type), x->value);
@@ -376,6 +491,16 @@ class Generator {
 public:
     explicit Generator(llvm::Module& m) : module(m), b(m.getContext()) {}
 
+    StructLayout layout(const StructDecl& decl) {
+        auto* ty = record(decl);
+        const auto& dl = module.getDataLayout();
+        const auto* info = dl.getStructLayout(ty);
+        StructLayout result{dl.getTypeAllocSize(ty).getFixedValue(), dl.getABITypeAlign(ty).value(), {}};
+        for (unsigned i = 0; i < ty->getNumElements(); ++i)
+            result.offsets.push_back(info->getElementOffset(i).getFixedValue());
+        return result;
+    }
+
     void declare(const FunctionDecl& d, const std::string& prefix) {
         const auto& f = d.function;
         const auto name = prefix + f.name;
@@ -408,12 +533,29 @@ public:
 
 std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext& context,
                                     std::span<const IR::Module* const> dependencies) {
+    return lower(source, context, llvm::DataLayout(""), dependencies);
+}
+
+StructLayout layoutOf(const IR::StructDecl& record, const llvm::DataLayout& layout) {
+    llvm::LLVMContext context;
+    llvm::Module module("layout", context);
+    module.setDataLayout(layout);
+    return Generator(module).layout(record);
+}
+
+std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext& context,
+                                    const llvm::DataLayout& layout, std::span<const IR::Module* const> dependencies) {
     auto module = std::make_unique<llvm::Module>(source.symbol.name, context);
+    module->setDataLayout(layout);
     Generator gen(*module);
     std::vector<const IR::FunctionDecl*> functions;
     // Resolve calls by symbol identity across the complete import graph.
     auto declareAll = [&](const IR::Module& package, const std::string& prefix) {
         for (auto* member : package.members) {
+            if (auto* record = dynamic_cast<const IR::StructDecl*>(member)) {
+                gen.layout(*record);
+                continue;
+            }
             auto* fn = dynamic_cast<const IR::FunctionDecl*>(member);
             if (!fn) fail(*member, "unsupported declaration");
             gen.declare(*fn, fn->body ? prefix : "");
@@ -448,6 +590,10 @@ std::string emitIR(const AST::Module& module) {
 
 std::string emitIR(const AST::Program& program) {
     IR::IRContext context;
-    return emitIR(Translater::IRTranslate{}.translateMain(context, program));
+    Translater::IRTranslate pass;
+    for (auto stmt : program.statements())
+        if (stmt.is<AST::FunctionDecl>() || stmt.is<AST::StructDecl>())
+            return emitIR(pass.translate(context, program, "Elite"));
+    return emitIR(pass.translateMain(context, program));
 }
 }

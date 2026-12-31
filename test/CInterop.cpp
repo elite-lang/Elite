@@ -20,6 +20,24 @@ int main() {
     const auto& product = ir.binary(IR::BinaryOp::Multiply, ir.numericCast(ir.load(out), real),
                                     compute.argument(1));
     const auto& fn = compute.define({&store, &compute.ret(product)});
-    const auto& module = ctx.create<IR::Module>({}, owner, IR::Declarations{&fn, &callback.external()});
+    const auto& symbol = ctx.create<IR::TypeSymbol>({}, "Packet", &owner);
+    const auto& packet = ir.types.record(symbol);
+    const auto& tag = ctx.create<IR::FieldSymbol>({}, "tag", i8, false, &symbol);
+    const auto& count = ctx.create<IR::FieldSymbol>({}, "count", i32, true, &symbol);
+    const auto& scale = ctx.create<IR::FieldSymbol>({}, "scale", real, false, &symbol);
+    const auto& decl = ctx.create<IR::StructDecl>({}, symbol,
+        std::vector<const IR::FieldSymbol*>{&tag, &count, &scale});
+    ir.types.define(decl);
+    CodeGen::CFunction update(ctx, owner, "update", real, {{"p", ir.types.pointer(packet)}});
+    const auto& p = ctx.create<IR::DereferenceExpr>({}, packet, true, update.argument(0));
+    const auto& dest = ir.field(p, "count");
+    const auto& sum = ir.binary(IR::BinaryOp::Add, ir.load(dest),
+                                ir.numericCast(ir.load(ir.field(p, "tag")), i32));
+    const auto& write = ctx.create<IR::ExprStmt>({}, ir.assign(dest, sum));
+    const auto& scaled = ir.binary(IR::BinaryOp::Multiply, ir.load(ir.field(p, "scale")),
+                                   ir.numericCast(ir.load(dest), real));
+    const auto& updateFn = update.define({&write, &update.ret(scaled)});
+    const auto& module = ctx.create<IR::Module>({}, owner,
+        IR::Declarations{&fn, &callback.external(), &decl, &updateFn});
     std::cout << CodeGen::emitIR(module);
 }

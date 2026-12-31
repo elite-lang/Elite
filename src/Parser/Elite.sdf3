@@ -57,7 +57,7 @@ context-free syntax
   Expr.MacroCall = "@" Name "(" {Expr ","}* ")" Body?
   Expr.QuoteExpr = "quote" "{" Expr "}"
   Expr.SpliceExpr = "$" "(" Expr ")"
-  Type.NamedType = ID
+  Type.NamedType = PATH
   Type.PointerType = "*" Type
   Type.ConstType = "const" Type
   Type.ArrayType = "[" Type ";" Expr? "]"
