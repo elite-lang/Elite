@@ -60,6 +60,7 @@ public:
     const IR::Stmt& statement(AST::Stmt);
     const IR::Type& type(AST::TypeExpr);
     const IR::PlaceExpr& place(AST::Expr);
+    void unify(IR::Values&);
 
 private:
     friend class IRTranslate;
@@ -76,7 +77,7 @@ private:
     const IR::Module& script(AST::Program);
     Translation* parent;
     const IR::FunctionSymbol* function;
-    const IR::FunctionSymbol* localOwner;
+    const IR::Symbol* localOwner;
     const IR::LabelSymbol* loop;
     const IR::LabelSymbol* region = nullptr;
     IR::Cleanups registered;
@@ -121,7 +122,10 @@ private:
     bool lambdaFrame = false;
     IR::Parameters captures;
     IR::Values snapshots;
-    const IR::ValueExpr& lambda(AST::LambdaExpr, const IR::Type&);
+    const IR::ValueExpr& lambda(AST::LambdaExpr, const IR::Type*);
+    bool inference() const;
+    int conversionCost(const IR::Type&, const IR::Type&);
+    const IR::ValueExpr& coerce(const IR::ValueExpr&, const IR::Type&);
     const IR::ValueExpr& checkedExpression(AST::Expr, const IR::Type&);
     Meta invoke(const std::string&, std::vector<Meta>);
     const IR::ConstantExpr& fold(const IR::ValueExpr&, bool staged = false);
@@ -157,7 +161,33 @@ private:
     const IR::FunctionDecl* define(AST::FunctionDecl, const IR::FunctionSymbol&, const Known& = {});
     const IR::FunctionSymbol& specialize(const IR::FunctionSymbol&, IR::Values&, std::vector<size_t>&);
     void checkStages() const;
-    struct Callable;
+    struct Callable {
+        struct Parameter {
+            std::string name;
+            const IR::Type* type;
+            const IR::ValueExpr* fallback;
+            std::string mode;
+            int variable = -1;
+        };
+        const IR::FunctionSymbol* function = nullptr;
+        const IR::StructType* record = nullptr;
+        std::vector<Parameter> parameters;
+        Run* definingUnit = nullptr;
+        bool exported = false;
+        const IR::ModuleSymbol* module = nullptr;
+        bool comptime = false;
+        std::vector<size_t> staticParameters;
+        std::optional<AST::FunctionDecl> generic;
+        std::vector<std::pair<std::string, std::string>> variables;
+    };
+    bool declareGeneric(Callable&, AST::FunctionDecl);
+    bool satisfies(const IR::Type&, const std::string&);
+    const IR::Type* solveBounds(const IR::Types&, const std::string&, bool diagnose, Run* definition = nullptr);
+    const IR::FunctionSymbol& specialize(const Callable&, const IR::Types&);
+    int implicitCost(const IR::Type&, const IR::Type&);
+    int overloadRank(int cost, int converted, int defaults, int generic);
+    const IR::ValueExpr& resolveOverload(const std::vector<const Callable*>&, const std::vector<AST::Expr>&,
+                                        std::optional<AST::Expr>);
     const IR::ValueExpr& bindArguments(IR::Values, const std::vector<size_t>&, const Callable*,
                                        const std::function<const IR::ValueExpr&(IR::Values)>&);
     using Candidates = std::vector<const Callable*>;

@@ -19,11 +19,19 @@ struct TypeSymbol : Symbol { using Symbol::Symbol; };
 struct TypeParameterSymbol : TypeSymbol { using TypeSymbol::TypeSymbol; };
 struct LabelSymbol : Symbol { using Symbol::Symbol; };
 
+// An inferred lambda binds parameters before its result type is known.
+struct LambdaScope final : Symbol { using Symbol::Symbol; };
+
 struct FunctionSymbol final : Symbol {
     const FunctionType& signature;
+    const Symbol& frame;
     FunctionSymbol(IRContext& c, Origin o, std::string n, const FunctionType& t,
-                   const Symbol* parent = nullptr)
-        : Symbol(c, std::move(o), std::move(n), parent), signature(t) { c.check(t); }
+                   const Symbol* parent = nullptr, const LambdaScope* scope = nullptr)
+        : Symbol(c, std::move(o), std::move(n), parent), signature(t),
+          frame(scope ? static_cast<const Symbol&>(*scope) : *this) {
+        c.check(t);
+        if (scope && scope->owner != parent) throw std::invalid_argument("Invalid lambda scope");
+    }
 };
 
 struct VariableSymbol : Symbol {

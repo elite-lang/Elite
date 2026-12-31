@@ -23,7 +23,7 @@ struct FunctionDecl final : Declaration {
         : Declaration(c, std::move(o), f), function(f), parameters(std::move(p)), body(b), isPublic(visible),
           captures(std::move(env)) {
         for (auto capture : captures) {
-            if (!capture || capture->owner != &f || capture->writable || !b)
+            if (!capture || capture->owner != &f.frame || capture->writable || !b)
                 throw std::invalid_argument("Invalid closure binding");
             c.check(*capture);
         }
@@ -32,7 +32,7 @@ struct FunctionDecl final : Declaration {
         if (types.size() != parameters.size()) throw std::invalid_argument("Parameter count");
         for (std::size_t i = 0; i < types.size(); ++i) {
             auto param = parameters[i];
-            if (!param || param->owner != &f || &param->type != types[i])
+            if (!param || param->owner != &f.frame || &param->type != types[i])
                 throw std::invalid_argument("Invalid function parameter");
         }
     }

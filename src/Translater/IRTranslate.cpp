@@ -18,22 +18,6 @@ namespace Translater {
 namespace A = AST;
 namespace I = IR;
 
-struct Translation::Callable {
-    struct Parameter {
-        std::string name;
-        const I::Type* type;
-        const I::ValueExpr* fallback;
-        std::string mode;
-    };
-    const I::FunctionSymbol* function = nullptr;
-    const I::StructType* record = nullptr;
-    std::vector<Parameter> parameters;
-    Run* definingUnit = nullptr;
-    bool exported = false;
-    const I::ModuleSymbol* module = nullptr;
-    bool comptime = false;
-    std::vector<size_t> staticParameters;
-};
 
 struct Translation::Run {
     const IRTranslate& pass;
@@ -58,6 +42,9 @@ struct Translation::Run {
         members.insert(members.end(), generated.begin(), generated.end());
         generated.clear();
     }
+    std::map<std::pair<A::NodeRef, std::vector<uint64_t>>, const I::FunctionSymbol*> instances;
+    std::set<A::NodeRef> templates;
+    std::map<std::tuple<uint64_t, uint64_t, std::string>, bool> constraintResults;
     unsigned steps = 100000;
     std::map<const I::FunctionSymbol*, A::FunctionDecl> sources;
     std::map<const I::FunctionSymbol*, const I::FunctionDecl*> definitions;
@@ -75,6 +62,7 @@ struct Translation::Run {
     std::map<std::string, A::ConstDecl> pending;
     std::set<std::string> evaluating;
     Ownership ownership;
+    std::map<std::tuple<uint64_t, uint64_t, uint64_t>, int> conversionCosts;
     unsigned serial = 0;
     unsigned depth = 0;
     unsigned remaining = 10000;
@@ -214,16 +202,23 @@ bool Translation::matchesMeta(A::TypeExpr annotation, const Meta& value) {
            (std::holds_alternative<SyntaxValue>(value) && metaType(annotation, true));
 }
 
-const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type& expected) {
-    auto signature = dynamic_cast<const I::FunctionType*>(&expected);
+static bool aggregate(const I::Type* t) {
+    return t->kind == I::TypeKind::Struct || t->kind == I::TypeKind::Array ||
+           t->kind == I::TypeKind::Function;
+}
+
+const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expected) {
+    auto signature = dynamic_cast<const I::FunctionType*>(expected);
     auto params = expr.parameters();
-    if (!signature || signature->parameters.size() != params.size())
+    if (expected && (!signature || signature->parameters.size() != params.size()))
         throw std::invalid_argument("Lambda requires a matching Fn signature");
     auto origin = source(expr);
     auto name = "$lambda" + std::to_string(run.serial++);
-    const auto& symbol = context.create<I::FunctionSymbol>(origin, name, *signature, run.module);
+    const auto* scope = signature ? nullptr : &context.create<I::LambdaScope>(origin, name, run.module);
+    const auto* symbol = signature ? &context.create<I::FunctionSymbol>(origin, name, *signature, run.module) : nullptr;
     Translation body(run, this);
-    body.localOwner = body.function = &symbol;
+    body.function = symbol;
+    body.localOwner = symbol ? &symbol->frame : scope;
     body.loop = nullptr;
     body.lambdaFrame = true;
     I::Parameters parameters;
@@ -231,33 +226,60 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type& expec
         auto p = params[i];
         if (!p.modifiers().empty()) throw std::invalid_argument("Unsupported lambda parameter annotation");
         auto id = p.name().name();
-        const auto& t = type(p.type());
-        if (p.defaultValue() || &t != signature->parameters[i] || body.symbols.contains(id))
+        auto annotation = p.type();
+        bool hole = inference() && annotation.is<A::NamedType>() &&
+                    annotation.as<A::NamedType>().name() == "_";
+        if (hole && !signature)
+            throw std::invalid_argument("Cannot infer lambda parameter without a target Fn: " + id);
+        const auto& t = hole ? *signature->parameters[i] : type(annotation);
+        if (p.defaultValue() || (signature && &t != signature->parameters[i]) || body.symbols.contains(id))
             throw std::invalid_argument("Invalid lambda parameter: " + id);
-        const auto& param = context.create<I::ParameterSymbol>(source(p), id, t, false, &symbol);
+        const auto& param = context.create<I::ParameterSymbol>(source(p), id, t, false, body.localOwner);
         body.symbols.emplace(id, &param);
         parameters.push_back(&param);
     }
-    const auto& result = body.own(body.checkedExpression(expr.body(), signature->result));
-    I::Statements statements;
-    if (signature->result.kind == I::TypeKind::Void) {
-        if (result.type.kind != I::TypeKind::Void) throw std::invalid_argument("Lambda result mismatch");
-        statements.push_back(&context.create<I::ExprStmt>(origin, result));
-        statements.push_back(&context.create<I::ReturnStmt>(origin, symbol));
-    } else {
-        statements.push_back(&context.create<I::ReturnStmt>(origin, symbol, &result));
+    const auto& result = body.own(signature ? body.checkedExpression(expr.body(), signature->result)
+                                            : body.expression(expr.body()));
+    if (!signature) {
+        I::Types inputs;
+        for (auto p : parameters) inputs.push_back(&p->type);
+        auto cc = aggregate(&result.type) || std::ranges::any_of(inputs, aggregate)
+                    ? I::Convention::Elite : I::Convention::C;
+        signature = &builder.types.function(std::move(inputs), result.type, cc);
+        symbol = &context.create<I::FunctionSymbol>(origin, name, *signature, run.module, scope);
     }
-    const auto& block = context.create<I::BlockStmt>(origin, std::move(statements));
-    run.generated.push_back(&context.create<I::FunctionDecl>(origin, symbol, std::move(parameters), &block,
+    I::Statements code;
+    const bool effect = result.type.kind == I::TypeKind::Void;
+    if (effect) code.push_back(&context.create<I::ExprStmt>(origin, result));
+    code.push_back(&context.create<I::ReturnStmt>(origin, *symbol, effect ? nullptr : &result));
+    const auto& block = context.create<I::BlockStmt>(origin, std::move(code));
+    run.generated.push_back(&context.create<I::FunctionDecl>(origin, *symbol, std::move(parameters), &block,
                                                               false, std::move(body.captures)));
-    if (body.snapshots.empty()) return context.create<I::FunctionRefExpr>(origin, symbol);
-    return context.create<I::ClosureExpr>(origin, expected, symbol, std::move(body.snapshots));
+    if (body.snapshots.empty()) return context.create<I::FunctionRefExpr>(origin, *symbol);
+    return context.create<I::ClosureExpr>(origin, *signature, *symbol, std::move(body.snapshots));
 }
 
 const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& expected) {
     if (expr.is<A::LambdaExpr>())
-        return lambda(expr.as<A::LambdaExpr>(), expected);
-    const auto& value = this->expected(expr, expected);
+        return lambda(expr.as<A::LambdaExpr>(), &expected);
+    if (inference() && expected.kind == I::TypeKind::Function && expr.is<A::Identifier>()) {
+        auto name = identifier(expr);
+        if (!lookup(name) && !constant(name) && !run.pending.contains(name)) {
+            auto choices = lookupCallee(expr);
+            if (choices.size() > 1) {
+                const I::FunctionSymbol* match = nullptr;
+                for (auto item : choices) {
+                    if (!item->function || item->comptime || !item->staticParameters.empty() ||
+                        &item->function->signature != &expected) continue;
+                    if (match) throw std::invalid_argument("Ambiguous function reference: " + name);
+                    match = item->function;
+                }
+                if (!match) throw std::invalid_argument("No overload matches Fn type: " + name);
+                return context.create<I::FunctionRefExpr>(source(expr), *match);
+            }
+        }
+    }
+    const auto& value = coerce(this->expected(expr, expected), expected);
     auto from = dynamic_cast<const I::StructType*>(&value.type);
     auto to = dynamic_cast<const I::StructType*>(&expected);
     if (!from || !to || from == to || !from->symbol.owner || from->symbol.owner != to->symbol.owner) return value;
@@ -272,11 +294,6 @@ const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& 
     return bindArguments({&value}, {0}, &it->second.front(), [&](I::Values args) -> const I::ValueExpr& {
         return builder.call(*it->second.front().function, std::move(args));
     });
-}
-
-static bool aggregate(const I::Type* t) {
-    return t->kind == I::TypeKind::Struct || t->kind == I::TypeKind::Array ||
-           t->kind == I::TypeKind::Function;
 }
 
 Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta> args) {
@@ -350,7 +367,7 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
                 }
                 if (syntaxFunction(fn) && !metaType(fn.result(), true) && !metaType(fn.result(), false)) {
                     const auto& target = frame.type(fn.result());
-                    const auto& value = frame.expected(result.value(), target);
+                    const auto& value = frame.checkedExpression(result.value(), target);
                     if (&value.type != &target)
                         throw std::invalid_argument("Compile-time result type mismatch: " + name);
                     if (auto scalar = dynamic_cast<const I::ConstantExpr*>(&value)) return scalar;
@@ -431,7 +448,7 @@ Translation::Meta Translation::generate(Run& owner, A::FunctionDecl fn,
             values.push_back(*value);
         } else {
             const auto& target = Translation(owner).type(annotation);
-            const auto& value = expected(args[i].as<A::Expr>(), target);
+            const auto& value = checkedExpression(args[i].as<A::Expr>(), target);
             if (&value.type != &target) throw std::invalid_argument("Scalar argument type mismatch: " + name);
             values.emplace_back(&fold(value));
         }
@@ -566,7 +583,7 @@ const I::ConstantExpr& Translation::scalar(A::ConstDecl decl) {
     auto target = decl.type() ? &type(decl.type().value()) : nullptr;
     auto init = decl.initializer();
     auto previous = std::exchange(interpreting, true);
-    const auto& input = target ? expected(init, *target) : expression(init);
+    const auto& input = target ? checkedExpression(init, *target) : expression(init);
     interpreting = previous;
     const auto& value = fold(input);
     if (target && target != &value.type)
@@ -691,7 +708,7 @@ const I::ValueExpr* Translation::defaultValue(A::OptionalChild<A::Expr> syntax,
             !value.is<A::BoolLiteral>() && !value.is<A::StringLiteral>() &&
             !value.is<A::NullLiteral>() && !(type.kind == I::TypeKind::Enum && value.is<A::MemberExpr>()))
             throw std::invalid_argument("Expected literal default: " + name);
-        const auto& result = expected(value, type);
+        const auto& result = checkedExpression(value, type);
         if (&result.type != &type) throw std::invalid_argument("Default type mismatch: " + name);
         return &result;
     });
@@ -762,6 +779,29 @@ void Translation::prescan(A::Decl decl) {
     candidate.module = run.module;
     auto& metadata = candidate.parameters;
     candidate.comptime = seen.contains("comptime");
+    const bool isPublic = hooks.empty() && !seen.contains("private");
+    if (inference() && declareGeneric(candidate, fn)) {
+        if (!fn.body() || name == "main" || !hooks.empty() || seen.size() > seen.count("public") + seen.count("private"))
+            throw std::invalid_argument("Invalid generic function: " + name);
+        auto duplicate = [&](const Callable& other) {
+            if (&other == &candidate || !other.generic || other.parameters.size() != candidate.parameters.size() ||
+                other.variables.size() != candidate.variables.size()) return false;
+            for (size_t i = 0; i < other.variables.size(); ++i)
+                if (other.variables[i].second != candidate.variables[i].second) return false;
+            for (size_t i = 0; i < other.parameters.size(); ++i)
+                if (other.parameters[i].variable != candidate.parameters[i].variable ||
+                    other.parameters[i].type != candidate.parameters[i].type) return false;
+            return true;
+        };
+        if (std::ranges::any_of(set, duplicate))
+            throw std::invalid_argument("Duplicate generic signature: " + name);
+        candidate.definingUnit = &run;
+        run.templates.insert(fn.node());
+        candidate.exported = isPublic;
+        auto& stored = set.emplace_back(std::move(candidate));
+        if (isPublic) run.exports[name].push_back(&stored);
+        return;
+    }
     std::set<std::string> names;
     for (auto p : fn.parameters()) {
         if (!names.insert(p.name().name()).second)
@@ -783,7 +823,6 @@ void Translation::prescan(A::Decl decl) {
         if (!fn.body() || name == "main" || !hooks.empty())
             throw std::invalid_argument("@comptime requires a function body without a runtime entry point: " + name);
     }
-    const bool isPublic = hooks.empty() && !seen.contains("private");
     if (fn.result().is<A::RefType>())
         throw std::invalid_argument("Returning a borrowed reference is not supported");
     const auto& result = type(fn.result());
@@ -792,7 +831,7 @@ void Translation::prescan(A::Decl decl) {
     const auto cc = !fn.body() || (isPublic && scalar) ? I::Convention::C : I::Convention::Elite;
     const auto& sig = builder.types.function(std::move(params), result, cc);
     for (const auto& previous : set)
-        if (previous.function->signature.parameters == sig.parameters)
+        if (previous.function && previous.function->signature.parameters == sig.parameters)
             throw LocatedError(fn.name().node()->source, "Duplicate overload: " + name);
     const bool op = isOperator(name);
     if (op) {
@@ -817,6 +856,112 @@ void Translation::prescan(A::Decl decl) {
     run.declarations.emplace(fn.node(), &stored);
     run.sources.emplace(stored.function, fn);
     if (isPublic) run.exports[name].push_back(&stored);
+}
+
+const I::FunctionSymbol& Translation::specialize(const Callable& candidate, const I::Types& bindings) {
+    auto& unit = *candidate.definingUnit;
+    auto fn = *candidate.generic;
+    std::vector<uint64_t> ids;
+    for (auto* t : bindings) ids.push_back(t->id);
+    auto key = std::pair{fn.node(), ids};
+    if (auto it = unit.instances.find(key); it != unit.instances.end()) return *it->second;
+    Run::Expansion guard(unit);
+    Translation body(unit);
+    for (size_t i = 0; i < bindings.size(); ++i)
+        body.symbols.emplace(candidate.variables[i].first, Meta{bindings[i]});
+    I::Types inputs;
+    for (auto& param : candidate.parameters)
+        inputs.push_back(param.type ? param.type : bindings.at(param.variable));
+    const auto& result = body.type(fn.result());
+    const auto& signature = builder.types.function(std::move(inputs), result, I::Convention::Elite);
+    auto name = fn.name().name() + "$generic" + std::to_string(unit.serial++);
+    const auto& symbol = context.create<I::FunctionSymbol>(source(fn), name, signature, unit.module);
+    unit.instances.emplace(key, &symbol); // Recursive calls reuse this declaration.
+    body.localOwner = body.function = &symbol;
+    I::Parameters params;
+    for (auto& p : candidate.parameters) {
+        auto& param = context.create<I::ParameterSymbol>(source(fn), p.name,
+                            *signature.parameters[params.size()], false, &symbol);
+        body.symbols.emplace(p.name, &param);
+        params.push_back(&param);
+    }
+    auto block = fn.body().value();
+    SourceScope scope(body.builder, block);
+    auto& code = body.block(block.statements());
+    if (unit.fileImports.qualifiers.contains("ownership")) body.checkOwnership(code);
+    auto& decl = context.create<I::FunctionDecl>(source(fn), symbol, std::move(params), &code, false);
+    unit.definitions.emplace(&symbol, &decl);
+    unit.generated.push_back(&decl);
+    return symbol;
+}
+
+bool Translation::satisfies(const I::Type& t, const std::string& constraint) {
+    if (constraint.empty()) return true;
+    auto& policy = visible.imported("acceptType", &Run::exports, "type constraint", "inference");
+    auto fn = policy.exports.at("acceptType").front()->function;
+    if (!fn) throw std::invalid_argument("Expected inference.acceptType function");
+    auto key = std::tuple{fn->id, t.id, constraint};
+    if (auto it = run.constraintResults.find(key); it != run.constraintResults.end()) return it->second;
+    auto& string = builder.types.primitive(I::TypeKind::String);
+    auto& integer = builder.types.integer(32);
+    auto i = dynamic_cast<const I::IntegerType*>(&t);
+    auto f = dynamic_cast<const I::FloatType*>(&t);
+    auto& tag = context.create<I::StringConstant>(builder.source(), string, constraint);
+    auto& family = builder.integer(integer, i ? (i->isSigned ? 0 : 1) : f ? 2 : 3);
+    auto& width = builder.integer(integer, i ? i->bits : f ? f->bits : 0);
+    auto& type = context.create<I::StringConstant>(builder.source(), string, I::typeName(t));
+    auto* valid = dynamic_cast<const I::BoolConstant*>(&fold(builder.call(*fn, {&tag, &family, &width, &type})));
+    if (!valid) throw std::invalid_argument("inference.acceptType must return Bool");
+    run.constraintResults.emplace(key, valid->value);
+    return valid->value;
+}
+
+bool Translation::inference() const {
+    return visible.qualifiers.contains("inference");
+}
+
+int Translation::conversionCost(const I::Type& from, const I::Type& to) {
+    if (&from == &to) return 0;
+    auto& policy = visible.imported("implicitCost", &Run::exports, "conversion policy", "inference");
+    auto fn = policy.exports.at("implicitCost").front()->function;
+    if (!fn) throw std::invalid_argument("Expected inference.implicitCost function");
+    auto key = std::tuple{fn->id, from.id, to.id};
+    auto& cache = run.conversionCosts;
+    if (auto it = cache.find(key); it != cache.end()) return it->second;
+
+    const auto& integer = builder.types.integer(32);
+    if (&fn->signature.result != &integer || fn->signature.parameters != I::Types(4, &integer))
+        throw std::invalid_argument("Expected inference.implicitCost(Int, Int, Int, Int) -> Int");
+    I::Values args;
+    for (auto t : {&from, &to}) {
+        auto i = dynamic_cast<const I::IntegerType*>(t);
+        auto f = dynamic_cast<const I::FloatType*>(t);
+        if (!i && !f) return -1;
+        args.push_back(&builder.integer(integer, f ? 2 : (i->isSigned ? 0 : 1)));
+        args.push_back(&builder.integer(integer, f ? f->bits : i->bits));
+    }
+    const auto& result = fold(builder.call(*fn, std::move(args)));
+    int cost = dynamic_cast<const I::IntegerConstant&>(result).value;
+    cache.emplace(key, cost);
+    return cost;
+}
+
+int Translation::overloadRank(int cost, int converted, int defaults, int generic) {
+    auto& package = visible.imported("overloadRank", &Run::exports, "overload policy", "inference");
+    auto fn = package.exports.at("overloadRank").front()->function;
+    const auto& integer = builder.types.integer(32);
+    if (!fn || fn->signature.parameters != I::Types(3, &integer) || &fn->signature.result != &integer)
+        throw std::invalid_argument("Expected inference.overloadRank(Int, Int, Int) -> Int");
+    auto& result = fold(builder.call(*fn, {&builder.integer(integer, cost), &builder.integer(integer, converted),
+                                          &builder.integer(integer, defaults)}));
+    int rank = dynamic_cast<const I::IntegerConstant&>(result).value;
+    if (rank < 0 || !generic) return rank;
+    auto& rules = visible.imported("genericRank", &Run::exports, "generic policy", "inference");
+    auto adjust = rules.exports.at("genericRank").front()->function;
+    if (!adjust || adjust->signature.parameters != I::Types(2, &integer) || &adjust->signature.result != &integer)
+        throw std::invalid_argument("Expected inference.genericRank(Int, Int) -> Int");
+    auto& adjusted = fold(builder.call(*adjust, {&builder.integer(integer, rank), &builder.integer(integer, generic)}));
+    return dynamic_cast<const I::IntegerConstant&>(adjusted).value;
 }
 
 void Translation::checkOwnership(const I::IRNode& node) {
@@ -1083,7 +1228,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
             located(d, [&] { visit(visit, &record); });
             members.push_back(&builder.types.definition(builder.types.record(record)));
         } else if (d.is<A::FunctionDecl>()) {
-            if (run.generators.contains(d.as<A::FunctionDecl>().name().name())) continue;
+            if (run.templates.contains(d.node()) || run.generators.contains(d.as<A::FunctionDecl>().name().name())) continue;
             located(d, [&] {
                 auto fn = d.as<A::FunctionDecl>();
                 const auto& callable = *run.declarations.at(fn.node());
@@ -1190,7 +1335,7 @@ const I::Module& Translation::script(A::Program program) {
     const auto& integer = t.builder.types.integer(32);
     const auto& sig = t.builder.types.function({}, integer, I::Convention::C);
     const auto& main = ctx.create<I::FunctionSymbol>({}, "main", sig, &owner);
-    t.function = t.localOwner = &main;
+    t.localOwner = t.function = &main;
     auto items = program.statements();
     for (auto s : items)
         if (s.is<A::MacroDecl>()) t.prescan(s.as<A::MacroDecl>());
@@ -1697,6 +1842,10 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     }
     auto choices = lookupCallee(callee);
     auto args = syntax.arguments();
+    bool generic = std::ranges::any_of(choices, [](auto c) { return c->generic.has_value(); });
+    if (generic || (inference() && choices.size() > 1 && std::ranges::none_of(choices, [](auto c) {
+            return std::ranges::any_of(c->parameters, [](auto& p) { return !p.mode.empty(); });
+        }))) return resolveOverload(choices, args, receiver);
     if (choices.size() == 1) return apply(*choices.front(), args, {}, receiver);
     auto name = callee.is<A::MemberExpr>() ? callee.as<A::MemberExpr>().member().name() : identifier(callee);
     if (receiver) args.insert(args.begin(), *receiver);
@@ -1999,7 +2148,7 @@ const I::PlaceExpr& Translation::reference(A::Expr e, const I::VariableSymbol& v
             return context.create<I::ParameterRefExpr>(source(e), *it->second);
         const auto& outer = scope->parent->reference(e, variable);
         const auto& binding = context.create<I::ParameterSymbol>(source(e), variable.name, variable.type,
-                                                                  false, scope->function);
+                                                                  false, scope->localOwner);
         scope->captured.emplace(&variable, &binding);
         scope->captures.push_back(&binding);
         scope->snapshots.push_back(&scope->parent->builder.load(outer));
@@ -2209,8 +2358,10 @@ const I::ValueExpr& Translation::binary(A::Expr e) {
         return dispatch(std::move(prepared));
     }
     const auto& second = expected(rightFirst ? x.left() : x.right(), first.type);
-    const auto& left = rightFirst ? second : first;
-    const auto& right = rightFirst ? first : second;
+    I::Values operands = rightFirst ? I::Values{&second, &first} : I::Values{&first, &second};
+    unify(operands);
+    const auto& left = *operands[0];
+    const auto& right = *operands[1];
     if (second.type.kind == I::TypeKind::Struct) return dispatch({&left, &right});
     if (left.type.kind == I::TypeKind::Enum || right.type.kind == I::TypeKind::Enum) {
         bool builtin = &left.type == &right.type && (op == "==" || op == "!=");
@@ -2329,6 +2480,14 @@ static const Match& lowerMatch(Translation& t, A::Expr input, const Arms& arms, 
             throw std::invalid_argument("Non-exhaustive match, add a wildcard");
         }
     }
+    if constexpr (std::is_same_v<Match, I::MatchExpr>) {
+        I::Values results;
+        for (auto& arm : cases) results.push_back(&arm.body);
+        t.unify(results);
+        std::vector<I::MatchArm> solved;
+        for (size_t i = 0; i < cases.size(); ++i) solved.push_back({cases[i].pattern, *results[i]});
+        return t.context.create<Match>(t.builder.source(), subject, std::move(solved));
+    }
     return t.context.create<Match>(t.builder.source(), subject, std::move(cases));
 }
 
@@ -2349,6 +2508,10 @@ static const I::AddressOfExpr* addressOrigin(const I::ValueExpr& value) {
 }
 
 IRTranslate::IRTranslate() {
+    onExpr(A::LambdaExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        if (!t.inference()) throw std::invalid_argument("Specify Fn type or import inference");
+        return t.lambda(e.as<A::LambdaExpr>(), nullptr);
+    });
     onExpr(A::MatchExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto match = e.as<A::MatchExpr>();
         return lowerMatch<I::MatchExpr>(t, match.subject(), match.arms(),
@@ -2445,12 +2608,15 @@ IRTranslate::IRTranslate() {
         throw std::invalid_argument("Unsupported unary operation or operand type: " + op);
     });
     onExpr(A::IntLiteral::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
-        return t.builder.integer(t.builder.types.integer(32), e.as<A::IntLiteral>().value());
+        auto n = e.as<A::IntLiteral>().value();
+        auto bits = t.inference() && (n < INT32_MIN || n > INT32_MAX) ? 64 : 32;
+        return t.builder.integer(t.builder.types.integer(bits), n);
     });
     onExpr(A::ListNode::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         I::Values items;
         for (auto item : e.as<A::ListNode>().items())
             items.push_back(&t.own(t.expression(A::Expr(item.node()))));
+        t.unify(items);
         return t.builder.array(std::move(items));
     });
     onExpr(A::SliceExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {

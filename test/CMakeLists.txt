@@ -92,3 +92,6 @@ if(TARGET EliteJIT)
         -P "${CMAKE_CURRENT_SOURCE_DIR}/Interfaces.cmake")
     set_tests_properties(ObjectInterfaces PROPERTIES LABELS "integration;jit" TIMEOUT 90)
 endif()
+add_test(NAME TypeInference COMMAND ${CMAKE_COMMAND}
+    -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/packages/inference
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/Inference.cmake")
