@@ -90,6 +90,7 @@ class Generator {
             return llvm::ArrayType::get(element, array->length);
         }
         case TypeKind::Void: return b.getVoidTy();
+        case TypeKind::Enum: return b.getInt32Ty();
         case TypeKind::Bool: return b.getInt1Ty();
         case TypeKind::String:
         case TypeKind::Function:
@@ -286,6 +287,46 @@ class Generator {
     }
 
     // A missing arm denotes the short-circuit result of && or ||.
+    template<class Match>
+    Value* emitMatch(const Match& x) {
+        auto* subject = value(x.subject);
+        auto* fallback = block("match.default");
+        auto* join = block("match.end");
+        auto* dispatch = b.CreateSwitch(subject, fallback, x.cases.size());
+        llvm::PHINode* result = nullptr;
+        if constexpr (std::is_same_v<Match, MatchExpr>) {
+            b.SetInsertPoint(join);
+            result = b.CreatePHI(type(x.type), x.cases.size());
+        }
+        auto saved = slots;
+        for (const auto& arm : x.cases) {
+            auto* target = fallback;
+            if (arm.pattern) {
+                target = block("match.case");
+                auto* key = llvm::dyn_cast<llvm::ConstantInt>(value(*arm.pattern));
+                if (!key || key->getType() != subject->getType() || dispatch->findCaseValue(key) != dispatch->case_default())
+                    fail(x, "invalid match pattern");
+                dispatch->addCase(key, target);
+            }
+            b.SetInsertPoint(target);
+            if constexpr (std::is_same_v<Match, MatchExpr>) {
+                auto* v = value(arm.body);
+                result->addIncoming(v, b.GetInsertBlock());
+            } else {
+                statement(arm.body);
+            }
+            if (!done()) b.CreateBr(join);
+            slots = saved;
+        }
+        if (fallback->empty()) {
+            b.SetInsertPoint(fallback);
+            b.CreateUnreachable();
+        }
+        b.SetInsertPoint(join);
+        if (llvm::pred_empty(join)) b.CreateUnreachable();
+        return result;
+    }
+
     Value* choose(const ValueExpr& cond, const ValueExpr* yes, const ValueExpr* no) {
         auto* test = value(cond);
         if (!test->getType()->isIntegerTy(1)) fail(cond, "expected Bool");
@@ -351,6 +392,8 @@ class Generator {
             }
             return result;
         }
+        if (auto* x = dynamic_cast<const EnumConstant*>(&e)) return b.getInt32(x->tag);
+        if (auto* x = dynamic_cast<const MatchExpr*>(&e)) return emitMatch(*x);
         if (auto* x = dynamic_cast<const IntegerConstant*>(&e)) {
             if (e.type.kind != TypeKind::Integer) fail(e, "expected integer");
             return llvm::ConstantInt::get(type(e.type), x->value);
@@ -497,6 +540,8 @@ class Generator {
             bind(x->variable, x->initializer ? value(*x->initializer) : nullptr);
         } else if (auto* x = dynamic_cast<const ExprStmt*>(&s)) {
             value(x->expression);
+        } else if (auto* x = dynamic_cast<const MatchStmt*>(&s)) {
+            emitMatch(*x);
         } else if (auto* x = dynamic_cast<const IfStmt*>(&s)) {
             branch(*x);
         } else if (auto* x = dynamic_cast<const WhileStmt*>(&s)) {
@@ -579,6 +624,7 @@ std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext&
     // Resolve calls by symbol identity across the complete import graph.
     auto declareAll = [&](const IR::Module& package, const std::string& prefix) {
         for (auto* member : package.members) {
+            if (dynamic_cast<const IR::EnumDecl*>(member)) continue;
             if (auto* record = dynamic_cast<const IR::StructDecl*>(member)) {
                 gen.layout(*record);
                 continue;
@@ -619,7 +665,7 @@ std::string emitIR(const AST::Program& program) {
     IR::IRContext context;
     Translater::IRTranslate pass;
     for (auto stmt : program.statements())
-        if (stmt.is<AST::FunctionDecl>() || stmt.is<AST::StructDecl>())
+        if (stmt.is<AST::FunctionDecl>() || stmt.is<AST::StructDecl>() || stmt.is<AST::EnumDecl>())
             return emitIR(pass.translate(context, program, "Elite"));
     return emitIR(pass.translateMain(context, program));
 }

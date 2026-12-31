@@ -63,7 +63,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         auto node = load(unit);
         auto program = AST::Program(node);
         for (auto stmt : program.statements()) {
-            if (stmt.is<AST::FunctionDecl>() || stmt.is<AST::ImportDecl>() || stmt.is<AST::StructDecl>())
+            if (stmt.is<AST::FunctionDecl>() || stmt.is<AST::ImportDecl>() || stmt.is<AST::StructDecl>() || stmt.is<AST::EnumDecl>())
                 return pass.translateUnits(context, entries, [&](const std::string& name) {
                     return name == unit ? node : load(name);
                 }, resolve);

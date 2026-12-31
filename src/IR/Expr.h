@@ -74,6 +74,34 @@ struct Literal final : ConstantExpr {
     Literal(IRContext& c, Origin o, const Type& t, T v)
         : ConstantExpr(c, std::move(o), t), value(std::move(v)) {}
 };
+struct EnumConstant final : ConstantExpr {
+    const std::uint32_t tag;
+    EnumConstant(IRContext& c, Origin o, const EnumType& t, std::uint32_t index)
+        : ConstantExpr(c, std::move(o), t), tag(index) {
+        if (index >= t.variants.size()) throw std::invalid_argument("Invalid enum tag");
+    }
+};
+
+struct MatchArm {
+    const ValueExpr* pattern; // null for the default arm
+    const ValueExpr& body;
+};
+
+struct MatchExpr final : ValueExpr {
+    const ValueExpr& subject;
+    const std::vector<MatchArm> cases;
+    MatchExpr(IRContext& c, Origin o, const ValueExpr& v, std::vector<MatchArm> arms)
+        : ValueExpr(c, std::move(o), arms.at(0).body.type), subject(v), cases(std::move(arms)) {
+        c.check(v);
+        for (const auto& arm : cases) {
+            if (arm.pattern) c.check(*arm.pattern);
+            c.check(arm.body);
+            if (&arm.body.type != &type || type.kind == TypeKind::Void)
+                throw std::invalid_argument("Incompatible match result types");
+        }
+    }
+};
+
 using IntegerConstant = Literal<std::int64_t>;
 using FloatConstant = Literal<double>;
 using StringConstant = Literal<std::string>;

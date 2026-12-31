@@ -6,7 +6,7 @@ namespace IR {
 
 enum class TypeKind {
     Void, Bool, Integer, Float, String, Pointer, Reference, Array, Tuple,
-    Function, Struct, Class, Interface, Variant, Closure, Dynamic, Parameter, Extension
+    Function, Struct, Enum, Class, Interface, Variant, Closure, Dynamic, Parameter, Extension
 };
 
 struct Type : IRNode {
@@ -74,6 +74,13 @@ struct NamedType final : Type {
     NamedType(IRContext& c, Origin o, const TypeSymbol& s, Types args = {})
         : Type(c, std::move(o), K), symbol(s), arguments(std::move(args)) {}
 };
+struct EnumType final : Type {
+    const TypeSymbol& symbol;
+    const std::vector<std::string> variants;
+    EnumType(IRContext& c, Origin o, const TypeSymbol& s, std::vector<std::string> names)
+        : Type(c, std::move(o), TypeKind::Enum), symbol(s), variants(std::move(names)) {}
+};
+
 using StructType = NamedType<TypeKind::Struct>;
 using ClassType = NamedType<TypeKind::Class>;
 using InterfaceType = NamedType<TypeKind::Interface>;

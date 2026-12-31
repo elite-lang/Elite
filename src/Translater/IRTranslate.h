@@ -90,7 +90,8 @@ private:
     const IR::ValueExpr& read(AST::Identifier);
     const IR::BlockStmt& block(const std::vector<AST::Stmt>&);
     const IR::ValueExpr& call(AST::CallExpr);
-    void declareStruct(AST::StructDecl);
+    void declareType(AST::Decl);
+    const IR::ValueExpr* enumValue(AST::MemberExpr);
     const IR::Module& lowerModule(const std::vector<AST::Decl>&);
     void prescan(AST::Decl);
     const IR::FunctionDecl& define(AST::FunctionDecl);

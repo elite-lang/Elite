@@ -1,6 +1,6 @@
 module Elite
 context-free start-symbols Program
-context-free sorts Program Stmt Expr Name Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword
+context-free sorts Program Stmt Expr Name Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm
 lexical syntax
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -17,6 +17,8 @@ lexical syntax
   ID = "const" {reject}
   ID = "let" {reject}
   ID = "func" {reject}
+  ID = "enum" {reject}
+  ID = "match" {reject}
   ID = "struct" {reject}
   ID = "import" {reject}
   ID = "defer" {reject}
@@ -77,6 +79,14 @@ context-free syntax
   Modifier = "@" Name
   Stmt.FunctionDecl = "func" Name "(" {Param ","}* ")" "->" Type Body Modifier*
   Stmt.ExternalFunction = "func" Name "(" {Param ","}* ")" "->" Type Modifier* ";"
+  Stmt.EnumDecl = "enum" Name "{" {Name ","}+ "}"
+  Stmt.EnumDeclTrailing = "enum" Name "{" {Name ","}+ "," "}"
+  Expr.MatchExpr = "match" Expr "{" {Arm ","}+ "}"
+  Expr.MatchExprTrailing = "match" Expr "{" {Arm ","}+ "," "}"
+  Arm.MatchArm = Expr "=>" Expr
+  Stmt.MatchStmt = "match" Expr "{" {BlockArm ","}+ "}"
+  Stmt.MatchStmtTrailing = "match" Expr "{" {BlockArm ","}+ "," "}"
+  BlockArm.MatchStmtArm = Expr "=>" Body
   Stmt.StructDecl = "struct" Name Body
   ConstKeyword = "const"
   DeferKeyword = "defer"

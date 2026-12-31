@@ -33,6 +33,30 @@ struct SemanticFile {
     }
 };
 
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.EnumMatch") {
+    const auto& result = returned(translate(
+        "func f(x: E) -> Int { return match x { E.A => 1, E.B => 2 }; } enum E { A, B }"));
+    const auto& match = dynamic_cast<const IR::MatchExpr&>(result);
+    CHECK(diagnostic("func f(x: Int64) -> Int { return match x { -1 => 1, _ => 2 }; }").empty());
+    CHECK_EQ(match.cases.size(), 2u);
+    CHECK_EQ(dynamic_cast<const IR::EnumConstant&>(*match.cases.at(1).pattern).tag, 1u);
+    CHECK(&match.cases.at(0).pattern->type == &match.subject.type);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.EnumMatchDiagnostics") {
+    const std::string prefix = "enum E { A, B } enum F { A } func f(x: E) -> Int { return match x { ";
+    auto error = [&](std::string arms) { return diagnostic(prefix + arms + " }; }"); };
+    CHECK(error("E.A => 1").find("missing B") != std::string::npos);
+    CHECK(error("E.A => 1, E.A => 2").find("Duplicate match") != std::string::npos);
+    CHECK(error("F.A => 1, _ => 2").find("type mismatch") != std::string::npos);
+    CHECK(error("E.C => 1, _ => 2").find("Unknown enum variant") != std::string::npos);
+    CHECK(error("_ => 1, E.A => 2").find("Wildcard") != std::string::npos);
+    CHECK(error("x => 1, _ => 2").find("constant match") != std::string::npos);
+    CHECK(error("E.A => true, _ => 2").find("result types") != std::string::npos);
+    CHECK(diagnostic("enum E { A, A }").find("Duplicate enum variant") != std::string::npos);
+    CHECK(diagnostic("enum E { A } struct E {}").find("Duplicate type") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(SemanticFile, "Semantic.NestedFieldIdentity") {
     const auto& module = translate(
         "func get(p: Box) -> Int { return p.point.x; }\n"
@@ -239,6 +263,19 @@ TEST_CASE_FIXTURE(SemanticFile, "Records.ArrayField") {
               .find("length mismatch") != std::string::npos);
     CHECK(diagnostic("func bad() -> Void { let a = [1, true]; }")
               .find("element type mismatch") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.EnumPackageIdentity") {
+    auto compile = [&](std::string pattern) {
+        return pass.translatePackage(ctx, "app", [&](const auto& name) {
+            if (name != "app") return parse("enum E { A }").node();
+            return parse("import left; import right; func f(x: left.E) -> Int { return match x { "
+                         + pattern + " => 1 }; }").node();
+        });
+    };
+    CHECK_EQ(compile("left.E.A").size(), 3u);
+    CHECK_THROWS(compile("right.E.A"));
+    CHECK_THROWS(compile("E.A"));
 }
 
 TEST_CASE_FIXTURE(SemanticFile, "Records.PackageTypeIdentity") {

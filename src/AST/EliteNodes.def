@@ -106,6 +106,26 @@ ELITE_NODE(BlockExpr, Expr,
     (body, Body, Block, One),
     (result, Result, Expr, One))
 
+ELITE_NODE(EnumDecl, Decl,
+    (name, Name, Identifier, One),
+    (variants, Variants, Identifier, OneOrMore))
+
+ELITE_NODE(MatchArm, Syntax,
+    (pattern, Pattern, Expr, One),
+    (result, Result, Expr, One))
+
+ELITE_NODE(MatchExpr, Expr,
+    (subject, Subject, Expr, One),
+    (arms, Arms, MatchArm, OneOrMore))
+
+ELITE_NODE(MatchStmtArm, Syntax,
+    (pattern, Pattern, Expr, One),
+    (body, Body, Block, One))
+
+ELITE_NODE(MatchStmt, Stmt,
+    (subject, Subject, Expr, One),
+    (arms, Arms, MatchStmtArm, OneOrMore))
+
 ELITE_NODE(IfStmt, Stmt,
     (condition, Condition, Expr, One),
     (thenBranch, ThenBranch, Stmt, One),

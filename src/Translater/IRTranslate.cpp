@@ -27,7 +27,7 @@ struct Translation::Run {
     const I::ModuleSymbol* module;
     std::map<std::string, Callable> callables;
     std::map<std::string, const Callable*> exports;
-    std::map<std::string, const I::StructType*> records;
+    std::map<std::string, const I::Type*> namedTypes;
     std::map<std::string, A::MacroDecl> macros;
     std::map<std::string, A::FunctionDecl> generators;
     std::map<std::string, Meta> globals;
@@ -130,7 +130,7 @@ const I::Type* Translation::namedType(const std::string& name) {
     if (name == "Bool") return &builder.types.primitive(I::TypeKind::Bool);
     if (name == "String") return &builder.types.primitive(I::TypeKind::String);
     if (name == "Void" || name == "void") return &builder.types.primitive(I::TypeKind::Void);
-    if (auto it = run.records.find(name); it != run.records.end()) return it->second;
+    if (auto it = run.namedTypes.find(name); it != run.namedTypes.end()) return it->second;
     return nullptr;
 }
 
@@ -339,23 +339,35 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
     return located(syntax, [&]() -> const I::Type& {
         auto separator = name.rfind('.');
         if (separator == std::string::npos)
-            return *run.imported(name, &Run::records, "type").records.at(name);
+            return *run.imported(name, &Run::namedTypes, "type").namedTypes.at(name);
         auto path = name.substr(0, separator);
         auto local = name.substr(separator + 1);
-        return *run.imported(local, &Run::records, "type", path).records.at(local);
+        return *run.imported(local, &Run::namedTypes, "type", path).namedTypes.at(local);
     });
 }
 
-void Translation::declareStruct(A::StructDecl decl) {
-    auto name = decl.name().name();
+void Translation::declareType(A::Decl decl) {
+    auto name = decl.is<A::EnumDecl>() ? decl.as<A::EnumDecl>().name().name()
+                                       : decl.as<A::StructDecl>().name().name();
     static const std::set<std::string> reserved{
         "Byte", "Int", "Int32", "int", "Int64", "Float", "Float64", "Bool", "String", "Void", "void"
     };
-    if (reserved.count(name) || run.records.count(name))
+    if (reserved.count(name) || run.namedTypes.count(name))
         throw std::invalid_argument("Duplicate type: " + name);
     const auto& symbol = context.create<I::TypeSymbol>(source(decl), name, run.module);
+    if (decl.is<A::EnumDecl>()) {
+        std::vector<std::string> names;
+        std::set<std::string> seen;
+        for (auto variant : decl.as<A::EnumDecl>().variants()) {
+            if (!seen.insert(variant.name()).second)
+                throw std::invalid_argument("Duplicate enum variant: " + variant.name());
+            names.push_back(variant.name());
+        }
+        run.namedTypes.emplace(name, &context.create<I::EnumType>(source(decl), symbol, std::move(names)));
+        return;
+    }
     const auto& type = builder.types.record(symbol);
-    run.records.emplace(name, &type);
+    run.namedTypes.emplace(name, &type);
     auto& ctor = run.callables[name];
     ctor.record = &type;
     run.exports.emplace(name, &ctor);
@@ -368,7 +380,7 @@ const I::ValueExpr* Translation::defaultValue(A::OptionalChild<A::Expr> syntax,
     return located(value, [&]() -> const I::ValueExpr* {
         if (!value.is<A::IntLiteral>() && !value.is<A::FloatLiteral>() &&
             !value.is<A::BoolLiteral>() && !value.is<A::StringLiteral>() &&
-            !value.is<A::NullLiteral>())
+            !value.is<A::NullLiteral>() && !(type.kind == I::TypeKind::Enum && value.is<A::MemberExpr>()))
             throw std::invalid_argument("Expected literal default: " + name);
         const auto& result = expected(value, type);
         if (&result.type != &type) throw std::invalid_argument("Default type mismatch: " + name);
@@ -379,7 +391,7 @@ const I::ValueExpr* Translation::defaultValue(A::OptionalChild<A::Expr> syntax,
 void Translation::prescan(A::Decl decl) {
     if (decl.is<A::StructDecl>()) {
         auto record = decl.as<A::StructDecl>();
-        const auto& symbol = run.records.at(record.name().name())->symbol;
+        const auto& symbol = static_cast<const I::StructType&>(*run.namedTypes.at(record.name().name())).symbol;
         if (!record.body()) throw std::invalid_argument("Missing struct body: " + symbol.name);
         std::vector<const I::FieldSymbol*> fields;
         auto& ctor = run.callables.at(symbol.name);
@@ -494,7 +506,7 @@ const I::Module& IRTranslate::module(I::IRContext& ctx, const std::vector<A::Dec
 const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declarations) {
     auto& t = *this;
     for (auto d : declarations)
-        if (d.is<A::StructDecl>()) located(d, [&] { t.declareStruct(d.as<A::StructDecl>()); });
+        if (d.is<A::StructDecl>() || d.is<A::EnumDecl>()) located(d, [&] { t.declareType(d); });
     // Register generators before resolving any dependent signatures.
     for (auto d : declarations) {
         if (!d.is<A::FunctionDecl>()) continue;
@@ -508,13 +520,13 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
             throw std::invalid_argument("Invalid compile-time function: " + name);
     }
     for (auto d : declarations) {
-        if (d.is<A::ImportDecl>()) continue;
+        if (d.is<A::ImportDecl>() || d.is<A::EnumDecl>()) continue;
         if (d.is<A::VarDecl>()) {
             located(d, [&] {
                 auto decl = d.as<A::VarDecl>();
                 auto name = decl.name().name();
                 if (run.globals.contains(name) || run.callables.contains(name) ||
-                    run.generators.contains(name) || run.records.contains(name))
+                    run.generators.contains(name) || run.namedTypes.contains(name))
                     throw std::invalid_argument("Duplicate declaration: " + name);
                 if (!bindConstant(decl))
                     throw std::invalid_argument("Expected file-level compile-time value: " + name);
@@ -551,8 +563,11 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
     };
     I::Declarations members;
     for (auto d : declarations) {
-        if (d.is<A::StructDecl>()) {
-            const auto& record = run.records.at(d.as<A::StructDecl>().name().name())->symbol;
+        if (d.is<A::EnumDecl>()) {
+            auto type = run.namedTypes.at(d.as<A::EnumDecl>().name().name());
+            members.push_back(&context.create<I::EnumDecl>(source(d), static_cast<const I::EnumType&>(*type)));
+        } else if (d.is<A::StructDecl>()) {
+            const auto& record = static_cast<const I::StructType&>(*run.namedTypes.at(d.as<A::StructDecl>().name().name())).symbol;
             located(d, [&] { visit(visit, &record); });
             members.push_back(&builder.types.definition(builder.types.record(record)));
         } else if (d.is<A::FunctionDecl>()) {
@@ -741,7 +756,7 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     // Resolve a computed callee once, including type and function generators.
     const I::ValueExpr* generated = nullptr;
     if (auto value = evaluate(callee); value &&
-        !(callee.is<A::Identifier>() && run.records.contains(identifier(callee)))) {
+        !(callee.is<A::Identifier>() && run.namedTypes.contains(identifier(callee)))) {
         if (auto fn = std::get_if<const I::FunctionSymbol*>(&*value)) {
             generated = &context.create<I::FunctionRefExpr>(source(callee), **fn);
         } else {
@@ -1017,12 +1032,114 @@ static const I::ValueExpr& binary(Translation& t, A::Expr e) {
     auto cmp = comparisons.find(op);
     if (cmp != comparisons.end() && &left.type == &right.type &&
         (left.type.kind == I::TypeKind::Integer || left.type.kind == I::TypeKind::Float ||
-         (&left.type == &boolean && (op == "==" || op == "!="))))
+         ((&left.type == &boolean || left.type.kind == I::TypeKind::Enum) && (op == "==" || op == "!="))))
         return t.context.create<I::CompareExpr>(t.builder.source(), boolean, cmp->second, left, right);
     throw std::invalid_argument("Unsupported binary operation or operand types: " + op);
 }
 
+const I::ValueExpr* Translation::enumValue(A::MemberExpr member) {
+    auto path = member.object();
+    std::string suffix;
+    while (path.is<A::MemberExpr>()) {
+        auto part = path.as<A::MemberExpr>();
+        suffix = "." + part.member().name() + suffix;
+        path = part.object();
+    }
+    if (!path.is<A::Identifier>()) return nullptr;
+    auto root = identifier(path);
+    for (auto scope = this; scope; scope = scope->parent)
+        if (scope->variables.count(root) || scope->arguments.count(root)) return nullptr;
+
+    auto full = root + suffix;
+    auto dot = full.rfind('.');
+    auto name = full.substr(dot + 1);
+    const I::Type* type = nullptr;
+    if (dot != std::string::npos) {
+        auto package = full.substr(0, dot);
+        if (!run.qualifiers.contains(package)) return nullptr;
+        type = run.imported(name, &Run::namedTypes, "type", package).namedTypes.at(name);
+    } else if (run.namedTypes.contains(name)) {
+        type = run.namedTypes.at(name);
+    } else {
+        for (auto& [_, dep] : run.imports)
+            if (dep->namedTypes.contains(name)) {
+                type = run.imported(name, &Run::namedTypes, "type").namedTypes.at(name);
+                break;
+            }
+    }
+    auto enumeration = dynamic_cast<const I::EnumType*>(type);
+    if (!enumeration) return nullptr;
+    const auto& names = enumeration->variants;
+    auto it = std::find(names.begin(), names.end(), member.member().name());
+    if (it == names.end()) throw std::invalid_argument("Unknown enum variant: " + member.member().name());
+    return &context.create<I::EnumConstant>(source(member), *enumeration, it - names.begin());
+}
+
+static const I::ValueExpr& matchPattern(Translation& t, A::Expr p, const I::IntegerType* integer) {
+    SourceScope scope(t.builder, p);
+    if (integer && p.is<A::IntLiteral>())
+        return t.builder.integer(*integer, p.as<A::IntLiteral>().value());
+    if (integer && p.is<A::UnaryExpr>()) {
+        auto unary = p.as<A::UnaryExpr>();
+        if (unary.op() == "-" && unary.operand().is<A::IntLiteral>()) {
+            auto n = unary.operand().as<A::IntLiteral>().value();
+            if (n >= 0) return t.builder.integer(*integer, -n);
+        }
+    }
+    return t.expression(p);
+}
+
+template<class Match, class Arms, class Lower>
+static const Match& lowerMatch(Translation& t, A::Expr input, const Arms& arms, Lower lower) {
+    const auto& subject = t.expression(input);
+    auto enumeration = dynamic_cast<const I::EnumType*>(&subject.type);
+    auto integer = dynamic_cast<const I::IntegerType*>(&subject.type);
+    if (!enumeration && !integer && subject.type.kind != I::TypeKind::Bool)
+        throw std::invalid_argument("Expected enum, Bool or integer match subject");
+    std::set<std::int64_t> seen;
+    bool fallback = false;
+    std::remove_const_t<decltype(Match::cases)> cases;
+    for (auto arm : arms) {
+        A::Expr p = arm.pattern();
+        if (fallback) throw std::invalid_argument("Wildcard must be the last match arm");
+        if (p.is<A::Identifier>() && identifier(p) == "_") {
+            fallback = true;
+            cases.push_back(lower(nullptr, arm));
+            continue;
+        }
+        const auto& v = matchPattern(t, p, integer);
+        if (&v.type != &subject.type) throw std::invalid_argument("Match pattern type mismatch");
+        std::int64_t key;
+        if (auto x = dynamic_cast<const I::EnumConstant*>(&v)) key = x->tag;
+        else if (auto x = dynamic_cast<const I::BoolConstant*>(&v)) key = x->value;
+        else if (auto x = dynamic_cast<const I::IntegerConstant*>(&v)) key = x->value;
+        else throw std::invalid_argument("Expected constant match pattern");
+        if (!seen.insert(key).second) throw std::invalid_argument("Duplicate match pattern");
+        cases.push_back(lower(&v, arm));
+    }
+    if (!fallback) {
+        if (enumeration) {
+            for (size_t i = 0; i < enumeration->variants.size(); ++i)
+                if (!seen.contains(i))
+                    throw std::invalid_argument("Non-exhaustive match, missing " + enumeration->variants[i]);
+        } else if (integer || seen.size() != 2) {
+            throw std::invalid_argument("Non-exhaustive match, add a wildcard");
+        }
+    }
+    return t.context.create<Match>(t.builder.source(), subject, std::move(cases));
+}
+
 IRTranslate::IRTranslate() {
+    onExpr(A::MatchExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        auto match = e.as<A::MatchExpr>();
+        return lowerMatch<I::MatchExpr>(t, match.subject(), match.arms(),
+            [&](const I::ValueExpr* p, A::MatchArm arm) { return I::MatchArm{p, t.expression(arm.result())}; });
+    });
+    onStmt(A::MatchStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
+        auto match = s.as<A::MatchStmt>();
+        return lowerMatch<I::MatchStmt>(t, match.subject(), match.arms(),
+            [&](const I::ValueExpr* p, A::MatchStmtArm arm) { return I::Case{p, t.branch(arm.body())}; });
+    });
     onExpr(A::BinaryExpr::kindName(), binary);
     onExpr(A::UnaryExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto unary = e.as<A::UnaryExpr>();
@@ -1052,6 +1169,7 @@ IRTranslate::IRTranslate() {
         return t.builder.load(t.place(e));
     });
     onExpr(A::MemberExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        if (auto value = t.enumValue(e.as<A::MemberExpr>())) return *value;
         return t.builder.load(t.place(e));
     });
     onExpr(A::FloatLiteral::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {

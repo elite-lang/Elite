@@ -7,6 +7,32 @@
 namespace {
 using namespace Elite;
 
+TEST_CASE("JIT matches enum fields, nested expressions and terminating blocks") {
+    auto parser = Sdf::eliteParser();
+    auto syntax = AST::Program(parser.parse(R"(
+        struct Box { let color: Color = Color.Red; }
+        enum Color { Red, Green, Blue, }
+        func score(b: Box) -> Int {
+            match b.color {
+                Color.Red => { return 1; },
+                Color.Green => { return match b.color == Color.Green { true => 40, false => 0 }; },
+                _ => { return 2; },
+            }
+        }
+        func main() -> Int {
+            let items: [Int; 1] = [0];
+            let n = score(Box(Color.Blue));
+            return match score(Box()) {
+                1 => score(Box(Color.Green)) + n,
+                _ => items[n],
+            };
+        }
+    )"));
+    IR::IRContext ctx;
+    JIT::Engine jit(Translater::IRTranslate{}.translate(ctx, syntax, "colors"));
+    CHECK_EQ(jit.run(), 42);
+}
+
 TEST_CASE("JIT executes trusted LLVM assembly and checks the entry ABI") {
     JIT::Engine jit(R"(
         declare i32 @abs(i32)

@@ -31,6 +31,12 @@ struct FunctionDecl final : Declaration {
     }
 };
 
+struct EnumDecl final : Declaration {
+    const EnumType& type;
+    EnumDecl(IRContext& c, Origin o, const EnumType& t)
+        : Declaration(c, std::move(o), t.symbol), type(t) { c.check(t); }
+};
+
 struct StructDecl final : Declaration {
     const TypeSymbol& record;
     const std::vector<const FieldSymbol*> fields;
