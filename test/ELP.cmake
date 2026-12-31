@@ -126,3 +126,21 @@ elite(1 --check client/cross.e)
 if(NOT log MATCHES "incompatible function identity")
     message(FATAL_ERROR "Expected signature mismatch, got ${log}")
 endif()
+
+# Preserve raw callback types across ELP import alongside standard library calls.
+file(MAKE_DIRECTORY "${work}/callback-src/lib")
+file(WRITE "${work}/callback-src/lib/callbacks.e" [=[
+import std.math;
+func printf(format: String, ...) -> Int;
+func invoke(f: CFn(Int, Int), x: Int) -> Int { return f(x); }
+func increment(n: Int) -> Int { return n + 1; }
+func result() -> Int { return invoke(increment, std.math.min(41, 43)); }
+]=])
+# Use an isolated import root so the std/math fixture above cannot shadow std.math.
+file(MAKE_DIRECTORY "${work}/callback-root/app")
+elite(0 --lib callback-src/lib/callbacks.e -o callback-root/callbacks.elp)
+file(WRITE "${work}/callback-root/app/main.e" "import callbacks; func main() -> Int { return result(); }")
+elite(0 --check callback-root/app/main.e)
+if(jit)
+    elite(42 --run callback-root/app/main.e)
+endif()

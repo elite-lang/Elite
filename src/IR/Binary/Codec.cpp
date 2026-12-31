@@ -62,6 +62,11 @@ struct Writer {
         write(n->origin.line, n->origin.column);
         if (auto s = dynamic_cast<const Symbol*>(n)) symbol(*s);
         else if (auto t = dynamic_cast<const Type*>(n)) type(*t);
+        else if (auto ref = dynamic_cast<const FunctionRefExpr*>(n); ref && &ref->type != &ref->function.signature) {
+            // A C callback has a raw pointer type distinct from the callee's signature.
+            text("CFunctionRef");
+            write(ref->function, ref->type);
+        }
         else if (dynamic_cast<const OperationDescriptor*>(n)) throw Unsupported("host operation");
         else {
             text(nodeName(kindOf(*n)));
@@ -275,6 +280,10 @@ const IRNode& Reader::readNode(const std::string& tag, const Origin& o) {
         auto it = deps.find(key);
         if (it == deps.end()) invalid("missing import " + key);
         return it->second->symbol;
+    }
+    if (tag == "CFunctionRef") {
+        const auto& fn = get<FunctionSymbol>();
+        return ctx.create<FunctionRefExpr>(o, fn, get<FunctionType>());
     }
     if (tag == "Function") {
         auto owner = link<Symbol>();
