@@ -75,7 +75,8 @@ struct LayoutQuery {
         case TypeKind::HeapArray:
         case TypeKind::Pointer:
         case TypeKind::String:
-        case TypeKind::Function: return scalar<void*>();
+            return scalar<void*>();
+        case TypeKind::Function: return scalar<FunctionStorage>();
         case TypeKind::Integer:
             switch (static_cast<const IntegerType&>(type).bits) {
             case 8: return scalar<std::uint8_t>();

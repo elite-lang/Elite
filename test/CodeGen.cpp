@@ -8,6 +8,17 @@ namespace {
 using namespace Elite;
 using namespace Elite::AST;
 
+TEST_CASE("Closures check the target layout before writing inline captures") {
+    auto parser = fixtures::compile();
+    auto compile = [&](unsigned count) {
+        auto code = "func make(a: [Int; " + std::to_string(count) +
+                    "]) -> Fn(Int) { return () => a[0]; } func main() -> Int { return 0; }";
+        return CodeGen::emitIR(Program(parser.parse(code)));
+    };
+    CHECK(compile(16).find("$lambda") != std::string::npos);
+    CHECK_THROWS(compile(17));
+}
+
 TEST_CASE("Parsed program generates verified IR") {
     auto parser = fixtures::compile();
     Program program(parser.parse("{ return 2 + 3 * 4; }"));

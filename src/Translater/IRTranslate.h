@@ -84,7 +84,10 @@ private:
     const Meta* constant(const std::string&) const;
     const IR::Type* namedType(const std::string&);
     std::optional<Meta> evaluate(AST::Expr);
-    const IR::FunctionSymbol& lambda(AST::LambdaExpr, const IR::Type&);
+    bool lambdaFrame = false;
+    IR::Parameters captures;
+    IR::Values snapshots;
+    const IR::ValueExpr& lambda(AST::LambdaExpr, const IR::Type&);
     const IR::ValueExpr& checkedExpression(AST::Expr, const IR::Type&);
     Meta invoke(const std::string&, std::vector<Meta>);
     const IR::ConstantExpr& fold(const IR::ValueExpr&);

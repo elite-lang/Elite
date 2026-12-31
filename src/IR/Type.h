@@ -63,6 +63,12 @@ struct TupleType final : Type {
 };
 
 enum class Convention { Elite, C };
+// Inline snapshots keep Fn values self-contained across returns and copies.
+struct FunctionStorage {
+    void* entry;
+    std::uint8_t environment[64];
+};
+
 struct FunctionType final : Type {
     const Types parameters;
     // Void for zero results, TupleType for multiple results.

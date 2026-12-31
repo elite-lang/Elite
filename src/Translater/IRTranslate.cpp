@@ -145,7 +145,7 @@ bool Translation::matchesMeta(A::TypeExpr annotation, const Meta& value) {
            (std::holds_alternative<Template>(value) && metaType(annotation, true));
 }
 
-const I::FunctionSymbol& Translation::lambda(A::LambdaExpr expr, const I::Type& expected) {
+const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type& expected) {
     auto signature = dynamic_cast<const I::FunctionType*>(&expected);
     auto params = expr.parameters();
     if (!signature || signature->parameters.size() != params.size())
@@ -153,14 +153,10 @@ const I::FunctionSymbol& Translation::lambda(A::LambdaExpr expr, const I::Type& 
     auto origin = source(expr);
     auto name = "$lambda" + std::to_string(run.serial++);
     const auto& symbol = context.create<I::FunctionSymbol>(origin, name, *signature, run.module);
-    Translation body(run);
+    Translation body(run, this);
     body.localOwner = body.function = &symbol;
-    // Type bindings are available during specialization. Runtime locals require
-    // an explicit closure environment and cannot be referenced from this frame.
-    for (auto scope = this; scope; scope = scope->parent)
-        for (auto& [key, value] : scope->constants)
-            if (std::holds_alternative<const I::Type*>(value) || std::holds_alternative<const I::ConstantExpr*>(value))
-                body.constants.emplace(key, value);
+    body.loop = nullptr;
+    body.lambdaFrame = true;
     I::Parameters parameters;
     for (size_t i = 0; i < params.size(); ++i) {
         auto p = params[i];
@@ -175,14 +171,21 @@ const I::FunctionSymbol& Translation::lambda(A::LambdaExpr expr, const I::Type& 
     const auto& result = body.checkedExpression(expr.body(), signature->result);
     const auto& ret = context.create<I::ReturnStmt>(origin, symbol, &result);
     const auto& block = context.create<I::BlockStmt>(origin, I::Statements{&ret});
-    run.generated.push_back(&context.create<I::FunctionDecl>(origin, symbol, std::move(parameters), &block));
-    return symbol;
+    run.generated.push_back(&context.create<I::FunctionDecl>(origin, symbol, std::move(parameters), &block,
+                                                              false, std::move(body.captures)));
+    if (body.snapshots.empty()) return context.create<I::FunctionRefExpr>(origin, symbol);
+    return context.create<I::ClosureExpr>(origin, expected, symbol, std::move(body.snapshots));
 }
 
 const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& expected) {
     if (expr.is<A::LambdaExpr>())
-        return context.create<I::FunctionRefExpr>(source(expr), lambda(expr.as<A::LambdaExpr>(), expected));
+        return lambda(expr.as<A::LambdaExpr>(), expected);
     return this->expected(expr, expected);
+}
+
+static bool aggregate(const I::Type* t) {
+    return t->kind == I::TypeKind::Struct || t->kind == I::TypeKind::Array ||
+           t->kind == I::TypeKind::Function;
 }
 
 Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta> args) {
@@ -196,9 +199,6 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
         }
         auto result = types.back();
         types.pop_back();
-        auto aggregate = [](const I::Type* t) {
-            return t->kind == I::TypeKind::Struct || t->kind == I::TypeKind::Array;
-        };
         auto cc = aggregate(result) || std::ranges::any_of(types, aggregate) ? I::Convention::Elite : I::Convention::C;
         return &builder.types.function(std::move(types), *result, cc);
     }
@@ -491,9 +491,6 @@ void Translation::prescan(A::Decl decl) {
     }
     const bool visible = modifiers.empty() || modifiers.front().name() == "public";
     const auto& result = type(fn.result());
-    auto aggregate = [](const I::Type* t) {
-        return t->kind == I::TypeKind::Struct || t->kind == I::TypeKind::Array;
-    };
     // Aggregate values retain the native Elite ABI. C callers use pointers.
     const bool scalar = !aggregate(&result) && !std::any_of(params.begin(), params.end(), aggregate);
     const auto cc = !fn.body() || (visible && scalar) ? I::Convention::C : I::Convention::Elite;
@@ -1028,7 +1025,7 @@ const I::ValueExpr& Translation::expected(A::Expr e, const I::Type& target) {
                         if (!item.is<A::ListNode>()) throw std::invalid_argument("Expected nested array");
                         self(self, item.as<A::ListNode>(), axis + 1);
                     } else {
-                        const auto& element = expected(A::Expr(item.node()), array->element);
+                        const auto& element = checkedExpression(A::Expr(item.node()), array->element);
                         if (&element.type != &array->element)
                             throw std::invalid_argument("Array element type mismatch");
                         elements.push_back(&element);
@@ -1094,6 +1091,16 @@ const I::PlaceExpr& Translation::place(A::Expr e) {
         auto arg = scope->arguments.find(name);
         if (arg != scope->arguments.end())
             return arg->second.caller.place(arg->second.syntax);
+        if (scope->lambdaFrame) {
+            // Resolve through each enclosing lambda, forwarding transitive captures.
+            const auto& outer = scope->parent->place(e);
+            const auto& binding = context.create<I::ParameterSymbol>(source(e), name, outer.type,
+                                                                      false, scope->function);
+            scope->variables.emplace(name, &binding);
+            scope->captures.push_back(&binding);
+            scope->snapshots.push_back(&scope->parent->builder.load(outer));
+            return context.create<I::ParameterRefExpr>(source(e), binding);
+        }
     }
     if (run.pending.contains(name)) throw std::invalid_argument("Not writable: " + name);
     throw std::invalid_argument("Unbound variable: " + name);
@@ -1455,7 +1462,7 @@ IRTranslate::IRTranslate() {
         auto a = e.as<A::AssignExpr>();
         if (a.op() != "=") throw std::invalid_argument("Unsupported assignment: " + a.op());
         const auto& target = t.place(a.target());
-        return t.builder.assign(target, t.expected(a.value(), target.type));
+        return t.builder.assign(target, t.checkedExpression(a.value(), target.type));
     });
     onExpr(A::CastExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto cast = e.as<A::CastExpr>();

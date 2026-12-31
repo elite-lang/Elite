@@ -7,6 +7,42 @@
 namespace {
 using namespace Elite;
 
+TEST_CASE("Returned closures snapshot locals and survive copies and higher order calls") {
+    auto parser = Sdf::eliteParser();
+    auto syntax = AST::Program(parser.parse(R"(
+        func make(n: Int) -> Fn(Int, Int) {
+            let offset = n + 1;
+            let f: Fn(Int, Int) = (x: Int) => n + offset + x;
+            offset = 100;
+            return f;
+        }
+        func inc(x: Int) -> Int { return x + 1; }
+        func apply(f: Fn(Int, Int), x: Int) -> Int { return f(x); }
+        func main() -> Int {
+            let a = make(5);
+            let copy = a;
+            a = make(10);
+            return apply(copy, 2) + a(3) + apply(inc, 4);
+        }
+    )"));
+    IR::IRContext ctx;
+    JIT::Engine jit(Translater::IRTranslate{}.translate(ctx, syntax, "snapshots"));
+    CHECK_EQ(jit.run(), 42);
+}
+
+TEST_CASE("Nested returned closures forward captures through intermediate lambdas") {
+    auto parser = Sdf::eliteParser();
+    auto syntax = AST::Program(parser.parse(R"(
+        func curry(a: Int) -> Fn(Int, Fn(Int, Int)) {
+            return (b: Int) => (c: Int) => a + b + c;
+        }
+        func main() -> Int { return curry(10)(12)(20); }
+    )"));
+    IR::IRContext ctx;
+    JIT::Engine jit(Translater::IRTranslate{}.translate(ctx, syntax, "nested"));
+    CHECK_EQ(jit.run(), 42);
+}
+
 TEST_CASE("JIT matches enum fields, nested expressions and terminating blocks") {
     auto parser = Sdf::eliteParser();
     auto syntax = AST::Program(parser.parse(R"(

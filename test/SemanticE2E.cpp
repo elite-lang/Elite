@@ -408,6 +408,23 @@ TEST_CASE_FIXTURE(SemanticFile, "Semantic.TypeDirectedFunctionGenerator") {
     CHECK_THROWS(translate("func f() -> Fn(Int, Int) { return (x: Bool) => x; }"));
 }
 
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.ClosureBindings") {
+    const auto& mod = translate(
+        "func make(n: Int) -> Fn(Int, Int) { return (x: Int) => n + x + n; }");
+    const auto& closure = dynamic_cast<const IR::ClosureExpr&>(returned(mod));
+    const auto& body = dynamic_cast<const IR::FunctionDecl&>(*mod.members.back());
+    CHECK(&closure.function == &body.function);
+    CHECK_EQ(closure.elements.size(), 1u);
+    REQUIRE_EQ(body.captures.size(), 1u);
+    CHECK_EQ(body.captures.front()->name, "n");
+    CHECK(!body.captures.front()->writable);
+    CHECK_EQ(body.parameters.size(), 1u);
+    CHECK_THROWS(translate("func make() -> Fn(Int) { let n = 0; return () => n++; }"));
+    CHECK_THROWS(translate("func make() -> Fn(Int) { return () => missing; }"));
+    const auto& shadow = translate("func make(n: Int) -> Fn(Int, Int) { return (n: Int) => n; }");
+    CHECK(dynamic_cast<const IR::FunctionRefExpr*>(&returned(shadow)) != nullptr);
+}
+
 TEST_CASE_FIXTURE(SemanticFile, "Semantic.TypedLambdaArgument") {
     auto& mod = translate(R"(
         func main() -> Int { return apply((x: Int) => x + 1, 2); }

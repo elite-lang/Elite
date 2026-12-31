@@ -223,7 +223,14 @@ struct ConstructExpr final : AggregateExpr { using AggregateExpr::AggregateExpr;
 struct ClosureExpr final : AggregateExpr {
     const FunctionSymbol& function;
     ClosureExpr(IRContext& c, Origin o, const Type& t, const FunctionSymbol& f, Values captures)
-        : AggregateExpr(c, std::move(o), t, std::move(captures)), function(f) {}
+        : AggregateExpr(c, std::move(o), t, std::move(captures)), function(f) {
+        c.check(f);
+        if (&t != &f.signature) throw std::invalid_argument("Closure signature mismatch");
+        for (auto capture : elements) {
+            if (!capture) throw std::invalid_argument("Missing capture");
+            c.check(*capture);
+        }
+    }
 };
 
 // Resolve the place once, update it, and yield its previous value.

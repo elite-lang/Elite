@@ -27,6 +27,8 @@ class Generator {
     llvm::IRBuilder<> b;
     std::unordered_map<const FunctionSymbol*, llvm::Function*> functions;
     std::unordered_map<const VariableSymbol*, Value*> slots;
+    std::unordered_map<const FunctionSymbol*, const FunctionDecl*> closures;
+    std::unordered_map<const FunctionSymbol*, llvm::Function*> adapters;
     struct Loop { Block* exit; Block* next; };
     std::unordered_map<const LabelSymbol*, Loop> loops;
     const FunctionSymbol* current = nullptr;
@@ -92,8 +94,9 @@ class Generator {
         case TypeKind::Void: return b.getVoidTy();
         case TypeKind::Enum: return b.getInt32Ty();
         case TypeKind::Bool: return b.getInt1Ty();
-        case TypeKind::String:
         case TypeKind::Function:
+            return llvm::StructType::get(b.getPtrTy(), environmentType());
+        case TypeKind::String:
         case TypeKind::HeapArray:
         case TypeKind::Pointer:
         case TypeKind::Reference: return b.getPtrTy();
@@ -114,7 +117,7 @@ class Generator {
         fail(t, "unsupported scalar type or width");
     }
 
-    llvm::FunctionType* signature(const FunctionType& sig) {
+    llvm::FunctionType* signature(const FunctionType& sig, bool environment = false) {
         auto abiType = [&](const Type& t) {
             auto* ty = type(t);
             if (sig.convention == Convention::C && ty->isAggregateType())
@@ -126,6 +129,7 @@ class Generator {
             if (!p || p->kind == TypeKind::Void) fail(sig, "invalid parameter type");
             args.push_back(abiType(*p));
         }
+        if (environment) args.push_back(b.getPtrTy());
         return llvm::FunctionType::get(abiType(sig.result), args, false);
     }
 
@@ -440,18 +444,80 @@ class Generator {
         return phi;
     }
 
+    llvm::ArrayType* environmentType() {
+        return llvm::ArrayType::get(b.getInt8Ty(), sizeof(FunctionStorage::environment));
+    }
+
+    llvm::StructType* captureLayout(const FunctionDecl& d) {
+        std::vector<llvm::Type*> fields;
+        for (auto* p : d.captures) fields.push_back(type(p->type));
+        auto* layout = llvm::StructType::get(b.getContext(), fields);
+        if (module.getDataLayout().getTypeAllocSize(layout) > sizeof(FunctionStorage::environment))
+            fail(d, "Closure environment exceeds inline capacity of " +
+                    std::to_string(sizeof(FunctionStorage::environment)) + " bytes");
+        return layout;
+    }
+
+    Value* environmentSlot() {
+        auto& entry = function(*current)->getEntryBlock();
+        llvm::IRBuilder<> alloc(&entry, entry.begin());
+        return alloc.CreateAlloca(environmentType(), nullptr, "env");
+    }
+
+    // Ordinary functions keep their direct ABI. Only a first-class reference
+    // needs an adapter that ignores the trailing environment pointer.
+    llvm::Function* adapter(const FunctionSymbol& f) {
+        if (closures.contains(&f)) fail(f, "missing closure environment");
+        auto& thunk = adapters[&f];
+        if (thunk) return thunk;
+        thunk = llvm::Function::Create(signature(f.signature, true), llvm::Function::InternalLinkage,
+                                       f.name + ".adapter", module);
+        convention(*thunk, f.signature);
+        llvm::IRBuilder<> ir(Block::Create(b.getContext(), "entry", thunk));
+        std::vector<Value*> args;
+        for (unsigned i = 0; i < f.signature.parameters.size(); ++i) args.push_back(thunk->getArg(i));
+        auto* result = ir.CreateCall(function(f), args);
+        convention(*result, f.signature);
+        if (result->getType()->isVoidTy()) ir.CreateRetVoid();
+        else ir.CreateRet(result);
+        return thunk;
+    }
+
+    Value* pack(const ClosureExpr& x) {
+        auto it = closures.find(&x.function);
+        if (it == closures.end() || it->second->captures.size() != x.elements.size())
+            fail(x, "closure binding count mismatch");
+        auto& d = *it->second;
+        auto* layout = captureLayout(d);
+        auto* env = environmentSlot();
+        b.CreateStore(llvm::Constant::getNullValue(environmentType()), env);
+        for (unsigned i = 0; i < x.elements.size(); ++i) {
+            if (&d.captures[i]->type != &x.elements[i]->type) fail(x, "closure binding type mismatch");
+            auto* field = b.CreateStructGEP(layout, env, i);
+            b.CreateAlignedStore(value(*x.elements[i]), field, llvm::Align(1));
+        }
+        auto* pair = b.CreateInsertValue(llvm::Constant::getNullValue(type(x.type)), function(x.function), 0);
+        return b.CreateInsertValue(pair, b.CreateLoad(environmentType(), env), 1);
+    }
+
     Value* call(const CallExpr& x) {
         Value* callee = nullptr;
+        Value* env = nullptr;
         if (auto* direct = dynamic_cast<const DirectCallExpr*>(&x)) {
             if (!direct->typeArguments.empty() || dynamic_cast<const IntrinsicCallExpr*>(&x))
                 fail(x, "unresolved generic or intrinsic");
+            if (closures.contains(&direct->function)) fail(x, "missing closure environment");
             callee = function(direct->function);
         } else if (auto* indirect = dynamic_cast<const IndirectCallExpr*>(&x)) {
-            callee = value(indirect->callee);
+            auto* pair = value(indirect->callee);
+            callee = b.CreateExtractValue(pair, 0);
+            env = environmentSlot();
+            b.CreateStore(b.CreateExtractValue(pair, 1), env);
         } else fail(x, "unsupported call");
         std::vector<Value*> args;
         for (auto* arg : x.arguments) args.push_back(value(*arg));
-        auto* result = b.CreateCall(signature(x.signature), callee, args);
+        if (env) args.push_back(env);
+        auto* result = b.CreateCall(signature(x.signature, env != nullptr), callee, args);
         convention(*result, x.signature);
         return result;
     }
@@ -464,6 +530,7 @@ class Generator {
 
     Value* emit(const Expr& e) {
         if (auto* x = dynamic_cast<const AllocateExpr*>(&e)) return allocate(*x);
+        if (auto* closure = dynamic_cast<const ClosureExpr*>(&e)) return pack(*closure);
         if (auto* aggregate = dynamic_cast<const AggregateExpr*>(&e)) {
             const StructDecl* decl = nullptr;
             const ArrayType* array = nullptr;
@@ -497,7 +564,8 @@ class Generator {
         if (auto* x = dynamic_cast<const BoolConstant*>(&e)) return b.getInt1(x->value);
         if (auto* x = dynamic_cast<const StringConstant*>(&e)) return b.CreateGlobalString(x->value);
         if (dynamic_cast<const NullConstant*>(&e)) return llvm::ConstantPointerNull::get(b.getPtrTy());
-        if (auto* x = dynamic_cast<const FunctionRefExpr*>(&e)) return function(x->function);
+        if (auto* x = dynamic_cast<const FunctionRefExpr*>(&e))
+            return b.CreateInsertValue(llvm::Constant::getNullValue(type(e.type)), adapter(x->function), 0);
         if (auto* x = dynamic_cast<const CallExpr*>(&e)) return call(*x);
         if (auto* x = dynamic_cast<const LoadExpr*>(&e)) {
             if (&x->place.type != &e.type || e.type.kind == TypeKind::Void) fail(e, "invalid load");
@@ -675,7 +743,8 @@ public:
             fail(f, "invalid or duplicate function " + f.name);
         auto linkage = d.body && !d.isPublic ? llvm::Function::InternalLinkage
                                              : llvm::Function::ExternalLinkage;
-        auto* fn = llvm::Function::Create(signature(f.signature), linkage, name, module);
+        if (!d.captures.empty()) closures.emplace(&f, &d);
+        auto* fn = llvm::Function::Create(signature(f.signature, !d.captures.empty()), linkage, name, module);
         convention(*fn, f.signature);
         functions.emplace(&f, fn);
         for (unsigned i = 0; i < d.parameters.size(); ++i)
@@ -689,6 +758,14 @@ public:
         b.SetInsertPoint(block("entry"));
         for (unsigned i = 0; i < d.parameters.size(); ++i)
             bind(*d.parameters[i], function(*current)->getArg(i));
+        if (!d.captures.empty()) {
+            auto* layout = captureLayout(d);
+            auto* env = function(*current)->getArg(d.parameters.size());
+            for (unsigned i = 0; i < d.captures.size(); ++i) {
+                auto* field = b.CreateStructGEP(layout, env, i);
+                bind(*d.captures[i], b.CreateAlignedLoad(layout->getElementType(i), field, llvm::Align(1)));
+            }
+        }
         statements(*d.body);
         if (!done()) {
             if (current->signature.result.kind != TypeKind::Void)

@@ -17,9 +17,16 @@ struct FunctionDecl final : Declaration {
     const Parameters parameters;
     const BlockStmt* const body; // External declarations need no local body.
     const bool isPublic;
+    const Parameters captures; // Hidden, read-only environment bindings in capture order.
     FunctionDecl(IRContext& c, Origin o, const FunctionSymbol& f, Parameters p,
-                 const BlockStmt* b = nullptr, bool visible = true)
-        : Declaration(c, std::move(o), f), function(f), parameters(std::move(p)), body(b), isPublic(visible) {
+                 const BlockStmt* b = nullptr, bool visible = true, Parameters env = {})
+        : Declaration(c, std::move(o), f), function(f), parameters(std::move(p)), body(b), isPublic(visible),
+          captures(std::move(env)) {
+        for (auto capture : captures) {
+            if (!capture || capture->owner != &f || capture->writable || !b)
+                throw std::invalid_argument("Invalid closure binding");
+            c.check(*capture);
+        }
         if (b) c.check(*b);
         const auto& types = f.signature.parameters;
         if (types.size() != parameters.size()) throw std::invalid_argument("Parameter count");
