@@ -103,6 +103,7 @@ struct MatchExpr final : ValueExpr {
 };
 
 using IntegerConstant = Literal<std::int64_t>;
+using UnsignedConstant = Literal<std::uint64_t>;
 using FloatConstant = Literal<double>;
 using StringConstant = Literal<std::string>;
 using BoolConstant = Literal<bool>;

@@ -1,6 +1,8 @@
 #include "FixtureGrammar.h"
 #include "Translater/IRTranslate.h"
 #include <zeroerr.h>
+#include <algorithm>
+#include <cstddef>
 
 namespace {
 using namespace Elite;
@@ -17,7 +19,11 @@ struct SemanticFile {
         return pass.translate(ctx, parse(input), "example");
     }
     const IR::ValueExpr& returned(const IR::Module& mod) {
-        const auto& fn = dynamic_cast<const IR::FunctionDecl&>(*mod.members.at(0));
+        auto first = std::find_if(mod.members.begin(), mod.members.end(), [](const auto* member) {
+            return dynamic_cast<const IR::FunctionDecl*>(member) != nullptr;
+        });
+        if (first == mod.members.end()) throw std::logic_error("expected a function");
+        const auto& fn = dynamic_cast<const IR::FunctionDecl&>(**first);
         const auto& ret = dynamic_cast<const IR::ReturnStmt&>(*fn.body->statements.back());
         if (!ret.result) throw std::logic_error("expected a value");
         return *ret.result;
@@ -294,6 +300,9 @@ TEST_CASE_FIXTURE(SemanticFile, "Records.PackageTypeIdentity") {
     CHECK_EQ(compile(imports + "func f() -> Int { return left.get(left.P(1)); }").size(), 3u);
     CHECK_THROWS(compile(imports + "func f() -> Int { return left.get(right.P(1)); }"));
     CHECK_EQ(compile(imports + "func f(p: left.P) -> left.P { return p; }").size(), 3u);
+    auto reflected = compile(imports + "func f() -> Int { return sizeOf(left.P); }");
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(returned(*reflected.at("app"))).value, 4);
+    CHECK_THROWS(compile(imports + "func f() -> Int { return sizeOf(P); }"));
     CHECK_THROWS(compile(imports + "func f(p: P) -> Int { return p.x; }"));
 }
 
@@ -479,5 +488,86 @@ TEST_CASE_FIXTURE(SemanticFile, "Semantic.PostTestAndPostfix") {
     CHECK(dynamic_cast<const IR::PostfixExpr&>(returned(mod)).operation == IR::BinaryOp::Subtract);
     CHECK(diagnostic("func f() -> Void { let b = true; b++; }").find("writable numeric") != std::string::npos);
     CHECK(diagnostic("func f() -> Void { do {} until (1); }").find("Expected Bool") != std::string::npos);
+}
+TEST_CASE_FIXTURE(SemanticFile, "Numbers.AllWidthsAndBoundaries") {
+    IR::TypeContext types(ctx);
+    for (auto width : {8u, 16u, 32u, 64u}) {
+        for (bool sign : {true, false}) {
+            auto name = (sign ? "Int" : "UInt") + std::to_string(width);
+            auto source = "func f() -> " + name + " { return ";
+            auto max = UINT64_MAX >> (64 - width + (sign ? 1 : 0));
+            auto& value = returned(translate(source + std::to_string(max) + "; }"));
+            CHECK_EQ(&value.type, &types.integer(width, sign));
+            if (max == UINT64_MAX)
+                CHECK_EQ(dynamic_cast<const IR::UnsignedConstant&>(value).value, UINT64_MAX);
+            else
+                CHECK_THROWS(translate(source + std::to_string(max + 1) + "; }"));
+            if (sign) {
+                auto& min = returned(translate(source + "-" + std::to_string(max + 1) + "; }"));
+                CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(min).value, -static_cast<int64_t>(max) - 1);
+                CHECK_THROWS(translate(source + "-" + std::to_string(max + 2) + "; }"));
+            } else {
+                CHECK_THROWS(translate(source + "-1; }"));
+            }
+        }
+    }
+    CHECK_THROWS(translate("func f() -> UInt64 { return 18446744073709551616; }"));
+    auto& f = returned(translate("func f() -> Float32 { return 0.1; }"));
+    CHECK_EQ(&f.type, &types.floating(32));
+    CHECK_EQ(dynamic_cast<const IR::FloatConstant&>(f).value, static_cast<double>(0.1f));
+    CHECK_EQ(&returned(translate("func f() -> Float64 { return 0.1; }")).type, &types.floating(64));
+    CHECK_THROWS(translate("func f() -> Float32 { return 9999999999999999999999999999999999999999.0; }"));
+    CHECK_THROWS(translate("struct UInt16 {}"));
+    CHECK_EQ(&returned(translate("func f(x: Float32) -> Float32 { return x + 1.5; }")).type, &types.floating(32));
+    CHECK_EQ(&returned(translate("func f(x: UInt16) -> UInt16 { return 2 * x; }")).type, &types.integer(16, false));
+    CHECK_THROWS(translate("func f(x: UInt16, y: Int16) -> UInt16 { return x + y; }"));
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Reflection.NativeLayoutAndFields") {
+    struct Packet { uint8_t tag; uint32_t id; uint16_t data[3]; };
+    std::string prefix = "struct Packet { let tag: Byte; let id: const UInt32; let data: [UInt16; 3]; } ";
+    auto query = [&](std::string expr) {
+        auto& result = returned(translate(prefix + "func f() -> Int { return " + expr + "; }"));
+        return dynamic_cast<const IR::IntegerConstant&>(result).value;
+    };
+    auto& array = returned(translate(prefix + "let N = sizeOf(Packet); "
+        "func f(x: [Byte; N]) -> Int { return sizeOf(typeOf(x)); }"));
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(array).value, sizeof(Packet));
+    CHECK_EQ(query("sizeOf(Packet)"), sizeof(Packet));
+    CHECK_EQ(query("alignOf(Packet)"), alignof(Packet));
+    CHECK_EQ(query("fieldCount(Packet)"), 3);
+    CHECK_EQ(query("fields(Packet).length"), 3);
+    CHECK_EQ(query("fields(Packet)[1].offset"), offsetof(Packet, id));
+    CHECK_EQ(query("fields(Packet)[2].offset"), offsetof(Packet, data));
+    CHECK_EQ(query("sizeOf(fields(Packet)[2].type)"), 6);
+    auto& result = returned(translate(prefix + "func f() -> String { let fs = fields(Packet); return fs[1].name; }"));
+    CHECK_EQ(dynamic_cast<const IR::StringConstant&>(result).value, "id");
+    auto& flag = returned(translate(prefix + "func f() -> Bool { return fields(Packet)[1].writable; }"));
+    CHECK(!dynamic_cast<const IR::BoolConstant&>(flag).value);
+    CHECK_THROWS(query("fields(Packet)[3].offset"));
+    CHECK_THROWS(query("fieldCount(Int)"));
+    CHECK_THROWS(query("sizeOf(Void)"));
+    CHECK_THROWS(query("sizeOf(1)"));
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Reflection.TypeIdentityAndComposition") {
+    auto& tag = returned(translate("enum E { A, B } func f() -> Int { return sizeOf(E); }"));
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(tag).value, 4);
+    auto& shape = returned(translate("func f(x: [UInt16; 2, 3]) -> String { return typeName(typeOf(x)); }"));
+    CHECK_EQ(dynamic_cast<const IR::StringConstant&>(shape).value, "[UInt16; 2, 3]");
+    auto& mod = translate(R"(
+        struct Item { let id: UInt16; }
+        func first(T: Type) -> Type { let fs = fields(T); return fs[0].type; }
+        let Key = first(Item);
+        func f(x: Key) -> String { let U = typeOf(x); return typeName(U); }
+    )");
+    auto& result = returned(mod);
+    CHECK_EQ(dynamic_cast<const IR::StringConstant&>(result).value, "UInt16");
+    auto& bits = returned(translate("func f() -> Int { return bitWidth(Float32); }"));
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(bits).value, 32);
+    auto& pred = returned(translate("func f() -> Bool { return isSigned(UInt64); }"));
+    CHECK(!dynamic_cast<const IR::BoolConstant&>(pred).value);
+    auto& pointer = returned(translate("func f(p: *const Int) -> Int { return sizeOf(typeOf(p)); }"));
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(pointer).value, sizeof(void*));
 }
 }

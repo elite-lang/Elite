@@ -72,7 +72,14 @@ private:
     std::map<std::string, const IR::VariableSymbol*> variables;
     // Syntax is lowered only when spliced, in its captured lexical environment.
     using Template = std::function<const IR::ValueExpr&()>;
-    using Meta = std::variant<const IR::Type*, Template, const IR::FunctionSymbol*>;
+    struct Fields { const IR::StructType* record; };
+    struct Field { const IR::StructType* record; size_t index; };
+    using Meta = std::variant<const IR::Type*, Template, const IR::FunctionSymbol*,
+                              Fields, Field, const IR::ConstantExpr*>;
+    static bool matchesMeta(AST::TypeExpr, const Meta&);
+    const IR::Type& reflectionTarget(AST::Expr);
+    std::optional<Meta> reflect(AST::Expr);
+    bool shadowsBuiltin(const std::string&) const;
     std::map<std::string, Meta> constants;
     const Meta* constant(const std::string&) const;
     const IR::Type* namedType(const std::string&);
@@ -92,6 +99,7 @@ private:
     const IR::ValueExpr& call(AST::CallExpr);
     void declareType(AST::Decl);
     const IR::ValueExpr* enumValue(AST::MemberExpr);
+    const IR::ValueExpr& binary(AST::Expr);
     const IR::Module& lowerModule(const std::vector<AST::Decl>&);
     void prescan(AST::Decl);
     const IR::FunctionDecl& define(AST::FunctionDecl);

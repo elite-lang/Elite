@@ -96,6 +96,8 @@ struct AstBinding {
     std::vector<size_t> slotOrder = {};
     // Optional schema fields absent from this production consume no slot.
     std::vector<std::string> omitted = {};
+    // Optional text constructor for integer tokens exceeding signed 64-bit storage.
+    std::string overflowKind = {};
 };
 
 struct AstBindings {

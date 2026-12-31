@@ -133,6 +133,8 @@ static void checkIndex(const ValueExpr& index, std::uint64_t length) {
         auto literal = dynamic_cast<const IntegerConstant*>(&unary->operand);
         if (literal && literal->value > 0) throw std::invalid_argument("Array index out of bounds");
     }
+    if (auto i = dynamic_cast<const UnsignedConstant*>(&index); i && i->value >= length)
+        throw std::invalid_argument("Array index out of bounds");
     if (auto i = dynamic_cast<const IntegerConstant*>(&index)) {
         if (i->value < 0 || static_cast<std::uint64_t>(i->value) >= length)
             throw std::invalid_argument("Array index out of bounds");

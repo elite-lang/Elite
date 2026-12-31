@@ -1,4 +1,5 @@
 #include "IRTranslate.h"
+#include "IR/Reflection.h"
 #include <set>
 #include <charconv>
 #include <cmath>
@@ -123,13 +124,7 @@ const I::Type* Translation::namedType(const std::string& name) {
         if (auto type = std::get_if<const I::Type*>(value)) return *type;
         return nullptr;
     }
-    if (name == "Byte") return &builder.types.integer(8, false);
-    if (name == "Int" || name == "Int32" || name == "int") return &builder.types.integer(32);
-    if (name == "Int64") return &builder.types.integer(64);
-    if (name == "Float" || name == "Float64") return &builder.types.floating();
-    if (name == "Bool") return &builder.types.primitive(I::TypeKind::Bool);
-    if (name == "String") return &builder.types.primitive(I::TypeKind::String);
-    if (name == "Void" || name == "void") return &builder.types.primitive(I::TypeKind::Void);
+    if (auto t = I::builtinType(builder.types, name)) return t;
     if (auto it = run.namedTypes.find(name); it != run.namedTypes.end()) return it->second;
     return nullptr;
 }
@@ -137,6 +132,11 @@ const I::Type* Translation::namedType(const std::string& name) {
 static bool metaType(A::TypeExpr annotation, bool syntax) {
     return annotation.is<A::NamedType>() &&
            annotation.as<A::NamedType>().name() == (syntax ? "Syntax" : "Type");
+}
+
+bool Translation::matchesMeta(A::TypeExpr annotation, const Meta& value) {
+    return (std::holds_alternative<const I::Type*>(value) && metaType(annotation, false)) ||
+           (std::holds_alternative<Template>(value) && metaType(annotation, true));
 }
 
 const I::FunctionSymbol& Translation::lambda(A::LambdaExpr expr, const I::Type& expected) {
@@ -208,7 +208,7 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
     Translation frame(run);
     for (size_t i = 0; i < params.size(); ++i) {
         auto p = params[i];
-        if (p.defaultValue() || std::holds_alternative<const I::FunctionSymbol*>(args[i]) || !metaType(p.type(), std::holds_alternative<Template>(args[i])) ||
+        if (p.defaultValue() || !matchesMeta(p.type(), args[i]) ||
             !frame.constants.emplace(p.name().name(), args[i]).second)
             throw std::invalid_argument("Invalid compile-time argument: " + p.name().name());
     }
@@ -225,7 +225,7 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
                     return &ref->function;
                 }
                 auto value = frame.evaluate(result.value());
-                if (value && !std::holds_alternative<const I::FunctionSymbol*>(*value) && metaType(fn.result(), std::holds_alternative<Template>(*value)))
+                if (value && matchesMeta(fn.result(), *value))
                     return *value;
             }
             throw std::invalid_argument("Compile-time result type mismatch: " + name);
@@ -235,7 +235,16 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
     throw std::invalid_argument("Missing compile-time return: " + name);
 }
 
+bool Translation::shadowsBuiltin(const std::string& name) const {
+    for (auto scope = this; scope; scope = scope->parent)
+        if (scope->variables.contains(name) || scope->arguments.contains(name) ||
+            scope->constants.contains(name)) return true;
+    return run.globals.contains(name) || run.callables.contains(name) || run.generators.contains(name) ||
+        std::ranges::any_of(run.imports, [&](auto& entry) { return entry.second->exports.contains(name); });
+}
+
 std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
+    if (auto reflected = reflect(expr)) return reflected;
     if (expr.is<A::Identifier>()) {
         auto name = identifier(expr);
         if (auto value = constant(name)) return *value;
@@ -284,10 +293,13 @@ bool Translation::bindConstant(A::VarDecl decl) {
     auto value = evaluate(decl.initializer().value());
     if (!value) return false;
     auto name = decl.name().name();
-    if (auto fn = std::get_if<const I::FunctionSymbol*>(&*value)) {
+    if (auto scalar = std::get_if<const I::ConstantExpr*>(&*value)) {
+        if (decl.type() && &type(decl.type().value()) != &(*scalar)->type)
+            throw std::invalid_argument("Reflection result type mismatch: " + name);
+    } else if (auto fn = std::get_if<const I::FunctionSymbol*>(&*value)) {
         if (decl.type() && &type(decl.type().value()) != &(*fn)->signature)
             throw std::invalid_argument("Function binding signature mismatch: " + name);
-    } else if (decl.type() && !metaType(decl.type().value(), std::holds_alternative<Template>(*value)))
+    } else if (decl.type() && !matchesMeta(decl.type().value(), *value))
         throw std::invalid_argument("Compile-time binding type mismatch: " + name);
     if (variables.contains(name) || !constants.emplace(name, *value).second)
         throw std::invalid_argument("Duplicate variable: " + name);
@@ -316,9 +328,16 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
     if (syntax.is<A::ArrayType>()) {
         auto array = syntax.as<A::ArrayType>();
         auto size = array.size();
-        if (!size || !size.value().is<A::IntLiteral>() || size.value().as<A::IntLiteral>().value() < 0)
-            throw std::invalid_argument("Expected a non-negative fixed array length");
-        return builder.types.array(type(array.element()), size.value().as<A::IntLiteral>().value());
+        std::int64_t length = -1;
+        if (size && size.value().is<A::IntLiteral>()) {
+            length = size.value().as<A::IntLiteral>().value();
+        } else if (size) {
+            if (auto value = evaluate(size.value()))
+                if (auto scalar = std::get_if<const I::ConstantExpr*>(&*value))
+                    if (auto n = dynamic_cast<const I::IntegerConstant*>(*scalar)) length = n->value;
+        }
+        if (length < 0) throw std::invalid_argument("Expected a non-negative fixed array length");
+        return builder.types.array(type(array.element()), length);
     }
     if (syntax.is<A::FunctionType>()) {
         auto fn = syntax.as<A::FunctionType>();
@@ -349,10 +368,8 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
 void Translation::declareType(A::Decl decl) {
     auto name = decl.is<A::EnumDecl>() ? decl.as<A::EnumDecl>().name().name()
                                        : decl.as<A::StructDecl>().name().name();
-    static const std::set<std::string> reserved{
-        "Byte", "Int", "Int32", "int", "Int64", "Float", "Float64", "Bool", "String", "Void", "void"
-    };
-    if (reserved.count(name) || run.namedTypes.count(name))
+    if (I::builtinType(builder.types, name) || name == "Type" || name == "Syntax" ||
+        name == "Fn" || run.namedTypes.contains(name))
         throw std::invalid_argument("Duplicate type: " + name);
     const auto& symbol = context.create<I::TypeSymbol>(source(decl), name, run.module);
     if (decl.is<A::EnumDecl>()) {
@@ -378,7 +395,7 @@ const I::ValueExpr* Translation::defaultValue(A::OptionalChild<A::Expr> syntax,
     if (!syntax) return nullptr;
     auto value = syntax.value();
     return located(value, [&]() -> const I::ValueExpr* {
-        if (!value.is<A::IntLiteral>() && !value.is<A::FloatLiteral>() &&
+        if (!value.is<A::IntLiteral>() && !value.is<A::WideIntLiteral>() && !value.is<A::FloatLiteral>() &&
             !value.is<A::BoolLiteral>() && !value.is<A::StringLiteral>() &&
             !value.is<A::NullLiteral>() && !(type.kind == I::TypeKind::Enum && value.is<A::MemberExpr>()))
             throw std::invalid_argument("Expected literal default: " + name);
@@ -684,7 +701,13 @@ static decltype(auto) dispatch(Translation& t, const RuleMap& rules, Node node) 
 }
 
 const I::ValueExpr& Translation::expression(A::Expr e) {
-    return dispatch(*this, run.pass.expressions, e);
+    return located(e, [&]() -> const I::ValueExpr& {
+        if (auto value = reflect(e)) {
+            if (auto scalar = std::get_if<const I::ConstantExpr*>(&*value)) return **scalar;
+            throw std::invalid_argument("Reflection result requires a compile-time context");
+        }
+        return dispatch(*this, run.pass.expressions, e);
+    });
 }
 
 const I::Stmt& Translation::statement(A::Stmt s) {
@@ -721,18 +744,39 @@ const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items) {
     return context.create<I::BlockStmt>(builder.source(), std::move(stmts), std::move(normal));
 }
 
+static std::pair<std::string, std::string> qualifiedName(A::MemberExpr member) {
+    auto path = member.object();
+    std::string suffix;
+    while (path.is<A::MemberExpr>()) {
+        auto part = path.as<A::MemberExpr>();
+        suffix = "." + part.member().name() + suffix;
+        path = part.object();
+    }
+    return {identifier(path) + suffix, member.member().name()};
+}
+
+const I::Type& Translation::reflectionTarget(A::Expr expr) {
+    if (auto value = evaluate(expr)) {
+        if (auto type = std::get_if<const I::Type*>(&*value)) return **type;
+        throw std::invalid_argument("Expected a compile-time Type");
+    }
+    if (expr.is<A::MemberExpr>()) {
+        auto [package, name] = qualifiedName(expr.as<A::MemberExpr>());
+        return *run.imported(name, &Run::namedTypes, "type", package).namedTypes.at(name);
+    }
+    if (expr.is<A::Identifier>()) {
+        auto name = identifier(expr);
+        for (auto scope = this; scope; scope = scope->parent)
+            if (scope->variables.contains(name) || scope->arguments.contains(name))
+                throw std::invalid_argument("Expected a type, use typeOf(" + name + ") for a value");
+        return *run.imported(name, &Run::namedTypes, "type").namedTypes.at(name);
+    }
+    throw std::invalid_argument("Expected a compile-time Type");
+}
+
 const Translation::Callable& Translation::lookupCallee(A::Expr callee) {
     if (callee.is<A::MemberExpr>()) {
-        auto member = callee.as<A::MemberExpr>();
-        auto path = member.object();
-        std::string suffix;
-        while (path.is<A::MemberExpr>()) {
-            auto part = path.as<A::MemberExpr>();
-            suffix = "." + part.member().name() + suffix;
-            path = part.object();
-        }
-        auto package = identifier(path) + suffix;
-        auto name = member.member().name();
+        auto [package, name] = qualifiedName(callee.as<A::MemberExpr>());
         return *run.imported(name, &Run::exports, "function", package).exports.at(name);
     }
     auto name = identifier(callee);
@@ -751,6 +795,13 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     auto convert = [&](const Meta& target, A::Expr operand) -> const I::ValueExpr& {
         auto type = std::get_if<const I::Type*>(&target);
         if (!type) throw std::invalid_argument("Expected Type as conversion target");
+        if (operand.is<A::IntLiteral>() || operand.is<A::WideIntLiteral>() || operand.is<A::FloatLiteral>() ||
+            operand.is<A::UnaryExpr>()) {
+            const auto& value = expected(operand, **type);
+            if (&value.type == *type && (value.type.kind == I::TypeKind::Integer || value.type.kind == I::TypeKind::Float))
+                return value;
+            return builder.numericCast(value, **type);
+        }
         return builder.numericCast(expression(operand), **type);
     };
     // Resolve a computed callee once, including type and function generators.
@@ -774,10 +825,7 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
                 indirect = true;
                 break;
             }
-        if (!indirect && name == "cast" && !run.callables.contains(name) &&
-            !run.generators.contains(name) && std::ranges::none_of(run.imports, [&](const auto& dep) {
-                return dep.second->exports.contains(name);
-            })) {
+        if (name == "cast" && !shadowsBuiltin(name)) {
             auto args = syntax.arguments();
             if (args.size() != 2) throw std::invalid_argument("Expected cast(Type, value)");
             auto type = evaluate(args.front());
@@ -855,10 +903,45 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
 }
 
 const I::ValueExpr& Translation::expected(A::Expr e, const I::Type& target) {
-    auto integer = dynamic_cast<const I::IntegerType*>(&target);
-    if (e.is<A::IntLiteral>() && integer && !integer->isSigned && integer->bits == 8) {
+    auto literal = e;
+    bool negative = false;
+    if (e.is<A::UnaryExpr>()) {
+        auto unary = e.as<A::UnaryExpr>();
+        negative = unary.op() == "-";
+        if (negative || unary.op() == "+") literal = unary.operand();
+    }
+    if (auto integer = dynamic_cast<const I::IntegerType*>(&target)) {
         SourceScope scope(builder, e);
-        return builder.integer(*integer, e.as<A::IntLiteral>().value());
+        if (literal.is<A::IntLiteral>()) {
+            auto n = literal.as<A::IntLiteral>().value();
+            if (negative && n == INT64_MIN) throw std::invalid_argument("Integer literal out of range");
+            return builder.integer(*integer, negative ? -n : n);
+        }
+        if (literal.is<A::WideIntLiteral>()) {
+            auto text = literal.as<A::WideIntLiteral>().spelling();
+            std::uint64_t n;
+            auto end = text.data() + text.size();
+            auto parsed = std::from_chars(text.data(), end, n);
+            if (parsed.ec == std::errc{} && parsed.ptr == end && integer->bits == 64) {
+                if (!negative && !integer->isSigned)
+                    return context.create<I::UnsignedConstant>(source(e), target, n);
+                if (negative && integer->isSigned && n == (std::uint64_t{1} << 63))
+                    return builder.integer(*integer, INT64_MIN);
+            }
+            throw std::invalid_argument("Integer literal out of range");
+        }
+    }
+    if (literal.is<A::FloatLiteral>() && target.kind == I::TypeKind::Float) {
+        auto text = literal.as<A::FloatLiteral>().spelling();
+        auto parse = [&](auto value) -> double {
+            auto end = text.data() + text.size();
+            auto parsed = std::from_chars(text.data(), end, value);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value))
+                throw std::invalid_argument("Float literal out of range: " + text);
+            return negative ? -value : value;
+        };
+        auto n = static_cast<const I::FloatType&>(target).bits == 32 ? parse(0.0f) : parse(0.0);
+        return context.create<I::FloatConstant>(source(e), target, n);
     }
     if (e.is<A::NullLiteral>() && target.kind == I::TypeKind::Pointer)
         return context.create<I::NullConstant>(source(e), target);
@@ -942,6 +1025,7 @@ const I::ValueExpr& Translation::read(A::Identifier id) {
             return arg->second.caller.expression(arg->second.syntax);
     }
     if (auto value = constant(id.name())) {
+        if (auto scalar = std::get_if<const I::ConstantExpr*>(value)) return **scalar;
         if (auto fn = std::get_if<const I::FunctionSymbol*>(value))
             return context.create<I::FunctionRefExpr>(source(id), **fn);
         throw std::invalid_argument("Compile-time value in runtime position: " + id.name());
@@ -1008,7 +1092,7 @@ void IRTranslate::onMacro(std::string name, Macro rule) {
     macros[std::move(name)] = std::move(rule);
 }
 
-static const I::ValueExpr& binary(Translation& t, A::Expr e) {
+const I::ValueExpr& Translation::binary(A::Expr e) {
     static const std::map<std::string, I::BinaryOp> arithmetic = {
         {"+", I::BinaryOp::Add}, {"-", I::BinaryOp::Subtract}, {"*", I::BinaryOp::Multiply},
         {"/", I::BinaryOp::Divide}, {"%", I::BinaryOp::Remainder}, {"&", I::BinaryOp::BitAnd},
@@ -1020,20 +1104,30 @@ static const I::ValueExpr& binary(Translation& t, A::Expr e) {
         {"<=", I::CompareOp::LessEqual}, {">", I::CompareOp::Greater}, {">=", I::CompareOp::GreaterEqual}
     };
     auto x = e.as<A::BinaryExpr>();
-    const auto& left = t.expression(x.left());
-    const auto& right = t.expression(x.right());
+    // A literal can adopt the other operand's numeric type without changing
+    // the evaluation order of any effectful expressions.
+    auto literal = [](A::Expr expr) {
+        if (expr.is<A::UnaryExpr>() && expr.as<A::UnaryExpr>().op() == "-")
+            expr = expr.as<A::UnaryExpr>().operand();
+        return expr.is<A::IntLiteral>() || expr.is<A::WideIntLiteral>() || expr.is<A::FloatLiteral>();
+    };
+    bool rightFirst = literal(x.left()) && !literal(x.right());
+    const auto& first = expression(rightFirst ? x.right() : x.left());
+    const auto& second = expected(rightFirst ? x.left() : x.right(), first.type);
+    const auto& left = rightFirst ? second : first;
+    const auto& right = rightFirst ? first : second;
     auto op = x.op();
     auto arith = arithmetic.find(op);
-    if (arith != arithmetic.end()) return t.builder.binary(arith->second, left, right);
-    const auto& boolean = t.builder.types.primitive(I::TypeKind::Bool);
+    if (arith != arithmetic.end()) return builder.binary(arith->second, left, right);
+    const auto& boolean = builder.types.primitive(I::TypeKind::Bool);
     if (&left.type == &boolean && &right.type == &boolean && (op == "&&" || op == "||"))
-        return t.context.create<I::LogicalExpr>(t.builder.source(), boolean,
+        return context.create<I::LogicalExpr>(builder.source(), boolean,
             op == "&&" ? I::LogicalOp::And : I::LogicalOp::Or, left, right);
     auto cmp = comparisons.find(op);
     if (cmp != comparisons.end() && &left.type == &right.type &&
         (left.type.kind == I::TypeKind::Integer || left.type.kind == I::TypeKind::Float ||
          ((&left.type == &boolean || left.type.kind == I::TypeKind::Enum) && (op == "==" || op == "!="))))
-        return t.context.create<I::CompareExpr>(t.builder.source(), boolean, cmp->second, left, right);
+        return context.create<I::CompareExpr>(builder.source(), boolean, cmp->second, left, right);
     throw std::invalid_argument("Unsupported binary operation or operand types: " + op);
 }
 
@@ -1140,7 +1234,9 @@ IRTranslate::IRTranslate() {
         return lowerMatch<I::MatchStmt>(t, match.subject(), match.arms(),
             [&](const I::ValueExpr* p, A::MatchStmtArm arm) { return I::Case{p, t.branch(arm.body())}; });
     });
-    onExpr(A::BinaryExpr::kindName(), binary);
+    onExpr(A::BinaryExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        return t.binary(e);
+    });
     onExpr(A::UnaryExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto unary = e.as<A::UnaryExpr>();
         const auto& value = t.expression(unary.operand());
@@ -1173,13 +1269,7 @@ IRTranslate::IRTranslate() {
         return t.builder.load(t.place(e));
     });
     onExpr(A::FloatLiteral::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
-        auto text = e.as<A::FloatLiteral>().spelling();
-        double value;
-        const auto end = text.data() + text.size();
-        auto parsed = std::from_chars(text.data(), end, value);
-        if (parsed.ec != std::errc() || parsed.ptr != end || !std::isfinite(value))
-            throw std::invalid_argument("Invalid Float literal: " + text);
-        return t.context.create<I::FloatConstant>(source(e), t.builder.types.floating(), value);
+        return t.expected(e, t.builder.types.floating());
     });
     onExpr(A::BoolLiteral::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto value = e.as<A::BoolLiteral>().value();

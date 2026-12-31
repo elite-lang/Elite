@@ -19,6 +19,8 @@ struct Builder {
 
     size_t expression(const AST::Expr& expr)
     {
+        if (expr.is<AST::WideIntLiteral>())
+            return emit(Op::Integer, {}, expr.as<AST::WideIntLiteral>().spelling());
         if (expr.is<AST::IntLiteral>())
             return emit(Op::Integer, {}, std::to_string(expr.as<AST::IntLiteral>().value()));
         if (expr.is<AST::FloatLiteral>())

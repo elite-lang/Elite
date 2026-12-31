@@ -7,6 +7,9 @@ ELITE_NODE(Identifier, Expr,
 ELITE_NODE(IntLiteral, Expr,
     (value, Value, std::int64_t, One))
 
+ELITE_NODE(WideIntLiteral, Expr,
+    (spelling, Spelling, std::string, One))
+
 ELITE_NODE(FloatLiteral, Expr,
     (spelling, Spelling, std::string, One))
 

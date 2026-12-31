@@ -105,6 +105,14 @@ AST::Value convert(const AST::Registry& registry, const Part& part, AST::Type ty
 
 AST::NodeRef construct(const AST::Registry& registry, const AstBinding& binding, const Slots& slots, AST::SourceRange source)
 {
+    if (!binding.overflowKind.empty() && slots.size() == 1 && slots.front().size() == 1) {
+        auto token = slots.front().front().text;
+        std::uint64_t magnitude;
+        auto end = token.data() + token.size();
+        auto parsed = std::from_chars(token.data(), end, magnitude);
+        if (parsed.ec == std::errc{} && parsed.ptr == end && magnitude > INT64_MAX)
+            return registry.make(binding.overflowKind, {{AST::Value(std::string(token))}}, source);
+    }
     AST::Fields fields;
     size_t index = 0;
     for (const auto& field : registry.lookup(binding.kind).fields) {

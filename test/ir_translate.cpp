@@ -248,7 +248,9 @@ TEST_CASE_FIXTURE(IRTranslateTest, "IRTranslateTest.ExplicitConversionResolvesWi
         return pass.translate(ctx, A::Module(r, {main, target}), "test");
     };
     CHECK(throwsInvalidArgument([&] { (void)translate({}); }));
-    CHECK(throwsInvalidArgument([&] { (void)translate({number(1)}); }));
+    // Literals take the parameter type. Already typed expressions still need a cast.
+    CHECK_EQ(translate({number(1)}).members.size(), 2u);
+    CHECK(throwsInvalidArgument([&] { (void)translate({A::BinaryExpr(r, "+", number(1), number(2))}); }));
     const auto& module = translate({A::CastExpr(r, wide, number(1))});
     const auto& main = dynamic_cast<const I::FunctionDecl&>(*module.members.at(0));
     const auto& ret = dynamic_cast<const I::ReturnStmt&>(*main.body->statements.at(0));

@@ -1,0 +1,20 @@
+#case wide integers
+<<< max
+let n: UInt64 = 18446744073709551615;
+>>> ast max
+Elite.Program(statements=[Elite.VarDecl(name=Elite.Identifier(name="n"), type=Elite.NamedType(name="UInt64"), initializer=Elite.WideIntLiteral(spelling="18446744073709551615"))])
+<<< min
+let n: Int64 = -9223372036854775808;
+>>> ast min
+Elite.Program(statements=[Elite.VarDecl(name=Elite.Identifier(name="n"), type=Elite.NamedType(name="Int64"), initializer=Elite.UnaryExpr(op="-", operand=Elite.WideIntLiteral(spelling="9223372036854775808")))])
+#case end
+#case type reflection
+<<< field
+let T = fields(Packet)[1].type;
+>>> ast field
+Elite.Program(statements=[Elite.VarDecl(name=Elite.Identifier(name="T"), type=none, initializer=Elite.MemberExpr(object=Elite.IndexExpr(object=Elite.CallExpr(callee=Elite.Identifier(name="fields"), arguments=[Elite.Identifier(name="Packet")]), indices=[Elite.IntLiteral(value=1)]), member=Elite.Identifier(name="type")))])
+<<< layout
+let bytes: [Byte; sizeOf(Packet)];
+>>> ast layout
+Elite.Program(statements=[Elite.VarDecl(name=Elite.Identifier(name="bytes"), type=Elite.ArrayType(element=Elite.NamedType(name="Byte"), size=Elite.CallExpr(callee=Elite.Identifier(name="sizeOf"), arguments=[Elite.Identifier(name="Packet")])), initializer=none)])
+#case end

@@ -394,6 +394,8 @@ class Generator {
         }
         if (auto* x = dynamic_cast<const EnumConstant*>(&e)) return b.getInt32(x->tag);
         if (auto* x = dynamic_cast<const MatchExpr*>(&e)) return emitMatch(*x);
+        if (auto* x = dynamic_cast<const UnsignedConstant*>(&e))
+            return llvm::ConstantInt::get(type(e.type), x->value);
         if (auto* x = dynamic_cast<const IntegerConstant*>(&e)) {
             if (e.type.kind != TypeKind::Integer) fail(e, "expected integer");
             return llvm::ConstantInt::get(type(e.type), x->value);
