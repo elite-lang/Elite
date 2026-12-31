@@ -87,3 +87,12 @@ run("${SOURCE}/examples/stdlib/arena.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/arena.e" 42 "")
 reject("import std.memory; specialize Items = std.Vector(Int); specialize Nodes = std.Arena(Items);" "lifecycle handlers")
 reject("import std.memory; specialize Nodes = std.Arena(Int, Int);" "wrong type argument count")
+
+run("${SOURCE}/examples/stdlib/hash.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/hash.e" 42 "")
+reject("import std.hash; specialize Bad = std.HashMap(Int);" "wrong type argument count")
+reject("import std.hash; specialize Bad = std.HashSet(Int, Int);" "wrong type argument count")
+
+run("${SOURCE}/examples/stdlib/worklist.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/algorithms.e" 42 "")
+reject("specialize Bad = std.Deque(Int, Int);" "wrong type argument count")

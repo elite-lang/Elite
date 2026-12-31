@@ -80,15 +80,20 @@ AST::NodeRef specializeStandard(const Grammar::Parser& parser, AST::NodeRef root
             throw std::invalid_argument("line " + std::to_string(site.line) + ": std." + family + " " + what);
         };
         if (!Translater::standardTemplates.contains(family)) error("is not a standard template");
-        bool binary = family == "Map" || family == "Result" || family == "Pair";
+        bool binary = family == "HashMap" || family == "Map" || family == "Result" || family == "Pair";
         if (args.size() != (binary ? 2u : 1u)) error("has wrong type argument count");
-        if (family == "Pair" || family == "Result") {
+        if (family == "HashMap") {
+            emit(family, {r, site, name, {{"K", args[0]}, {"V", args[1]}}});
+        } else if (family == "HashSet") {
+            emit("HashMap", {r, site, name + "$Storage", {{"K", args[0]}, {"V", A::NamedType(r, "Bool")}}});
+            emit(family, {r, site, name, {{"K", args[0]}}});
+        } else if (family == "Pair" || family == "Result") {
             if (family == "Result") {
                 emit("Option", {r, site, name + "$Value", {{"T", args[0]}}});
                 emit("Option", {r, site, name + "$Error", {{"T", args[1]}}});
             }
             emit(family, {r, site, name, {{"T", args[0]}, {"U", args[1]}}});
-        } else if (family == "Vector" || family == "Option" || family == "Arena") {
+        } else if (family == "Deque" || family == "Vector" || family == "Option" || family == "Arena") {
             emit(family, {r, site, name, {{"T", args[0]}}});
         } else {
             auto element = family == "Map" ? A::TypeExpr(A::NamedType(r, name + "$Entry")) : args[0];
