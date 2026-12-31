@@ -53,6 +53,24 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bindings.constructors["Elite.Stmt.FunctionDecl"] = {"Elite.FunctionDecl", {}, {0, 2, 1, 3, 4}};
 }
 
+Grammar::Parser ownershipParser()
+{
+    Grammar grammar;
+    AstBindings bindings;
+    loadElite(grammar, bindings);
+    grammar.loadSource({"Ownership.sdf3", ownershipSource});
+    auto& rules = bindings.constructors;
+    rules["Ownership.Place.Field"] = {"Elite.MemberExpr"};
+    rules["Ownership.Place.Element"] = {"Elite.IndexExpr"};
+    rules["Elite.Type.SharedRef"] = {"Elite.RefType", {{"mode", "ref"}}};
+    rules["Elite.Type.MutableRef"] = {"Elite.RefType", {{"mode", "mut ref"}}};
+    rules["Elite.Expr.Borrow"] = {"Elite.UnaryExpr", {{"op", "ref"}}};
+    rules["Elite.Expr.BorrowMut"] = {"Elite.UnaryExpr", {{"op", "mut ref"}}};
+    rules["Elite.Stmt.MoveDecl"] = {"Elite.MoveDecl"};
+    rules["Elite.Stmt.Move"] = {"Elite.MoveStmt"};
+    return grammar.compile("Ownership", {}, bindings);
+}
+
 Grammar::Parser eliteParser()
 {
     Grammar grammar;

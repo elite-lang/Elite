@@ -1,0 +1,19 @@
+module Ownership
+imports Elite
+context-free start-symbols Program
+context-free sorts RefKeyword MutKeyword Place
+lexical restrictions
+  RefKeyword -/- [a-zA-Z_0-9]
+  MutKeyword -/- [a-zA-Z_0-9]
+context-free syntax
+  RefKeyword = "ref"
+  MutKeyword = "mut"
+  Type.SharedRef = RefKeyword Type
+  Type.MutableRef = MutKeyword RefKeyword Type
+  Place = Name
+  Place.Field = Place "." Name
+  Place.Element = Place "[" {Expr ","}+ "]"
+  Expr.Borrow = RefKeyword Place {group Unary}
+  Expr.BorrowMut = MutKeyword RefKeyword Place {group Unary}
+  Stmt.MoveDecl = LetKeyword Name Annotation? ":=" Expr ";"
+  Stmt.Move = Place ":=" Expr ";"

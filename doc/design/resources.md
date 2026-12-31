@@ -1,6 +1,122 @@
 # 所有权、调用协议与并行效果
 
-[专题目录](README.md) · [合并稿第 5 章](../Elite-design.md#elite-5) · D04、D05、D06、D15 · 候选设计，示例未实现
+[专题目录](README.md) · [合并稿第 5 章](../Elite-design.md#elite-5) · D04、D05、D06、D15 · 自动检查已接入前端，完整资源协议仍属候选
+
+## 借用与移动的写法
+
+**前端实测。** 在使用扩展的文件中写 `import ownership;`。沿用[方法接收者](features.md)的写法，形参和实参上的标记一致。以下[完整示例](../../packages/ownership_example/main.e)可用 `build-front/bin/elite --check packages/ownership_example` 检查。读取 view 后，借用结束，允许独占访问 count。
+
+```elite
+import ownership;
+func bump(n: mut ref Int) -> Int {
+    n += 1;
+    return n;
+}
+func read(n: ref Int) -> Int { return n; }
+func main() -> Int {
+    let count = 40;
+    let view = ref count;
+    let before = view;
+    bump(mut ref count);
+    let next := count;
+    return read(ref next) + 1;
+}
+```
+
+裸指针仍写作 `*T`。`ref p` 借用指针变量本身，不能证明所有指向相同内存的裸指针都有效。
+
+| 写法 | 约定 |
+|---|---|
+| `let view = ref file.buffer;` | 可同时有多个读者，禁止通过 view 写入 |
+| `let item = mut ref items[i];` | 独占该位置，不能证明索引不重叠时保守拒绝冲突访问 |
+| `let next := file;` | 新建绑定并消费源 |
+| `next := file;` | 检查两端借用并覆盖目标，旧资源须由调用者显式清理 |
+
+只在签名标注借用可以少写几个字，却让调用处看不出修改权限。这里优先保留可见的写权限。与要求手动结束借用相比，按最后一次使用判断需要分析后续路径，但能让读者直接从代码顺序看出如何修复冲突。
+
+[反例](../../packages/ownership_invalid/move.e)中，移动 file 后仍要读取 view。前端实测在移动处报告 `6:17: ownership: conflicting borrow for file, borrowed at 5:16`。先读取 view，移动后通过新绑定清理内存即可。
+
+### 实现边界
+
+- [包内文法](../../packages/ownership/Ownership.sdf3)在构建时嵌入编译器。源文件实际导入 ownership 后启用扩展。名字、字段和索引可作为借用目标，`ref(x)` 仍是函数调用。
+- [前端](../../src/Translater/Ownership.cpp)按类型化 IR 中的变量身份收集访问，计算借用终点，将操作交给导入的 [Elite 函数](../../packages/ownership/check.e)在编译期求值。直接调用的临时借用覆盖同一次调用的全部实参。[集成测试](../../test/Ownership.cmake)在副本中替换 moveOut，验证更改规则能改变检查结果。
+- 字段和索引按根变量保守冲突。外部借用在分支或循环中使用时保留到汇合处，循环要求入口和回边状态相同。尚未做逐路径最后使用分析，可能拒绝合法程序。允许在调用期间再借用，暂不支持将再借用存入局部变量、返回引用或声明引用字段。
+- `:=` 当前消费整个源绑定，包括标量。仍可给源重新赋值。普通 `=` 的裸指针复制不追踪别名。析构、跨函数逃逸、异常和提前退出路径上的清理证明仍待验证。对独占资源禁止隐式复制的 D05 设计尚未全面实现。
+
+## 有无借用标记的代码互调
+
+一个普通调用者只想给计数器加一。若必须为了调用库而修改自己的文法，库的每位使用者都要同步迁移。若把引用一律抹去为裸指针，同一变量又可能被同时交给两个独占参数。当前前端按被调函数的签名适配直接调用，借用规则只影响需要它的调用。
+
+**实测源码示例**　[普通入口](../../packages/ownership_interop/main.e)只导入 counters。[中间模块](../../packages/ownership_interop/counters.e)标记借用并调用[原有指针函数](../../packages/ownership_interop/legacy.e)。运行 `build-front/bin/elite --check packages/ownership_interop/main.e` 可验证三者一起编译。
+
+```elite
+// main.e
+import counters;
+
+func main() -> Int {
+    let count = 40;
+    counters.bump(count);
+    return counters.read(count) + 1;
+}
+```
+
+```elite
+// counters.e
+import ownership;
+import legacy;
+
+func bump(n: mut ref Int) -> Int {
+    return legacy.increment(mut ref n);
+}
+
+func read(n: ref Int) -> Int {
+    return legacy.load(ref n);
+}
+```
+
+| 调用方向 | 实参规则 | 拒绝示例 |
+|---|---|---|
+| 普通代码到 `ref T` | 直接传位置或值，临时值只活到调用结束 | 同一位置已作为独占参数传入 |
+| 普通代码到 `mut ref T` | 必须有可写位置，修改作用于原变量 | `bump(42)` |
+| 受检查代码到受检查代码 | 保留显式借用标记，与签名一致 | 只读借用传给独占形参 |
+| 受检查代码到普通值参数 | 按值读取并检查源是否仍然有效 | 移动后传值 |
+| 受检查代码到普通指针参数 | `ref x` 对应 `*const T`，`mut ref x` 对应 `*T` | 函数返回、复制、转交或释放借入的指针 |
+
+普通调用者采用定义方导入的 Elite 规则检查本次调用。包括命名参数换序和嵌套调用在内，临时借用覆盖整个调用。普通文件不会获得 `:=` 语法或规则函数，也不会开启跨语句的所有权分析。代价是修改权限需要查看签名。需要调用处显式标记时，可在该文件导入 ownership。
+
+反向适配要求能检查原函数体，且指针形参仅通过解引用访问。例如 `*p = *p + 1;` 可以接受，`return p;` 会让地址离开调用，必须拒绝。即使 `let q = p;` 只在函数内部使用也保守拒绝。没有函数体的外部声明不能接收这种借用。已有裸指针仍按原类型传递，不据此证明其别名安全。当前范围限于源码直接调用，函数值、跨二进制包的契约摘要和一般逃逸分析仍待验证。
+
+## 用 Elite 包检查显式借用
+
+以下是规则作者使用的底层测试接口。
+
+[ownership 源码](../../packages/ownership/check.e)使用普通 Elite 函数实现规则。把 ownership 目录放到应用目录旁边即可导入。以下程序可用前端的 `--check` 检查。
+
+```elite
+import ownership;
+
+func main() -> Int {
+    const loan = eval(borrowMut(owned(), 0));
+    const written = eval(pointerWrite(loan, 0));
+    const released = eval(endBorrow(written, 0));
+    @checkOwnership(moveOut(released));
+    return 0;
+}
+```
+
+每个资源从 `owned()` 开始，每次操作都要传递最新的返回值。共享借用用 `borrowShared`，允许多个读者。独占借用期间只有该借用可读写。借用编号为 0 至 29，同一资源上仍可能被引用的编号不能复用。用 `ownerRead`、`ownerWrite` 检查所有者访问，用 `pointerRead`、`pointerWrite` 检查借用访问。`moveOut` 只标记源失效，`dropOwner` 只记录释放。两者均要求无借用。`joinOwner` 保守地要求两条路径状态相同，即使之后只做两边都合法的读取也可能拒绝。
+
+| 返回值 | 含义 |
+|---|---|
+| 非负 | 状态，可能已经移动或释放 |
+| -1 / -2 | 访问已移动 / 已释放的资源 |
+| -3 | 与现有借用冲突 |
+| -4 / -5 / -6 | 编号越界 / 重复共享借用 / 借用不存在 |
+| -7 / -8 | 写共享借用 / 分支状态不同 |
+
+`eval` 只计算状态。错误沿后续操作传播，`checkedLength` 将成功映射为 1，保留负错误码。宏内部用固定数组长度使前端拒绝负值，目前诊断指向宏内的数组声明，仅提示长度非法。实测[正例与错误码断言](../../packages/ownership_tests/main.e)通过，[借用期间移动](../../packages/ownership_invalid/move.e)被拒绝。
+
+显式状态序列只能验证提交给求值器的操作。调用者可通过忽略旧状态漏掉错误，因此业务代码应直接使用上面的语法。自动检查从 IR 提取事件，无需调用宏或构造数组。
 
 ## 一个方法能影响多远？
 

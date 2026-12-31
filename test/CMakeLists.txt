@@ -7,6 +7,7 @@ FetchContent_MakeAvailable(zeroerr)
 
 add_executable(all_test apptest.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp ir.cpp ir_translate.cpp)
 target_compile_definitions(all_test PRIVATE SDF_CASES="${PROJECT_SOURCE_DIR}/doc/design/grammar-cases/sdf3")
+target_compile_definitions(all_test PRIVATE OWNERSHIP_GRAMMAR="${PROJECT_SOURCE_DIR}/packages/ownership/Ownership.sdf3")
 target_link_libraries(all_test PRIVATE Elite zeroerr)
 add_test(NAME AllTest COMMAND all_test)
 
@@ -68,3 +69,12 @@ add_test(NAME PackageDirectory COMMAND elite_cli "${CMAKE_CURRENT_SOURCE_DIR}/fi
 set_tests_properties(PackageDirectory PROPERTIES PASS_REGULAR_EXPRESSION "std/math/api.e: 1 IR declarations")
 add_test(NAME SingleSourceFile COMMAND elite_cli "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/packages/app/main.e")
 set_tests_properties(SingleSourceFile PROPERTIES PASS_REGULAR_EXPRESSION "app/main.e: 1 IR declarations")
+
+add_test(NAME OwnershipChecks COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/packages/ownership_tests")
+add_test(NAME OwnershipRejectMove COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/packages/ownership_invalid/move.e")
+set_tests_properties(OwnershipRejectMove PROPERTIES PASS_REGULAR_EXPRESSION "conflicting borrow for file")
+add_test(NAME OwnershipExample COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/packages/ownership_example")
+add_test(NAME OwnershipIntegration COMMAND ${CMAKE_COMMAND}
+    -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/packages/ownership
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/Ownership.cmake")
+add_test(NAME OwnershipInterop COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/packages/ownership_interop/main.e")

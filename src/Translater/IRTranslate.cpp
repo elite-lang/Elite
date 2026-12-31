@@ -1,6 +1,7 @@
 #include "IRTranslate.h"
 #include "IR/Reflection.h"
 #include "Comptime.h"
+#include "Ownership.h"
 #include <set>
 #include <charconv>
 #include <cmath>
@@ -17,10 +18,12 @@ struct Translation::Callable {
         std::string name;
         const I::Type* type;
         const I::ValueExpr* fallback;
+        std::string mode;
     };
     const I::FunctionSymbol* function = nullptr;
     const I::StructType* record = nullptr;
     std::vector<Parameter> parameters;
+    Run* definingUnit = nullptr;
 };
 
 struct Translation::Run {
@@ -62,6 +65,7 @@ struct Translation::Run {
     std::map<const I::FunctionSymbol*, const I::FunctionDecl*> definitions;
     std::map<std::string, A::ConstDecl> pending;
     std::set<std::string> evaluating;
+    Ownership ownership;
     unsigned serial = 0;
     unsigned depth = 0;
     unsigned remaining = 10000;
@@ -103,6 +107,8 @@ template<class F>
 static decltype(auto) located(const A::Syntax& syntax, F&& translate) {
     try {
         return translate();
+    } catch (const OwnershipError& error) {
+        throw LocatedError({0, 0, error.at.line, error.at.column}, error.what());
     } catch (const LocatedError&) {
         throw;
     } catch (const std::invalid_argument& e) {
@@ -339,6 +345,10 @@ bool Translation::bindConstant(A::VarDecl decl) {
 }
 
 const I::Type& Translation::type(A::TypeExpr syntax) {
+    if (syntax.is<A::RefType>()) {
+        auto ref = syntax.as<A::RefType>();
+        return builder.types.pointer(type(ref.base()), ref.mode() == "mut ref");
+    }
     if (syntax.is<A::PointerType>()) {
         auto base = syntax.as<A::PointerType>().base();
         bool writable = !base.is<A::ConstType>();
@@ -447,6 +457,7 @@ void Translation::prescan(A::Decl decl) {
             auto syntax = field.type().value();
             const bool writable = !syntax.is<A::ConstType>();
             if (!writable) syntax = syntax.as<A::ConstType>().base();
+            if (syntax.is<A::RefType>()) throw std::invalid_argument("Reference fields are unsupported");
             const auto& t = type(syntax);
             ctor.parameters.push_back({name, &t, defaultValue(field.initializer(), t, name)});
             fields.push_back(&context.create<I::FieldSymbol>(source(field), name, t, writable, &symbol));
@@ -486,9 +497,16 @@ void Translation::prescan(A::Decl decl) {
         const auto& t = type(syntax);
         params.push_back(&t);
         auto name = p.name().name();
-        metadata.push_back({name, &t, defaultValue(p.defaultValue(), t, name)});
+        auto mode = syntax.is<A::RefType>() ? syntax.as<A::RefType>().mode() : "";
+        if (!mode.empty() && !p.type().is<A::RefType>())
+            throw std::invalid_argument("Use ref T for a read-only reference");
+        if (!mode.empty() && (p.defaultValue() || !fn.body()))
+            throw std::invalid_argument("Reference parameters require a body and no default");
+        metadata.push_back({name, &t, defaultValue(p.defaultValue(), t, name), mode});
     }
     const bool visible = modifiers.empty() || modifiers.front().name() == "public";
+    if (fn.result().is<A::RefType>())
+        throw std::invalid_argument("Returning a borrowed reference is not supported");
     const auto& result = type(fn.result());
     // Aggregate values retain the native Elite ABI. C callers use pointers.
     const bool scalar = !aggregate(&result) && !std::any_of(params.begin(), params.end(), aggregate);
@@ -496,8 +514,24 @@ void Translation::prescan(A::Decl decl) {
     const auto& sig = builder.types.function(std::move(params), result, cc);
     const auto& sym = context.create<I::FunctionSymbol>(source(fn), name, sig, run.module);
     entry->second.function = &sym;
+    entry->second.definingUnit = &run;
     if (visible)
         run.exports.emplace(name, &entry->second);
+}
+
+void Translation::checkOwnership(const I::IRNode& node) {
+    run.ownership.check(node, [&](const char* rule, int state, int slot) {
+        auto& package = run.imported(rule, &Run::exports, "ownership rule", "ownership");
+        auto fn = package.exports.at(rule)->function;
+        if (!fn) throw std::invalid_argument("Expected ownership function");
+        const auto& integer = builder.types.integer(32);
+        I::Values args{&builder.integer(integer, state)};
+        if (slot >= 0) args.push_back(&builder.integer(integer, slot));
+        auto result = dynamic_cast<const I::IntegerConstant*>(&fold(builder.call(*fn, args)));
+        if (!result || &result->type != &integer)
+            throw std::invalid_argument("Ownership rule must return Int");
+        return static_cast<int>(result->value);
+    });
 }
 
 const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
@@ -519,6 +553,7 @@ const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
                                                              body.function);
         if (!body.symbols.emplace(name, &sym).second)
             throw std::invalid_argument("Duplicate parameter: " + name);
+        if (p.type().is<A::RefType>()) run.ownership.references.insert(&sym);
         params.push_back(&sym);
     }
     const I::BlockStmt* code = nullptr;
@@ -526,6 +561,7 @@ const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
         auto block = fn.body().value();
         SourceScope scope(body.builder, block);
         code = &body.block(block.statements());
+        if (run.qualifiers.contains("ownership")) body.checkOwnership(*code);
     }
     entry->second = &context.create<I::FunctionDecl>(source(fn), *body.function, std::move(params), code,
                                                     run.exports.contains(body.function->name));
@@ -910,6 +946,20 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     return apply(lookupCallee(syntax.callee()), syntax.arguments());
 }
 
+static std::string borrowMode(A::Expr expr) {
+    if (!expr.is<A::UnaryExpr>()) return {};
+    auto op = expr.as<A::UnaryExpr>().op();
+    return op == "ref" || op == "mut ref" ? op : "";
+}
+
+const I::ValueExpr& Translation::borrow(A::Expr expr) {
+    auto mode = borrowMode(expr);
+    const auto& place = this->place(expr.as<A::UnaryExpr>().operand());
+    if (mode == "mut ref" && !place.writable)
+        throw std::invalid_argument("Cannot mutably borrow read-only storage");
+    return context.create<I::AddressOfExpr>(source(expr), builder.types.pointer(place.type, mode == "mut ref"), place);
+}
+
 const I::ValueExpr& Translation::apply(const Callable& target, const std::vector<A::Expr>& arguments) {
     const auto& params = target.parameters;
     const auto& name = target.record ? target.record->symbol.name : target.function->name;
@@ -917,6 +967,8 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
         if (target.record) return builder.construct(*target.record, std::move(args));
         return builder.call(*target.function, std::move(args));
     };
+    const bool checked = run.qualifiers.contains("ownership");
+    bool implicitBorrow = false;
     I::Values values(params.size());
     std::vector<std::size_t> order;
     bool named = false;
@@ -936,7 +988,42 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
         }
         if (index >= params.size()) throw std::invalid_argument("Too many arguments: " + name);
         if (values[index]) throw std::invalid_argument("Duplicate argument: " + params[index].name);
-        values[index] = &checkedExpression(arg, *params[index].type);
+        auto mode = borrowMode(arg);
+        const auto& param = params[index];
+        if (!checked && !param.mode.empty()) {
+            // A plain caller has no reference syntax. The signature selects the
+            // access mode. Preserve the identity of the original place.
+            const auto& pointer = dynamic_cast<const I::PointerType&>(*param.type);
+            const auto& value = checkedExpression(arg, pointer.element);
+            auto load = dynamic_cast<const I::LoadExpr*>(&value);
+            if (pointer.writable && (!load || !load->place.writable))
+                throw std::invalid_argument("Expected writable storage for mut ref " + param.name);
+            const I::PlaceExpr& place = load ? load->place :
+                context.create<I::MaterializeExpr>(source(arg), value);
+            values[index] = &context.create<I::AddressOfExpr>(source(arg),
+                builder.types.pointer(place.type, pointer.writable), place);
+            implicitBorrow = true;
+        } else {
+            if (checked && !mode.empty() && param.mode.empty() && target.definingUnit &&
+                !target.definingUnit->qualifiers.contains("ownership") &&
+                param.type->kind == I::TypeKind::Pointer) {
+                // A legacy pointer has no lifetime promise. Only adapt it if
+                // its definition uses the argument solely through dereference.
+                auto definition = target.definingUnit->definitions.at(target.function);
+                if (!definition || !definition->body)
+                    throw std::invalid_argument("Cannot verify pointer lifetime for " + name);
+                try {
+                    target.definingUnit->ownership.verifyPointer(*definition->body, *definition->parameters.at(index));
+                } catch (const OwnershipError& error) {
+                    throw LocatedError(arg.node()->source, std::string(error.what()) + " in " +
+                                       target.definingUnit->module->name + ":" + std::to_string(error.at.line));
+                }
+            } else if (mode != param.mode) {
+                throw std::invalid_argument("Borrow mode mismatch for " + param.name +
+                                            (param.mode.empty() ? "" : ": expected " + param.mode));
+            }
+            values[index] = mode.empty() ? &checkedExpression(arg, *param.type) : &borrow(arg);
+        }
         order.push_back(index);
     }
     for (std::size_t i = 0; i < params.size(); ++i) {
@@ -945,7 +1032,13 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
         if (&values[i]->type != params[i].type)
             throw std::invalid_argument("Argument type mismatch: " + params[i].name);
     }
-    if (std::is_sorted(order.begin(), order.end())) return invoke(std::move(values));
+    auto finish = [&](const I::ValueExpr& result) -> const I::ValueExpr& {
+        // Check only this call with the defining unit's Elite rules. No
+        // transitive import or change to the rest of the caller's semantics.
+        if (implicitBorrow) Translation(*target.definingUnit).checkOwnership(result);
+        return result;
+    };
+    if (std::is_sorted(order.begin(), order.end())) return finish(invoke(std::move(values)));
 
     // Bind explicit arguments in lexical order before placing them in signature order.
     auto original = values;
@@ -959,7 +1052,7 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
     const I::ValueExpr* result = &invoke(std::move(values));
     for (std::size_t i = order.size(); i-- > 0;)
         result = &builder.let(*temps[i], *original[order[i]], *result);
-    return *result;
+    return finish(*result);
 }
 
 const I::ValueExpr& Translation::expected(A::Expr e, const I::Type& target) {
@@ -1077,9 +1170,13 @@ const I::PlaceExpr& Translation::place(A::Expr e) {
         if (it != scope->symbols.end()) {
             auto& binding = it->second;
             if (auto variable = std::get_if<const I::VariableSymbol*>(&binding)) {
+                const I::PlaceExpr* storage;
                 if (auto p = dynamic_cast<const I::ParameterSymbol*>(*variable))
-                    return context.create<I::ParameterRefExpr>(source(e), *p);
-                return builder.local(dynamic_cast<const I::LocalSymbol&>(**variable));
+                    storage = &context.create<I::ParameterRefExpr>(source(e), *p);
+                else storage = &builder.local(dynamic_cast<const I::LocalSymbol&>(**variable));
+                if (run.ownership.references.contains(*variable))
+                    return dereference(builder.load(*storage));
+                return *storage;
             }
             if (auto arg = std::get_if<Argument>(&binding))
                 return arg->caller.place(arg->syntax);
@@ -1377,6 +1474,8 @@ IRTranslate::IRTranslate() {
     onExpr(A::UnaryExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto unary = e.as<A::UnaryExpr>();
         if (unary.op() == "*") return t.builder.load(t.place(e));
+        if (!borrowMode(e).empty())
+            throw std::invalid_argument("A borrow requires a local binding or a matching reference parameter");
         const auto& value = t.expression(unary.operand());
         auto op = unary.op();
         auto kind = value.type.kind;
@@ -1448,8 +1547,14 @@ IRTranslate::IRTranslate() {
     });
     onExpr(A::AssignExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto a = e.as<A::AssignExpr>();
-        if (a.op() != "=") throw std::invalid_argument("Unsupported assignment: " + a.op());
         const auto& target = t.place(a.target());
+        if (!target.writable && t.run.qualifiers.contains("ownership"))
+            throw std::invalid_argument("ownership: cannot write through read-only access");
+        if (a.op() == "+=" && a.target().is<A::Identifier>() && t.run.qualifiers.contains("ownership")) {
+            const auto& value = t.checkedExpression(a.value(), target.type);
+            return t.builder.assign(target, t.builder.binary(I::BinaryOp::Add, t.builder.load(target), value));
+        }
+        if (a.op() != "=") throw std::invalid_argument("Unsupported assignment: " + a.op());
         return t.builder.assign(target, t.checkedExpression(a.value(), target.type));
     });
     onExpr(A::CastExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
@@ -1471,6 +1576,7 @@ IRTranslate::IRTranslate() {
         return t.context.create<I::ExprStmt>(t.builder.source(), t.expression(s.as<A::ExprStmt>().expression()));
     });
     auto declareLocal = [](Translation& t, A::Stmt s) -> const I::Stmt& {
+        bool reference = false;
         bool direct = s.is<A::DirectInit>();
         auto name = direct ? s.as<A::DirectInit>().name().name() : s.as<A::VarDecl>().name().name();
         if (t.symbols.contains(name))
@@ -1497,8 +1603,17 @@ IRTranslate::IRTranslate() {
             if (!writable && !d.initializer()) throw std::invalid_argument("Uninitialized const: " + name);
             if (d.initializer()) {
                 auto init = d.initializer().value();
-                value = declared ? &t.checkedExpression(init, *declared) : &t.expression(init);
+                auto mode = borrowMode(init);
+                reference = !mode.empty();
+                if (d.type() && (reference || d.type().value().is<A::RefType>())) {
+                    if (!d.type().value().is<A::RefType>() || d.type().value().as<A::RefType>().mode() != mode)
+                        throw std::invalid_argument("Reference initializer mode mismatch");
+                }
+                value = reference ? &t.borrow(init) :
+                        declared ? &t.checkedExpression(init, *declared) : &t.expression(init);
             }
+            if (!value && d.type() && d.type().value().is<A::RefType>())
+                throw std::invalid_argument("Reference requires an initializer");
             if (!declared && !value) throw std::invalid_argument("Cannot infer type: " + name);
         }
         const auto& type = declared ? *declared : value->type;
@@ -1507,11 +1622,35 @@ IRTranslate::IRTranslate() {
             throw std::invalid_argument("Uninitialized heap array: " + name);
         const auto& v = t.context.create<I::LocalSymbol>(t.builder.source(), name, type, writable, t.localOwner);
         const auto& decl = t.context.create<I::VariableDeclStmt>(t.builder.source(), v, value);
+        if (reference) t.run.ownership.references.insert(&v);
         t.symbols.emplace(name, &v);
         return decl;
     };
     onStmt(A::VarDecl::kindName(), declareLocal);
     onStmt(A::DirectInit::kindName(), declareLocal);
+    auto move = [](Translation& t, A::Stmt s) -> const I::Stmt& {
+        bool fresh = s.is<A::MoveDecl>();
+        auto rhs = fresh ? s.as<A::MoveDecl>().value() : s.as<A::MoveStmt>().value();
+        if (!rhs.is<A::Identifier>())
+            throw std::invalid_argument("Move requires a source binding");
+        const auto& value = t.builder.load(t.place(rhs));
+        t.run.ownership.moves.insert(&value);
+        if (!fresh) {
+            const auto& target = t.place(s.as<A::MoveStmt>().target());
+            return t.context.create<I::ExprStmt>(source(s), t.builder.assign(target, value));
+        }
+        auto decl = s.as<A::MoveDecl>();
+        auto name = decl.name().name();
+        if (decl.type() && decl.type().value().is<A::RefType>())
+            throw std::invalid_argument("Cannot initialize a reference by moving");
+        const auto& type = decl.type() ? t.type(decl.type().value()) : value.type;
+        const auto& local = t.context.create<I::LocalSymbol>(source(s), name, type, true, t.localOwner);
+        if (!t.symbols.emplace(name, &local).second)
+            throw std::invalid_argument("Duplicate variable: " + name);
+        return t.context.create<I::VariableDeclStmt>(source(s), local, &value);
+    };
+    onStmt(A::MoveDecl::kindName(), move);
+    onStmt(A::MoveStmt::kindName(), move);
     auto release = [](Translation& t, A::Stmt s) -> const I::Stmt& {
         bool array = s.is<A::DeleteArrayStmt>();
         const auto& target = t.expression(array ? s.as<A::DeleteArrayStmt>().target()

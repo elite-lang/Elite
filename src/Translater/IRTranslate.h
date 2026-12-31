@@ -106,6 +106,8 @@ private:
     const IR::ValueExpr& read(AST::Identifier);
     const IR::BlockStmt& block(const std::vector<AST::Stmt>&);
     const IR::ValueExpr& call(AST::CallExpr);
+    const IR::ValueExpr& borrow(AST::Expr);
+    void checkOwnership(const IR::IRNode&);
     void declareType(AST::Decl);
     const IR::ValueExpr* enumValue(AST::MemberExpr);
     const IR::ValueExpr& binary(AST::Expr);

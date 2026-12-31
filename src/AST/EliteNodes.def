@@ -242,3 +242,16 @@ ELITE_NODE(Module, Syntax,
 
 ELITE_NODE(Program, Syntax,
     (statements, Statements, Stmt, Many))
+
+ELITE_NODE(RefType, TypeExpr,
+    (mode, Mode, std::string, One),
+    (base, Base, TypeExpr, One))
+
+ELITE_NODE(MoveDecl, Stmt,
+    (name, Name, Identifier, One),
+    (type, Type, TypeExpr, Optional),
+    (value, Value, Expr, One))
+
+ELITE_NODE(MoveStmt, Stmt,
+    (target, Target, Expr, One),
+    (value, Value, Expr, One))

@@ -1,0 +1,115 @@
+# Exercise the public import path, including the package's Elite policy code.
+set(root "${CMAKE_CURRENT_BINARY_DIR}/ownership_cases")
+file(MAKE_DIRECTORY "${root}/app")
+file(COPY "${PACKAGE}" DESTINATION "${root}")
+
+function(check_case name body expected)
+    set(path "${root}/app/${name}.e")
+    file(WRITE "${path}" "import ownership;
+struct Point { let x: Int; let y: Int; }
+func pair(a: mut ref Int, b: ref Int) -> Int { return a + b; }
+func main() -> Int {
+    let x = 1;
+    ${body}
+}
+")
+    check_result("${name}" "${path}" "${expected}")
+endfunction()
+
+function(check_result name path expected)
+    execute_process(COMMAND "${ELITE}" --check "${path}" RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(expected STREQUAL "ok")
+        if(NOT status EQUAL 0)
+            message(FATAL_ERROR "${name} should compile: ${error}")
+        endif()
+    elseif(NOT status EQUAL 1 OR NOT error MATCHES "${expected}")
+        message(FATAL_ERROR "${name} expected '${expected}', got ${status}: ${error}")
+    endif()
+endfunction()
+
+check_case(shared "let a = ref x; let b = ref x; let n = a + b; x = n; return x;" ok)
+check_case(exclusive "let r = mut ref x; r += 1; return x;" ok)
+check_case(reinitialize "let y := x; x = 2; y := x; return y;" ok)
+check_case(index "let a = new Int[2]; defer delete[] a; let r = mut ref a[0]; r = x; return a[0];" ok)
+check_case(field "let p = Point(1, 2); let r: mut ref Int = mut ref p.x; r += 2; let q := p; return q.x;" ok)
+check_case(pointer "let p = new Int(42); let q := p; defer delete q; return *q;" ok)
+check_case(destination "let y = 2; let r = ref y; y := x; return r;" "conflicting borrow for y")
+check_case(shadow "let r = ref x; if (x == 1) { let x = 3; x = 4; } return r;" ok)
+check_case(moved "let y := x; return x;" "use after move for x")
+check_case(write "let r = ref x; x = 2; return r;" "conflicting borrow for x")
+check_case(read "let r = mut ref x; return x + r;" "conflicting borrow for x")
+check_case(overlap "x := x; return x;" "overlapping move")
+check_case(shared_write "let r = ref x; r = 2; return x;" "read-only")
+check_case(arguments "return pair(mut ref x, ref x);" "conflicting borrow for x")
+check_case(mode "return pair(ref x, ref x);" "expected mut ref")
+check_case(branch "if (x == 1) { let y := x; } return x;" "inconsistent ownership")
+check_case(loop "while (x > 0) { let y := x; } return x;" "inconsistent ownership")
+check_case(loop_condition "let view = ref x; while (view > 0) { x = 0; } return x;" "conflicting borrow for x")
+check_case(branch_local "if (x == 1) { let p = new Int(2); delete p; } return x;" ok)
+check_case(freed "let p = new Int(1); delete p; return *p;" "use after delete for p")
+check_case(deferred "let p = new Int(1); defer delete p; let q := p; return *q;" "use after move for p")
+
+# Both directions use the same fixtures. Only the middle module imports the rules.
+file(WRITE "${root}/app/checked.e" "import ownership;
+func get(n: ref Int) -> Int { return n; }
+func inc(n: mut ref Int) -> Int { n += 1; return n; }
+func both(a: mut ref Int, b: ref Int) -> Int { return a + b; }
+")
+file(WRITE "${root}/app/legacy.e" "func inc(p: *Int) -> Int { *p = *p + 1; return *p; }
+func get(p: *const Int) -> Int { return *p; }
+func escape(p: *Int) -> *Int { return p; }
+func release(p: *Int) -> Int { delete p; return 0; }
+func copy(p: *Int) -> Int { let q = p; return *q; }
+func external(p: *Int) -> Int;
+func add(n: Int) -> Int { return n + 1; }
+func both(a: *Int, b: *const Int) -> Int { return *a + *b; }
+")
+
+function(boundary name imports body expected)
+    set(path "${root}/app/${name}.e")
+    file(WRITE "${path}" "${imports}
+func main() -> Int {
+    let x = 41;
+    ${body}
+}
+")
+    check_result("${name}" "${path}" "${expected}")
+endfunction()
+
+set(plain "import checked;")
+set(managed "import ownership; import legacy;")
+boundary(implicit "${plain}" "checked.inc(x); return checked.get(x);" ok)
+boundary(temporary "${plain}" "return checked.get(40 + 2);" ok)
+boundary(named "${plain}" "let y = 1; return checked.both(b: y, a: x);" ok)
+boundary(alias "${plain}" "return checked.both(x, x);" "conflicting borrow for x")
+boundary(alias_named "${plain}" "return checked.both(b: x, a: x);" "conflicting borrow for x")
+boundary(constant "${plain}" "return checked.inc(1);" "Expected writable storage")
+boundary(nested "${plain}" "return checked.both(x, checked.inc(x));" "conflicting borrow for x")
+boundary(plain_scope "${plain}" "let ref = x; return checked.get(ref);" ok)
+boundary(implicit_syntax "${plain}" "let y := x; return y;" "unexpected input")
+boundary(no_transitive_rules "${plain}" "return owned();" "Unknown function")
+boundary(by_value "${managed}" "let v = ref x; return legacy.add(v);" ok)
+boundary(pointer_call "${managed}" "legacy.inc(mut ref x); return legacy.get(ref x);" ok)
+boundary(reborrow "${managed}" "let v = mut ref x; legacy.inc(mut ref v); return x;" ok)
+boundary(reborrow_alias "${managed}" "let v = mut ref x; return legacy.both(mut ref v, ref x);" "conflicting borrow for x")
+boundary(readonly "${managed}" "return legacy.inc(ref x);" "Argument type mismatch")
+boundary(escape "${managed}" "let p = legacy.escape(mut ref x); return *p;" "cannot prove non-escaping pointer")
+boundary(release "${managed}" "return legacy.release(mut ref x);" "cannot prove non-escaping pointer")
+boundary(copy "${managed}" "return legacy.copy(mut ref x);" "cannot prove non-escaping pointer")
+boundary(external "${managed}" "return legacy.external(mut ref x);" "Cannot verify pointer lifetime")
+boundary(existing_loan "${managed}" "let view = ref x; legacy.inc(mut ref x); return view;" "conflicting borrow for x")
+boundary(moved_legacy "${managed}" "let next := x; return legacy.add(x);" "use after move for x")
+
+# Replacing the rule in the copied Elite package must change the decision.
+file(READ "${root}/ownership/check.e" rules)
+string(REPLACE "func moveOut(s: Int) -> Int {" "func moveOut(s: Int) -> Int { if (s == 0) { return -3; }" rules "${rules}")
+file(WRITE "${root}/ownership/check.e" "${rules}")
+check_case(custom_policy "let y := x; return y;" "conflicting borrow for x")
+
+file(WRITE "${root}/app/plain.e" "// import ownership;
+func main() -> Int { let x = 1; let y := x; return y; }
+")
+execute_process(COMMAND "${ELITE}" --check "${root}/app/plain.e" RESULT_VARIABLE status ERROR_VARIABLE error)
+if(NOT status EQUAL 1 OR NOT error MATCHES "unexpected input")
+    message(FATAL_ERROR "Ownership syntax must require an actual import: ${error}")
+endif()

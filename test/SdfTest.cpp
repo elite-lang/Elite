@@ -1,3 +1,4 @@
+#include "Parser/EliteGrammar.h"
 #include "Sdf.h"
 #include <zeroerr.h>
 #include <filesystem>
@@ -593,4 +594,32 @@ context-free syntax
     CHECK_EQ(shared, 1u);
     for (bool reachable : seen)
         CHECK(reachable);
+}
+
+TEST_CASE("Ownership package grammar composes with Elite")
+{
+    Grammar grammar;
+    Elite::Sdf::AstBindings bindings;
+    Elite::Sdf::loadElite(grammar, bindings);
+    auto base = grammar.compile("Elite");
+    auto module = grammar.loadFile(std::filesystem::path(OWNERSHIP_GRAMMAR));
+    auto parser = grammar.compile(module);
+    for (auto source : {
+        "func bump(n: mut ref Int) -> Int { n += 1; return n; }",
+        "func read(n: ref Int) -> Int { return n; }",
+        "let view = ref file.buffer; let next := file; read(view);",
+        "let p = mut ref items[i]; p += 1; dest := src;",
+        "bump(mut ref counter); read(ref counter);"
+    }) {
+        auto forest = parser.parseForest(source);
+        CHECK(forest.accepted());
+        CHECK(!forest.ambiguous());
+        CHECK(!base.parseForest(source).accepted());
+    }
+    auto ordinary = parser.parseForest("let refresh = ref(mutable) & mask; if (a && b) { *p = refresh; }");
+    CHECK(ordinary.accepted());
+    CHECK(!ordinary.ambiguous());
+    CHECK(!parser.parseForest("let p = ref 42;").accepted());
+    CHECK(!parser.parseForest("let p = mut ref 42;").accepted());
+    CHECK(!parser.parseForest("42 := src;").accepted());
 }
