@@ -59,6 +59,21 @@ TEST_CASE("VariableFlow.LoopCarriedDefinitionsAndLiveness") {
             CHECK(!live.in.at(p)->contains(&x));
             CHECK(live.out.at(p)->contains(&x));
         }
+        auto& ssa = a.get<SSAAnalysis>().at(&f);
+        CHECK_EQ(ssa.versions.size(), 3u);
+        auto phi = ssa.readVersion.at(*reads.begin()).value();
+        auto& merge = ssa.versions.at(phi);
+        CHECK(merge.reads == reads);
+        CHECK_EQ(merge.incoming.size(), 2u);
+        PointSet sources;
+        for (auto [pred, id] : merge.incoming) {
+            CHECK_EQ(graph.edges.at(pred).front(), merge.point);
+            auto& source = ssa.versions.at(id);
+            sources.insert(source.point);
+            CHECK(source.phiUsers.contains(phi));
+            CHECK_EQ(ssa.writeVersion.at(source.point).value(), id);
+        }
+        CHECK(sources == writes);
         CHECK_EQ(&graph, &a.get<VariableAccessAnalysis>().at(&f));
     });
     pm.add("constants", propagateConstants);
@@ -75,8 +90,38 @@ TEST_CASE("VariableFlow.LoopCarriedDefinitionsAndLiveness") {
     auto& other = ctx.create<FunctionDecl>({}, f, Parameters{}, &shared);
     auto& second = ctx.create<Module>({}, m, Declarations{&other});
     PassManager fold;
+    fold.addCheck("occurrences", [&](ModuleAnalyses& a) {
+        auto& ssa = a.get<SSAAnalysis>().at(&f);
+        CHECK_EQ(ssa.versions.size(), 2u);
+        CHECK_EQ(ssa.versions.front().reads.size(), 2u);
+        CHECK_EQ(ssa.versions.back().reads.size(), 1u);
+    });
     fold.add("constants", propagateConstants);
     CHECK(&fold.run(ctx, second) == &second);
+
+    auto& take = ctx.create<ExprStmt>({}, b.addressOf(b.local(x)));
+    auto& branch = ctx.create<IfStmt>({}, cond, update, nullptr);
+    auto inspect = [&](const Stmt& stmt, bool excluded) {
+        auto& block = ctx.create<BlockStmt>({}, Statements{&decl, &stmt, &ret});
+        auto& func = ctx.create<FunctionDecl>({}, f, Parameters{}, &block);
+        auto& input = ctx.create<Module>({}, m, Declarations{&func});
+        PassManager checks;
+        checks.addCheck("join", [&](ModuleAnalyses& a) {
+            auto& ssa = a.get<SSAAnalysis>().at(&f);
+            CHECK_EQ(ssa.excluded.contains(&x), excluded);
+            if (excluded) CHECK(ssa.versions.empty());
+            else {
+                CHECK_EQ(ssa.versions.size(), 3u);
+                auto& g = a.get<VariableAccessAnalysis>().at(&f);
+                for (size_t i = 0; i < g.points.size(); ++i)
+                    if (g.points[i].node == ret.result)
+                        CHECK_EQ(ssa.versions.at(ssa.readVersion.at(i).value()).incoming.size(), 2u);
+            }
+        });
+        checks.run(ctx, input);
+    };
+    inspect(take, true);
+    inspect(branch, false);
 }
 
 TEST_CASE("VariableFlow.RevalidateAfterReplacement") {

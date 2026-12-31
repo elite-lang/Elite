@@ -50,4 +50,22 @@ void checkDefiniteAssignment(ModuleAnalyses&);
 void checkDefiniteAssignment(const IR::BlockStmt&);
 void forEachAccess(ModuleAnalyses&, const std::function<void(const VariableGraph::Point&,
                    bool assigned, bool liveAfter, size_t definitions, size_t uses)>&);
+
+// Version IDs index versions. Point IDs index the corresponding VariableGraph.
+struct VariableSSA {
+    struct Version {
+        const IR::VariableSymbol* binding;
+        size_t point;
+        std::map<size_t, size_t> incoming; // phi predecessor -> version, empty for writes
+        PointSet reads;
+        std::set<size_t> phiUsers; // version IDs
+    };
+    std::vector<Version> versions;
+    std::vector<std::optional<size_t>> readVersion, writeVersion;
+    IR::FlowEdges predecessors; // reachable edges only
+    BindingSet excluded;
+};
+struct SSAAnalysis {
+    ByFunction<VariableSSA> operator()(ModuleAnalyses&) const;
+};
 }

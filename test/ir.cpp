@@ -1,3 +1,4 @@
+#include "Elite/IR/Binary.h"
 #include "IR/DataFlow.h"
 #include "IR/Traversal.h"
 #include "IR/IRBuilder.h"
@@ -293,4 +294,56 @@ TEST_CASE("DataFlow.PropagatesBackedgesAndSkipsUnreachableVertices") {
     auto infinite = solveFlow(edges, 0, Direction::Backward, 0u, transfer, join);
     CHECK_EQ(infinite.at(0).value(), 6u);
     CHECK(!infinite.at(3).has_value());
+}
+
+TEST_CASE("SemanticIR.RuntimeTypeProofsAreBranchLocal") {
+    using namespace Elite::IR;
+    IRContext ctx;
+    IRBuilder b(ctx);
+    auto& module = ctx.create<ModuleSymbol>({}, "guards");
+    auto& t = ctx.create<TypeParameter>({}, ctx.create<TypeParameterSymbol>({}, "T", &module));
+    auto& meta = b.types.primitive(TypeKind::RuntimeType);
+    auto& i = b.types.integer(32);
+    auto& flag = b.types.primitive(TypeKind::Bool);
+    auto& fn = ctx.create<FunctionSymbol>({}, "read", b.types.function({&meta, &t}, i), &module);
+    auto& tag = ctx.create<ParameterSymbol>({}, "T", meta, false, &fn);
+    auto& value = ctx.create<ParameterSymbol>({}, "value", t, false, &fn);
+    auto& descriptor = b.load(ctx.create<ParameterRefExpr>({}, tag));
+    auto& token = ctx.create<TypeValueExpr>({}, meta, i);
+    auto& view = ctx.create<TypeViewExpr>({}, i, b.load(ctx.create<ParameterRefExpr>({}, value)));
+    auto& read = ctx.create<ReturnStmt>({}, fn, &view);
+    auto& zero = ctx.create<ReturnStmt>({}, fn, &b.integer(i, 0));
+    auto make = [&](const ValueExpr& condition, const Stmt& yes, const Stmt& no) -> const FunctionDecl& {
+        auto& branch = ctx.create<IfStmt>({}, condition, yes, &no);
+        auto& body = ctx.create<BlockStmt>({}, Statements{&branch});
+        return ctx.create<FunctionDecl>({}, fn, Parameters{&tag, &value}, &body);
+    };
+    auto& equal = ctx.create<CompareExpr>({}, flag, CompareOp::Equal, descriptor, token);
+    auto& other = ctx.create<CompareExpr>({}, flag, CompareOp::NotEqual, token, descriptor);
+    auto& valid = make(equal, read, zero);
+    verify(valid);
+    verify(make(other, zero, read));
+    auto& unsafe = make(equal, read, read);
+    CHECK(throwsInvalidArgument([&] { verify(unsafe); }));
+    auto roundTrip = [&](const FunctionDecl& decl) {
+        auto& root = ctx.create<Module>({}, module, Declarations{&decl});
+        auto bytes = Binary::encode({&root, {}, {}, {}});
+        IRContext target;
+        auto& owner = target.create<ModuleSymbol>({}, "imported");
+        Binary::decode(bytes, target, owner);
+    };
+    roundTrip(valid);
+    CHECK(throwsInvalidArgument([&] { roundTrip(unsafe); }));
+    CHECK(throwsInvalidArgument([&] { verify(make(other, read, zero)); }));
+    auto& constant = ctx.create<CompareExpr>({}, flag, CompareOp::Equal, token, token);
+    CHECK(throwsInvalidArgument([&] { verify(make(constant, read, zero)); }));
+    // The replacement has the same metadata type, but no longer proves Int.
+    auto& wrong = ctx.create<TypeValueExpr>({}, meta, b.types.floating(32));
+    CHECK(throwsInvalidArgument([&] {
+        rewrite(ctx, valid, [&](const IRNode& n) -> const IRNode& { return &n == &token ? wrong : n; });
+    }));
+    auto& badCall = ctx.create<GenericCallExpr>({}, i, fn, wrong, Values{&b.integer(i, 42)});
+    CHECK(throwsInvalidArgument([&] { verify(badCall); }));
+    auto& badBinding = ctx.create<BoundGenericExpr>({}, b.types.function({&i}, i), fn, token);
+    CHECK(throwsInvalidArgument([&] { verify(badBinding); }));
 }

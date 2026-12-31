@@ -17,6 +17,12 @@ void walk(const IRNode&, const Visit&, WalkOrder = WalkOrder::PreOrder);
 using Rewrite = std::function<const IRNode&(const IRNode&)>;
 const IRNode& rewrite(IRContext&, const IRNode&, const Rewrite&);
 
+struct TypeGuard {
+    const Type* concrete = nullptr;
+    bool whenTrue = false;
+};
+TypeGuard typeGuard(const ValueExpr& condition, const ParameterSymbol& descriptor);
+
 // Throws invalid_argument on invalid semantic IR. Control targets are checked
 // when a containing function is available.
 void verify(const IRNode&);

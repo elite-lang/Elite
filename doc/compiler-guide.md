@@ -690,6 +690,18 @@ Golden files accept `>>> typed-ir` for a translated statement block. The
 so shared nodes print once. Existing `>>> ir` tests still print the linear
 front-end program. `CodeGen::emitIR` produces LLVM text.
 
+Run `build/bin/elite --emit-ir examples/generics/main.e` to inspect typed IR
+after expansion and the default module passes. A source directory also works.
+`IR::printModules` shares node numbers (`%N`) and binding numbers (`@name#N`)
+across the input and its dependencies, including imported ELP modules. Follow
+a call to its declaration by matching the binding number within the dump.
+The text includes signatures, operations and source locations. It requires
+no LLVM backend. Use `--emit-llvm` for lowered code and `--inspect` for package metadata.
+
+Translation and verification share `IR::typeGuard`. When verifying a function,
+a `TypeViewExpr` must match the descriptor comparison on the path to the view.
+Reusing a node on another path does not transfer the proof.
+
 ### Running module passes
 
 The [pass manager](../include/Elite/Translater/PassManager.h) runs the
@@ -748,6 +760,15 @@ across the following tables.
 | `DefiniteAssignment` | `in` and `out` sets of bindings assigned on every path |
 | `Liveness` | `in` and `out` sets of bindings whose value may be read before replacement |
 | `ReachingDefinitions` | `in` maps bindings to possible definition sites. `useDefs` and `defUses` link reads and writes in both directions |
+| `SSAAnalysis` | `readVersion` and `writeVersion` map access points to optional function-local version IDs. Each version records its defining point, predecessor inputs, reads and phi users |
+
+In a module pass, request `const auto& ssa = a.get<SSAAnalysis>().at(&fn);`
+where `fn` is a function symbol with a body. For a promoted read at point
+`p`, `ssa.versions.at(ssa.readVersion.at(p).value())` identifies its definition.
+A nonempty `incoming` maps reachable predecessor points to phi operands.
+Live joins may retain trivial phis. Check `excluded` for address-taken bindings,
+partial writes, potentially uninitialized reads, structs, arrays and tuples.
+This analysis leaves the typed module unchanged.
 
 Missing input facts mark unreachable points. Analysis dependencies share one
 graph per module version. The manager clears cached results and rechecks

@@ -2,6 +2,7 @@
 #include "Extension.h"
 #include "Traversal.h"
 #include <string_view>
+#include <span>
 
 namespace Elite::IR {
 
@@ -52,4 +53,6 @@ decltype(auto) describe(const IRNode& node, Consumer&& consume) {
 using RewriteWithOriginal = std::function<const IRNode&(const IRNode&, const IRNode&)>;
 const IRNode& rewriteWithOriginal(IRContext&, const IRNode&, const RewriteWithOriginal&);
 std::string print(const IRNode&);
+// One shared numbering space for definitions and uses across imported modules.
+std::string printModules(std::span<const Module* const> modules);
 }

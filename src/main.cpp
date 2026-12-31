@@ -1,4 +1,5 @@
 #include "Parser/EliteGrammar.h"
+#include "IR/Schema.h"
 #include "Translater/SourcePackages.h"
 #ifdef ELITE_HAS_JIT
 #include "Elite/CodeGen/CodeGen.h"
@@ -96,8 +97,8 @@ int main(int argc, char* argv[]) {
         }
     }
     if (!valid || ((build || lib) && !*output) || (!build && !lib && mode != "--inspect" && mode != "--run" && mode != "--check" &&
-                   mode != "--emit-llvm" && mode != "--emit-c-header")) {
-        std::cerr << "Usage: elite [--check|--run [--load library]|--emit-llvm|--emit-c-header] <input>\n"
+                   mode != "--emit-ir" && mode != "--emit-llvm" && mode != "--emit-c-header")) {
+        std::cerr << "Usage: elite [--check|--run [--load library]|--emit-ir|--emit-llvm|--emit-c-header] <input>\n"
                      "       elite --run [--load library] <input> -- [args...]\n"
                      "       elite --build <package-directory|file.e> [-o executable]\n"
                      "       elite --lib <package-directory|file.e> [-o package.elp]\n"
@@ -111,7 +112,7 @@ int main(int argc, char* argv[]) {
     }
 #endif
 #ifndef ELITE_HAS_JIT
-    if (!lib && mode != "--inspect" && mode != "--check") {
+    if (!lib && mode != "--inspect" && mode != "--emit-ir" && mode != "--check") {
         std::cerr << "Rebuild with -DELITE_BUILD_CODEGEN=ON to enable LLVM and JIT\n";
         return 2;
     }
@@ -137,6 +138,12 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         auto modules = Translater::compileSource(context, entry, parser);
+        if (mode == "--emit-ir") {
+            std::vector<const IR::Module*> graph;
+            for (const auto& [name, module] : modules) graph.push_back(module);
+            std::cout << IR::printModules(graph);
+            return 0;
+        }
         if (mode == "--check") {
             for (const auto& [name, module] : modules)
                 std::cout << name << ": " << module->members.size() << " IR declarations\n";

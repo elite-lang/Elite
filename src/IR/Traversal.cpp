@@ -5,6 +5,26 @@
 #include <unordered_set>
 
 namespace Elite::IR {
+// Refinements are facts about the current function's descriptor. A token
+// comparison between two constants must never authorize reading erased storage.
+static bool readsDescriptor(const ValueExpr& value, const ParameterSymbol& descriptor) {
+    auto load = dynamic_cast<const LoadExpr*>(&value);
+    auto ref = load ? dynamic_cast<const ParameterRefExpr*>(&load->place) : nullptr;
+    return ref && &ref->variable == &descriptor && descriptor.type.kind == TypeKind::RuntimeType;
+}
+
+TypeGuard typeGuard(const ValueExpr& condition, const ParameterSymbol& descriptor) {
+    auto cmp = dynamic_cast<const CompareExpr*>(&condition);
+    if (!cmp || (cmp->operation != CompareOp::Equal && cmp->operation != CompareOp::NotEqual)) return {};
+    auto token = dynamic_cast<const TypeValueExpr*>(&cmp->right);
+    if (token && readsDescriptor(cmp->left, descriptor))
+        return {&token->represented, cmp->operation == CompareOp::Equal};
+    token = dynamic_cast<const TypeValueExpr*>(&cmp->left);
+    if (token && readsDescriptor(cmp->right, descriptor))
+        return {&token->represented, cmp->operation == CompareOp::Equal};
+    return {};
+}
+
 namespace {
 [[noreturn]] void invalid(const IRNode& n, const std::string& why) {
     const auto& o = n.origin;
@@ -250,6 +270,60 @@ struct Verifier {
     std::vector<const VariableSymbol*> bindings;
     std::unordered_map<const FunctionSymbol*, const FunctionDecl*> functions;
 
+    const ParameterSymbol* descriptor = nullptr;
+    const Type* erased = nullptr;
+    const Type* refined = nullptr;
+
+    void checkDescriptor(const ValueExpr& value, const Type& actual) {
+        if (value.type.kind != TypeKind::RuntimeType)
+            invalid(value, "expected runtime type descriptor");
+        if (auto token = dynamic_cast<const TypeValueExpr*>(&value)) {
+            if (&token->represented != &actual) invalid(value, "generic descriptor type mismatch");
+        } else if (function && (!descriptor || !readsDescriptor(value, *descriptor) ||
+                   (&actual != erased && &actual != refined))) {
+            invalid(value, "unproven forwarded descriptor");
+        }
+    }
+
+    void checkGeneric(const Expr& e) {
+        if (auto token = dynamic_cast<const TypeValueExpr*>(&e)) {
+            auto kind = token->represented.kind;
+            if (token->type.kind != TypeKind::RuntimeType || kind == TypeKind::Parameter ||
+                kind == TypeKind::RuntimeType || kind == TypeKind::Void)
+                invalid(e, "invalid runtime type token");
+        } else if (auto view = dynamic_cast<const TypeViewExpr*>(&e); view && function) {
+            auto from = &view->operand.type;
+            auto to = &view->type;
+            if (!refined || !((from == erased && to == refined) || (to == erased && from == refined)))
+                invalid(e, "type view requires a matching descriptor guard");
+        } else if (auto call = dynamic_cast<const GenericCallExpr*>(&e)) {
+            checkDescriptor(call->descriptor, call->actualType);
+        } else if (auto bound = dynamic_cast<const BoundGenericExpr*>(&e)) {
+            auto& sig = bound->function.signature;
+            auto& concrete = dynamic_cast<const FunctionType&>(bound->type);
+            if (sig.parameters.size() != concrete.parameters.size() + 1 ||
+                sig.parameters.front() != &bound->descriptor.type || sig.result.kind != TypeKind::Parameter)
+                invalid(e, "invalid bound generic signature");
+            for (size_t i = 0; i < concrete.parameters.size(); ++i)
+                if (sig.parameters[i + 1] != &sig.result || concrete.parameters[i] != &concrete.result)
+                    invalid(e, "bound generic parameter mismatch");
+            checkDescriptor(bound->descriptor, concrete.result);
+        }
+    }
+
+    void branch(const Stmt& body, const Type* fact) {
+        if (!fact) return check(body);
+        // A shared node verified under one proof still needs to be checked
+        // when another edge reaches it without that proof.
+        auto previous = refined;
+        refined = fact;
+        std::unordered_set<const IRNode*> outer;
+        checked.swap(outer);
+        check(body);
+        checked.swap(outer);
+        refined = previous;
+    }
+
     void bind(const VariableSymbol& v) {
         if (function && v.owner && v.owner != &function->frame) invalid(v, "binding belongs to another function");
         if (std::find(bindings.begin(), bindings.end(), &v) != bindings.end()) invalid(v, "duplicate binding");
@@ -272,9 +346,24 @@ struct Verifier {
         if (checked.contains(&n)) return;
         if (!active.insert(&n).second) invalid(n, "cyclic IR");
         auto previous = function;
+        auto previousDescriptor = descriptor;
+        auto previousErased = erased;
+        auto previousRefined = refined;
         const auto depth = bindings.size();
         if (auto fn = dynamic_cast<const FunctionDecl*>(&n)) {
             function = &fn->function;
+            descriptor = nullptr;
+            erased = refined = nullptr;
+            if (!fn->parameters.empty() && fn->parameters.front()->type.kind == TypeKind::RuntimeType) {
+                descriptor = fn->parameters.front();
+                auto bindType = [&](const Type& t) {
+                    if (t.kind != TypeKind::Parameter) return;
+                    if (erased && erased != &t) invalid(n, "multiple runtime type binders");
+                    erased = &t;
+                };
+                bindType(function->signature.result);
+                for (auto p : fn->parameters) bindType(p->type);
+            }
             for (auto param : fn->parameters) bind(*param);
             for (auto capture : fn->captures) bind(*capture);
         }
@@ -286,6 +375,7 @@ struct Verifier {
         if (nested) checked.swap(outer);
         if (auto e = dynamic_cast<const Expr*>(&n)) {
             checkExpr(*e);
+            checkGeneric(*e);
             const VariableSymbol* binding = nullptr;
             if (auto ref = dynamic_cast<const LocalRefExpr*>(e)) binding = &ref->variable;
             if (auto ref = dynamic_cast<const ParameterRefExpr*>(e)) binding = &ref->variable;
@@ -317,7 +407,12 @@ struct Verifier {
         }
         // Initializers cannot see their own binding. Block expressions keep
         // block locals visible for their result, and counted loops for the step.
-        if (auto b = dynamic_cast<const BlockStmt*>(&n)) block(*b);
+        if (auto cond = dynamic_cast<const IfStmt*>(&n); cond && descriptor) {
+            check(cond->condition);
+            auto guard = typeGuard(cond->condition, *descriptor);
+            branch(cond->thenBranch, guard.whenTrue ? guard.concrete : nullptr);
+            if (cond->elseBranch) branch(*cond->elseBranch, guard.whenTrue ? nullptr : guard.concrete);
+        } else if (auto b = dynamic_cast<const BlockStmt*>(&n)) block(*b);
         else if (auto x = dynamic_cast<const BlockExpr*>(&n)) {
             block(x->body);
             check(x->result);
@@ -337,6 +432,9 @@ struct Verifier {
         checked.insert(&n);
         if (loop) loops.pop_back();
         function = previous;
+        descriptor = previousDescriptor;
+        erased = previousErased;
+        refined = previousRefined;
     }
 };
 }

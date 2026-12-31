@@ -250,6 +250,78 @@ ByFunction<VariableSets> Liveness::operator()(ModuleAnalyses& a) const {
     return result;
 }
 
+namespace {
+VariableSSA buildSSA(const VariableGraph& g, const VariableSets& live, const VariableSets& assigned) {
+    VariableSSA result;
+    const size_t count = g.points.size();
+    result.predecessors.resize(count);
+    result.readVersion.resize(count);
+    result.writeVersion.resize(count);
+    for (size_t i = 0; i < count; ++i) {
+        if (!live.in[i]) continue;
+        for (auto next : g.edges[i]) result.predecessors[next].push_back(i);
+        auto [kind, node, v] = g.points[i];
+        if (v && (!scalar(v->type) || kind == Kind::Address || kind == Kind::PartialWrite ||
+                  (kind == Kind::Read && !assigned.in[i]->contains(v))))
+            result.excluded.insert(v);
+    }
+
+    // Visit each reachable point once. At a join reserve live phi results
+    // before following successors, so even a backedge can refer to them.
+    std::vector<std::map<Binding, size_t>> out(count);
+    std::vector<size_t> order{g.entry}, phis;
+    std::vector<bool> seen(count);
+    seen[g.entry] = true;
+    for (size_t cursor = 0; cursor < order.size(); ++cursor) {
+        auto i = order[cursor];
+        auto& pred = result.predecessors[i];
+        auto define = [&](Binding v) {
+            size_t id = result.versions.size();
+            result.versions.push_back({v, i, {}, {}, {}});
+            out[i][v] = id;
+            return id;
+        };
+        for (auto v : *live.in[i]) {
+            if (result.excluded.contains(v)) continue;
+            if (pred.size() > 1) phis.push_back(define(v));
+            else out[i][v] = out.at(pred.at(0)).at(v);
+        }
+        auto& p = g.points[i];
+        if (p.binding && !result.excluded.contains(p.binding)) {
+            if (p.kind == Kind::Define) result.writeVersion[i] = define(p.binding);
+            if (p.kind == Kind::Read) {
+                auto id = out[i].at(p.binding);
+                result.readVersion[i] = id;
+                result.versions[id].reads.insert(i);
+            }
+        }
+        for (auto next : g.edges[i]) {
+            if (seen[next]) continue;
+            seen[next] = true;
+            order.push_back(next);
+        }
+    }
+    for (auto id : phis) {
+        auto& phi = result.versions[id];
+        for (auto pred : result.predecessors[phi.point]) {
+            auto input = out[pred].at(phi.binding);
+            phi.incoming.emplace(pred, input);
+            result.versions[input].phiUsers.insert(id);
+        }
+    }
+    return result;
+}
+}
+
+ByFunction<VariableSSA> SSAAnalysis::operator()(ModuleAnalyses& a) const {
+    ByFunction<VariableSSA> result;
+    auto& live = a.get<Liveness>();
+    auto& assigned = a.get<DefiniteAssignment>();
+    for (auto& [fn, g] : a.get<VariableAccessAnalysis>())
+        result.emplace(fn, buildSSA(g, live.at(fn), assigned.at(fn)));
+    return result;
+}
+
 ByFunction<DefinitionLinks> ReachingDefinitions::operator()(ModuleAnalyses& a) const {
     ByFunction<DefinitionLinks> result;
     for (auto& [fn, g] : a.get<VariableAccessAnalysis>()) result.emplace(fn, link(g));

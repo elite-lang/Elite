@@ -3797,10 +3797,9 @@ IRTranslate::IRTranslate() {
         auto branch = s.as<A::IfStmt>();
         const auto& condition = t.expression(branch.condition());
         Translation positive(t.run, &t), negative(t.run, &t);
-        if (auto test = dynamic_cast<const I::CompareExpr*>(&condition); test && t.parameter) {
-            auto token = dynamic_cast<const I::TypeValueExpr*>(&test->right);
-            if (!token) token = dynamic_cast<const I::TypeValueExpr*>(&test->left);
-            if (token) (test->operation == I::CompareOp::Equal ? positive : negative).refinement = &token->represented;
+        if (t.descriptor) {
+            auto guard = I::typeGuard(condition, *t.descriptor);
+            if (guard.concrete) (guard.whenTrue ? positive : negative).refinement = guard.concrete;
         }
         const auto& yes = positive.branch(branch.thenBranch());
         auto other = branch.elseBranch();
