@@ -1,3 +1,4 @@
+#include "VariableFlow.h"
 #include "Elite/Translater/PassManager.h"
 #include "IR/Traversal.h"
 #include <algorithm>
@@ -27,6 +28,7 @@ const IR::Module& PassManager::run(IR::IRContext& ctx, const IR::Module& input,
     ctx.check(input);
     IR::verify(input);
     ModuleAnalyses analyses(input);
+    checkDefiniteAssignment(analyses);
     for (const auto& stage : it->second) {
         try {
             const auto& next = stage.apply(ctx, analyses);
@@ -36,6 +38,7 @@ const IR::Module& PassManager::run(IR::IRContext& ctx, const IR::Module& input,
             IR::verify(next);
             analyses.cache.clear();
             analyses.current = &next;
+            checkDefiniteAssignment(analyses);
         } catch (const std::exception& error) {
             throw std::invalid_argument("IR pass " + pipeline + "/" + stage.name + ": " + error.what());
         }

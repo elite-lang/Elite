@@ -5,7 +5,7 @@ FetchContent_Declare(zeroerr
 )
 FetchContent_MakeAvailable(zeroerr)
 
-add_executable(all_test apptest.cpp ELP.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp ir.cpp ir_translate.cpp)
+add_executable(all_test apptest.cpp ELP.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp ir.cpp ir_translate.cpp VariableFlow.cpp)
 target_compile_definitions(all_test PRIVATE SDF_CASES="${PROJECT_SOURCE_DIR}/doc/design/grammar-cases/sdf3")
 target_compile_definitions(all_test PRIVATE OWNERSHIP_GRAMMAR="${PROJECT_SOURCE_DIR}/packages/ownership/Ownership.sdf3")
 target_link_libraries(all_test PRIVATE Elite zeroerr)
@@ -118,3 +118,7 @@ add_test(NAME TypeInference COMMAND ${CMAKE_COMMAND}
 add_test(NAME BinaryPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
     -Droot=${PROJECT_SOURCE_DIR} -Djit=${ELITE_BUILD_CODEGEN} -Dnative=${ELITE_LLC}
     -P "${CMAKE_CURRENT_SOURCE_DIR}/ELP.cmake")
+
+add_test(NAME VariableFlow COMMAND ${CMAKE_COMMAND}
+    -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/packages/dataflow
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/VariableFlow.cmake")

@@ -434,7 +434,7 @@ front-end program. `CodeGen::emitIR` produces LLVM text.
 
 The [pass manager](../include/Elite/Translater/PassManager.h) runs the
 `module` pipeline after translation, once per module after late specializations
-have been added. The default pipeline only verifies the module. To enable
+have been added. The default pipeline verifies the module and checks definite assignment. To enable
 statement-level unreachable code elimination, register the pass before translation.
 
 ```cpp
@@ -461,6 +461,97 @@ the translator's separate ownership facts.
 The CFG treats expressions as atomic and models both outcomes of a condition.
 It tracks cleanup occurrences separately on each exit. Lower exception and
 extension statements before requesting this analysis.
+
+### Variable data flow
+
+A scalar or pointer local must be assigned on every incoming path before a read,
+update or address-taking operation. A loop with a test at the top may run zero
+times. A returning branch contributes no facts to the following statement.
+For example, removing the `else` below leaves a path with no definition of `x`.
+
+```elite
+func choose(flag: Bool) -> Int {
+    let x: Int;
+    if (flag) { x = 42; } else { x = 7; }
+    return x;
+}
+```
+
+[VariableFlow.h](../src/Translater/VariableFlow.h) provides four cached analyses.
+Request them with `analyses.get<T>()` inside a module pass. Results use function
+symbol identity as the key. Within a function, use the same access point index
+across the following tables.
+
+| Analysis | Result |
+| --- | --- |
+| `VariableAccessAnalysis` | CFG expanded into ordered accesses, with separate points for short circuits, updates and each cleanup occurrence |
+| `DefiniteAssignment` | `in` and `out` sets of bindings assigned on every path |
+| `Liveness` | `in` and `out` sets of bindings whose value may be read before replacement |
+| `ReachingDefinitions` | `in` maps bindings to possible definition sites. `useDefs` and `defUses` link reads and writes in both directions |
+
+Missing input facts mark unreachable points. Analysis dependencies share one
+graph per module version. The manager clears cached results and rechecks
+definite assignment after a transform returns a different module.
+
+#### Checking accesses from Elite
+
+Place [dataflow](../packages/dataflow/rules.e) beside the application package
+and add `import dataflow;` at file scope. Try the [example](../packages/dataflow_example/main.e)
+with `build/bin/elite --check packages/dataflow_example`. A provider exports one
+function with this signature.
+
+```elite
+func checkAccess(name: string, kind: Int, assigned: Bool, liveAfter: Bool,
+                 definitions: Int, uses: Int) -> Bool {
+    return true;
+}
+```
+
+The compiler evaluates the function at compile time for each reachable access.
+Returning false rejects that site. Kinds 1 through 5 mean declaration without
+initializer, definition, read, address or borrow, and partial write, respectively.
+Parameters and captures start with a definition. `assigned` describes the binding
+before the access. `liveAfter` describes it afterwards. The two counts report
+incoming definitions for a use and reachable uses of a definition. The example
+policy rejects unused definitions except names beginning with an underscore.
+The callback receives a summary, while C++ passes can inspect the complete links.
+
+Analysis uses binding identity even when names shadow one another. It treats
+fields and fixed array elements as partial accesses to a root. A partial write
+retains earlier possible definitions. Automatic diagnostics skip aggregate
+initialization. Pointer aliases, writes through calls and correlations between
+conditions are outside this model. The compiler conservatively requires
+initialization before passing a local by address.
+
+#### Inspecting values and escapes
+
+An imported dataflow policy can also define this optional function alongside
+`checkAccess`. This example rejects a possible escape of a binding named `local`.
+
+```elite
+func checkValue(name: string, kind: Int, known: Bool, low: Int, high: Int,
+                escapes: Bool) -> Bool {
+    return name != "local" || !escapes;
+}
+```
+
+The interval is inclusive. It describes the value after a definition and before
+other accesses on feasible paths. Ignore both zero placeholders when `known`
+is false. A known singleton represents a constant. A call can retain a pointer
+even when the callee returns a scalar, so passing an address can set `escapes`.
+Taking an address alone prevents constant substitution but need not imply escape.
+
+C++ passes can request `RangeAnalysis`, `ConstantPropagation` and `EscapeAnalysis`
+from `ModuleAnalyses` using [ValueFlow.h](../src/Translater/ValueFlow.h).
+Range analysis handles Bool, signed integers up to 32 bits and unsigned integers
+up to 31 bits. It narrows comparisons on branches, merges intervals at joins,
+and widens at loops using comparison constants. Possible overflow loses the fact.
+Escape analysis follows reference assignments within a function without regard
+to statement order. Treat its results as advisory for allocation decisions.
+
+Register `pm.add("constants", propagateConstants)` to replace direct loads whose
+feasible occurrences all agree. This optional pass preserves side effects and
+bounds checks. The default pipeline leaves loads intact.
 
 ### LLVM library API
 

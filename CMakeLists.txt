@@ -29,7 +29,8 @@ target_sources(Elite PRIVATE
     src/IR/Aggregates.cpp src/IR/ControlFlow.cpp src/IR/IRBuilder.cpp
     src/IR/Print.cpp src/IR/Reflection.cpp src/IR/Traversal.cpp
     src/Translater/Comptime.cpp src/Translater/IRTranslate.cpp src/Translater/Optimize.cpp
-    src/Translater/Ownership.cpp src/Translater/PassManager.cpp
+    src/Translater/Ownership.cpp src/Translater/PassManager.cpp src/Translater/VariableFlow.cpp
+    src/Translater/Escape.cpp src/Translater/ValueFlow.cpp
     src/Translater/Reflection.cpp src/Translater/SourcePackages.cpp src/Translater/TypeInference.cpp)
 target_sources(Elite PRIVATE src/Parser/Sdf.cpp src/Parser/Sglr.cpp src/Parser/Recovery.cpp src/Parser/Imploder.cpp)
 target_include_directories(Elite PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/Parser>")

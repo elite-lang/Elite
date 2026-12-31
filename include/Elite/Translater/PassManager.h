@@ -8,7 +8,7 @@
 namespace Elite::Translater {
 
 // One cache per run and module version. Analysis types expose a const-callable
-// operator()(const IR::Module&) returning a copyable result by value.
+// operator()(const IR::Module&) or operator()(ModuleAnalyses&) for dependencies.
 class ModuleAnalyses {
     friend class PassManager;
     const IR::Module* current;
@@ -21,12 +21,19 @@ public:
 
     template<class Analysis>
     const auto& get() {
-        using Result = std::invoke_result_t<Analysis, const IR::Module&>;
+        auto compute = [&]() -> decltype(auto) {
+            if constexpr (std::is_invocable_v<Analysis, ModuleAnalyses&>) return Analysis{}(*this);
+            else return Analysis{}(*current);
+        };
+        using Result = decltype(compute());
         static_assert(std::is_copy_constructible_v<Result> && !std::is_reference_v<Result>);
-        auto key = std::type_index(typeid(Analysis));
-        auto it = cache.find(key);
-        if (it == cache.end())
-            it = cache.emplace(key, std::make_any<Result>(Analysis{}(*current))).first;
+        auto [it, fresh] = cache.try_emplace(std::type_index(typeid(Analysis)));
+        if (fresh) {
+            try { it->second = std::make_any<Result>(compute()); }
+            catch (...) { cache.erase(it); throw; }
+        } else if (!it->second.has_value()) {
+            throw std::logic_error("Cyclic module analysis dependency");
+        }
         return std::any_cast<const Result&>(it->second);
     }
 };

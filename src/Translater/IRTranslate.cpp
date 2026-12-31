@@ -1,4 +1,5 @@
 #include "IRTranslate.h"
+#include "ValueFlow.h"
 #include "../../library/oo/src/Expand.h"
 #include "IR/Traversal.h"
 #include "IR/Reflection.h"
@@ -1441,7 +1442,64 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
         unit.appendGenerated(members);
         modules.at(name) = &ctx.create<I::Module>({}, *unit.module, std::move(members));
     }
-    for (auto& [name, module] : modules) module = &passes.run(ctx, *module);
+    for (auto& [name, module] : modules) {
+        auto& unit = scopes.at(name);
+        if (!unit.fileImports.qualifiers.contains("dataflow")) {
+            module = &passes.run(ctx, *module);
+            continue;
+        }
+        Translation t(unit);
+        auto& provider = t.visible.imported("checkAccess", &Translation::Run::exports, "dataflow rule", "dataflow");
+        const auto& rules = provider.exports.at("checkAccess");
+        if (rules.size() != 1 || !rules.front()->function)
+            throw std::invalid_argument("Expected one dataflow.checkAccess function");
+        const auto& fn = *rules.front()->function;
+        const auto& integer = t.builder.types.integer(32);
+        const auto& boolean = t.builder.types.primitive(I::TypeKind::Bool);
+        const auto& text = t.builder.types.primitive(I::TypeKind::String);
+        const I::Types inputs{&text, &integer, &boolean, &boolean, &integer, &integer};
+        if (fn.signature.parameters != inputs || &fn.signature.result != &boolean)
+            throw std::invalid_argument("Expected dataflow.checkAccess(string, Int, Bool, Bool, Int, Int) -> Bool");
+        auto pipeline = passes;
+        pipeline.addCheck("dataflow.checkAccess", [&](ModuleAnalyses& analyses) {
+            forEachAccess(analyses, [&](const VariableGraph::Point& p, bool assigned, bool live,
+                                        size_t definitions, size_t uses) {
+                auto& at = p.node->origin;
+                auto& call = t.builder.call(fn, {
+                    &ctx.create<I::StringConstant>(at, text, p.binding->name),
+                    &t.builder.integer(integer, static_cast<int>(p.kind)),
+                    &ctx.create<I::BoolConstant>(at, boolean, assigned),
+                    &ctx.create<I::BoolConstant>(at, boolean, live),
+                    &t.builder.integer(integer, definitions), &t.builder.integer(integer, uses)});
+                auto result = dynamic_cast<const I::BoolConstant*>(&t.fold(call));
+                if (!result) throw std::invalid_argument("dataflow.checkAccess must return Bool");
+                if (!result->value) throw std::invalid_argument(name + ":" + std::to_string(at.line) + ":" +
+                    std::to_string(at.column) + ": rejected access to " + p.binding->name);
+            });
+        });
+        if (auto it = provider.exports.find("checkValue"); it != provider.exports.end()) {
+            const I::Types expected{&text, &integer, &boolean, &integer, &integer, &boolean};
+            auto policy = it->second.size() == 1 ? it->second.front()->function : nullptr;
+            if (!policy || policy->signature.parameters != expected || &policy->signature.result != &boolean)
+                throw std::invalid_argument("Expected dataflow.checkValue(string, Int, Bool, Int, Int, Bool) -> Bool");
+            pipeline.addCheck("dataflow.checkValue", [&, policy](ModuleAnalyses& analyses) {
+                forEachValue(analyses, [&](const VariableGraph::Point& p, std::optional<Interval> range, bool escapes) {
+                    const auto& at = p.node->origin;
+                    auto& call = t.builder.call(*policy, {
+                        &ctx.create<I::StringConstant>(at, text, p.binding->name),
+                        &t.builder.integer(integer, static_cast<int>(p.kind)),
+                        &ctx.create<I::BoolConstant>(at, boolean, range.has_value()),
+                        &t.builder.integer(integer, range ? range->low : 0),
+                        &t.builder.integer(integer, range ? range->high : 0),
+                        &ctx.create<I::BoolConstant>(at, boolean, escapes)});
+                    auto& result = dynamic_cast<const I::BoolConstant&>(t.fold(call));
+                    if (!result.value) throw std::invalid_argument(name + ":" + std::to_string(at.line) + ":" +
+                        std::to_string(at.column) + ": rejected value of " + p.binding->name);
+                });
+            });
+        }
+        module = &pipeline.run(ctx, *module);
+    }
     return modules;
 }
 
@@ -1484,6 +1542,7 @@ const I::BlockStmt& IRTranslate::translate(I::IRContext& ctx, A::Program program
     }
     const auto& block = t.block(code);
     I::verify(block);
+    checkDefiniteAssignment(block);
     return block;
 }
 
