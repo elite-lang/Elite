@@ -2,7 +2,7 @@
 #include "Elite/CodeGen/CodeGen.h"
 #include <iostream>
 
-int main() {
+int main(int argc, char**) {
     using namespace Elite;
     IR::IRContext ctx;
     IR::IRBuilder ir(ctx);
@@ -39,5 +39,5 @@ int main() {
     const auto& updateFn = update.define({&write, &update.ret(scaled)});
     const auto& module = ctx.create<IR::Module>({}, owner,
         IR::Declarations{&fn, &callback.external(), &decl, &updateFn});
-    std::cout << CodeGen::emitIR(module);
+    std::cout << (argc > 1 ? CodeGen::emitCHeader(module) : CodeGen::emitIR(module));
 }

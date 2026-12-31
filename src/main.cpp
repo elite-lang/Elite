@@ -12,8 +12,8 @@ namespace fs = std::filesystem;
 int main(int argc, char* argv[]) {
     std::string mode = argc == 3 ? argv[1] : "--check";
     if ((argc != 2 && argc != 3) ||
-        (mode != "--run" && mode != "--check" && mode != "--emit-llvm")) {
-        std::cerr << "Usage: elite [--check|--run|--emit-llvm] <package-directory|file.e>\n";
+        (mode != "--run" && mode != "--check" && mode != "--emit-llvm" && mode != "--emit-c-header")) {
+        std::cerr << "Usage: elite [--check|--run|--emit-llvm|--emit-c-header] <package-directory|file.e>\n";
         return 2;
     }
 #ifndef ELITE_HAS_JIT
@@ -52,8 +52,13 @@ int main(int argc, char* argv[]) {
                 }
             }
         }
-        if (!root && mode == "--emit-llvm") root = first;
+        if (!root && mode != "--run") root = first;
         if (!root) throw std::invalid_argument("Missing main function");
+        if (mode == "--emit-c-header") {
+            if (directory) throw std::invalid_argument("Select a single .e file for C header export");
+            std::cout << CodeGen::emitCHeader(*root);
+            return 0;
+        }
         std::vector<const IR::Module*> dependencies;
         for (const auto& [name, module] : modules)
             if (module != root) dependencies.push_back(module);

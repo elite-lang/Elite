@@ -16,6 +16,8 @@ struct StructLayout {
 StructLayout layoutOf(const IR::StructDecl&, const llvm::DataLayout&);
 std::unique_ptr<llvm::Module> lower(const IR::Module&, llvm::LLVMContext&, const llvm::DataLayout&,
                                     std::span<const IR::Module* const> dependencies = {});
+// Export public functions and external prototypes of the entry module.
+std::string emitCHeader(const IR::Module&);
 // The caller owns the context and must keep it alive for the lifetime of the module.
 std::unique_ptr<llvm::Module> lower(const IR::Module&, llvm::LLVMContext&,
                                     std::span<const IR::Module* const> dependencies = {});

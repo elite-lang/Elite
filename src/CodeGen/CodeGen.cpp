@@ -506,8 +506,9 @@ public:
         const auto name = prefix + f.name;
         if (f.name.empty() || name.starts_with("llvm.") || module.getNamedValue(name))
             fail(f, "invalid or duplicate function " + f.name);
-        auto* fn = llvm::Function::Create(signature(f.signature), llvm::Function::ExternalLinkage,
-                                         name, module);
+        auto linkage = d.body && !d.isPublic ? llvm::Function::InternalLinkage
+                                             : llvm::Function::ExternalLinkage;
+        auto* fn = llvm::Function::Create(signature(f.signature), linkage, name, module);
         convention(*fn, f.signature);
         functions.emplace(&f, fn);
         for (unsigned i = 0; i < d.parameters.size(); ++i)

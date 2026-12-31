@@ -47,8 +47,8 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
     if(ELITE_LLC AND ELITE_CC)
         add_executable(emit_interop CInterop.cpp)
         target_link_libraries(emit_interop PRIVATE EliteCodeGen)
-        add_test(NAME CInterop COMMAND ${CMAKE_COMMAND} -DGEN=$<TARGET_FILE:emit_interop>
-            -DLLC=${ELITE_LLC} -DCC=${ELITE_CC} -P "${CMAKE_CURRENT_SOURCE_DIR}/CInterop.cmake")
+        add_test(NAME CInterop COMMAND ${CMAKE_COMMAND} -DGEN=$<TARGET_FILE:emit_interop> -DELITE=$<TARGET_FILE:elite_cli>
+            -DLLC=${ELITE_LLC} -DCC=${ELITE_CC} -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/CInterop.cmake")
     endif()
 endif()
 

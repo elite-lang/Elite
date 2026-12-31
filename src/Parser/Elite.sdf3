@@ -67,6 +67,7 @@ context-free syntax
   Param.Parameter = Name ":" Type Init?
   Modifier = "@" Name
   Stmt.FunctionDecl = "func" Name "(" {Param ","}* ")" "->" Type Body Modifier*
+  Stmt.ExternalFunction = "func" Name "(" {Param ","}* ")" "->" Type Modifier* ";"
   Stmt.StructDecl = "struct" Name Body
   ImportKeyword = "import"
   Stmt.ImportDecl = ImportKeyword PackagePath ";"

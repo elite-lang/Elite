@@ -16,9 +16,10 @@ struct FunctionDecl final : Declaration {
     const FunctionSymbol& function;
     const Parameters parameters;
     const BlockStmt* const body; // External declarations need no local body.
+    const bool isPublic;
     FunctionDecl(IRContext& c, Origin o, const FunctionSymbol& f, Parameters p,
-                 const BlockStmt* b = nullptr)
-        : Declaration(c, std::move(o), f), function(f), parameters(std::move(p)), body(b) {
+                 const BlockStmt* b = nullptr, bool visible = true)
+        : Declaration(c, std::move(o), f), function(f), parameters(std::move(p)), body(b), isPublic(visible) {
         if (b) c.check(*b);
         const auto& types = f.signature.parameters;
         if (types.size() != parameters.size()) throw std::invalid_argument("Parameter count");

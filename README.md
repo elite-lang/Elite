@@ -165,3 +165,42 @@ containing spaces. No shell is involved.
 See [run.golden](test/golden/jit/run.golden) for a compile-and-run sequence.
 Use `build/bin/golden_test test/golden/jit/run.golden --dump` to inspect actual
 results. The command still returns a failure status on a mismatch.
+
+### Calling Elite from C and C++
+
+Use the same entry file for both exports. The header contains the file's
+public functions and external prototypes, excluding `main` and `@private`
+helpers. Imported files are compiled as dependencies. The C++ declarations
+use C linkage. The library API is `Elite::CodeGen::emitCHeader(module)`.
+
+In [examples/interop.e](examples/interop.e), the prototype
+`func adjustScore(x: Int) -> Int;` declares a function supplied by the host.
+The Elite function `score` calls it after doubling its input. With LLVM 23
+and a C compiler on Linux, run the following from the repository root.
+
+```sh
+build/bin/elite --emit-c-header examples/interop.e > score.h
+build/bin/elite --emit-llvm examples/interop.e > score.ll
+llc-23 -filetype=obj -relocation-model=pic score.ll -o score.o
+cat > caller.c <<'C'
+#include "score.h"
+#include <stdio.h>
+
+int32_t adjustScore(int32_t x) { return x + 2; }
+
+int main(void) {
+    printf("%d\n", (int)score(20));
+    return 0;
+}
+C
+cc -std=c11 caller.c score.o -o caller
+./caller  # 42
+```
+
+Elite `Int`, `Int64`, `Bool`, `Float`, `String` and `Void` map to `int32_t`,
+`int64_t`, `bool`, `double`, `const char *` and `void`. Strings must be
+NUL-terminated and remain valid while in use. No ownership transfer is
+generated. The typed IR API also supports signed and unsigned 8/16/32/64-bit
+integers, float32, pointers and references. Structure pointers use forward
+declarations. The caller supplies the matching layout. Aggregate values and variadic
+functions are unsupported. Use C-compatible names and a matching host ABI.

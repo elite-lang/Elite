@@ -52,10 +52,16 @@ Imploder::Imploder(std::span<const Production> productions, AstBindings bindings
             if (field == schema.fields.end() || (field->type != AST::Type::Text && field->type != AST::Type::Integer))
                 throw std::invalid_argument(key + ": expected a text or integer field named " + name);
         }
+        for (const auto& name : binding.omitted) {
+            auto field = std::ranges::find(schema.fields, name, &AST::Field::name);
+            if (field == schema.fields.end() || field->count != AST::Count::Optional ||
+                binding.constants.contains(name) || std::ranges::count(binding.omitted, name) != 1)
+                throw std::invalid_argument(key + ": invalid omitted field " + name);
+        }
         if (!binding.slotOrder.empty()) {
             auto indices = binding.slotOrder;
             std::ranges::sort(indices);
-            if (indices.size() + binding.constants.size() != schema.fields.size())
+            if (indices.size() + binding.constants.size() + binding.omitted.size() != schema.fields.size())
                 throw std::invalid_argument(key + ": wrong slot count");
             for (size_t j = 0; j < indices.size(); ++j)
                 if (indices[j] != j)
@@ -103,6 +109,7 @@ AST::NodeRef construct(const AST::Registry& registry, const AstBinding& binding,
     size_t index = 0;
     for (const auto& field : registry.lookup(binding.kind).fields) {
         auto& values = fields.emplace_back();
+        if (std::ranges::find(binding.omitted, field.name) != binding.omitted.end()) continue;
         if (auto it = binding.constants.find(field.name); it != binding.constants.end()) {
             values.push_back(convert(registry, Part{{}, it->second, {}}, field.type));
             continue;

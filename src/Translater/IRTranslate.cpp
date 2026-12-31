@@ -230,10 +230,18 @@ void Translation::prescan(A::Decl decl) {
         auto name = p.name().name();
         metadata.push_back({name, &t, defaultValue(p.defaultValue(), t, name)});
     }
-    const auto& sig = builder.types.function(std::move(params), type(fn.result()));
+    const bool visible = modifiers.empty() || modifiers.front().name() == "public";
+    const auto& result = type(fn.result());
+    auto aggregate = [](const I::Type* t) {
+        return t->kind == I::TypeKind::Struct || t->kind == I::TypeKind::Array;
+    };
+    // Aggregate values retain the native Elite ABI. C callers use pointers.
+    const bool scalar = !aggregate(&result) && !std::any_of(params.begin(), params.end(), aggregate);
+    const auto cc = !fn.body() || (visible && scalar) ? I::Convention::C : I::Convention::Elite;
+    const auto& sig = builder.types.function(std::move(params), result, cc);
     const auto& sym = context.create<I::FunctionSymbol>(source(fn), name, sig, run.module);
     entry->second.function = &sym;
-    if (modifiers.empty() || modifiers.front().name() == "public")
+    if (visible)
         run.exports.emplace(name, &entry->second);
 }
 
@@ -257,7 +265,8 @@ const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
         SourceScope scope(body.builder, block);
         code = &body.block(block.statements());
     }
-    return context.create<I::FunctionDecl>(source(fn), *body.function, std::move(params), code);
+    return context.create<I::FunctionDecl>(source(fn), *body.function, std::move(params), code,
+                                           run.exports.contains(body.function->name));
 }
 
 const I::Module& IRTranslate::translate(I::IRContext& ctx, A::Module root, std::string name) const {

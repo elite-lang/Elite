@@ -1,0 +1,35 @@
+#case public C exports and imports
+<<< api
+func host(x: Int) -> Int;
+func hidden() -> Int { return 2; } @private
+func score(x: Int) -> Int { return host(x) + hidden(); }
+func enabled() -> Bool { return true; }
+func notify(text: String, value: Float, count: Int64) -> Void;
+>>> --emit-c-header
+exit 0
+stdout:
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int32_t host(int32_t x);
+int32_t score(int32_t x);
+bool enabled(void);
+void notify(const char * text, double value, int64_t count);
+
+#ifdef __cplusplus
+}
+#endif
+#case end
+#case C keyword cannot be exported
+<<< invalid
+func switch() -> Int { return 1; }
+>>> --emit-c-header
+exit 1
+stderr:
+{input}: Invalid or duplicate C function name: switch
+#case end
