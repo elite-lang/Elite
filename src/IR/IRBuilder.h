@@ -11,6 +11,8 @@ class IRBuilder {
 
 public:
     TypeContext types;
+    const Origin& source() const { return origin; }
+    Origin setSource(Origin next) { return std::exchange(origin, std::move(next)); }
 
     explicit IRBuilder(IRContext& c, Origin source = {})
         : ctx(c), origin(std::move(source)), types(c) {}

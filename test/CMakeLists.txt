@@ -10,7 +10,7 @@ target_compile_definitions(all_test PRIVATE SDF_CASES="${PROJECT_SOURCE_DIR}/doc
 target_link_libraries(all_test PRIVATE Elite zeroerr)
 add_test(NAME AllTest COMMAND all_test)
 
-add_executable(parser_e2e ParserE2E.cpp)
+add_executable(parser_e2e ParserE2E.cpp SemanticE2E.cpp)
 target_compile_definitions(parser_e2e PRIVATE ELITE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 target_link_libraries(parser_e2e PRIVATE Elite zeroerr)
 add_test(NAME ParserE2E COMMAND parser_e2e)

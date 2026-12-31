@@ -23,10 +23,13 @@ public:
 
     const IR::Module& translate(IR::IRContext&, AST::Module, std::string name) const;
     const IR::Module& translateMain(IR::IRContext&, AST::Program) const;
+    // Parsed files use Program as their root. Supplying a name selects module semantics.
+    const IR::Module& translate(IR::IRContext&, AST::Program, std::string name) const;
     const IR::BlockStmt& translate(IR::IRContext&, AST::Program) const;
     const IR::ValueExpr& translate(IR::IRContext&, AST::Expr) const;
 
 private:
+    const IR::Module& module(IR::IRContext&, const std::vector<AST::Decl>&, std::string) const;
     friend class Translation;
     std::map<std::string, ExprRule> expressions;
     std::map<std::string, StmtRule> statements;
@@ -51,6 +54,10 @@ private:
     const IR::FunctionSymbol* function;
     const IR::FunctionSymbol* localOwner;
     const IR::LabelSymbol* loop;
+    const IR::LabelSymbol* region = nullptr;
+    IR::Cleanups registered;
+    IR::Cleanups cleanups(bool loopExit) const;
+    const IR::Stmt& branch(AST::Stmt);
     std::map<std::string, const IR::VariableSymbol*> variables;
     struct Argument { Translation& caller; AST::Expr syntax; };
     std::map<std::string, Argument> arguments;
@@ -60,6 +67,8 @@ private:
     const IR::ValueExpr& expand(AST::MacroCall);
     const IR::ValueExpr& read(AST::Identifier);
     const IR::BlockStmt& block(const std::vector<AST::Stmt>&);
+    const IR::ValueExpr& call(AST::CallExpr);
+    void declareStruct(AST::StructDecl);
     void prescan(AST::Decl);
     const IR::FunctionDecl& define(AST::FunctionDecl);
     const IR::FunctionSymbol& lookupFunction(AST::Expr);

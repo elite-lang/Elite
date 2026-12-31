@@ -8,6 +8,11 @@
 namespace Elite {
 namespace AST {
 
+struct SourceRange {
+    std::size_t begin = 0, end = 0; // Half-open byte offsets.
+    unsigned line = 0, column = 0; // One-based, zero for synthetic nodes.
+};
+
 class Node;
 using NodeRef = std::shared_ptr<const Node>;
 
@@ -45,14 +50,15 @@ using Fields = std::vector<Slot>;
 // One slot per schema field, including empty optional and repeated fields.
 class Node {
 public:
+    const SourceRange source;
     const Schema& schema() const { return *descriptor; }
     const Slot& get(const std::string& name) const;
     const Value& one(const std::string& name) const;
 
 private:
     friend class Registry;
-    Node(std::shared_ptr<const Schema> schema, Fields data)
-        : descriptor(std::move(schema)), fields(std::move(data)) {}
+    Node(std::shared_ptr<const Schema> schema, Fields data, SourceRange range)
+        : source(range), descriptor(std::move(schema)), fields(std::move(data)) {}
     Node(const Node&) = delete;
     std::size_t index(const std::string& name) const;
     std::shared_ptr<const Schema> descriptor;

@@ -1,5 +1,8 @@
 #include "IRTranslate.h"
 #include <set>
+#include <charconv>
+#include <cmath>
+#include <algorithm>
 
 namespace Elite {
 namespace Translater {
@@ -12,6 +15,13 @@ struct Translation::Run {
     I::IRContext& context;
     const I::ModuleSymbol* module;
     std::map<std::string, const I::FunctionSymbol*> functions;
+    struct Parameter {
+        std::string name;
+        const I::ValueExpr* fallback;
+    };
+    std::map<std::string, std::vector<Parameter>> parameters;
+    std::map<std::string, const I::StructType*> records;
+    std::map<const I::TypeSymbol*, const I::StructDecl*> definitions;
     std::map<std::string, A::MacroDecl> macros;
     unsigned depth = 0;
     unsigned remaining = 10000;
@@ -25,6 +35,42 @@ Translation::Translation(Run& r, Translation* outer)
       function(outer ? outer->function : nullptr), localOwner(outer ? outer->localOwner : nullptr),
       loop(outer ? outer->loop : nullptr) {}
 
+static I::Origin source(const A::Syntax& syntax) {
+    const auto& range = syntax.node()->source;
+    I::Origin origin;
+    origin.line = range.line;
+    origin.column = range.column;
+    return origin;
+}
+
+// Nested translations can share a builder. Restore its origin even on failure.
+struct SourceScope {
+    I::IRBuilder& builder;
+    I::Origin saved;
+    SourceScope(I::IRBuilder& b, const A::Syntax& node)
+        : builder(b), saved(b.setSource(source(node))) {}
+    ~SourceScope() { builder.setSource(std::move(saved)); }
+};
+
+class LocatedError : public std::invalid_argument {
+public:
+    LocatedError(A::SourceRange range, const std::string& reason)
+        : std::invalid_argument(std::to_string(range.line) + ":" +
+                                std::to_string(range.column) + ": " + reason) {}
+};
+
+template<class F>
+static decltype(auto) located(const A::Syntax& syntax, F&& translate) {
+    try {
+        return translate();
+    } catch (const LocatedError&) {
+        throw;
+    } catch (const std::invalid_argument& e) {
+        if (!syntax.node()->source.line) throw;
+        throw LocatedError(syntax.node()->source, e.what());
+    }
+}
+
 static std::string identifier(A::Expr e) {
     if (!e.is<A::Identifier>()) throw std::invalid_argument("Expected identifier, got " + e.kind());
     return e.as<A::Identifier>().name();
@@ -34,13 +80,49 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
     auto name = syntax.as<A::NamedType>().name();
     if (name == "Int" || name == "Int32" || name == "int") return builder.types.integer(32);
     if (name == "Int64") return builder.types.integer(64);
+    if (name == "Float" || name == "Float64") return builder.types.floating();
     if (name == "Bool") return builder.types.primitive(I::TypeKind::Bool);
     if (name == "String") return builder.types.primitive(I::TypeKind::String);
     if (name == "Void" || name == "void") return builder.types.primitive(I::TypeKind::Void);
+    if (auto it = run.records.find(name); it != run.records.end()) return *it->second;
+    if (syntax.node()->source.line)
+        throw LocatedError(syntax.node()->source, "Unknown type: " + name);
     throw std::invalid_argument("Unknown type: " + name);
 }
 
+void Translation::declareStruct(A::StructDecl decl) {
+    auto name = decl.name().name();
+    static const std::set<std::string> reserved{
+        "Int", "Int32", "int", "Int64", "Float", "Float64", "Bool", "String", "Void", "void"
+    };
+    if (reserved.count(name) || run.records.count(name))
+        throw std::invalid_argument("Duplicate type: " + name);
+    const auto& symbol = context.create<I::TypeSymbol>(source(decl), name, run.module);
+    run.records.emplace(name, &context.create<I::StructType>(source(decl), symbol));
+}
+
 void Translation::prescan(A::Decl decl) {
+    if (decl.is<A::StructDecl>()) {
+        auto record = decl.as<A::StructDecl>();
+        const auto& symbol = run.records.at(record.name().name())->symbol;
+        if (!record.body()) throw std::invalid_argument("Missing struct body: " + symbol.name);
+        std::vector<const I::FieldSymbol*> fields;
+        std::set<std::string> names;
+        for (auto s : record.body().value().statements()) {
+            auto field = s.as<A::VarDecl>();
+            auto name = field.name().name();
+            if (!names.insert(name).second)
+                throw std::invalid_argument("Duplicate field: " + symbol.name + "." + name);
+            if (!field.type() || field.initializer())
+                throw std::invalid_argument("Expected explicitly typed field without initializer: " + name);
+            const auto& t = type(field.type().value());
+            if (t.kind == I::TypeKind::Void) throw std::invalid_argument("Void field: " + name);
+            fields.push_back(&context.create<I::FieldSymbol>(source(field), name, t, true, &symbol));
+        }
+        run.definitions.emplace(&symbol, &context.create<I::StructDecl>(source(record), symbol,
+                                                                       std::move(fields)));
+        return;
+    }
     if (decl.is<A::MacroDecl>()) {
         auto macro = decl.as<A::MacroDecl>();
         auto name = macro.name().name();
@@ -58,12 +140,27 @@ void Translation::prescan(A::Decl decl) {
     auto name = fn.name().name();
     if (!fn.modifiers().empty()) throw std::invalid_argument("Unsupported modifiers: " + name);
     I::Types params;
+    auto& metadata = run.parameters[name];
+    std::set<std::string> names;
     for (auto p : fn.parameters()) {
-        if (p.defaultValue()) throw std::invalid_argument("Unsupported default argument: " + name);
-        params.push_back(&type(p.type()));
+        if (!names.insert(p.name().name()).second)
+            throw std::invalid_argument("Duplicate parameter: " + p.name().name());
+        const auto& t = type(p.type());
+        params.push_back(&t);
+        const I::ValueExpr* fallback = nullptr;
+        if (p.defaultValue()) {
+            auto value = p.defaultValue().value();
+            if (!value.is<A::IntLiteral>() && !value.is<A::FloatLiteral>() &&
+                !value.is<A::BoolLiteral>() && !value.is<A::StringLiteral>())
+                throw std::invalid_argument("Expected literal default: " + p.name().name());
+            fallback = &expression(value);
+            if (&fallback->type != &t)
+                throw std::invalid_argument("Default type mismatch: " + p.name().name());
+        }
+        metadata.push_back({p.name().name(), fallback});
     }
     const auto& sig = builder.types.function(std::move(params), type(fn.result()));
-    const auto& sym = context.create<I::FunctionSymbol>({}, name, sig, run.module);
+    const auto& sym = context.create<I::FunctionSymbol>(source(fn), name, sig, run.module);
     if (!run.functions.emplace(name, &sym).second)
         throw std::invalid_argument("Duplicate function: " + name);
 }
@@ -75,25 +172,62 @@ const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
     I::Parameters params;
     for (auto p : fn.parameters()) {
         auto name = p.name().name();
-        const auto& sym = context.create<I::ParameterSymbol>({}, name, type(p.type()), false,
+        const auto& sym = context.create<I::ParameterSymbol>(source(p), name, type(p.type()), false,
                                                              body.function);
         if (!body.variables.emplace(name, &sym).second)
             throw std::invalid_argument("Duplicate parameter: " + name);
         params.push_back(&sym);
     }
-    const auto* code = fn.body() ? &body.block(fn.body().value().statements()) : nullptr;
-    return context.create<I::FunctionDecl>({}, *body.function, std::move(params), code);
+    const I::BlockStmt* code = nullptr;
+    if (fn.body()) {
+        auto block = fn.body().value();
+        SourceScope scope(body.builder, block);
+        code = &body.block(block.statements());
+    }
+    return context.create<I::FunctionDecl>(source(fn), *body.function, std::move(params), code);
 }
 
-const I::Module& IRTranslate::translate(I::IRContext& ctx, A::Module module, std::string name) const {
+const I::Module& IRTranslate::translate(I::IRContext& ctx, A::Module root, std::string name) const {
+    return module(ctx, root.declarations(), std::move(name));
+}
+
+const I::Module& IRTranslate::translate(I::IRContext& ctx, A::Program root, std::string name) const {
+    std::vector<A::Decl> declarations;
+    for (auto s : root.statements()) declarations.emplace_back(s.node());
+    return module(ctx, declarations, std::move(name));
+}
+
+const I::Module& IRTranslate::module(I::IRContext& ctx, const std::vector<A::Decl>& declarations,
+                                     std::string name) const {
     const auto& symbol = ctx.create<I::ModuleSymbol>({}, std::move(name));
     Translation::Run run(*this, ctx, &symbol);
     Translation t(run);
-    auto declarations = module.declarations();
-    for (auto d : declarations) t.prescan(d);
-    I::Declarations members;
     for (auto d : declarations)
-        if (d.is<A::FunctionDecl>()) members.push_back(&t.define(d.as<A::FunctionDecl>()));
+        if (d.is<A::StructDecl>()) located(d, [&] { t.declareStruct(d.as<A::StructDecl>()); });
+    for (auto d : declarations) located(d, [&] { t.prescan(d); });
+
+    // A cycle consisting entirely of by-value fields has no finite layout.
+    std::set<const I::TypeSymbol*> active, complete;
+    auto visit = [&](auto& self, const I::TypeSymbol* record) -> void {
+        if (complete.count(record)) return;
+        if (!active.insert(record).second)
+            throw std::invalid_argument("Recursive value field in " + record->name);
+        for (auto field : run.definitions.at(record)->fields)
+            if (auto nested = dynamic_cast<const I::StructType*>(&field->type))
+                self(self, &nested->symbol);
+        active.erase(record);
+        complete.insert(record);
+    };
+    I::Declarations members;
+    for (auto d : declarations) {
+        if (d.is<A::StructDecl>()) {
+            const auto& record = run.records.at(d.as<A::StructDecl>().name().name())->symbol;
+            located(d, [&] { visit(visit, &record); });
+            members.push_back(run.definitions.at(&record));
+        } else if (d.is<A::FunctionDecl>()) {
+            located(d, [&] { members.push_back(&t.define(d.as<A::FunctionDecl>())); });
+        }
+    }
     return ctx.create<I::Module>({}, symbol, std::move(members));
 }
 
@@ -108,10 +242,12 @@ const I::Module& IRTranslate::translateMain(I::IRContext& ctx, A::Program progra
     auto items = program.statements();
     for (auto s : items)
         if (s.is<A::MacroDecl>()) t.prescan(s.as<A::MacroDecl>());
-    I::Statements code;
+    std::vector<A::Stmt> itemsToLower;
     for (auto s : items)
-        if (!s.is<A::MacroDecl>()) code.push_back(&t.statement(s));
-    code.push_back(&ctx.create<I::ReturnStmt>({}, main, &t.builder.integer(integer, 0)));
+        if (!s.is<A::MacroDecl>()) itemsToLower.push_back(s);
+    const auto& body = t.block(itemsToLower);
+    auto code = body.statements;
+    code.push_back(&ctx.create<I::ReturnStmt>({}, main, &t.builder.integer(integer, 0), body.onFallthrough));
     const auto& block = ctx.create<I::BlockStmt>({}, std::move(code));
     const auto& fn = ctx.create<I::FunctionDecl>({}, main, I::Parameters{}, &block);
     return ctx.create<I::Module>({}, owner, I::Declarations{&fn});
@@ -133,28 +269,52 @@ const I::ValueExpr& IRTranslate::translate(I::IRContext& ctx, A::Expr e) const {
     return Translation(run).expression(e);
 }
 
+template<class RuleMap, class Node>
+static decltype(auto) dispatch(Translation& t, const RuleMap& rules, Node node) {
+    SourceScope scope(t.builder, node);
+    return located(node, [&]() -> decltype(auto) {
+        auto it = rules.find(node.kind());
+        if (it == rules.end()) throw std::invalid_argument("Missing translation rule: " + node.kind());
+        const auto& result = it->second(t, node);
+        t.context.check(result);
+        return result;
+    });
+}
+
 const I::ValueExpr& Translation::expression(A::Expr e) {
-    auto it = run.pass.expressions.find(e.kind());
-    if (it == run.pass.expressions.end())
-        throw std::invalid_argument("Missing expression rule: " + e.kind());
-    const auto& result = it->second(*this, e);
-    context.check(result);
-    return result;
+    return dispatch(*this, run.pass.expressions, e);
 }
 
 const I::Stmt& Translation::statement(A::Stmt s) {
-    auto it = run.pass.statements.find(s.kind());
-    if (it == run.pass.statements.end())
-        throw std::invalid_argument("Missing statement rule: " + s.kind());
-    const auto& result = it->second(*this, s);
-    context.check(result);
-    return result;
+    return dispatch(*this, run.pass.statements, s);
+}
+
+I::Cleanups Translation::cleanups(bool loopExit) const {
+    I::Cleanups actions;
+    for (auto scope = this; scope; scope = scope->parent) {
+        if (loopExit && scope->loop != loop) break;
+        actions.insert(actions.end(), scope->registered.rbegin(), scope->registered.rend());
+    }
+    return actions;
+}
+
+const I::Stmt& Translation::branch(A::Stmt item) {
+    Translation scope(run, this);
+    if (item.is<A::DeferStmt>()) return scope.block({item});
+    return scope.statement(item);
 }
 
 const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items) {
     I::Statements stmts;
-    for (auto item : items) stmts.push_back(&statement(item));
-    return context.create<I::BlockStmt>({}, std::move(stmts));
+    for (auto item : items) {
+        const auto& lowered = statement(item);
+        stmts.push_back(&lowered);
+        // Snapshot only after registration. Earlier exits must not run this action.
+        if (auto cleanup = dynamic_cast<const I::CleanupStmt*>(&lowered))
+            registered.push_back(cleanup);
+    }
+    I::Cleanups normal(registered.rbegin(), registered.rend());
+    return context.create<I::BlockStmt>(builder.source(), std::move(stmts), std::move(normal));
 }
 
 const I::FunctionSymbol& Translation::lookupFunction(A::Expr callee) {
@@ -170,13 +330,76 @@ const I::FunctionSymbol& Translation::lookupFunction(A::Expr callee) {
     return *it->second;
 }
 
+const I::ValueExpr& Translation::call(A::CallExpr syntax) {
+    const auto& f = lookupFunction(syntax.callee());
+    const auto& params = run.parameters.at(f.name);
+    I::Values values(params.size());
+    std::vector<std::size_t> order;
+    bool named = false;
+    for (auto arg : syntax.arguments()) {
+        std::size_t index = order.size();
+        if (arg.is<A::NamedArg>()) {
+            named = true;
+            auto keyword = arg.as<A::NamedArg>();
+            auto it = std::find_if(params.begin(), params.end(), [&](const auto& p) {
+                return p.name == keyword.name();
+            });
+            if (it == params.end()) throw std::invalid_argument("Unknown parameter: " + keyword.name());
+            index = it - params.begin();
+            arg = keyword.value();
+        } else if (named) {
+            throw std::invalid_argument("Positional argument after named argument");
+        }
+        if (index >= params.size()) throw std::invalid_argument("Too many arguments: " + f.name);
+        if (values[index]) throw std::invalid_argument("Duplicate argument: " + params[index].name);
+        values[index] = &expression(arg);
+        order.push_back(index);
+    }
+    for (std::size_t i = 0; i < params.size(); ++i) {
+        if (!values[i]) values[i] = params[i].fallback;
+        if (!values[i]) throw std::invalid_argument("Missing argument: " + params[i].name);
+        if (&values[i]->type != f.signature.parameters[i])
+            throw std::invalid_argument("Argument type mismatch: " + params[i].name);
+    }
+    if (std::is_sorted(order.begin(), order.end())) return builder.call(f, std::move(values));
+
+    // Bind explicit arguments in lexical order before placing them in signature order.
+    auto original = values;
+    std::vector<const I::LocalSymbol*> temps;
+    for (auto i : order) {
+        const auto& temp = context.create<I::LocalSymbol>(values[i]->origin, params[i].name,
+                                                          values[i]->type, false, localOwner);
+        temps.push_back(&temp);
+        values[i] = &builder.load(builder.local(temp));
+    }
+    const I::ValueExpr* result = &builder.call(f, std::move(values));
+    for (std::size_t i = order.size(); i-- > 0;)
+        result = &builder.let(*temps[i], *original[order[i]], *result);
+    return *result;
+}
+
 const I::PlaceExpr& Translation::place(A::Expr e) {
+    SourceScope scopeOrigin(builder, e);
+    if (e.is<A::MemberExpr>()) {
+        auto member = e.as<A::MemberExpr>();
+        const auto& base = place(member.object());
+        auto record = dynamic_cast<const I::StructType*>(&base.type);
+        if (!record) throw std::invalid_argument("Member access requires a struct place");
+        auto name = member.member().name();
+        for (auto field : run.definitions.at(&record->symbol)->fields)
+            if (field->name == name)
+                return context.create<I::FieldRefExpr>(source(e), base, *field);
+        auto message = "Unknown field: " + record->symbol.name + "." + name;
+        if (member.member().node()->source.line)
+            throw LocatedError(member.member().node()->source, message);
+        throw std::invalid_argument(message);
+    }
     auto name = identifier(e);
     for (auto scope = this; scope; scope = scope->parent) {
         auto it = scope->variables.find(name);
         if (it != scope->variables.end()) {
             if (auto p = dynamic_cast<const I::ParameterSymbol*>(it->second))
-                return context.create<I::ParameterRefExpr>({}, *p);
+                return context.create<I::ParameterRefExpr>(source(e), *p);
             return builder.local(dynamic_cast<const I::LocalSymbol&>(*it->second));
         }
         auto arg = scope->arguments.find(name);
@@ -233,7 +456,7 @@ const I::ValueExpr& Translation::expand(A::MacroCall call) {
     if (result.is<A::QuoteExpr>()) result = A::Expr(result.as<A::QuoteExpr>().fragment().node());
     if (items.empty()) return frame.expression(result);
     const auto& body = frame.block(items);
-    return context.create<I::BlockExpr>({}, body, frame.expression(result));
+    return context.create<I::BlockExpr>(source(call), body, frame.expression(result));
 }
 
 void IRTranslate::onExpr(std::string kind, ExprRule rule) {
@@ -270,13 +493,13 @@ static const I::ValueExpr& binary(Translation& t, A::Expr e) {
     if (arith != arithmetic.end()) return t.builder.binary(arith->second, left, right);
     const auto& boolean = t.builder.types.primitive(I::TypeKind::Bool);
     if (&left.type == &boolean && &right.type == &boolean && (op == "&&" || op == "||"))
-        return t.context.create<I::LogicalExpr>({}, boolean,
+        return t.context.create<I::LogicalExpr>(t.builder.source(), boolean,
             op == "&&" ? I::LogicalOp::And : I::LogicalOp::Or, left, right);
     auto cmp = comparisons.find(op);
     if (cmp != comparisons.end() && &left.type == &right.type &&
-        (left.type.kind == I::TypeKind::Integer ||
+        (left.type.kind == I::TypeKind::Integer || left.type.kind == I::TypeKind::Float ||
          (&left.type == &boolean && (op == "==" || op == "!="))))
-        return t.context.create<I::CompareExpr>({}, boolean, cmp->second, left, right);
+        return t.context.create<I::CompareExpr>(t.builder.source(), boolean, cmp->second, left, right);
     throw std::invalid_argument("Unsupported binary operation or operand types: " + op);
 }
 
@@ -287,25 +510,39 @@ IRTranslate::IRTranslate() {
         const auto& value = t.expression(unary.operand());
         auto op = unary.op();
         auto kind = value.type.kind;
-        if (kind == I::TypeKind::Integer && op == "+") return value;
+        if (kind == I::TypeKind::Float && op == "-")
+            return t.context.create<I::UnaryExpr>(source(e), value.type, I::UnaryOp::Negate, value);
+        if ((kind == I::TypeKind::Integer || kind == I::TypeKind::Float) && op == "+") return value;
         if (kind == I::TypeKind::Integer && (op == "-" || op == "~"))
-            return t.context.create<I::UnaryExpr>({}, value.type,
+            return t.context.create<I::UnaryExpr>(t.builder.source(), value.type,
                 op == "-" ? I::UnaryOp::Negate : I::UnaryOp::Complement, value);
         if (kind == I::TypeKind::Bool && op == "!")
-            return t.context.create<I::UnaryExpr>({}, value.type, I::UnaryOp::Not, value);
+            return t.context.create<I::UnaryExpr>(t.builder.source(), value.type, I::UnaryOp::Not, value);
         throw std::invalid_argument("Unsupported unary operation or operand type: " + op);
     });
     onExpr(A::IntLiteral::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         return t.builder.integer(t.builder.types.integer(32), e.as<A::IntLiteral>().value());
     });
+    onExpr(A::MemberExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        return t.builder.load(t.place(e));
+    });
+    onExpr(A::FloatLiteral::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        auto text = e.as<A::FloatLiteral>().spelling();
+        double value;
+        const auto end = text.data() + text.size();
+        auto parsed = std::from_chars(text.data(), end, value);
+        if (parsed.ec != std::errc() || parsed.ptr != end || !std::isfinite(value))
+            throw std::invalid_argument("Invalid Float literal: " + text);
+        return t.context.create<I::FloatConstant>(source(e), t.builder.types.floating(), value);
+    });
     onExpr(A::BoolLiteral::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto value = e.as<A::BoolLiteral>().value();
         if (value != 0 && value != 1) throw std::invalid_argument("Invalid Boolean literal");
-        return t.context.create<I::BoolConstant>({}, t.builder.types.primitive(I::TypeKind::Bool),
+        return t.context.create<I::BoolConstant>(t.builder.source(), t.builder.types.primitive(I::TypeKind::Bool),
                                                  value != 0);
     });
     onExpr(A::StringLiteral::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
-        return t.context.create<I::StringConstant>({}, t.builder.types.primitive(I::TypeKind::String),
+        return t.context.create<I::StringConstant>(t.builder.source(), t.builder.types.primitive(I::TypeKind::String),
                                                    e.as<A::StringLiteral>().value());
     });
     onExpr(A::Identifier::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
@@ -324,11 +561,7 @@ IRTranslate::IRTranslate() {
         throw std::invalid_argument("Unknown splice parameter: " + name);
     });
     onExpr(A::CallExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
-        auto call = e.as<A::CallExpr>();
-        const auto& f = t.lookupFunction(call.callee());
-        I::Values args;
-        for (auto arg : call.arguments()) args.push_back(&t.expression(arg));
-        return t.builder.call(f, std::move(args));
+        return t.call(e.as<A::CallExpr>());
     });
     onExpr(A::AssignExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto a = e.as<A::AssignExpr>();
@@ -344,13 +577,15 @@ IRTranslate::IRTranslate() {
         auto x = e.as<A::BlockExpr>();
         Translation scope(t.run, &t);
         const auto& body = scope.block(x.body().statements());
-        return t.context.create<I::BlockExpr>({}, body, scope.expression(x.result()));
+        return t.context.create<I::BlockExpr>(t.builder.source(), body, scope.expression(x.result()));
     });
     onStmt(A::Block::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
-        return Translation(t.run, &t).block(s.as<A::Block>().statements());
+        Translation child(t.run, &t);
+        SourceScope scope(child.builder, s);
+        return child.block(s.as<A::Block>().statements());
     });
     onStmt(A::ExprStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
-        return t.context.create<I::ExprStmt>({}, t.expression(s.as<A::ExprStmt>().expression()));
+        return t.context.create<I::ExprStmt>(t.builder.source(), t.expression(s.as<A::ExprStmt>().expression()));
     });
     onStmt(A::VarDecl::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto d = s.as<A::VarDecl>();
@@ -362,49 +597,67 @@ IRTranslate::IRTranslate() {
         const auto* value = init ? &t.expression(init.value()) : nullptr;
         const auto& type = annotation ? t.type(annotation.value()) : value->type;
         if (type.kind == I::TypeKind::Void) throw std::invalid_argument("Void variable: " + name);
-        const auto& v = t.context.create<I::LocalSymbol>({}, name, type, true, t.localOwner);
-        const auto& decl = t.context.create<I::VariableDeclStmt>({}, v, value);
+        const auto& v = t.context.create<I::LocalSymbol>(t.builder.source(), name, type, true, t.localOwner);
+        const auto& decl = t.context.create<I::VariableDeclStmt>(t.builder.source(), v, value);
         t.variables.emplace(name, &v);
         return decl;
+    });
+    onStmt(A::DeferStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
+        auto action = s.as<A::DeferStmt>().action();
+        if (!action.is<A::ExprStmt>())
+            throw std::invalid_argument("defer requires an expression statement");
+        Translation cleanup(t.run, &t);
+        cleanup.function = nullptr;
+        cleanup.loop = nullptr;
+        const auto& expr = cleanup.expression(action.as<A::ExprStmt>().expression());
+        if (expr.type.kind != I::TypeKind::Void)
+            throw std::invalid_argument("defer requires a Void action");
+        const auto& stmt = t.context.create<I::ExprStmt>(source(action), expr);
+        if (!t.region)
+            t.region = &t.context.create<I::LabelSymbol>(source(s), "cleanup", t.localOwner);
+        return t.context.create<I::CleanupStmt>(source(s), *t.region, stmt);
     });
     onStmt(A::ReturnStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         if (!t.function) throw std::invalid_argument("Return outside function");
         auto result = s.as<A::ReturnStmt>().value();
-        return t.context.create<I::ReturnStmt>({}, *t.function,
-                                               result ? &t.expression(result.value()) : nullptr);
+        return t.context.create<I::ReturnStmt>(t.builder.source(), *t.function,
+                                               result ? &t.expression(result.value()) : nullptr, t.cleanups(false));
     });
     onStmt(A::IfStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto branch = s.as<A::IfStmt>();
         const auto& condition = t.expression(branch.condition());
-        const auto& yes = Translation(t.run, &t).statement(branch.thenBranch());
+        const auto& yes = t.branch(branch.thenBranch());
         auto other = branch.elseBranch();
-        const auto* no = other ? &Translation(t.run, &t).statement(other.value()) : nullptr;
-        return t.context.create<I::IfStmt>({}, condition, yes, no);
+        const auto* no = other ? &t.branch(other.value()) : nullptr;
+        return t.context.create<I::IfStmt>(t.builder.source(), condition, yes, no);
     });
     onStmt(A::WhileStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto loop = s.as<A::WhileStmt>();
         Translation scope(t.run, &t);
-        scope.loop = &t.context.create<I::LabelSymbol>({}, "while", t.localOwner);
+        scope.loop = &t.context.create<I::LabelSymbol>(t.builder.source(), "while", t.localOwner);
         const auto& cond = t.expression(loop.condition());
-        return t.context.create<I::WhileStmt>({}, *scope.loop, cond, scope.statement(loop.body()));
+        return t.context.create<I::WhileStmt>(t.builder.source(), *scope.loop, cond, scope.branch(loop.body()));
     });
     onStmt(A::ForStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto loop = s.as<A::ForStmt>();
         Translation scope(t.run, &t);
-        const auto& init = scope.statement(loop.init());
+        auto initSyntax = loop.init();
+        if (!initSyntax.is<A::VarDecl>() && !initSyntax.is<A::ExprStmt>())
+            throw std::invalid_argument("Expected variable or expression in for initializer");
+        const auto& init = scope.statement(initSyntax);
         const auto& cond = scope.expression(loop.condition());
         const auto& step = scope.expression(loop.step());
-        scope.loop = &t.context.create<I::LabelSymbol>({}, "for", t.localOwner);
-        const auto& body = Translation(t.run, &scope).statement(loop.body());
-        return t.context.create<I::ForStmt>({}, *scope.loop, init, cond, step, body);
+        scope.loop = &t.context.create<I::LabelSymbol>(t.builder.source(), "for", t.localOwner);
+        const auto& body = scope.branch(loop.body());
+        return t.context.create<I::ForStmt>(t.builder.source(), *scope.loop, init, cond, step, body);
     });
     onStmt(A::BreakStmt::kindName(), [](Translation& t, A::Stmt) -> const I::Stmt& {
         if (!t.loop) throw std::invalid_argument("Break outside loop");
-        return t.context.create<I::BreakStmt>({}, *t.loop);
+        return t.context.create<I::BreakStmt>(t.builder.source(), *t.loop, t.cleanups(true));
     });
     onStmt(A::ContinueStmt::kindName(), [](Translation& t, A::Stmt) -> const I::Stmt& {
         if (!t.loop) throw std::invalid_argument("Continue outside loop");
-        return t.context.create<I::ContinueStmt>({}, *t.loop);
+        return t.context.create<I::ContinueStmt>(t.builder.source(), *t.loop, t.cleanups(true));
     });
 }
 

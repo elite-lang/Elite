@@ -79,6 +79,7 @@ class TypeContext {
 public:
     explicit TypeContext(IRContext& c) : ctx(c) {}
     const Type& primitive(TypeKind kind);
+    const FloatType& floating(unsigned bits = 64);
     const IntegerType& integer(unsigned bits, bool sign = true);
     const FunctionType& function(Types params, const Type& result,
                                  Convention cc = Convention::Elite);

@@ -7,10 +7,21 @@ namespace IR {
 struct Stmt : IRNode { using IRNode::IRNode; };
 using Statements = std::vector<const Stmt*>;
 
+struct CleanupStmt final : Stmt {
+    const LabelSymbol& region;
+    const Stmt& action;
+    CleanupStmt(IRContext& c, Origin o, const LabelSymbol& r, const Stmt& a)
+        : Stmt(c, std::move(o)), region(r), action(a) { c.check(r); c.check(a); }
+};
+
+// Execution order on this edge only. An explicit jump skips block fallthrough.
+using Cleanups = std::vector<const CleanupStmt*>;
+
 struct BlockStmt final : Stmt {
     const Statements statements;
-    BlockStmt(IRContext& c, Origin o, Statements items)
-        : Stmt(c, std::move(o)), statements(std::move(items)) {
+    const Cleanups onFallthrough;
+    BlockStmt(IRContext& c, Origin o, Statements items, Cleanups actions = {})
+        : Stmt(c, std::move(o)), statements(std::move(items)), onFallthrough(std::move(actions)) {
         for (auto s : statements) {
             if (!s) throw std::invalid_argument("Null statement");
             c.check(*s);
@@ -75,8 +86,9 @@ struct ForStmt final : WhileStmt {
 
 struct JumpStmt : Stmt {
     const LabelSymbol& target;
-    JumpStmt(IRContext& c, Origin o, const LabelSymbol& l)
-        : Stmt(c, std::move(o)), target(l) { c.check(l); }
+    const Cleanups onExit;
+    JumpStmt(IRContext& c, Origin o, const LabelSymbol& l, Cleanups actions = {})
+        : Stmt(c, std::move(o)), target(l), onExit(std::move(actions)) { c.check(l); }
 };
 struct BreakStmt final : JumpStmt { using JumpStmt::JumpStmt; };
 struct ContinueStmt final : JumpStmt { using JumpStmt::JumpStmt; };
@@ -84,8 +96,10 @@ struct ContinueStmt final : JumpStmt { using JumpStmt::JumpStmt; };
 struct ReturnStmt final : Stmt {
     const FunctionSymbol& target;
     const ValueExpr* const result;
-    ReturnStmt(IRContext& c, Origin o, const FunctionSymbol& f, const ValueExpr* v = nullptr)
-        : Stmt(c, std::move(o)), target(f), result(v) {
+    const Cleanups onExit; // Evaluate the result before executing these actions.
+    ReturnStmt(IRContext& c, Origin o, const FunctionSymbol& f, const ValueExpr* v = nullptr,
+               Cleanups actions = {})
+        : Stmt(c, std::move(o)), target(f), result(v), onExit(std::move(actions)) {
         c.check(f);
         if (f.signature.result.kind == TypeKind::Void ? v != nullptr :
             !v || &v->type != &f.signature.result)
@@ -120,12 +134,6 @@ struct TryStmt final : Stmt {
     const BlockStmt& handler;
     TryStmt(IRContext& c, Origin o, const BlockStmt& b, const BlockStmt& h)
         : Stmt(c, std::move(o)), body(b), handler(h) { c.check(b); c.check(h); }
-};
-struct CleanupStmt final : Stmt {
-    const LabelSymbol& region;
-    const Stmt& action;
-    CleanupStmt(IRContext& c, Origin o, const LabelSymbol& r, const Stmt& a)
-        : Stmt(c, std::move(o)), region(r), action(a) { c.check(r); c.check(a); }
 };
 
 }

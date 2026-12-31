@@ -97,7 +97,7 @@ AST::Value convert(const AST::Registry& registry, const Part& part, AST::Type ty
     throw std::invalid_argument("a reference requires name binding");
 }
 
-AST::NodeRef construct(const AST::Registry& registry, const AstBinding& binding, const Slots& slots)
+AST::NodeRef construct(const AST::Registry& registry, const AstBinding& binding, const Slots& slots, AST::SourceRange source)
 {
     AST::Fields fields;
     size_t index = 0;
@@ -118,7 +118,7 @@ AST::NodeRef construct(const AST::Registry& registry, const AstBinding& binding,
     }
     if (index != slots.size())
         throw std::invalid_argument("extra grammar slots for " + binding.kind);
-    return registry.make(binding.kind, std::move(fields));
+    return registry.make(binding.kind, std::move(fields), source);
 }
 
 Slot flatten(Slots slots)
@@ -140,6 +140,10 @@ AST::NodeRef Imploder::implode(const Result& forest, std::string_view input) con
         throw ParseError(std::string(forest.error()));
     if (auto ambiguity = forest.ambiguity(); !ambiguity.empty())
         throw ParseError(ambiguity);
+
+    std::vector<size_t> lines{0};
+    for (size_t i = 0; i < input.size(); ++i)
+        if (input[i] == '\n') lines.push_back(i + 1);
 
     // An explicit postorder stack keeps long left-recursive lists off the
     // call stack. A frame consumes only the slots its own children produced.
@@ -187,7 +191,10 @@ AST::NodeRef Imploder::implode(const Result& forest, std::string_view input) con
             slots.push_back(std::move(children));
         }
         try {
-            auto node = construct(registry, action.binding, slots);
+            auto line = std::upper_bound(lines.begin(), lines.end(), n.begin);
+            AST::SourceRange range{n.begin, n.end, static_cast<unsigned>(line - lines.begin()),
+                                   static_cast<unsigned>(n.begin - line[-1] + 1)};
+            auto node = construct(registry, action.binding, slots, range);
             values.push_back({Part{std::move(node), {}, {}}});
         } catch (const std::invalid_argument& error) {
             throw ParseError("input byte " + std::to_string(n.begin) + ", " + p.origin.describe()

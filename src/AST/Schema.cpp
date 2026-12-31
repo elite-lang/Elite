@@ -61,7 +61,7 @@ const Schema& Registry::lookup(const std::string& kind) const {
     return *it->second;
 }
 
-NodeRef Registry::make(const std::string& kind, Fields fields) const {
+NodeRef Registry::make(const std::string& kind, Fields fields, SourceRange source) const {
     const auto& schema = lookup(kind);
     if (fields.size() != schema.fields.size())
         throw std::invalid_argument(kind + ": wrong field count");
@@ -93,7 +93,7 @@ NodeRef Registry::make(const std::string& kind, Fields fields) const {
                                             ", got " + child->schema().kind);
         }
     }
-    return NodeRef(new Node(schemas.at(kind), std::move(fields)));
+    return NodeRef(new Node(schemas.at(kind), std::move(fields), source));
 }
 
 NodeRef Registry::replace(const Node& node, const std::string& field, Slot values) const {
@@ -101,7 +101,7 @@ NodeRef Registry::replace(const Node& node, const std::string& field, Slot value
         throw std::invalid_argument("Foreign node: " + node.schema().kind);
     auto fields = node.fields;
     fields[node.index(field)] = std::move(values);
-    return make(node.schema().kind, std::move(fields));
+    return make(node.schema().kind, std::move(fields), node.source);
 }
 
 }

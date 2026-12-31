@@ -36,7 +36,13 @@ struct FieldRefExpr final : PlaceExpr {
     const FieldSymbol& field;
     FieldRefExpr(IRContext& c, Origin o, const PlaceExpr& base, const FieldSymbol& f)
         : PlaceExpr(c, std::move(o), f.type, base.writable && f.writable),
-          object(base), field(f) { c.check(base); c.check(f); }
+          object(base), field(f) {
+        c.check(base);
+        c.check(f);
+        if (auto record = dynamic_cast<const StructType*>(&base.type))
+            if (f.owner != &record->symbol)
+                throw std::invalid_argument("Field does not belong to the receiver type");
+    }
 };
 
 struct IndexExpr final : PlaceExpr {

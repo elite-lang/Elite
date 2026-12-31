@@ -102,3 +102,16 @@ TEST_CASE("SemanticIR.CheckedExtension") {
     CHECK(throwsInvalidArgument([&] { (void)ctx.create<ExtensionExpr>({}, t, op, Values{}); }));
 }
 }
+
+TEST_CASE("SemanticIR.RejectsFieldFromAnotherRecord") {
+    using namespace Elite::IR;
+    IRContext ctx;
+    TypeContext types(ctx);
+    const auto& a = ctx.create<TypeSymbol>({}, "A");
+    const auto& b = ctx.create<TypeSymbol>({}, "B");
+    const auto& record = ctx.create<StructType>({}, a);
+    const auto& variable = ctx.create<LocalSymbol>({}, "a", record, true);
+    const auto& place = ctx.create<LocalRefExpr>({}, variable);
+    const auto& field = ctx.create<FieldSymbol>({}, "x", types.integer(32), true, &b);
+    CHECK(throwsInvalidArgument([&] { (void)ctx.create<FieldRefExpr>({}, place, field); }));
+}

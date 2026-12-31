@@ -2,6 +2,17 @@
 
 namespace Elite {
 namespace IR {
+const FloatType& TypeContext::floating(unsigned bits) {
+    if (bits != 32 && bits != 64) throw std::invalid_argument("Unsupported float width");
+    for (auto t : ctx.types) {
+        auto f = dynamic_cast<const FloatType*>(t);
+        if (f && f->bits == bits) return *f;
+    }
+    const auto& t = ctx.create<FloatType>({}, bits);
+    ctx.types.push_back(&t);
+    return t;
+}
+
 
 const Type& TypeContext::primitive(TypeKind kind) {
     if (kind != TypeKind::Void && kind != TypeKind::Bool &&
