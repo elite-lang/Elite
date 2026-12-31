@@ -1,0 +1,151 @@
+#case summed area table answers overlapping rectangles and empty ranges
+<<< rectangles
+func area(p: *Int, stride: Int, top: Int, left: Int, bottom: Int, right: Int) -> Int {
+    return p[bottom * stride + right] - p[top * stride + right]
+         - p[bottom * stride + left] + p[top * stride + left];
+}
+func main() -> Int {
+    let grid: [Int; 3, 4] = [[3, 1, 4, 1], [5, 9, 2, 6], [5, 3, 5, 8]];
+    let sums = new Int[4, 5];
+    defer delete[] sums;
+    for (let r = 1; r <= 3; r++) {
+        let row = 0;
+        for (let c = 1; c <= 4; c++) {
+            row = row + grid[r - 1, c - 1];
+            sums[r, c] = sums[r - 1, c] + row;
+        }
+    }
+    let p = &sums[0, 0];
+    if (area(p, 5, 0, 0, 3, 4) != 52) { return 1; }
+    if (area(p, 5, 1, 1, 3, 3) != 19) { return 2; }
+    if (area(p, 5, 2, 3, 3, 4) != 8) { return 3; }
+    if (area(p, 5, 1, 0, 1, 4) != 0) { return 4; }
+    return 42;
+}
+>>> --run
+exit 42
+#case end
+#case postfix interpreter rejects stack underflow and leftover operands
+<<< stack
+enum Op { Push, Sub, Mul }
+struct Step { let op: Op; let value: Int = 0; }
+func run(code: [Step; 5]) -> Int {
+    let stack: [Int; 5];
+    let depth = 0;
+    for (let i = 0; i < 5; i++) {
+        let step = code[i];
+        if (step.op == Op.Push) {
+            stack[depth] = step.value;
+            depth++;
+            continue;
+        }
+        if (depth < 2) { return -1; }
+        depth--;
+        let a = stack[depth - 1];
+        let b = stack[depth];
+        stack[depth - 1] = match step.op {
+            Op.Sub => a - b, Op.Mul => a * b, Op.Push => 0
+        };
+    }
+    if (depth != 1) { return -2; }
+    return stack[0];
+}
+func main() -> Int {
+    let code: [Step; 5] = [Step(Op.Push, 10), Step(Op.Push, 3), Step(Op.Sub),
+                           Step(Op.Push, 6), Step(Op.Mul)];
+    let result = run(code);
+    code[4] = Step(Op.Push, 1);
+    if (run(code) != -2) { return 1; }
+    code[1] = Step(Op.Sub);
+    if (run(code) != -1) { return 2; }
+    return result;
+}
+>>> --run
+exit 42
+#case end
+#case nested cleanup unwinds each iteration before returning the saved result
+<<< unwind
+func putchar(c: Int) -> Int;
+func emit(c: Int) -> Void { putchar(c); }
+func search(stop: Int) -> Int {
+    defer emit(33);
+    for (let i = 0; i < 3; i++) {
+        defer emit(65 + i);
+        if (i == 0) { continue; }
+        {
+            defer emit(97 + i);
+            if (i == stop) { return 40 + i; }
+        }
+    }
+    return 0;
+}
+func main() -> Int {
+    defer emit(10);
+    if (search(1) != 41) { return 1; }
+    return search(2);
+}
+>>> --run
+exit 42
+stdout:
+AbB!AbBcC!
+#case end
+#case composed closures keep earlier pipeline versions alive after reassignment
+<<< pipeline
+func affine(scale: Int, bias: Int) -> Fn(Int, Int) {
+    return (x: Int) => x * scale + bias;
+}
+func chain(f: Fn(Int, Int), g: Fn(Int, Int)) -> Fn(Int, Int) {
+    return (x: Int) => g(f(x));
+}
+func main() -> Int {
+    let transform = affine(2, 1);
+    let first = transform;
+    for (let i = 1; i <= 4; i++) {
+        transform = chain(transform, affine(2, i));
+    }
+    let saved = transform;
+    transform = affine(0, 0);
+    if (first(3) != 7 || transform(3) != 0) { return 1; }
+    if (saved(1) != 74) { return 2; }
+    return saved(0);
+}
+>>> --run
+exit 42
+#case end
+#case recursive compile time binomial coefficients agree with in-place Pascal rows
+<<< pascal
+func choose(n: Int, k: Int) -> Int {
+    if (k == 0 || k == n) { return 1; }
+    return choose(n - 1, k - 1) + choose(n - 1, k);
+}
+func main() -> Int {
+    const middle = eval(choose(8, 4));
+    let row: [Int; 9] = [1, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (let n = 1; n <= 8; n++) {
+        for (let k = n; k > 0; k--) {
+            row[k] = row[k] + row[k - 1];
+        }
+    }
+    if (middle != 70 || row[4] != middle) { return 1; }
+    for (let i = 0; i <= 8; i++) {
+        if (row[i] != choose(8, i) || row[i] != row[8 - i]) { return 2; }
+    }
+    return row[4] - row[2];
+}
+>>> --run
+exit 42
+#case end
+#case a constant computed by an overload cannot exceed the slice boundary
+<<< bad_range
+func width(n: Int) -> Int { return n * 2; }
+func width(s: String) -> Int { return len(s); }
+func main() -> Int {
+    let a: [Int; 4] = [1, 2, 3, 4];
+    let b = a[1:eval(width("abc") + width(1))];
+    return len(b);
+}
+>>> --check
+exit 1
+stderr:
+{input}: 5:13: Slice bound out of range
+#case end
