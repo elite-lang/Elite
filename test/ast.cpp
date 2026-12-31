@@ -1,5 +1,6 @@
 #include "AST/Registry.h"
-#include <gtest/gtest.h>
+#include "AstTestSupport.h"
+#include <zeroerr.h>
 #include <stdexcept>
 
 namespace {
@@ -28,39 +29,37 @@ struct SelectView {
     }
 };
 
-TEST(AST, SpliceAcrossDialects) {
+TEST_CASE("AST.SpliceAcrossDialects") {
     auto r = language();
     auto n = r.make("Elite.Int", {{Value(10)}});
     auto param = r.make("SQL.Bind", {{Value(n)}});
     SelectView query{r.make("SQL.Select", {{Value("id"), Value("name")}, {}})};
     SelectView updated{r.replace(*query.node, "limit", {Value(param)})};
-    EXPECT_FALSE(query.limit());
-    EXPECT_EQ(updated.columns()[1].asText(), "name");
-    EXPECT_EQ(updated.limit()->one("expr").asChild(), n);
-    EXPECT_EQ(n->one("value").asInteger(), 10);
-    EXPECT_THROW(r.replace(*query.node, "limit", {Value(n)}), std::invalid_argument);
-    EXPECT_THROW(r.replace(*query.node, "limit", {Value(param), Value(param)}),
-                 std::invalid_argument);
-    EXPECT_THROW(r.replace(*query.node, "columns", {}), std::invalid_argument);
+    CHECK(!query.limit());
+    CHECK_EQ(updated.columns()[1].asText(), "name");
+    CHECK_EQ(updated.limit()->one("expr").asChild(), n);
+    CHECK_EQ(n->one("value").asInteger(), 10);
+    CHECK(throwsInvalidArgument([&] { (void)r.replace(*query.node, "limit", {Value(n)}); }));
+    CHECK(throwsInvalidArgument([&] { (void)r.replace(*query.node, "limit", {Value(param), Value(param)}); }));
+    CHECK(throwsInvalidArgument([&] { (void)r.replace(*query.node, "columns", {}); }));
 }
 
-TEST(AST, InvalidInput) {
+TEST_CASE("AST.InvalidInput") {
     auto r = language();
-    EXPECT_THROW(r.define({"Bad", {}, {{"x", Type::Child, "Unknown"}}}), std::invalid_argument);
-    EXPECT_THROW(r.define({"Elite.Int", {}, {}}), std::invalid_argument);
-    EXPECT_THROW(r.make("Elite.Int", {}), std::invalid_argument);
-    EXPECT_THROW(r.make("Elite.Int", {{Value("10")}}), std::invalid_argument);
+    CHECK(throwsInvalidArgument([&] { (void)r.define({"Bad", {}, {{"x", Type::Child, "Unknown"}}}); }));
+    CHECK(throwsInvalidArgument([&] { (void)r.define({"Elite.Int", {}, {}}); }));
+    CHECK(throwsInvalidArgument([&] { (void)r.make("Elite.Int", {}); }));
+    CHECK(throwsInvalidArgument([&] { (void)r.make("Elite.Int", {{Value("10")}}); }));
     auto foreign = language().make("Elite.Int", {{Value(10)}});
-    EXPECT_THROW(r.make("SQL.Bind", {{Value(foreign)}}), std::invalid_argument);
-    EXPECT_THROW(r.make("SQL.Bind", {{Value(NodeRef{})}}), std::invalid_argument);
+    CHECK(throwsInvalidArgument([&] { (void)r.make("SQL.Bind", {{Value(foreign)}}); }));
+    CHECK(throwsInvalidArgument([&] { (void)r.make("SQL.Bind", {{Value(NodeRef{})}}); }));
 }
 
-TEST(AST, ReferenceNamespace) {
+TEST_CASE("AST.ReferenceNamespace") {
     Registry r;
     r.define({"RTL.Read", {}, {{"wire", Type::Reference, "RTL.Wire"}}});
     auto read = r.make("RTL.Read", {{Value(Reference{"RTL.Wire", 42})}});
-    EXPECT_EQ(read->one("wire").asReference().id, 42u);
-    EXPECT_THROW(r.replace(*read, "wire", {Value(Reference{"SQL.Table", 42})}),
-                 std::invalid_argument);
+    CHECK_EQ(read->one("wire").asReference().id, 42u);
+    CHECK(throwsInvalidArgument([&] { (void)r.replace(*read, "wire", {Value(Reference{"SQL.Table", 42})}); }));
 }
 }

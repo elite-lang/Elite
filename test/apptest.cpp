@@ -7,12 +7,14 @@
 * @License: MIT License
 */
 
-#include <gtest/gtest.h>
+#include <memory>
+#include <zeroerr.h>
 #include "Elite/Model/nodes.h"
 
 using namespace Elite;
 
-TEST(ModelTest, Basic) {
-    Node* node = FloatNode::Create("3.1415926");
-    EXPECT_NE(node, nullptr);
+TEST_CASE("ModelTest.Basic") {
+    std::unique_ptr<FloatNode> node(FloatNode::Create("3.1415926"));
+    REQUIRE(node.get() != nullptr);
+    CHECK_EQ(node->getFloat(), 3.1415926f);
 }

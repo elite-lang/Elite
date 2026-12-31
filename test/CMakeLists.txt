@@ -1,28 +1,11 @@
-enable_testing()
-find_package(GTest REQUIRED)
+include(FetchContent)
+FetchContent_Declare(zeroerr
+    GIT_REPOSITORY https://github.com/sunxfancy/zeroerr.git
+    GIT_TAG 7f3aa7d09560220ac93a554cbd17e030a5244346
+)
+FetchContent_MakeAvailable(zeroerr)
 
-include_directories (${CMAKE_CURRENT_SOURCE_DIR})
-include_directories (${GTEST_INCLUDE_DIRS})
-file(GLOB_RECURSE test_source_files ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
-
-add_executable (all_test ${test_source_files})
-
-if (WIN32)
-	set(PTHREAD "")
-else()
-	set(PTHREAD pthread)
-endif()
-
-target_link_libraries(all_test
-                        ${PROJECT_NAME}
-                        ${GTEST_BOTH_LIBRARIES}
-                        ${PTHREAD})
-
-add_test(AllTest all_test)
-
-add_custom_target( runtest ALL
-                   DEPENDS all_test)
-
-add_custom_command(TARGET runtest
-                   POST_BUILD
-                   COMMAND all_test)
+add_executable(all_test apptest.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp)
+target_compile_definitions(all_test PRIVATE SDF_CASES="${PROJECT_SOURCE_DIR}/doc/design/grammar-cases/sdf3")
+target_link_libraries(all_test PRIVATE Elite zeroerr)
+add_test(NAME AllTest COMMAND all_test)

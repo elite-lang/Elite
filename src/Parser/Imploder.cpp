@@ -1,0 +1,198 @@
+#include "Imploder.h"
+#include "AST/EliteNodes.h"
+#include <algorithm>
+#include <charconv>
+#include <iterator>
+#include <set>
+
+namespace Elite::Sdf {
+
+AstBindings::AstBindings()
+{
+    AST::registerEliteNodes(registry);
+}
+
+Imploder::Imploder(std::span<const Production> productions, AstBindings bindings)
+    : registry(std::move(bindings.registry))
+{
+    std::set<std::string> used;
+    actions.resize(productions.size());
+    for (size_t i = 0; i < productions.size(); ++i) {
+        const auto& p = productions[i];
+        auto& action = actions[i];
+        auto& binding = action.binding;
+        if (p.kind == NodeKind::Lexical) {
+            binding.kind = "Sdf.Token." + p.sort;
+            if (!registry.contains(binding.kind))
+                registry.define({binding.kind, {"Elite.Syntax"}, {{"text", AST::Type::Text, {}}}});
+            continue;
+        }
+        if (p.bracket || p.constructor.empty())
+            continue;
+
+        const auto key = p.sort + "." + p.constructor;
+        const auto local = p.origin.module + "." + p.constructor;
+        if (auto it = bindings.constructors.find(key); it != bindings.constructors.end()) {
+            binding = it->second;
+            used.insert(key);
+        } else if (registry.contains(local)) {
+            binding.kind = local;
+        } else {
+            action.generic = true;
+            binding.kind = key;
+            if (!registry.hasCategory(p.sort))
+                registry.category(p.sort);
+            registry.define({key, {"Elite.Syntax", p.sort},
+                {{"children", AST::Type::Child, "Elite.Syntax", AST::Count::Many}}});
+            continue;
+        }
+        const auto& schema = registry.lookup(binding.kind);
+        for (const auto& [name, value] : binding.constants) {
+            auto field = std::ranges::find(schema.fields, name, &AST::Field::name);
+            if (field == schema.fields.end() || field->type != AST::Type::Text)
+                throw std::invalid_argument(key + ": expected a text field named " + name);
+        }
+    }
+    for (const auto& [key, binding] : bindings.constructors)
+        if (!used.contains(key))
+            throw std::invalid_argument("unknown AST constructor binding " + key);
+}
+
+namespace {
+// Lexemes borrow the input until the parent decides whether to store a
+// string, convert a number or materialize a token node.
+struct Part {
+    AST::NodeRef node;
+    std::string_view text;
+    std::string_view tokenKind;
+};
+using Slot = std::vector<Part>;
+using Slots = std::vector<Slot>;
+
+AST::Value convert(const AST::Registry& registry, const Part& part, AST::Type type)
+{
+    if (part.node)
+        return AST::Value(part.node);
+    if (type == AST::Type::Text)
+        return AST::Value(std::string(part.text));
+    if (type == AST::Type::Integer) {
+        std::int64_t number;
+        auto end = part.text.data() + part.text.size();
+        auto [ptr, error] = std::from_chars(part.text.data(), end, number);
+        if (error != std::errc{} || ptr != end)
+            throw std::invalid_argument("invalid decimal integer: " + std::string(part.text));
+        return AST::Value(number);
+    }
+    if (type == AST::Type::Child)
+        return AST::Value(registry.make(std::string(part.tokenKind), {{AST::Value(std::string(part.text))}}));
+    throw std::invalid_argument("a reference requires name binding");
+}
+
+AST::NodeRef construct(const AST::Registry& registry, const AstBinding& binding, const Slots& slots)
+{
+    AST::Fields fields;
+    size_t index = 0;
+    for (const auto& field : registry.lookup(binding.kind).fields) {
+        auto& values = fields.emplace_back();
+        if (auto it = binding.constants.find(field.name); it != binding.constants.end()) {
+            values.emplace_back(it->second);
+            continue;
+        }
+        if (index == slots.size())
+            throw std::invalid_argument("missing grammar slot for " + binding.kind + "." + field.name);
+        for (const auto& part : slots[index++])
+            values.push_back(convert(registry, part, field.type));
+    }
+    if (index != slots.size())
+        throw std::invalid_argument("extra grammar slots for " + binding.kind);
+    return registry.make(binding.kind, std::move(fields));
+}
+
+Slot flatten(Slots slots)
+{
+    Slot result;
+    for (auto& slot : slots) {
+        if (result.empty())
+            result = std::move(slot);
+        else
+            result.insert(result.end(), std::make_move_iterator(slot.begin()), std::make_move_iterator(slot.end()));
+    }
+    return result;
+}
+} // namespace
+
+AST::NodeRef Imploder::implode(const Result& forest, std::string_view input) const
+{
+    if (!forest.accepted())
+        throw ParseError(std::string(forest.error()));
+    if (auto ambiguity = forest.ambiguity(); !ambiguity.empty())
+        throw ParseError(ambiguity);
+
+    // An explicit postorder stack keeps long left-recursive lists off the
+    // call stack. A frame consumes only the slots its own children produced.
+    struct Frame {
+        NodeId id;
+        size_t first;
+        size_t next = 0;
+    };
+    std::vector<Frame> stack{{forest.roots().front(), 0}};
+    Slots values;
+    while (!stack.empty()) {
+        auto& frame = stack.back();
+        const auto& n = forest.node(frame.id);
+        const auto& p = forest.production(frame.id);
+        const auto& action = actions.at(n.production.index);
+        const auto& children = n.derivations.front().children;
+        if (p.kind == NodeKind::Layout) {
+            stack.pop_back();
+            continue;
+        }
+        if (p.kind == NodeKind::Lexical) {
+            values.push_back({Part{{}, input.substr(n.begin, n.end - n.begin), action.binding.kind}});
+            stack.pop_back();
+            continue;
+        }
+        if (frame.next < children.size()) {
+            stack.push_back({children[frame.next++], values.size()});
+            continue;
+        }
+        const size_t first = frame.first;
+        stack.pop_back();
+        bool repeat = p.sort.starts_with("#repeat.");
+        if (!repeat && action.binding.kind.empty())
+            continue; // transparent injection, bracket or synthetic root
+        Slots slots(std::make_move_iterator(values.begin() + first), std::make_move_iterator(values.end()));
+        values.resize(first);
+        if (repeat) {
+            // Even an absent optional or empty list occupies one schema slot.
+            values.push_back(flatten(std::move(slots)));
+            continue;
+        }
+        if (action.generic) {
+            auto children = flatten(std::move(slots));
+            slots.clear();
+            slots.push_back(std::move(children));
+        }
+        try {
+            auto node = construct(registry, action.binding, slots);
+            values.push_back({Part{std::move(node), {}, {}}});
+        } catch (const std::invalid_argument& error) {
+            throw ParseError("input byte " + std::to_string(n.begin) + ", " + p.origin.describe()
+                + ": " + error.what());
+        }
+    }
+    auto roots = flatten(std::move(values));
+    if (roots.size() == 1)
+        return convert(registry, roots.front(), AST::Type::Child).asChild();
+    AST::Slot items;
+    for (const auto& part : roots)
+        items.push_back(convert(registry, part, AST::Type::Child));
+    return registry.make("Elite.Sequence", {std::move(items)});
+}
+
+AST::NodeRef Grammar::Parser::parse(std::string_view input) const
+{
+    return imploder->implode(parseForest(input), input);
+}
+
+} // namespace Elite::Sdf

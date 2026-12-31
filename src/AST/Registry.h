@@ -10,7 +10,9 @@ namespace AST {
 class Registry {
 public:
     void category(const std::string& name);
+    bool hasCategory(const std::string& name) const { return categories.contains(name); }
     void define(Schema schema);
+    bool contains(const std::string& kind) const { return schemas.contains(kind); }
     const Schema& lookup(const std::string& kind) const;
     NodeRef make(const std::string& kind, Fields fields) const;
     NodeRef replace(const Node& node, const std::string& field, Slot values) const;
