@@ -1,231 +1,166 @@
-Elite
-=================
+<p align="center">
+  <img src="doc/misc/elite.png" width="360" alt="Elite">
+</p>
+<p align="center">
+  <img alt="Experimental" src="https://img.shields.io/badge/status-experimental-d97706">
+  <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C">
+  <img alt="LLVM 23.1" src="https://img.shields.io/badge/LLVM-23.1-475569">
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-16835b"></a>
+</p>
 
-[Elite 语言与编译体系设计草案（0.3 合并讨论稿）](doc/Elite-design.md)
+<p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-[专题 01–07、子系统设计与对照实验](doc/design/README.md)
+# Elite
 
-[历次助手回复原文（按时间顺序）](doc/Elite-replies.md)
+Elite is an experimental programming language that explores how much of a language you can build with ordinary functions and libraries.
+
+## Why build Elite?
+
+Imagine adding `defer` to a language so that a file closes when you leave its scope. Writing a function to close the file is easy. The tricky part is knowing which paths leave the scope. What happens on an early `return`? What if a `break` exits a loop but leaves the file in scope? If several resources need cleanup, which one goes first?
+
+The compiler already tracks scopes, types, and control flow. **What could library authors build if they had access to that information?** Elite explores how a library could define features like `defer` and give the compiler enough information to check their use.
+
+## What makes Elite different?
+
+- **Functions can work with code.** The design extends familiar operations on values to types and syntax. The examples below show three ways to express the same idea, squaring a number.
+- **The same operation can run at different stages.** A compiler can determine field offsets when it knows a record's schema. If the schema arrives in a spreadsheet at runtime, we'd like to reuse the same record builder then.
+- **Language features could ship in packages.** A package could supply runtime functions alongside syntax and compile-time transformations. The library would define the feature's behavior, and the compiler would check the generated code.
+
+Today, Elite supports functions, macros, structs, arrays, and enums. You can run programs with the LLVM JIT and generate C headers. The compiler extension API and runtime type construction are still experimental.
+
+## Examples you can run
+
+After [building with LLVM](#enable-llvm-and-the-jit), save any one of these programs as `demo.e`. Run `build/bin/elite --run demo.e`, then immediately run `echo $?` in Bash. Elite uses the return value of `main` as the process exit status.
+
+### Square a number
+
+```elite
+func square(x: Int) -> Int {
+    return x * x;
+}
+
+func main() -> Int {
+    return square(6);
+}
+```
+
+This returns `36`. Elite's `Int` is a signed 32-bit integer.
+
+### Generate a function call with a macro
+
+```elite
+func twice(x: Int) -> Int { return x + x; }
+
+macro doubleIt(x) { return twice(x); }
+
+func main() -> Int {
+    return @doubleIt(21);
+}
+```
+
+The macro expands `@doubleIt(21)` to `twice(21)`, so the program returns `42`. To see a macro used across packages, follow the [example entry point](test/fixtures/packages/app/main.e) to the [macro definition](test/fixtures/packages/tools/macros.e).
+
+### Match an enum
+
+```elite
+enum Signal { Stop, Go, }
+
+func speed(signal: Signal) -> Int {
+    return match signal {
+        Signal.Stop => 0,
+        Signal.Go => 60,
+    };
+}
+
+func main() -> Int {
+    return speed(Signal.Go);
+}
+```
+
+This returns `60`. Try adding `Wait` to `Signal`, then run `build/bin/elite --check demo.e`. The compiler identifies the missing case with `Non-exhaustive match, missing Wait`.
+
+## Design sketches
+
+These examples are pseudocode from the [design notes on staged computation](doc/design/stages.md). The current compiler cannot run them directly.
+
+### Pass a type, get a function
+
+Suppose multiplying two values of type `T` produces another `T`.
+
+```elite
+func squareFor(T: Type) -> Fn(T) -> T {
+    return (x: T) => x * x
+}
+
+let squareInt = squareFor(int32)
+let result = squareInt(6)
+```
+
+The first call chooses the type. The second supplies the value. You can reuse `squareInt` for as many integers as you like.
+
+### Pass syntax, get syntax
+
+Suppose the expression to square is `next()`. Generating `next() * next()` would consume two values. The generator can instead introduce a local variable.
+
+```elite
+func squareExpr(e: Syntax) -> Syntax {
+    return quote {
+        let t = $(e)
+        t * t
+    }
+}
+```
+
+During expansion, `$(e)` inserts the expression into the quoted code. When that code runs, it calls `next()` just once. The library author controls how often the generated program evaluates its input.
+
+## Developer guide
+
+The design documents are in Chinese. The compiler and JIT guide is in English.
+
+| Topic | Start here |
+| --- | --- |
+| Goals, trade-offs, and open questions | [Language design](doc/Elite-design.md), especially chapters 2 and 14 |
+| Compile-time and runtime behavior | [Stages](doc/design/stages.md) · [Runtime types and specialization](doc/design/runtime.md) |
+| Building language features as libraries | [The compiler core and defer](doc/design/core.md) · [Compiler extensions](doc/design/features.md) · [All design topics](doc/design/README.md) |
+| Current language support | [CLI regression cases](test/golden/) · [JIT tests](test/JIT.cpp) |
+| Embedding the JIT, calling C, and adding tests | [Compiler and JIT guide](doc/compiler-guide.md) |
+
+To trace a program through the compiler, start at the [CLI](src/main.cpp) and follow the [parser](src/Parser/), [semantic translation](src/Translater/IRTranslate.cpp), [LLVM code generation](src/CodeGen/CodeGen.cpp), and [JIT execution](src/JIT/JIT.cpp).
 
 ## Build and test
 
-Use CMake 3.20 or newer and a C++20 compiler. With testing enabled (the
-default), CMake uses Git to fetch a pinned revision of ZeroErr.
+You'll need CMake 3.20 or newer, a C++20 compiler, and Git. Tests are enabled by default. CMake fetches a pinned revision of ZeroErr on the first configure. To skip the tests and the download, add `-DBUILD_TESTING=OFF` when configuring.
+
+### Build the front end
+
+Run these commands from the repository root to check source files and packages without LLVM.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
+cmake -S . -B build-front -DCMAKE_BUILD_TYPE=Release
+cmake --build build-front --config Release
+ctest --test-dir build-front -C Release --output-on-failure
+build-front/bin/elite --check examples/sum.e
 ```
 
-Configure with `-DBUILD_TESTING=OFF` to skip tests and the ZeroErr download.
+### Enable LLVM and the JIT
 
-## LLVM CodeGen
-
-The optional `EliteCodeGen` target requires LLVM 23.1 development files.
-To build and test it with a versioned LLVM installation, run
+Install the LLVM 23.1 development files and a C compiler. These commands assume Linux and a single-configuration generator. If your distribution uses versioned executable names, replace `llvm-config` with `llvm-config-23`.
 
 ```sh
-cmake -S . -B build -DELITE_BUILD_CODEGEN=ON -DLLVM_DIR="$(llvm-config-23 --cmakedir)"
+mkdir -p build
+printf 'enable_language(C)\n' > build/enable-c.cmake
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DELITE_BUILD_CODEGEN=ON \
+  -DLLVM_DIR="$(llvm-config --cmakedir)" \
+  -DCMAKE_PROJECT_Elite_INCLUDE="$PWD/build/enable-c.cmake"
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-```
-
-### Run Elite source
-
-After building with LLVM enabled, run trusted source in the current process.
-The process exit status is the program's Int return value.
-
-```sh
 build/bin/elite --run examples/sum.e
 echo $?  # 42
-build/bin/elite --run test/fixtures/packages/app
-echo $?  # 12
-build/bin/elite --emit-llvm examples/sum.e > sum.ll
-build/bin/elite-jit sum.ll
-echo $?  # 42
 ```
 
-A package directory loads all its direct `.e` files. A single file loads only
-that file plus its imports. Imports resolve relative to the importing file, then from the parent of
-the package directory. Use `func main() -> Int` for the entry point. A single
-file of top-level statements can also run as a script with an implicit main.
-The parser, typed IR translator and LLVM backend must all support each construct.
+The CMake helper enables C for LLVM's FFI configuration check. The JIT executes code in the current process, so only run source you trust. With a multi-configuration generator such as Visual Studio, look for the executables under `bin/Release/`.
 
-Use `--check` for front-end diagnostics and package declaration counts without
-execution. Checking is the default for both directories and individual files.
-Both check modes work without LLVM.
+## License
 
-### LLVM library API
-
-Link against `EliteCodeGen`. The AST overloads of `emitIR` run `IRTranslate`
-before lowering. `Int` maps to i32 and `Int64` maps to i64. Programs get an
-`i32 @main()` entry point with a default return of zero.
-
-### Building C functions from typed IR
-
-```cpp
-#include "Elite/CodeGen/CFunction.h"
-#include "Elite/CodeGen/CodeGen.h"
-
-std::string example() {
-    using namespace Elite;
-    IR::IRContext ctx;
-    IR::IRBuilder ir(ctx);
-    const auto& owner = ctx.create<IR::ModuleSymbol>({}, "example");
-    const auto& i32 = ir.types.integer(32);
-    CodeGen::CFunction inc(ctx, owner, "inc", i32, {{"x", i32}});
-    const auto& sum = ir.binary(IR::BinaryOp::Add, inc.argument(0), ir.integer(i32, 1));
-    const auto& fn = inc.define({&inc.ret(sum)});
-    const auto& module = ctx.create<IR::Module>({}, owner, IR::Declarations{&fn});
-    return CodeGen::emitIR(module);
-}
-```
-
-Use `external()` for a prototype, `call({&arg})` for a typed call and
-`parameter(i)` for a parameter place. Include exactly one declaration or
-definition per symbol in the module. Functions can call later definitions.
-The IR context owns the nodes. `CodeGen::lower(module, llvmContext)` returns
-a verified LLVM module that can outlive the input IR. Keep the LLVM context
-alive until the LLVM module is destroyed.
-
-The backend handles fixed signatures, void, Bool, signed and unsigned
-8/16/32/64-bit integers, float and double, opaque pointers and references.
-String literals use NUL-terminated storage. It supports local storage, direct
-and indirect calls, numeric conversions, short-circuit logic, branches,
-`while`, `for`, `do … while`, `do … until`, `break` and `continue`.
-Both `do` loops execute the body before testing the condition, including on
-the first iteration. A `continue` jumps to the condition in either form.
-Postfix `++` and `--` evaluate a writable numeric place once and return its
-old value. Aggregate ABI lowering, variadic calls,
-exceptions and dynamic dispatch are outside this subset.
-
-On native Linux with LLVM 23 llc and a C compiler, the CInterop test compiles
-[generated IR](test/CInterop.cpp) to an object and links and runs a
-[C caller](test/CInterop.c). Narrow integer ABI attributes have been tested
-on Linux x86-64.
-
-## Running LLVM IR with ORC JIT
-
-The LLVM build above also builds `EliteJIT` and `elite-jit`. Run only trusted IR.
-The JIT executes native code in the current process and can resolve exported
-host symbols. LLVM verification checks IR structure and provides no isolation.
-
-```sh
-printf 'define i32 @main() { ret i32 42 }\n' > example.ll
-build/bin/elite-jit example.ll
-echo $?  # 42
-```
-
-The optional second argument selects an exported C entry with signature
-`i32 ()`. The CLI returns the entry result as its process exit status.
-Loading or lookup errors print a diagnostic and exit with status 1.
-
-Link C++ callers with `EliteJIT` and include `Elite/JIT/JIT.h`.
-
-```cpp
-Elite::JIT::Engine jit(R"(
-    define i32 @inc(i32 %x) {
-        %sum = add i32 %x, 1
-        ret i32 %sum
-    }
-)");
-auto answer = jit.run<std::int32_t>("inc", std::int32_t{41});
-```
-
-The engine also accepts an `Elite::IR::Module` directly via CodeGen. Reuse
-the engine for multiple calls. Each engine owns its compiled code and globals.
-Only use pointers to JIT storage while the engine is alive. The host entry
-API checks fixed C signatures for i32, i64, float, double, native pointers
-and void results. Callers must supply valid pointer arguments. See
-[test/JIT.cpp](test/JIT.cpp) for examples.
-
-### Command golden tests
-
-With CodeGen enabled, CTest discovers `test/golden/jit/*.golden`.
-Run these with `ctest --test-dir build -R '^Golden\.jit\.' --output-on-failure`.
-
-```text
-#case run a script
-<<< script
-return 42;
->>> --run
-exit 42
-#case end
-```
-
-Use `>>> --run @script` to select a named input.
-Omitting `@id` selects the most recent input. Commands can share an input
-with AST, IR and error checks. Each command records the exit status, then
-nonempty stdout and stderr under separate headings. Compiler options such as
-`>>> --run`, `>>> --check` and `>>> --emit-llvm` default to the current input.
-Use `>>> elite-jit {stdout}` to execute emitted IR. Double-quote arguments
-containing spaces. No shell is involved.
-
-- `{input}` is the input block written to a temporary .e file.
-- `{root}/...` selects a file or directory relative to the repository root.
-- `{stdout}` is the previous command's raw stdout file for the same input.
-
-See [run.golden](test/golden/jit/run.golden) for a compile-and-run sequence.
-Use `build/bin/golden_test test/golden/jit/run.golden --dump` to inspect actual
-results. The command still returns a failure status on a mismatch.
-
-### Calling Elite from C and C++
-
-Use the same entry file for both exports. The header contains the file's
-public functions and external prototypes, excluding `main` and `@private`
-helpers. Imported files are compiled as dependencies. The C++ declarations
-use C linkage. The library API is `Elite::CodeGen::emitCHeader(module)`.
-
-In [examples/interop.e](examples/interop.e), the prototype
-`func adjustScore(x: Int) -> Int;` declares a function supplied by the host.
-The Elite function `score` calls it after doubling its input. With LLVM 23
-and a C compiler on Linux, run the following from the repository root.
-
-```sh
-build/bin/elite --emit-c-header examples/interop.e > score.h
-build/bin/elite --emit-llvm examples/interop.e > score.ll
-llc-23 -filetype=obj -relocation-model=pic score.ll -o score.o
-cat > caller.c <<'C'
-#include "score.h"
-#include <stdio.h>
-
-int32_t adjustScore(int32_t x) { return x + 2; }
-
-int main(void) {
-    printf("%d\n", (int)score(20));
-    return 0;
-}
-C
-cc -std=c11 caller.c score.o -o caller
-./caller  # 42
-```
-
-Elite `Int`, `Int64`, `Bool`, `Float`, `String` and `Void` map to `int32_t`,
-`int64_t`, `bool`, `double`, `const char *` and `void`. Strings must be
-NUL-terminated and remain valid while in use. No ownership transfer is
-generated. The typed IR API also supports signed and unsigned 8/16/32/64-bit
-integers, float32, pointers and references. Structure pointers use forward
-declarations. The caller supplies the matching layout. Aggregate values and variadic
-functions are unsupported. Use C-compatible names and a matching host ABI.
-
-### Fixed-size multidimensional arrays
-
-```elite
-let a: [Int; 2, 3] = [[1, 2, 3], [4, 5, 6]];
-a[1, 2] = 42;
-return a[5];
-```
-
-Dimensions are non-negative integer literals in outermost-to-innermost order.
-The array stores six consecutive integers in row-major order. Each coordinate
-is zero-based. Use either all coordinates or one linear index. For example,
-`a[1, 2]` and `a[5]` refer to the same element. The compiler rejects
-`a[0, 3]` even though the corresponding linear offset would fit. Dynamic
-out-of-range indices trap at runtime.
-
-Use nested lists matching the declared shape. Shape is part of the type,
-so `[Int; 2, 3]`, `[Int; 3, 2]` and `[Int; 6]` are distinct. The existing
-nested array type `[[Int; 3]; 2]` still supports selecting a row with
-`a[1]` and an element with `a[1][2]`. Unannotated nested literals retain
-that nested array type.
+Elite is distributed under the [MIT License](LICENSE). Copyright © 2018 Xiaofan Sun.
