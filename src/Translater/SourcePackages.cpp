@@ -7,55 +7,55 @@
 namespace Elite::Translater {
 namespace fs = std::filesystem;
 
-static AST::NodeRef readPackage(const fs::path& directory, const Sdf::Grammar::Parser& parser) {
-    std::vector<fs::path> files;
-    for (const auto& entry : fs::directory_iterator(directory)) {
-        if (entry.path().extension() == ".e" && !entry.is_symlink() && entry.is_regular_file())
-            files.push_back(entry.path());
-    }
-    if (files.empty()) throw std::invalid_argument("No .e files in " + directory.string());
-    std::sort(files.begin(), files.end());
+static IRTranslate::Units sources(const fs::path& root, const fs::path& path) {
+    auto relative = path.lexically_relative(root);
+    if (relative.empty() || *relative.begin() == "..")
+        throw std::invalid_argument("Source outside import root: " + path.string());
+    if (fs::is_regular_file(path) && path.extension() == ".e")
+        return {relative.generic_string()};
+    if (!fs::is_directory(path))
+        throw std::invalid_argument("Expected a directory or .e file: " + path.string());
 
-    std::vector<AST::Decl> declarations;
-    for (const auto& file : files) {
-        std::ifstream input(file, std::ios::binary);
-        if (!input) throw std::runtime_error("Cannot open " + file.string());
+    IRTranslate::Units files;
+    for (const auto& entry : fs::directory_iterator(path)) {
+        if (entry.path().extension() == ".e" && !entry.is_symlink() && entry.is_regular_file())
+            files.push_back(entry.path().lexically_relative(root).generic_string());
+    }
+    if (files.empty()) throw std::invalid_argument("No .e files in " + path.string());
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry,
+                                   const Sdf::Grammar::Parser& parser) {
+    auto path = fs::canonical(entry);
+    auto directory = fs::is_directory(path) ? path : path.parent_path();
+    auto root = directory.parent_path();
+    auto load = [&](const std::string& unit) {
+        std::ifstream input(root / unit, std::ios::binary);
+        if (!input) throw std::runtime_error("Cannot open " + unit);
         std::string text(std::istreambuf_iterator<char>(input), {});
         try {
-            AST::Program program(parser.parse(text));
-            for (auto stmt : program.statements())
-                declarations.emplace_back(stmt.node());
-        } catch (const std::exception& e) {
-            throw std::invalid_argument(file.string() + ": " + e.what());
+            return parser.parse(text);
+        } catch (const Sdf::ParseError& e) {
+            throw std::invalid_argument(unit + ": " + e.what());
         }
-    }
-    return AST::Module(parser.astRegistry(), declarations).node();
-}
-
-IRTranslate::Loader sourcePackages(fs::path root, Sdf::Grammar::Parser parser) {
-    return [root = fs::canonical(root), parser = std::move(parser)](const std::string& name) {
-        static const std::regex path(R"([a-zA-Z_][a-zA-Z_0-9]*(\.[a-zA-Z_][a-zA-Z_0-9]*)*)");
-        if (!std::regex_match(name, path))
-            throw std::invalid_argument("Invalid package name: " + name);
+    };
+    auto resolve = [&](const std::string& unit, const std::string& name) {
+        static const std::regex valid(R"([a-zA-Z_][a-zA-Z_0-9]*(\.[a-zA-Z_][a-zA-Z_0-9]*)*)");
+        if (!std::regex_match(name, valid))
+            throw std::invalid_argument(unit + ": invalid import " + name);
         auto relative = name;
         std::replace(relative.begin(), relative.end(), '.', '/');
-        auto directory = fs::weakly_canonical(root / relative);
-        auto local = directory.lexically_relative(root);
-        if (local.empty() || *local.begin() == ".." || !fs::is_directory(directory))
-            throw std::invalid_argument("Package not found: " + name + " (" + directory.string() + ")");
-        return readPackage(directory, parser);
+        // Search relative to the importing file first, then the common package root.
+        for (const auto& base : {(root / unit).parent_path(), root}) {
+            auto file = base / (relative + ".e");
+            if (fs::is_regular_file(file)) return sources(root, fs::canonical(file));
+            auto package = base / relative;
+            if (fs::is_directory(package)) return sources(root, fs::canonical(package));
+        }
+        throw std::invalid_argument(unit + ": package or file not found: " + name);
     };
-}
-
-IRTranslate::Modules compileDirectory(IR::IRContext& context, const fs::path& entry,
-                                      const Sdf::Grammar::Parser& parser) {
-    auto directory = fs::canonical(entry);
-    if (!fs::is_directory(directory))
-        throw std::invalid_argument("Expected a package directory: " + entry.string());
-    auto name = directory.filename().string();
-    auto load = sourcePackages(directory.parent_path(), parser);
-    return IRTranslate().translatePackage(context, name, [&](const std::string& package) {
-        return package == name ? readPackage(directory, parser) : load(package);
-    });
+    return IRTranslate().translateUnits(context, sources(root, path), load, resolve);
 }
 }

@@ -25,20 +25,25 @@ struct Translation::Run {
     std::map<std::string, const I::FunctionSymbol*> exports;
     std::map<std::string, A::MacroDecl> macros;
     std::map<std::string, Run*> imports;
+    std::map<std::string, std::set<std::string>> qualifiers;
 
     // Locals win. Search only direct imports, and allow qualified calls even
     // when an unqualified reference would be ambiguous.
     template<class Table>
-    Run& imported(const std::string& name, Table Run::*table, const std::string& kind) {
+    Run& imported(const std::string& name, Table Run::*table, const std::string& kind,
+                  const std::string& qualifier = {}) {
+        if (!qualifier.empty() && !qualifiers.contains(qualifier))
+            throw std::invalid_argument("Unknown package: " + qualifier);
         Run* match = nullptr;
         for (auto& [path, dep] : imports) {
+            if (!qualifier.empty() && !qualifiers.at(qualifier).contains(path)) continue;
             if (!(dep->*table).contains(name)) continue;
             if (match)
                 throw std::invalid_argument("Ambiguous " + kind + ": " + name + " in " +
                                             match->module->name + " and " + path);
             match = dep;
         }
-        if (!match) throw std::invalid_argument("Unknown " + kind + ": " + name);
+        if (!match) throw std::invalid_argument("Unknown " + kind + ": " + (qualifier.empty() ? "" : qualifier + ".") + name);
         return *match;
     }
 
@@ -265,6 +270,11 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
 
 IRTranslate::Modules IRTranslate::translatePackage(I::IRContext& ctx, const std::string& entry,
                                                  const Loader& load) const {
+    return translateUnits(ctx, {entry}, load, [](const auto&, const auto& path) { return Units{path}; });
+}
+
+IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units& entries,
+                                               const Loader& load, const Resolver& resolve) const {
     Modules modules;
     std::map<std::string, Translation::Run> scopes;
     std::vector<std::string> stack;
@@ -292,14 +302,23 @@ IRTranslate::Modules IRTranslate::translatePackage(I::IRContext& ctx, const std:
         for (auto d : declarations) {
             if (!d.is<A::ImportDecl>()) continue;
             auto path = d.as<A::ImportDecl>().path();
-            if (run.imports.contains(path)) continue;
-            visit(path);
-            run.imports.emplace(path, &scopes.at(path));
+            if (run.qualifiers.contains(path)) continue;
+            auto& targets = run.qualifiers[path];
+            for (const auto& unit : resolve(name, path)) {
+                visit(unit);
+                targets.insert(unit);
+                run.imports.emplace(unit, &scopes.at(unit));
+            }
+            if (targets.empty()) throw std::invalid_argument("Empty import: " + path);
         }
-        modules.emplace(name, &t.lowerModule(declarations));
+        try {
+            modules.emplace(name, &t.lowerModule(declarations));
+        } catch (const std::invalid_argument& error) {
+            throw std::invalid_argument(name + ": " + error.what());
+        }
         stack.pop_back();
     };
-    visit(entry);
+    for (const auto& entry : entries) visit(entry);
     return modules;
 }
 
@@ -400,13 +419,8 @@ const I::FunctionSymbol& Translation::lookupFunction(A::Expr callee) {
             path = part.object();
         }
         auto package = identifier(path) + suffix;
-        auto dep = run.imports.find(package);
-        if (dep == run.imports.end()) throw std::invalid_argument("Unknown package: " + package);
         auto name = member.member().name();
-        auto fn = dep->second->exports.find(name);
-        if (fn == dep->second->exports.end())
-            throw std::invalid_argument("Unknown function: " + package + "." + name);
-        return *fn->second;
+        return *run.imported(name, &Run::exports, "function", package).exports.at(name);
     }
     auto name = identifier(callee);
     for (auto scope = this; scope; scope = scope->parent) {

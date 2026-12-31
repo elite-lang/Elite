@@ -19,6 +19,10 @@ public:
     // Loaders return a parsed Program or Module. IR nodes live in the caller's context.
     using Loader = std::function<AST::NodeRef(const std::string&)>;
     using Modules = std::map<std::string, const IR::Module*>;
+    using Units = std::vector<std::string>;
+    // Map an import in a given unit to one or more independent source units.
+    using Resolver = std::function<Units(const std::string&, const std::string&)>;
+    Modules translateUnits(IR::IRContext&, const Units&, const Loader&, const Resolver&) const;
     Modules translatePackage(IR::IRContext&, const std::string& entry, const Loader&) const;
 
     IRTranslate();

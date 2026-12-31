@@ -84,27 +84,17 @@ TEST_CASE("Files to AST: missing delimiter requires an explicit repair")
 TEST_CASE("Package imports share function symbols across a diamond and macro expansion")
 {
     using namespace Elite;
-    auto load = Translater::sourcePackages(directory / "packages", fixtures::compile());
     IR::IRContext ctx;
-    Translater::IRTranslate pass;
-    std::map<std::string, int> loads;
-    auto modules = pass.translatePackage(ctx, "app", [&](const std::string& name) {
-        ++loads[name];
-        return load(name);
-    });
-    REQUIRE_EQ(modules.size(), 3u);
-    CHECK_EQ(loads.at("std.math"), 1);
-    CHECK_EQ(loads.at("tools"), 1);
-    REQUIRE_EQ(modules.at("app")->members.size(), 1u);
-    const auto& main = dynamic_cast<const IR::FunctionDecl&>(*modules.at("app")->members.at(0));
+    auto modules = Translater::compileSource(ctx, directory / "packages/app", fixtures::compile());
+    REQUIRE_EQ(modules.size(), 4u);
+    CHECK_EQ(modules.at("std/math/helpers.e")->members.size(), 1u);
+    REQUIRE_EQ(modules.at("app/main.e")->members.size(), 1u);
+    const auto& main = dynamic_cast<const IR::FunctionDecl&>(*modules.at("app/main.e")->members.at(0));
     const auto& ret = dynamic_cast<const IR::ReturnStmt&>(*main.body->statements.at(0));
     const auto& call = dynamic_cast<const IR::DirectCallExpr&>(*ret.result);
-    CHECK_EQ(&call.function, &modules.at("std.math")->members.at(0)->symbol);
+    CHECK_EQ(&call.function, &modules.at("std/math/api.e")->members.at(0)->symbol);
     const auto& inner = dynamic_cast<const IR::DirectCallExpr&>(*call.arguments.at(0));
     CHECK_EQ(&inner.function, &call.function);
-    CHECK_THROWS(load("../app"));
-    CHECK_THROWS(load("std..math"));
-    CHECK_THROWS(load("unknown"));
 }
 
 TEST_CASE("Package imports restrict visibility and diagnose ambiguous names and cycles")
@@ -129,6 +119,7 @@ TEST_CASE("Package imports restrict visibility and diagnose ambiguous names and 
         try { translate(std::move(app)); }
         catch (const std::invalid_argument& e) {
             std::string message = e.what();
+            if (message.starts_with("app: ")) message.erase(0, 5);
             auto prefix = message.find_first_not_of("0123456789: ");
             return message.substr(prefix);
         }
@@ -144,4 +135,27 @@ TEST_CASE("Package imports restrict visibility and diagnose ambiguous names and 
              "Ambiguous function: f in left and right");
     CHECK_EQ(translate("import left; import right; func main() -> Int { return right.f(); }").size(), 3u);
     CHECK_EQ(translate("import bridge; func main() -> Int { return @get(); }").size(), 3u);
+}
+
+TEST_CASE("Directory compilation isolates symbols and single-file compilation skips unrelated files")
+{
+    using namespace Elite;
+    IR::IRContext ctx;
+    auto parser = fixtures::compile();
+    auto compilePath = [&](const auto& path) {
+        return Translater::compileSource(ctx, directory / path, parser);
+    };
+    auto units = compilePath("units/independent");
+    REQUIRE_EQ(units.size(), 2u);
+    const auto& first = units.at("independent/first.e")->members.at(0)->symbol;
+    const auto& second = units.at("independent/second.e")->members.at(0)->symbol;
+    CHECK_EQ(first.name, second.name);
+    CHECK(first.owner != second.owner);
+    CHECK_EQ(compilePath("units/missing/helper.e").size(), 1u);
+    CHECK_THROWS(compilePath("units/missing/main.e"));
+    CHECK_THROWS(compilePath("units/missing"));
+    CHECK_THROWS(compilePath("Power.sdf3"));
+    auto imported = compilePath("packages/std/math/api.e");
+    REQUIRE_EQ(imported.size(), 2u);
+    CHECK(imported.contains("math/helpers.e"));
 }
