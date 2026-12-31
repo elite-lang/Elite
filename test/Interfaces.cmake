@@ -136,3 +136,31 @@ class Leaf extends Middle {
 func main() -> Int { let leaf = Leaf(); return leaf.read(); }
 ]=])
 check("${root}/lookup.e" 42)
+# The nominal constraint and the method signature are independent.
+file(COPY "${SOURCE}/library/inference" DESTINATION "${root}")
+file(WRITE "${root}/generic.e" "${imports}" [=[
+import inference;
+interface Readable { func value() -> Int; }
+class Counter implements Readable {
+    let n: Int;
+    func value() -> Int { return self.n; }
+}
+func read(T: Type(Implements(Readable), Method(value, Fn(Int))), x: T) -> Int {
+    return x.value();
+}
+func main() -> Int {
+    let counter = Counter(21);
+    let view: Readable = counter;
+    return read(counter) + read(view);
+}
+]=])
+check("${root}/generic.e" 42)
+reject("No matching overload" "import inference; ${contract} ${base}
+    func read(T: Type(Implements(I)), x: T) -> Int { return 1; }
+    func test() -> Int { return read(A()); }")
+reject("No matching overload" "import inference; ${base}
+    func read(T: Type(Method(get, Fn(Bool))), x: T) -> Int { return 1; }
+    func test() -> Int { return read(A()); }")
+reject("No matching overload" "import inference; ${base}
+    func read(T: Type(Implements(A)), x: T) -> Int { return 1; }
+    func test() -> Int { return read(A()); }")

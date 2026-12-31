@@ -3,6 +3,7 @@
 #include "Elite/IR/Binary.h"
 #include "SyntaxEditor.h"
 #include "Translater/EmbeddedSyntax.h"
+#include "Namespace.h"
 #include "../../library/oo/src/Expand.h"
 #include "IR/Traversal.h"
 #include "IR/Reflection.h"
@@ -29,6 +30,7 @@ struct Translation::Run {
     I::IRContext& context;
     const I::ModuleSymbol* module;
     Lifecycle lifecycle;
+    NamespaceIndex namespaces;
     std::map<std::string, A::AnnotationDecl> annotations;
     // Exports and declaration lookups retain pointers as new overloads arrive.
     std::map<std::string, std::deque<Callable>> callables;
@@ -128,6 +130,14 @@ A::Syntax expandEmbedded(const A::Registry& target, A::Program rules, const std:
     return A::Syntax(edit.adopt(std::get<Translation::SyntaxValue>(value).fragment.node()));
 }
 
+// Check access again at the import boundary, including for ASTs constructed
+// directly by macros that can supply arbitrary identifier strings.
+bool Translation::Imports::accessible(const Run& dep, const std::string& key) const {
+    auto it = dep.namespaces.restricted.find(key);
+    return it == dep.namespaces.restricted.end() ||
+           (it->second == I::Visibility::Internal && peers.contains(&dep));
+}
+
 // Locals win. Search only direct imports, and allow qualified calls even
 // when an unqualified reference would be ambiguous.
 template<class Table>
@@ -138,7 +148,7 @@ Translation::Run& Translation::Imports::imported(const std::string& name, Table 
     Run* match = nullptr;
     for (auto& [path, dep] : units) {
         if (!qualifier.empty() && !qualifiers.at(qualifier).contains(path)) continue;
-        if (!(dep->*table).contains(name)) continue;
+        if (!(dep->*table).contains(name) || !accessible(*dep, name)) continue;
         if (match)
             throw std::invalid_argument("Ambiguous " + kind + ": " + name + " in " +
                                         match->module->name + " and " + path);
@@ -221,6 +231,19 @@ Translation::Symbols Translation::snapshot() const {
 
 const Translation::Meta* Translation::constant(const std::string& name) const {
     if (auto binding = lookup(name)) return std::get_if<Meta>(binding);
+    if (!run.globals.contains(name) && !run.pending.contains(name)) {
+        const Meta* imported = nullptr;
+        for (auto& [path, dep] : visible.units) {
+            auto it = dep->globals.find(name);
+            if (it == dep->globals.end() || !visible.accessible(*dep, name)) continue;
+            if (!std::ranges::any_of(dep->namespaces.exports, [&](auto& e) {
+                return e.second.constant && e.second.key == name;
+            })) continue;
+            if (imported) throw std::invalid_argument("Ambiguous imported constant: " + name);
+            imported = &it->second;
+        }
+        return imported;
+    }
     auto it = run.globals.find(name);
     return it == run.globals.end() ? nullptr : &it->second;
 }
@@ -326,26 +349,39 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expec
     return context.create<I::ClosureExpr>(origin, *signature, *symbol, std::move(body.snapshots));
 }
 
+static std::pair<std::string, std::string> qualifiedName(A::MemberExpr);
+
 const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& expected) {
     if (expr.is<A::LambdaExpr>())
         return lambda(expr.as<A::LambdaExpr>(), &expected);
-    if (inference() && expected.kind == I::TypeKind::Function && expr.is<A::Identifier>()) {
-        auto name = identifier(expr);
-        if (!lookup(name) && !constant(name) && !run.pending.contains(name)) {
+    if (inference() && expected.kind == I::TypeKind::Function) {
+        std::string name;
+        if (expr.is<A::Identifier>()) {
+            auto id = identifier(expr);
+            if (!lookup(id) && !constant(id) && !run.pending.contains(id)) name = id;
+        } else if (expr.is<A::MemberExpr>()) {
+            auto member = expr.as<A::MemberExpr>();
+            auto root = member.object();
+            while (root.is<A::MemberExpr>()) root = root.as<A::MemberExpr>().object();
+            if (root.is<A::Identifier>() && !lookup(identifier(root)) &&
+                visible.qualifiers.contains(qualifiedName(member).first)) name = member.member().name();
+        }
+        if (!name.empty()) {
             auto choices = lookupCallee(expr);
-            if (choices.size() > 1) {
-                const I::FunctionSymbol* match = nullptr;
-                for (auto item : choices) {
-                    if (!item->function || item->comptime || !item->staticParameters.empty() ||
-                        &item->function->signature != &expected) continue;
-                    if (match) throw std::invalid_argument("Ambiguous function reference: " + name);
-                    match = item->function;
-                }
-                if (!match) throw std::invalid_argument("No overload matches Fn type: " + name);
-                return context.create<I::FunctionRefExpr>(source(expr), *match);
+            if (choices.size() > 1 || choices.front()->generic || expr.is<A::MemberExpr>()) {
+                auto& signature = static_cast<const I::FunctionType&>(expected);
+                auto& match = functionReference(choices, signature, name);
+                return context.create<I::FunctionRefExpr>(source(expr), match);
             }
         }
     }
+    // Keep the hint local to this exact call even through macro and reflection dispatch.
+    struct Restore {
+        ResultHint& slot;
+        ResultHint saved;
+        ~Restore() { slot = std::move(saved); }
+    } restore{resultHint, resultHint};
+    if (expr.is<A::CallExpr>()) resultHint = {expr.node(), &expected};
     const auto& value = coerce(this->expected(expr, expected), expected);
     if (auto raw = dynamic_cast<const I::FunctionType*>(&expected);
         raw && raw->convention == I::Convention::CPointer && &value.type != raw) {
@@ -588,7 +624,6 @@ const I::ValueExpr& Translation::insert(const SyntaxValue& syntax) {
     return frame.expression(syntax.fragment.as<A::Expr>());
 }
 
-static std::pair<std::string, std::string> qualifiedName(A::MemberExpr);
 
 Translation::Run* Translation::syntaxGenerator(const std::string& name, const std::string& qualifier) {
     if (qualifier.empty()) {
@@ -597,7 +632,7 @@ Translation::Run* Translation::syntaxGenerator(const std::string& name, const st
             return syntaxFunction(it->second) ? &run : nullptr;
     }
     if (!std::ranges::any_of(visible.units, [&](const auto& entry) {
-        return entry.second->syntaxExports.contains(name) &&
+        return entry.second->syntaxExports.contains(name) && visible.accessible(*entry.second, name) &&
                (qualifier.empty() || (visible.qualifiers.contains(qualifier) &&
                 visible.qualifiers.at(qualifier).contains(entry.first)));
     })) return nullptr;
@@ -725,13 +760,15 @@ bool Translation::bindConstant(A::VarDecl decl) {
     auto value = evaluate(decl.initializer().value());
     if (!value) return false;
     auto name = decl.name().name();
+    bool annotated = decl.type() && !(inference() && decl.type().value().is<A::NamedType>() &&
+        decl.type().value().as<A::NamedType>().name() == "_");
     if (auto scalar = std::get_if<const I::ConstantExpr*>(&*value)) {
-        if (decl.type() && &type(decl.type().value()) != &(*scalar)->type)
+        if (annotated && &type(decl.type().value()) != &(*scalar)->type)
             throw std::invalid_argument("Reflection result type mismatch: " + name);
     } else if (auto fn = std::get_if<const I::FunctionSymbol*>(&*value)) {
-        if (decl.type() && &type(decl.type().value()) != &(*fn)->signature)
+        if (annotated && &type(decl.type().value()) != &(*fn)->signature)
             throw std::invalid_argument("Function binding signature mismatch: " + name);
-    } else if (decl.type() && !matchesMeta(decl.type().value(), *value))
+    } else if (annotated && !matchesMeta(decl.type().value(), *value))
         throw std::invalid_argument("Compile-time binding type mismatch: " + name);
     if (!symbols.emplace(name, *value).second)
         throw std::invalid_argument("Duplicate variable: " + name);
@@ -926,7 +963,7 @@ void Translation::declareType(A::Decl decl) {
     if (I::builtinType(builder.types, name) || name == "Type" || name == "Syntax" ||
         name == "Fn" || name == "CFn" || run.namedTypes.contains(name))
         throw std::invalid_argument("Duplicate type: " + name);
-    const auto& symbol = context.create<I::TypeSymbol>(source(decl), name, run.module);
+    const auto& symbol = context.create<I::TypeSymbol>(source(decl), name, run.module, run.namespaces.scopes.at(decl.node()));
     if (decl.is<A::EnumDecl>()) {
         auto enumeration = decl.as<A::EnumDecl>();
         auto base = enumeration.underlying()
@@ -1155,7 +1192,8 @@ void Translation::prescan(A::Decl decl) {
     auto linkName = op || run.counts[name] > 1 ? mangle(name, sig.parameters) : name;
     if (linkName != name && run.counts.contains(linkName))
         throw std::invalid_argument("Conflicting overload symbol: " + linkName);
-    candidate.function = &context.create<I::FunctionSymbol>(source(fn), linkName, sig, run.module);
+    candidate.function = &context.create<I::FunctionSymbol>(source(fn), linkName, sig, run.module,
+                                                           nullptr, run.namespaces.scopes.at(fn.node()));
     for (const auto& modifier : hooks) {
         auto record = sig.parameters.size() == 1 ? dynamic_cast<const I::StructType*>(sig.parameters[0]) : nullptr;
         if (!record || record->symbol.owner != run.module || !fn.body() ||
@@ -1196,9 +1234,12 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
     for (size_t i = bindings.size(); i < formals.size(); ++i)
         inputs.push_back(&body.type(formals[i].type()));
     const auto& result = body.type(fn.result());
-    const auto& signature = builder.types.function(std::move(inputs), result, I::Convention::Elite);
+    auto convention = aggregate(&result) || std::ranges::any_of(inputs, aggregate)
+        ? I::Convention::Elite : I::Convention::C;
+    const auto& signature = builder.types.function(std::move(inputs), result, convention);
     auto name = fn.name().name() + "$generic" + std::to_string(unit.serial++);
-    const auto& symbol = context.create<I::FunctionSymbol>(source(fn), name, signature, unit.module);
+    const auto& symbol = context.create<I::FunctionSymbol>(source(fn), name, signature, unit.module,
+                                                            nullptr, unit.namespaces.scopes.at(fn.node()));
     unit.instances.emplace(key, &symbol); // Recursive calls reuse this declaration.
     body.localOwner = body.function = &symbol;
     I::Parameters params;
@@ -1218,8 +1259,53 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
     return symbol;
 }
 
-bool Translation::satisfies(const I::Type& t, const std::string& constraint) {
-    if (constraint.empty()) return true;
+std::string Translation::operatorToken(const std::string& name) {
+    auto& policy = visible.imported("operatorToken", &Run::exports, "operator policy", "inference");
+    const auto& rules = policy.exports.at("operatorToken");
+    auto fn = rules.size() == 1 ? rules.front()->function : nullptr;
+    auto& string = builder.types.primitive(I::TypeKind::String);
+    if (!fn || fn->signature.parameters != I::Types{&string} || &fn->signature.result != &string)
+        throw std::invalid_argument("Expected inference.operatorToken(String) -> String");
+    auto& tag = context.create<I::StringConstant>(builder.source(), string, name);
+    auto& result = fold(builder.call(*fn, {&tag}));
+    auto token = dynamic_cast<const I::StringConstant&>(result).value;
+    if (!isOperator(token)) throw std::invalid_argument("Unknown operator constraint: " + name);
+    return token;
+}
+
+bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rule) {
+    using Kind = TypeSystem::Requirement::Kind;
+    if (rule.kind == Kind::Operator) {
+        auto result = binaryResult(rule.name, t, t);
+        return result && result == (rule.expected ? rule.expected : &t);
+    }
+    if (rule.kind != Kind::Policy) {
+        auto record = dynamic_cast<const I::StructType*>(&t);
+        if (!record) return false;
+        auto& fields = context.definition(record->symbol).fields;
+        if (rule.kind == Kind::Implements) {
+            auto target = dynamic_cast<const I::StructType*>(rule.expected);
+            if (!target || target->symbol.owner != record->symbol.owner ||
+                fields.empty() || fields.front()->name != "$owner") return false;
+            auto* owner = &run;
+            if (record->symbol.owner != run.module) {
+                auto it = visible.units.find(record->symbol.owner->name);
+                if (it == visible.units.end()) return false;
+                owner = it->second;
+            }
+            // Concrete classes have a factory with the class name. Interface
+            // views have only the generated view constructor.
+            if (!owner->callables.contains("$view$" + target->symbol.name) ||
+                owner->counts.contains(target->symbol.name)) return false;
+            // OO expansion emits these projections only for declared views.
+            return target == record || owner->callables.contains(OO::projection(record->symbol.name, target->symbol.name));
+        }
+        auto key = rule.kind == Kind::Method ? "$method$" + rule.name : rule.name;
+        return std::ranges::any_of(fields, [&](auto field) {
+            return field->name == key && (!rule.expected || &field->type == rule.expected);
+        });
+    }
+    auto& constraint = rule.name;
     auto& policy = visible.imported("acceptType", &Run::exports, "type constraint", "inference");
     auto fn = policy.exports.at("acceptType").front()->function;
     if (!fn) throw std::invalid_argument("Expected inference.acceptType function");
@@ -1387,7 +1473,8 @@ const I::FunctionDecl* Translation::define(A::FunctionDecl fn, const I::Function
         }
     }
     entry->second = &context.create<I::FunctionDecl>(source(fn), *body.function, std::move(params), code,
-                                                    target->exported && known.empty());
+                                                    target->exported && known.empty() && !body.function->lexical.space &&
+                                                    body.function->lexical.visibility == I::Visibility::Public);
     return entry->second;
 }
 
@@ -1472,7 +1559,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
     };
 
     std::vector<A::ExpansionDecl> deferred;
-    for (auto d : input) {
+    for (auto d : run.namespaces.bind(context, *run.module, input)) {
         if (!d.is<A::ExpansionDecl>()) {
             declarations.push_back(d);
             continue;
@@ -1824,7 +1911,7 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
             // retain module semantics, even if reached through a local import.
             bool hasFunctionOrRecord = false, hasImport = false, hasStatement = false;
             for (auto item : items) {
-                if (item.is<A::ExpansionDecl>() || item.is<A::GenericStructDecl>() || item.is<A::RecordSpecialization>() ||
+                if (item.is<A::NamespaceDecl>() || item.is<A::VisibleDecl>() || item.is<A::ExpansionDecl>() || item.is<A::GenericStructDecl>() || item.is<A::RecordSpecialization>() ||
                     item.is<A::FunctionDecl>() || item.is<A::UnionDecl>() || item.is<A::StructDecl>() || item.is<A::EnumDecl>()) hasFunctionOrRecord = true;
                 else if (item.is<A::ImportDecl>()) hasImport = true;
                 else if (!item.is<A::MacroDecl>() && !item.is<A::VarDecl>()) hasStatement = true;
@@ -1837,8 +1924,15 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
 
         const auto& symbol = ctx.create<I::ModuleSymbol>({}, name);
         auto& run = scopes.try_emplace(name, *this, ctx, &symbol).first->second;
+        auto directory = [](const std::string& file) { return file.substr(0, file.rfind('/') + 1); };
+        run.namespaces.load = [&, name, directory](NamespaceIndex& index, const std::string& path) {
+            for (const auto& unit : resolve(name, path)) {
+                visit(unit);
+                index.import(scopes.at(unit).namespaces, path, directory(name) == directory(unit));
+            }
+        };
         // Keep resolution available to nested blocks and imported macro bodies.
-        run.addImport = [&, name](Translation::Imports& scope, const std::string& path) {
+        run.addImport = [&, name, directory](Translation::Imports& scope, const std::string& path) {
             if (scope.qualifiers.contains(path)) return;
             auto& targets = scope.qualifiers[path];
             for (const auto& unit : resolve(name, path)) {
@@ -1850,6 +1944,10 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
                 visit(unit);
                 targets.insert(unit);
                 scope.units.emplace(unit, &scopes.at(unit));
+                if (directory(name) == directory(unit)) scope.peers.insert(&scopes.at(unit));
+                if (&scope == &run.fileImports) {
+                    run.namespaces.import(scopes.at(unit).namespaces, path, directory(name) == directory(unit));
+                }
                 run.lifecycle.importBindings(scopes.at(unit).lifecycle);
             }
             if (targets.empty()) throw std::invalid_argument("Empty import: " + path);
@@ -1966,7 +2064,7 @@ const I::Module& Translation::script(A::Program program) {
     const auto& sig = t.builder.types.function({}, integer, I::Convention::C);
     const auto& main = ctx.create<I::FunctionSymbol>({}, "main", sig, &owner);
     t.localOwner = t.function = &main;
-    auto items = program.statements();
+    auto items = run.namespaces.bindLocals(context, program.statements());
     for (auto s : items)
         if (s.is<A::MacroDecl>()) t.prescan(s.as<A::MacroDecl>());
     std::vector<A::Stmt> itemsToLower;
@@ -1985,7 +2083,7 @@ const I::BlockStmt& IRTranslate::translate(I::IRContext& ctx, A::Program program
     Translation::Run run(*this, ctx);
     Translation t(run);
     std::vector<A::Stmt> code;
-    for (auto s : program.statements()) {
+    for (auto s : run.namespaces.bindLocals(ctx, program.statements())) {
         if (s.is<A::MacroDecl>()) t.prescan(s.as<A::MacroDecl>());
         else code.push_back(s);
     }
@@ -2266,6 +2364,7 @@ Translation::Candidates Translation::candidates(const std::string& name, const s
     }
     for (auto& [path, dep] : visible.units) {
         if (!package.empty() && !visible.qualifiers.at(package).contains(path)) continue;
+        if (!visible.accessible(*dep, name)) continue;
         if (auto it = dep->exports.find(name); it != dep->exports.end())
             result.insert(result.end(), it->second.begin(), it->second.end());
     }
@@ -2626,7 +2725,11 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     bool generic = std::ranges::any_of(choices, [](auto c) { return c->generic.has_value(); });
     if (generic || (inference() && choices.size() > 1 && std::ranges::none_of(choices, [](auto c) {
             return std::ranges::any_of(c->parameters, [](auto& p) { return !p.mode.empty(); });
-        }))) return resolveOverload(choices, args, receiver);
+        }))) {
+        auto name = callee.is<A::MemberExpr>() ? callee.as<A::MemberExpr>().member().name() : identifier(callee);
+        auto hint = syntax.node() == resultHint.node ? resultHint.type : nullptr;
+        return resolveOverload(choices, args, receiver, hint, name);
+    }
     if (choices.size() == 1) return apply(*choices.front(), args, {}, receiver);
     auto name = callee.is<A::MemberExpr>() ? callee.as<A::MemberExpr>().member().name() : identifier(callee);
     if (receiver) args.insert(args.begin(), *receiver);
@@ -3069,6 +3172,22 @@ const I::ValueExpr& Translation::read(A::Identifier id) {
     return builder.load(place(id));
 }
 
+// Only source macros with a single expression can be inspected without
+// executing a generator. Respect native and syntax function precedence.
+std::optional<std::pair<Translation::Run*, A::MacroDecl>> Translation::probeMacro(const std::string& name) {
+    if (run.pass.macros.contains(name)) return {};
+    if (auto it = run.macros.find(name); it != run.macros.end()) return std::pair{&run, it->second};
+    if (syntaxGenerator(name)) return {};
+    Run* owner = nullptr;
+    for (auto& [_, dep] : visible.units) {
+        if (!visible.accessible(*dep, name) || !dep->macros.contains(name)) continue;
+        if (owner) return {};
+        owner = dep;
+    }
+    if (!owner) return {};
+    return std::pair{owner, owner->macros.at(name)};
+}
+
 // @f(arg) is the surface shorthand for $(f(quote { arg })).
 std::optional<Translation::SyntaxValue> Translation::syntaxCall(A::MacroCall call) {
     auto name = identifier(call.callee());
@@ -3182,7 +3301,13 @@ const I::ValueExpr& Translation::binary(A::Expr e) {
         prepared[rightFirst ? 1 : 0] = &first;
         return dispatch(std::move(prepared));
     }
-    const auto& second = expected(rightFirst ? x.left() : x.right(), first.type);
+    auto other = rightFirst ? x.left() : x.right();
+    const auto& second = [&]() -> const I::ValueExpr& {
+        if (!inference() || !numericLiteral(other)) return expected(other, first.type);
+        // A literal outside the peer range may still have a wider common type.
+        try { return expected(other, first.type); }
+        catch (const std::invalid_argument&) { return expression(other); }
+    }();
     I::Values operands = rightFirst ? I::Values{&second, &first} : I::Values{&first, &second};
     unify(operands);
     const auto& left = *operands[0];
@@ -3241,7 +3366,7 @@ const I::ValueExpr* Translation::enumValue(A::MemberExpr member) {
         type = run.namedTypes.at(name);
     } else {
         for (auto& [_, dep] : visible.units)
-            if (dep->namedTypes.contains(name)) {
+            if (dep->namedTypes.contains(name) && visible.accessible(*dep, name)) {
                 type = visible.imported(name, &Run::namedTypes, "type").namedTypes.at(name);
                 break;
             }
@@ -3633,13 +3758,15 @@ IRTranslate::IRTranslate() {
             if (&value->type != declared) value = &t.builder.numericCast(*value, *declared);
         } else {
             auto d = s.as<A::VarDecl>();
-            if (d.type()) declared = localType(d.type().value());
+            bool hole = t.inference() && d.type() && d.type().value().is<A::NamedType>() &&
+                        d.type().value().as<A::NamedType>().name() == "_";
+            if (d.type() && !hole) declared = localType(d.type().value());
             if (!writable && !d.initializer()) throw std::invalid_argument("Uninitialized const: " + name);
             if (d.initializer()) {
                 auto init = d.initializer().value();
                 auto mode = borrowMode(init);
                 reference = !mode.empty();
-                if (d.type() && (reference || d.type().value().is<A::RefType>())) {
+                if (declared && (reference || d.type().value().is<A::RefType>())) {
                     if (!d.type().value().is<A::RefType>() || d.type().value().as<A::RefType>().mode() != mode)
                         throw std::invalid_argument("Reference initializer mode mismatch");
                 }

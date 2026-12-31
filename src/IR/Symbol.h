@@ -4,17 +4,28 @@
 namespace Elite {
 namespace IR {
 
+enum class Visibility { Private, Internal, Public };
+struct NamespaceSymbol;
+struct SymbolScope {
+    const NamespaceSymbol* space = nullptr;
+    Visibility visibility = Visibility::Public;
+    void check(IRContext&) const;
+};
+
 struct Symbol : IRNode {
     const std::string name;
     const Symbol* const owner;
-    Symbol(IRContext& c, Origin o, std::string n, const Symbol* parent = nullptr)
-        : IRNode(c, std::move(o)), name(std::move(n)), owner(parent) {
+    const SymbolScope lexical;
+    Symbol(IRContext& c, Origin o, std::string n, const Symbol* parent = nullptr, SymbolScope scope = {})
+        : IRNode(c, std::move(o)), name(std::move(n)), owner(parent), lexical(scope) {
         if (owner) c.check(*owner);
+        lexical.check(c);
     }
 };
 
 struct ModuleSymbol : Symbol { using Symbol::Symbol; };
 struct NamespaceSymbol : Symbol { using Symbol::Symbol; };
+inline void SymbolScope::check(IRContext& c) const { if (space) c.check(*space); }
 struct TypeSymbol : Symbol { using Symbol::Symbol; };
 struct TypeParameterSymbol : TypeSymbol { using TypeSymbol::TypeSymbol; };
 struct LabelSymbol : Symbol { using Symbol::Symbol; };
@@ -26,8 +37,9 @@ struct FunctionSymbol final : Symbol {
     const FunctionType& signature;
     const Symbol& frame;
     FunctionSymbol(IRContext& c, Origin o, std::string n, const FunctionType& t,
-                   const Symbol* parent = nullptr, const LambdaScope* scope = nullptr)
-        : Symbol(c, std::move(o), std::move(n), parent), signature(t),
+                   const Symbol* parent = nullptr, const LambdaScope* scope = nullptr,
+                   SymbolScope lexical = {})
+        : Symbol(c, std::move(o), std::move(n), parent, lexical), signature(t),
           frame(scope ? static_cast<const Symbol&>(*scope) : *this) {
         c.check(t);
         if (scope && scope->owner != parent) throw std::invalid_argument("Invalid lambda scope");

@@ -60,6 +60,41 @@ check_case(closure_chain "${use}
 check_case(nested_only "${use}
     func call(T: Type, U: Type, f: Fn(Fn(T, U)), x: T) -> U { let g = f(); return g(x); }
     func test(f: Fn(Fn(Int, Bool))) -> Bool { return call(f, 42); }" ok)
+# Literal ranges and context must participate in overload selection without
+# admitting narrowing conversions from nonliteral values.
+set(small "func take(n: Int16) -> Int { return 42; } func take(n: Bool) -> Int { return 0; }")
+check_case(strict_literal "${small} func f() -> Int { return take(42); }" ok)
+check_case(literal "${use} ${small} func f() -> Int { return take(-32768); }" ok)
+check_case(literal_range "${use} ${small} func f() -> Int { return take(32768); }" "No matching overload: take")
+check_case(nonliteral "${use} ${small} func f(n: Int) -> Int { return take(n); }" "No matching overload: take")
+check_case(widen_literal "${use} func f(n: Int16) -> Int { return n + 40000; }" ok)
+check_case(wide_literal "${use} func take(n: UInt64) -> Int { return 42; }
+    func take(n: Bool) -> Int { return 0; } func f() -> Int { return take(18446744073709551615); }" ok)
+check_case(local_hole "${use} func f() -> Int { let y: _ = 42; return y; }" ok)
+check_case(local_missing "${use} func f() -> Int { let y: _; return y; }" "Cannot infer type")
+set(zero "func zero(T: Type(Integer)) -> T { return 0; }")
+check_case(result_only "${use} ${zero} func f() -> Int64 { return zero(); }" ok)
+check_case(result_missing "${use} ${zero} func f() -> Int { let x = zero(); return x; }" "No matching overload: zero")
+check_case(result_constraint "${use} ${zero} func f() -> Bool { return zero(); }" "No matching overload: zero")
+check_case(result_nested "${use} func pair(T: Type) -> [T; 2] { return [1,2]; }
+    func f() -> [Int16; 2] { return pair(); }" ok)
+check_case(ref_generic "${use} ${generic} func f() -> Int { let g: Fn(Int, Int) = id; return g(1); }" ok)
+check_case(ref_conflict "${use} ${generic} func f() -> Bool { let g: Fn(Int, Bool) = id; return g(1); }" "No overload matches Fn")
+check_case(ref_constraint "${use} func id(T: Type(Integer), x: T) -> T { return x; }
+    func f() -> Bool { let g: Fn(Bool, Bool) = id; return g(true); }" "No overload matches Fn")
+check_case(callback_choice "${use} func apply(f: Fn(Int, Int), x: Int) -> Int { return f(x); }
+    func apply(f: Fn(Bool, Bool), x: Bool) -> Bool { return f(x); }
+    func test() -> Int { return apply((x: _) => x, 42); }" ok)
+check_case(callback_tie "${use} func apply(f: Fn(Int, Int)) -> Int { return f(1); }
+    func apply(f: Fn(Bool, Bool)) -> Int { return 0; }
+    func test() -> Int { return apply((x: _) => x); }" "Ambiguous overload")
+check_case(literal_result "${use} ${generic} func f() -> Int16 { return id(42); }" ok)
+check_case(literal_fixed "${use} func take(T: Type, a: T, b: T) -> T { return a; }
+    func f(x: Int16) -> Int16 { return take(42, x); }" ok)
+check_case(generic_lambda_choice "${use}
+    func apply(T: Type, U: Type, f: Fn(T, U), x: T) -> U { return f(x); }
+    func apply(f: Fn(Bool, Bool), x: Bool) -> Bool { return f(x); }
+    func test() -> Int { let a = apply((x: _) => x + 1, 41); return a; }" ok)
 set(picks "func pick(x: Int) -> Int { return 1; } func pick(x: Int64) -> Int { return 2; }")
 check_case(plain_overloads "${picks}" ok)
 check_case(staged_overload "${use} @comptime func twice(x: Int) -> Int { return x + x; }
@@ -97,3 +132,75 @@ file(WRITE "${root}/inference/rules.e" "${rule} { if (w == 64 && d == 0) { retur
 check_case(rank "${use} func f(x: UInt16, y: Int16) -> Int { return x + y; }" "No implicit conversion from Int64 to Int32")
 file(WRITE "${root}/inference/rules.e" "func implicitCost() -> Bool { return false; }")
 check_case(signature "${use} func f(x: Int) -> Int64 { return x; }" "Expected inference.implicitCost")
+
+file(READ "${PACKAGE}/rules.e" rules)
+file(WRITE "${root}/inference/rules.e" "${rules}")
+set(box "struct Box { let value: Int; }")
+set(member "func get(T: Type(Member(value, Int)), x: T) -> Int { return x.value; }")
+check_case(field "${use} ${box} ${member} func f() -> Int { return get(Box(42)); }" ok)
+check_case(field_missing "${use} struct X { let n: Int; } ${member}
+    func f() -> Int { return get(X(42)); }" "No matching overload: get")
+check_case(field_wrong "${use} struct X { let value: Bool; } ${member}
+    func f() -> Int { return get(X(true)); }" "No matching overload: get")
+check_case(field_lambda "${use} ${box} struct X { let n: Int; }
+    func read(f: Fn(Box, Int)) -> Int { return f(Box(42)); }
+    func read(f: Fn(X, Int)) -> Int { return f(X(0)); }
+    func test() -> Int { return read((x: _) => x.value); }" ok)
+check_case(operator_builtin "${use} func add(T: Type(Integer, Operator(Add)), x: T) -> T { return x+x; }
+    func f() -> Int { return add(21); }" ok)
+check_case(operator_missing "${use} ${box} func sum(T: Type(Operator(Add)), x: T) -> T { return x; }
+    func f() -> Box { return sum(Box(0)); }" "No matching overload: sum")
+check_case(operator_result "${use} ${box} operator +(x: Box, y: Box) -> Int { return x.value+y.value; }
+    func sum(T: Type(Operator(Add)), x: T) -> T { return x; }
+    func f() -> Box { return sum(Box(0)); }" "No matching overload: sum")
+check_case(operator_explicit "${use} ${box} operator +(x: Box, y: Box) -> Int { return x.value+y.value; }
+    func sum(T: Type(Operator(Add, Int)), x: T) -> Int { return x+x; }
+    func f() -> Int { return sum(Box(21)); }" ok)
+check_case(operator_unknown "${use} func f(T: Type(Operator(Unknown)), x: T) -> T { return x; }"
+    "Unknown operator constraint")
+string(REPLACE "\"Add\"" "\"Combine\"" custom "${rules}")
+file(WRITE "${root}/inference/rules.e" "${custom}")
+check_case(operator_policy "${use} func sum(T: Type(Operator(Combine)), x: T) -> T { return x+x; }
+    func f() -> Int { return sum(21); }" ok)
+file(WRITE "${root}/inference/rules.e" "${rules}")
+check_case(operator_compare "${use} func less(T: Type(Operator(Less)), a: T, b: T) -> Bool { return a < b; }
+    func test() -> Bool { return less(1, 2); }" ok)
+check_case(body_generic "${use}
+    func run(U: Type, f: Fn(Int, U)) -> U { return f(41); }
+    func run(f: Fn(Bool, Bool)) -> Bool { return f(true); }
+    func test() -> Int { let n = run((x: _) => x + 1); return n; }" ok)
+check_case(operator_fallback "${use} ${box}
+    func choose(T: Type(Operator(Add)), x: T) -> Int { return missing(); }
+    func choose(T: Type, x: T) -> Int { return 42; }
+    func test() -> Int { return choose(Box(1)); }" ok)
+
+set(runners "func run(f: Fn(Int, Int)) -> Int { return f(41); } func run(f: Fn(Bool, Bool)) -> Int { return 0; }")
+check_case(call_tie "${use} ${runners} func id(T: Type, n: T) -> T { return n; }
+    func f() -> Int { return run((x: _) => id(x)); }" "Ambiguous overload: run")
+check_case(call_none "${use} ${runners} func accept(n: String) -> Int { return 0; }
+    func f() -> Int { return run((x: _) => accept(x)); }" "No matching overload: run")
+check_case(macro_recursive "${use} ${runners} macro loop(x) { return @loop(x); }
+    func f() -> Int { return run((x: _) => @loop(x)); }" "Ambiguous overload: run")
+
+set(map_fn "func map(T: Type, U: Type, x: T, f: Fn(T, U)) -> U { return f(x); }")
+check_case(callback_result "${use} ${zero} ${map_fn}
+    func test() -> Int16 { return map(42, (x: _) => zero()); }" ok)
+check_case(callback_inner "${use} ${zero} ${map_fn} ${generic}
+    func test() -> Int64 { return map(42, (x: _) => id(zero())); }" ok)
+check_case(callback_return_lambda "${use} ${map_fn}
+    func test() -> Fn(Int, Int) { return map(42, (x: _) => (y: _) => x + y); }" ok)
+check_case(inner_sibling "${use} ${zero}
+    func take(T: Type, a: T, b: T) -> T { return a; }
+    func test(n: Int16) -> Int16 { let x = take(zero(), n); return x; }" ok)
+check_case(inner_missing "${use} ${zero} ${generic}
+    func test() -> Int { let n = id(zero()); return n; }" "No matching overload")
+check_case(inner_constraint "${use} ${zero} ${generic}
+    func test() -> Bool { return id(zero()); }" "No matching overload")
+check_case(inner_overload "${use} ${zero}
+    func choose(a: Bool) -> Bool { return a; }
+    func choose(a: Int16) -> Int16 { return a; }
+    func test() -> Int16 { return choose(zero()); }" ok)
+check_case(inner_ambiguous "${use} ${zero}
+    func choose(a: Int) -> Int { return a; }
+    func choose(a: Int16) -> Int16 { return a; }
+    func test() -> Int { return choose(zero()); }" "Ambiguous overload: choose")

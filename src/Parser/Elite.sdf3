@@ -1,6 +1,6 @@
 module Elite
 context-free start-symbols Program
-context-free sorts Program Stmt Expr TypeParameterName Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
+context-free sorts Program Stmt Expr Scoped MacroName TypeParameterName Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
 lexical syntax
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -23,6 +23,7 @@ lexical syntax
   ID = "match" {reject}
   ID = "union" {reject}
   ID = "struct" {reject}
+  ID = "namespace" {reject}
   ID = "import" {reject}
   ID = "defer" {reject}
   ID = "new" {reject}
@@ -56,6 +57,7 @@ lexical restrictions
 context-free syntax
   Program.Program = Stmt*
   Name.Identifier = ID
+  MacroName.Identifier = PATH
   OperatorName.Identifier = "operator" OP
   Expr = OperatorName
   Expr.OperatorMember = Expr "." OperatorName {group Call}
@@ -81,7 +83,7 @@ context-free syntax
   Expr.CallExpr = Expr "(" {Arg ","}* ")" {group Call}
   Arg = Expr
   Arg.NamedArg = ID ":" Expr
-  Expr.MacroCall = "@" Name "(" {Expr ","}* ")" Body?
+  Expr.MacroCall = "@" MacroName "(" {Expr ","}* ")" Body?
   Expr.LambdaExpr = "(" {Param ","}* ")" "=>" Expr {group Lambda, right}
   Expr.QuoteExpr = "quote" "{" Fragment "}"
   Fragment = Expr
@@ -97,7 +99,7 @@ context-free syntax
   Type.ArrayType = "[" Type ";" Expr? "]"
   Annotation = ":" Type
   Init = "=" Expr
-  Stmt.VarDecl = LetKeyword Name Annotation? Init? ";"
+  Scoped.VarDecl = LetKeyword Name Annotation? Init? ";"
   Stmt.DirectInit = Type Name "(" {Expr ","}* ")" ";"
   Param.Parameter = Modifier* Name ":" Type Init?
   Stmt.AnnotationDecl = "annotation" "@" Name "=" Name "(" Name ")" ";"
@@ -112,8 +114,8 @@ context-free syntax
   UnionField = LetKeyword UnionFieldBare
   UnionField = UnionFieldBare
   UnionFieldBare.VarDecl = Name ":" Type ";"
-  Stmt.EnumDecl = "enum" Name Annotation? "{" {EnumItem ","}+ "}"
-  Stmt.EnumDeclTrailing = "enum" Name Annotation? "{" {EnumItem ","}+ "," "}"
+  Scoped.EnumDecl = "enum" Name Annotation? "{" {EnumItem ","}+ "}"
+  Scoped.EnumDeclTrailing = "enum" Name Annotation? "{" {EnumItem ","}+ "," "}"
   Expr.MatchExpr = "match" Expr "{" {Arm ","}+ "}"
   Expr.MatchExprTrailing = "match" Expr "{" {Arm ","}+ "," "}"
   Arm.MatchArm = Expr "=>" Expr
@@ -124,9 +126,12 @@ context-free syntax
   TypeParameterName.Identifier = ID ":" "Type"
   Stmt.GenericStructDecl = "struct" Name "(" {TypeParameterName ","}+ ")" Body
   Stmt.RecordSpecialization = "specialize" Name "=" Name "(" {Type ","}+ ")" ";"
-  Stmt.StructDecl = "struct" Name Body
+  Stmt = Scoped
+  Stmt.VisibleDecl = Modifier Scoped
+  Scoped.NamespaceDecl = "namespace" Name? Body
+  Scoped.StructDecl = "struct" Name Body
   ConstKeyword = "const"
-  Stmt.ConstDecl = ConstKeyword Name Annotation? "=" Expr ";"
+  Scoped.ConstDecl = ConstKeyword Name Annotation? "=" Expr ";"
   DeferKeyword = "defer"
   ReturnKeyword = "return"
   DeleteKeyword = "delete"
@@ -137,7 +142,7 @@ context-free syntax
   Stmt.ImportBare = ImportKeyword PATH
   PackagePath = "\"" PATH "\""
   PackagePath = PATH
-  Stmt.MacroDecl = "macro" Name "(" {Name ","}* ")" Body
+  Scoped.MacroDecl = "macro" Name "(" {Name ","}* ")" Body
   Body.Block = "{" Stmt* "}"
   Stmt = Body
   Stmt.ExprStmt = Expr ";"

@@ -2,6 +2,7 @@
 #include "IR/DataFlow.h"
 #include "IR/Traversal.h"
 #include "IR/IRBuilder.h"
+#include "TypeSystem/ConstraintSolver.h"
 #include "AstTestSupport.h"
 #include <zeroerr.h>
 #include <type_traits>
@@ -11,6 +12,27 @@ using namespace Elite::IR;
 
 static_assert(!std::is_convertible<const PlaceExpr&, const ValueExpr&>::value,
               "A place needs an explicit read");
+
+TEST_CASE("TypeSystem.StructuralConstraintsAndRollback") {
+    using namespace Elite::TypeSystem;
+    IRContext ctx;
+    IRBuilder b(ctx);
+    const auto& symbol = ctx.create<TypeParameterSymbol>({}, "T");
+    const auto& t = ctx.create<TypeParameter>({}, symbol);
+    const auto& i16 = b.types.integer(16);
+    const auto& i64 = b.types.integer(64);
+    const auto& pattern = b.types.function({&t}, t);
+    ConstraintSolver solver({&t});
+    CHECK(!TypeTerm{pattern}.concrete());
+    CHECK(!solver.equal({pattern}, b.types.function({&i16}, i64)));
+    CHECK(solver.inputs(0).empty());
+    solver.result({t}, i64);
+    CHECK_EQ(solver.inputs(0).at(0), &i64);
+    CHECK(solver.argument({t}, i16));
+    CHECK_EQ(solver.inputs(0).at(0), &i16);
+    CHECK(solver.equal({pattern}, b.types.function({&i64}, i64)));
+    CHECK_EQ(solver.inputs(0).at(0), &i64);
+}
 
 TEST_CASE("SemanticIR.SingleEvaluationAndResolvedIdentity") {
     IRContext ctx;

@@ -19,6 +19,22 @@ struct IRTranslateTest {
     A::IntLiteral number(int n) { return A::IntLiteral(r, n); }
 };
 
+TEST_CASE_FIXTURE(IRTranslateTest, "IRTranslateTest.NamespaceIdentity") {
+    A::NamedType type(r, "Int");
+    A::Block body(r, {A::ReturnStmt(r, number(42))});
+    A::FunctionDecl answer(r, id("answer"), type, {}, body, {id("internal")});
+    A::NamespaceDecl inner(r, id("inner"), A::Block(r, {answer}));
+    A::NamespaceDecl outer(r, id("outer"), A::Block(r, {inner}));
+    const auto& unit = pass.translate(ctx, A::Module(r, {outer}), "pkg/example.e");
+    const auto& symbol = unit.members.at(0)->symbol;
+    CHECK_EQ(symbol.owner, &unit.symbol);
+    CHECK_EQ(symbol.lexical.visibility, I::Visibility::Internal);
+    REQUIRE(symbol.lexical.space != nullptr);
+    CHECK_EQ(symbol.lexical.space->name, "inner");
+    REQUIRE(symbol.lexical.space->lexical.space != nullptr);
+    CHECK_EQ(symbol.lexical.space->lexical.space->name, "outer");
+}
+
 TEST_CASE_FIXTURE(IRTranslateTest, "IRTranslateTest.PrescanAndExpandOnce") {
     A::NamedType type(r, "Int");
     A::CallExpr next(r, id("next"), {});

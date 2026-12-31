@@ -237,6 +237,13 @@ ELITE_NODE(VariantCase, Syntax,
 ELITE_NODE(VariantDecl, Decl,
     (name, Name, Identifier, One),
     (cases, Cases, VariantCase, OneOrMore))
+ELITE_NODE(NamespaceDecl, Decl,
+    (name, Name, Identifier, Optional),
+    (body, Body, Block, One))
+
+ELITE_NODE(VisibleDecl, Decl,
+    (modifier, Modifier, Identifier, One),
+    (declaration, Declaration, Decl, One))
 
 ELITE_NODE(StructDecl, Decl,
     (name, Name, Identifier, One),

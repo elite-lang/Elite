@@ -131,3 +131,6 @@ add_test(NAME VariableFlow COMMAND ${CMAKE_COMMAND}
     -P "${CMAKE_CURRENT_SOURCE_DIR}/VariableFlow.cmake")
 add_test(NAME ProjectImports COMMAND ${CMAKE_COMMAND}
     -DELITE=$<TARGET_FILE:elite_cli> -P "${CMAKE_CURRENT_SOURCE_DIR}/ProjectImports.cmake")
+add_test(NAME NamespaceVisibility COMMAND ${CMAKE_COMMAND}
+    -DELITE=$<TARGET_FILE:elite_cli> -DSOURCE=${PROJECT_SOURCE_DIR}
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/Namespaces.cmake")

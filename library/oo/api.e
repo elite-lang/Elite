@@ -1,5 +1,5 @@
 // Shared Elite layout. Only a pointer crosses the C ABI.
-struct ObjectMethods {
+@private struct ObjectMethods {
     let update: Fn(Int, Int, Int);
     let inspect: Fn(Int, Int, Int);
 }

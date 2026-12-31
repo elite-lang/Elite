@@ -46,7 +46,7 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bind("DivAssign", "AssignExpr", "/=");
     bind("ModAssign", "AssignExpr", "%=");
     bindings.constructors["Elite.UnionFieldBare.VarDecl"] = {"Elite.VarDecl", {}, {}, {"initializer"}};
-    bindings.constructors["Elite.Stmt.EnumDeclTrailing"] = {"Elite.EnumDecl", {}};
+    bindings.constructors["Elite.Scoped.EnumDeclTrailing"] = {"Elite.EnumDecl", {}};
     bindings.constructors["Elite.Expr.MatchExprTrailing"] = {"Elite.MatchExpr", {}};
     bindings.constructors["Elite.Stmt.MatchStmtTrailing"] = {"Elite.MatchStmt", {}};
     bindings.constructors["Elite.Stmt.ImportBare"] = {"Elite.ImportDecl", {}};

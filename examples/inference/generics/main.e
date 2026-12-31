@@ -23,5 +23,9 @@ func main() -> Int {
     if (readPtr(&pair[0]) != 42 || usePair((xs: _) => xs[1], 42) != 42) { return 0; }
     let wide = (n: Int64) => n;
     if (applyTo(wide, x) != -2) { return 0; }
+    let initial: Int64 = math.zero();
+    let id: Fn(Int, Int) = math.identity;
+    let captured: _ = id(2);
+    if (initial != 0 || apply((x: _) => x + captured, take(40)) != 42) { return 0; }
     return a + b + box.value;
 }

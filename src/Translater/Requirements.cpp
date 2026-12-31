@@ -1,0 +1,254 @@
+#include "IRTranslate.h"
+#include "TypeSystem/ConstraintSolver.h"
+#include <algorithm>
+
+namespace Elite::Translater {
+namespace A = AST;
+namespace I = IR;
+using TypeSystem::Requirement;
+using K = I::TypeKind;
+
+Requirement Translation::requirement(A::TypeExpr expr) {
+    using Kind = Requirement::Kind;
+    if (expr.is<A::NamedType>()) return {Kind::Policy, expr.as<A::NamedType>().name()};
+    if (!expr.is<A::ApplyType>()) throw std::invalid_argument("Expected a type constraint");
+    auto call = expr.as<A::ApplyType>();
+    auto args = call.arguments();
+    auto kind = call.name();
+    if (kind == "Implements") {
+        if (args.size() != 1) throw std::invalid_argument("Expected Implements(Interface)");
+        auto& target = type(args.front());
+        if (target.kind != K::Struct) throw std::invalid_argument("Expected an OO interface");
+        return {Kind::Implements, {}, &target};
+    }
+    if (kind != "Member" && kind != "Method" && kind != "Operator")
+        throw std::invalid_argument("Unknown structural constraint: " + kind);
+    if (args.empty() || args.size() > 2 || !args.front().is<A::NamedType>())
+        throw std::invalid_argument("Expected " + kind + "(name[, type])");
+    auto name = args.front().as<A::NamedType>().name();
+    const auto* expected = args.size() == 2 ? &type(args[1]) : nullptr;
+    if (kind == "Operator") {
+        auto op = operatorToken(name);
+        if (!expected && (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">="))
+            expected = &builder.types.primitive(K::Bool);
+        return {Kind::Operator, op, expected};
+    }
+    if (kind == "Method" && expected && expected->kind != K::Function)
+        throw std::invalid_argument("Method requires a Fn signature");
+    return {kind == "Method" ? Kind::Method : Kind::Member, name, expected};
+}
+
+// Exact binary capabilities only. Never instantiate a generic or emit a call
+// to find out whether a candidate has a usable operator.
+const I::Type* Translation::binaryResult(const std::string& op, const I::Type& a, const I::Type& b) {
+    const auto* boolean = &builder.types.primitive(K::Bool);
+    if (a.kind == K::Struct || b.kind == K::Struct || a.kind == K::Enum || b.kind == K::Enum) {
+        const Callable* found = nullptr;
+        bool ambiguous = false;
+        for (auto c : candidates(op)) {
+            if (!c->function || c->comptime || !c->staticParameters.empty() ||
+                c->function->signature.parameters != I::Types{&a, &b}) continue;
+            if (found && found->definingUnit == &run && c->definingUnit != &run) continue;
+            ambiguous = found && (found->definingUnit == &run) == (c->definingUnit == &run);
+            found = c;
+        }
+        if (ambiguous) return nullptr;
+        if (found) return &found->function->signature.result;
+    }
+    if (&a != &b) return nullptr;
+    bool equality = op == "==" || op == "!=";
+    bool compare = equality || op == "<" || op == ">" || op == "<=" || op == ">=";
+    if (compare && (TypeSystem::numeric(a) || a.kind == K::String || a.kind == K::Pointer ||
+                    (equality && (a.kind == K::Bool || a.kind == K::Enum)))) return boolean;
+    if (a.kind == K::String && op == "+") return &a;
+    if (a.kind == K::Bool && (op == "&&" || op == "||")) return boolean;
+    if (TypeSystem::numeric(a) && (op == "+" || op == "-" || op == "*" || op == "/")) return &a;
+    if (a.kind == K::Integer && (op == "%" || op == "**" || op == "&" || op == "|" ||
+                                op == "^" || op == "<<" || op == ">>")) return &a;
+    return nullptr;
+}
+
+// Each alternative gets a fresh type environment. Never emit the user's
+// calls, captures or macro expansions while eliminating alternatives.
+struct Translation::LambdaProbe {
+    Translation& env;
+    unsigned& remaining;
+    bool& invalid;
+    std::map<std::string, const I::Type*> locals;
+    LambdaProbe* caller = nullptr;
+    std::map<std::string, A::Expr> arguments;
+    unsigned macroDepth = 0;
+
+    const I::Type* macro(A::MacroCall call, const I::Type* hint) {
+        if (macroDepth >= 32 || call.body() || !call.callee().is<A::Identifier>()) return nullptr;
+        auto source = env.probeMacro(call.callee().as<A::Identifier>().name());
+        if (!source) return nullptr;
+        auto& [owner, definition] = *source;
+        auto body = definition.body().statements();
+        auto params = definition.parameters();
+        auto actual = call.arguments();
+        if (body.size() != 1 || params.size() != actual.size()) return nullptr;
+        Translation frame(*owner);
+        LambdaProbe child{frame, remaining, invalid, {}, this, {}, macroDepth + 1};
+        for (size_t i = 0; i < params.size(); ++i)
+            child.arguments.emplace(params[i].name(), actual[i]);
+        auto last = body.front();
+        if (last.is<A::ReturnStmt>()) {
+            auto result = last.as<A::ReturnStmt>().value();
+            if (result) return child.probe(result.value(), hint);
+        }
+        if (last.is<A::ExprStmt>()) return child.probe(last.as<A::ExprStmt>().expression(), hint);
+        return nullptr;
+    }
+
+    const I::Type* call(A::CallExpr call, const I::Type* hint) {
+        auto callee = call.callee();
+        auto inputs = call.arguments();
+        std::string name, package;
+        const I::FunctionType* indirect = nullptr;
+        if (callee.is<A::Identifier>()) {
+            name = callee.as<A::Identifier>().name();
+            if (locals.contains(name) || arguments.contains(name) || env.lookup(name)) {
+                auto t = probe(callee);
+                if (!t) return nullptr;
+                indirect = dynamic_cast<const I::FunctionType*>(t);
+                if (!indirect) { invalid = true; return nullptr; }
+            }
+        } else if (callee.is<A::MemberExpr>()) {
+            auto member = callee.as<A::MemberExpr>();
+            name = member.member().name();
+            auto root = member.object();
+            while (root.is<A::MemberExpr>()) {
+                auto part = root.as<A::MemberExpr>();
+                package = "." + part.member().name() + package;
+                root = part.object();
+            }
+            if (!root.is<A::Identifier>()) return nullptr;
+            package = root.as<A::Identifier>().name() + package;
+            if (!env.visible.qualifiers.contains(package)) {
+                if (!member.object().is<A::Identifier>() || !locals.contains(package) ||
+                    locals.at(package)->kind == K::Struct) return nullptr;
+                inputs.insert(inputs.begin(), member.object());
+                package.clear();
+            }
+        } else return nullptr;
+
+        std::vector<Actual> actual;
+        for (auto arg : inputs) {
+            std::string key;
+            if (arg.is<A::NamedArg>()) {
+                key = arg.as<A::NamedArg>().name();
+                arg = arg.as<A::NamedArg>().value();
+            }
+            auto literal = env.literalType(arg);
+            bool deferred = env.inference() && env.resultOnlyCall(arg);
+            auto type = literal || deferred ? nullptr : probe(arg);
+            if (!type && !literal && !deferred && !arg.is<A::NullLiteral>()) return nullptr;
+            actual.push_back({key, arg, literal, type});
+        }
+        Callable local;
+        Candidates choices;
+        if (indirect) {
+            for (auto t : indirect->parameters) local.parameters.push_back({{}, t, nullptr, {}});
+            choices.push_back(&local);
+        } else {
+            choices = env.candidates(name, package);
+            if (choices.empty()) return nullptr;
+            if (!env.inference() && (choices.size() > 1 || choices.front()->generic)) return nullptr;
+            for (auto c : choices)
+                for (auto& param : c->parameters)
+                    if (!param.mode.empty()) return nullptr;
+        }
+        auto selection = env.selectOverload(choices, actual, hint, name);
+        auto best = selection.best;
+        if (!best || selection.tie) {
+            // A projection between OO views needs the full expression checker.
+            for (auto& arg : actual)
+                if (arg.type && arg.type->kind == K::Struct) return nullptr;
+            invalid = true;
+            return nullptr;
+        }
+        if (indirect) return &indirect->result;
+        if (best->record) return best->record;
+        if (!best->generic) return &best->function->signature.result;
+        Translation signature(*best->definingUnit);
+        for (size_t i = 0; i < selection.bindings.size(); ++i)
+            signature.symbols.emplace(best->variables[i].first, Meta{selection.bindings[i]});
+        return &signature.type(best->generic->result());
+    }
+
+    const I::Type* probe(A::Expr e, const I::Type* hint = nullptr) {
+        // Shared fuel bounds recursion and repeated expansion of lazy parameters.
+        if (!remaining) return nullptr;
+        --remaining;
+        if (e.is<A::CallExpr>()) return call(e.as<A::CallExpr>(), hint);
+        if (e.is<A::MacroCall>()) return macro(e.as<A::MacroCall>(), hint);
+        if (e.is<A::Identifier>()) {
+            auto name = e.as<A::Identifier>().name();
+            if (auto it = locals.find(name); it != locals.end()) return it->second;
+            if (auto it = arguments.find(name); it != arguments.end())
+                return caller->probe(it->second, hint);
+            if (auto b = env.lookup(name))
+                if (auto var = std::get_if<const I::VariableSymbol*>(b)) return &(*var)->type;
+            return nullptr;
+        }
+        if (e.is<A::BoolLiteral>()) return &env.builder.types.primitive(K::Bool);
+        if (e.is<A::StringLiteral>()) return &env.builder.types.primitive(K::String);
+        if (e.is<A::IntLiteral>()) return &env.builder.types.integer(32);
+        if (e.is<A::FloatLiteral>()) return &env.builder.types.floating();
+        if (e.is<A::MemberExpr>()) {
+            auto m = e.as<A::MemberExpr>();
+            auto base = probe(m.object());
+            if (!base) return nullptr;
+            if (auto ptr = dynamic_cast<const I::PointerType*>(base)) base = &ptr->element;
+            if (auto record = dynamic_cast<const I::StructType*>(base))
+                for (auto field : env.context.definition(record->symbol).fields)
+                    if (field->name == m.member().name()) return &field->type;
+            invalid = true;
+        }
+        if (e.is<A::UnaryExpr>()) {
+            auto u = e.as<A::UnaryExpr>();
+            auto operand = probe(u.operand());
+            if (!operand || operand->kind == K::Struct || operand->kind == K::Enum) return nullptr;
+            if (u.op() == "!") {
+                if (operand->kind != K::Bool) invalid = true;
+                return operand;
+            }
+            if (u.op() == "+" || u.op() == "-" || u.op() == "~") {
+                if (!TypeSystem::numeric(*operand) || (u.op() == "~" && operand->kind != K::Integer)) invalid = true;
+                return operand;
+            }
+        }
+        if (e.is<A::BinaryExpr>()) {
+            auto x = e.as<A::BinaryExpr>();
+            auto left = probe(x.left());
+            auto right = probe(x.right());
+            if (!left || !right || left->kind == K::Pointer || right->kind == K::Pointer) return nullptr;
+            if (left != right && TypeSystem::numeric(*left) && TypeSystem::numeric(*right)) return nullptr;
+            auto result = env.binaryResult(x.op(), *left, *right);
+            if (!result && left->kind != K::Struct && right->kind != K::Struct) invalid = true;
+            return result;
+        }
+        return nullptr;
+    }
+};
+
+bool Translation::lambdaCompatible(A::LambdaExpr lambda, const I::FunctionType& fn) {
+    auto args = lambda.parameters();
+    if (args.size() != fn.parameters.size()) return false;
+    unsigned remaining = 256;
+    bool invalid = false;
+    LambdaProbe probe{*this, remaining, invalid, {}, nullptr, {}};
+    for (size_t i = 0; i < args.size(); ++i)
+        probe.locals.emplace(args[i].name().name(), fn.parameters[i]);
+    auto body = lambda.body();
+    auto hint = TypeSystem::TypeTerm{fn.result}.concrete() ? &fn.result : nullptr;
+    auto result = probe.probe(body, hint);
+    if (invalid) return false;
+    if (!result || result == &fn.result || !TypeSystem::TypeTerm{fn.result}.concrete()) return true;
+    if (result->kind == K::Struct && fn.result.kind == K::Struct) return true;
+    if ((body.is<A::IntLiteral>() || body.is<A::FloatLiteral>()) && result->kind == fn.result.kind)
+        return true;
+    return implicitCost(*result, fn.result) >= 0;
+}
+}

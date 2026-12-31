@@ -1,6 +1,7 @@
 #pragma once
 #include "Elite/Translater/PassManager.h"
 #include "AST/EliteNodes.h"
+#include "TypeSystem/Requirement.h"
 #include "IR/IRBuilder.h"
 #include "Lifecycle.h"
 #include <functional>
@@ -81,6 +82,8 @@ private:
     Translation* layoutOwner = nullptr;
     struct Imports {
         std::map<std::string, Run*> units;
+        std::set<const Run*> peers;
+        bool accessible(const Run&, const std::string&) const;
         std::map<std::string, std::set<std::string>> qualifiers;
         template<class Table>
         Run& imported(const std::string&, Table Run::*, const std::string&,
@@ -204,8 +207,9 @@ private:
         bool comptime = false;
         std::vector<size_t> staticParameters;
         std::optional<AST::FunctionDecl> generic;
-        std::vector<std::pair<std::string, std::string>> variables;
+        std::vector<std::pair<std::string, TypeSystem::Requirements>> variables;
         IR::Types placeholders;
+        const IR::Type* resultPattern = nullptr;
     };
     Run* recordFamily(const std::string& name, const std::string& package = {}) const;
     Run* recordFamily(AST::Expr callee, std::string& name) const;
@@ -214,17 +218,41 @@ private:
     void defineFields(Callable&, AST::Block, bool, IR::Origin);
     void checkLayout(const IR::StructType&);
     const IR::Type& placeholder(size_t index);
+    const IR::FunctionSymbol& functionReference(const std::vector<const Callable*>&, const IR::FunctionType&, const std::string&);
+    struct ResultHint { AST::NodeRef node; const IR::Type* type = nullptr; } resultHint;
     bool declareGeneric(Callable&, AST::FunctionDecl);
-    bool satisfies(const IR::Type&, const std::string&);
-    const IR::Type* solveBounds(const IR::Types&, const std::string&, bool diagnose, Run* definition = nullptr);
+    bool satisfies(const IR::Type&, const TypeSystem::Requirement&);
+    TypeSystem::Requirement requirement(AST::TypeExpr);
+    std::string operatorToken(const std::string&);
+    const IR::Type* binaryResult(const std::string&, const IR::Type&, const IR::Type&);
+    bool lambdaCompatible(AST::LambdaExpr, const IR::FunctionType&);
+    const IR::Type* solveBounds(const IR::Types&, const TypeSystem::Requirements&, bool diagnose, Run* definition = nullptr);
     const IR::FunctionSymbol& specialize(const Callable&, const IR::Types&);
     int implicitCost(const IR::Type&, const IR::Type&);
     int overloadRank(int cost, int converted, int defaults, int generic);
     const IR::ValueExpr& resolveOverload(const std::vector<const Callable*>&, const std::vector<AST::Expr>&,
-                                        std::optional<AST::Expr>);
+                                        std::optional<AST::Expr>, const IR::Type*, const std::string&);
     const IR::ValueExpr& bindArguments(IR::Values, const std::vector<size_t>&, const Callable*,
                                        const std::function<const IR::ValueExpr&(IR::Values)>&);
     using Candidates = std::vector<const Callable*>;
+    struct Actual {
+        std::string keyword;
+        AST::Expr syntax;
+        const IR::Type* literal = nullptr;
+        const IR::Type* type = nullptr;
+        const IR::ValueExpr* value = nullptr;
+    };
+    struct Selection {
+        const Callable* best = nullptr;
+        IR::Types bindings;
+        std::vector<size_t> order;
+        bool tie = false;
+    };
+    const IR::Type* literalType(AST::Expr);
+    const Callable* resultOnlyCall(AST::Expr) const;
+    Selection selectOverload(const Candidates&, std::vector<Actual>&, const IR::Type*, const std::string&);
+    struct LambdaProbe;
+    std::optional<std::pair<Run*, AST::MacroDecl>> probeMacro(const std::string&);
     Candidates candidates(const std::string&, const std::string& package = {}) const;
     Candidates lookupCallee(AST::Expr);
     const Callable& resolve(const std::string&, const Candidates&, const std::vector<AST::Expr>&, IR::Values&);

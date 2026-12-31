@@ -25,3 +25,10 @@ func usePair(T: Type, f: Fn([T; 2], T), x: T) -> T {
     let pair: [T; 2] = [x, x];
     return f(pair);
 }
+
+func zero(T: Type(Integer)) -> T { return 0; }
+func identity(T: Type, x: T) -> T { return x; }
+func apply(f: Fn(Int, Int), x: Int) -> Int { return f(x); }
+func apply(f: Fn(Bool, Bool), x: Bool) -> Bool { return f(x); }
+func take(x: Int16) -> Int { return x; }
+func take(x: Bool) -> Int { return 0; }

@@ -31,3 +31,15 @@ func acceptType(rule: String, family: Int, bits: Int, name: String) -> Bool {
 // Reserve the two ranks after each concrete score for constrained (1)
 // and unconstrained (2) generic candidates with the same conversion cost.
 func genericRank(base: Int, kind: Int) -> Int { return base + kind; }
+
+// Operator requirement names are package policy. The compiler verifies the
+// actual binary signature before the generic body can be selected.
+func operatorToken(rule: String) -> String {
+    if (rule == "Add") { return "+"; }
+    if (rule == "Subtract") { return "-"; }
+    if (rule == "Multiply") { return "*"; }
+    if (rule == "Divide") { return "/"; }
+    if (rule == "Equal") { return "=="; }
+    if (rule == "Less") { return "<"; }
+    return "";
+}

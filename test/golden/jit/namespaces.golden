@@ -1,0 +1,29 @@
+#case reopened namespaces, package visibility, macro hygiene and anonymous local exports
+<<< app
+>>> --run {root}/test/fixtures/namespaces/app/main.e
+exit 42
+#case end
+#case package qualification disambiguates names and block imports stay local
+<<< app
+>>> --run {root}/test/fixtures/namespaces/app/qualified.e
+exit 42
+#case end
+#case anonymous module helpers and closure over a hidden runtime binding
+<<< main
+namespace {
+    const initial: Int = 40;
+    @public func answer() -> Fn(Int, Int) {
+        namespace {
+            let hidden = initial;
+            @public let add: Fn(Int, Int) = (x: Int) => x + hidden;
+        }
+        return add;
+    }
+}
+func main() -> Int {
+    let f = answer();
+    return f(2);
+}
+>>> --run
+exit 42
+#case end
