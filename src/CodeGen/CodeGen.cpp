@@ -1,6 +1,7 @@
 #include "Elite/CodeGen/CodeGen.h"
 #include "IR/Traversal.h"
 #include "Translater/IRTranslate.h"
+#include "IR/Reflection.h"
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/raw_ostream.h>
@@ -50,6 +51,7 @@ class Generator {
     llvm::Module& module;
     llvm::IRBuilder<> b;
     std::unordered_map<const FunctionSymbol*, llvm::Function*> functions;
+    std::unordered_map<const Type*, llvm::GlobalVariable*> descriptors;
     std::unordered_map<const VariableSymbol*, Value*> slots;
     std::unordered_map<const FunctionSymbol*, const FunctionDecl*> closures;
     std::unordered_map<const FunctionSymbol*, llvm::Function*> adapters;
@@ -141,6 +143,8 @@ class Generator {
         case TypeKind::String:
         case TypeKind::HeapArray:
         case TypeKind::Pointer:
+        case TypeKind::RuntimeType:
+        case TypeKind::Parameter:
         case TypeKind::Reference: return b.getPtrTy();
         case TypeKind::Integer:
             if (auto* i = dynamic_cast<const IntegerType*>(&t)) {
@@ -170,6 +174,10 @@ class Generator {
         for (auto* p : sig.parameters) {
             if (!p || p->kind == TypeKind::Void) fail(sig, "invalid parameter type");
             args.push_back(abiType(*p));
+        }
+        if (sig.result.kind == TypeKind::Parameter) {
+            args.push_back(b.getPtrTy());
+            return llvm::FunctionType::get(b.getVoidTy(), args, false);
         }
         if (environment) args.push_back(b.getPtrTy());
         return llvm::FunctionType::get(abiType(sig.result), args, false);
@@ -814,6 +822,94 @@ class Generator {
         return pair;
     }
 
+    // Address identity distinguishes even equal-sized, nominally different types.
+    // Do not give these constants unnamed_addr: their addresses are observable.
+    Value* descriptor(const Type& t) {
+        auto& global = descriptors[&t];
+        if (!global) {
+            auto size = module.getDataLayout().getTypeAllocSize(type(t)).getFixedValue();
+            // Independently compiled units must agree on built-in identities.
+            // User-defined types currently have identity within one import graph.
+            bool builtin = t.kind == TypeKind::Integer || t.kind == TypeKind::Float ||
+                           t.kind == TypeKind::String || t.kind == TypeKind::Bool;
+            global = new llvm::GlobalVariable(module, b.getInt64Ty(), true,
+                builtin ? llvm::GlobalValue::WeakODRLinkage : llvm::GlobalValue::PrivateLinkage,
+                b.getInt64(size), builtin ? "__elite.type." + typeName(t) : "elite.type");
+        }
+        return global;
+    }
+
+    Value* erased(const ValueExpr& input) {
+        auto* v = value(input);
+        if (input.type.kind == TypeKind::Parameter) return v;
+        auto* slot = scratch(v->getType(), "generic.arg");
+        b.CreateStore(v, slot);
+        return slot;
+    }
+
+    Value* resultStorage(const Type& result) {
+        if (result.kind != TypeKind::Parameter) return scratch(type(result), "generic.result");
+        // The enclosing function forwards its own unknown T. Allocate once
+        // per call site per frame, even if this expression occurs in a loop.
+        auto* fn = function(*current);
+        auto& entry = fn->getEntryBlock();
+        llvm::IRBuilder<> alloc(&entry, entry.begin());
+        auto* bytes = alloc.CreateLoad(b.getInt64Ty(), fn->getArg(0));
+        auto* slot = alloc.CreateAlloca(b.getInt8Ty(), bytes, "generic.result");
+        slot->setAlignment(llvm::Align(16));
+        return slot;
+    }
+
+    Value* genericCall(const GenericCallExpr& x) {
+        const auto& sig = x.function.signature;
+        std::vector<Value*> args{value(x.descriptor)};
+        for (size_t i = 0; i < x.arguments.size(); ++i) {
+            auto& arg = *x.arguments[i];
+            args.push_back(sig.parameters[i + 1]->kind == TypeKind::Parameter ? erased(arg) : value(arg));
+        }
+        Value* output = nullptr;
+        if (sig.result.kind == TypeKind::Parameter) {
+            output = resultStorage(x.type);
+            args.push_back(output);
+        }
+        auto* call = b.CreateCall(function(x.function), args);
+        convention(*call, sig);
+        for (size_t i = 0; i < x.arguments.size(); ++i)
+            if (sig.parameters[i + 1]->kind != TypeKind::Parameter) release(args[i + 1]);
+        if (!output) return call;
+        return x.type.kind == TypeKind::Parameter ? output : b.CreateLoad(type(x.type), output);
+    }
+
+    // A bound generic stores the entry and descriptor in a normal Fn value.
+    // It never needs a per-signature adapter or a heap environment.
+    Value* bindGeneric(const BoundGenericExpr& x) {
+        auto* env = scratch(environmentType(), "generic.env");
+        b.CreateStore(llvm::Constant::getNullValue(environmentType()), env);
+        b.CreateAlignedStore(function(x.function), env, llvm::Align(1));
+        auto* tag = b.CreateGEP(b.getPtrTy(), env, b.getInt32(1));
+        b.CreateAlignedStore(value(x.descriptor), tag, llvm::Align(1));
+        return b.CreateInsertValue(llvm::Constant::getNullValue(fnType()), b.CreateLoad(environmentType(), env), 2);
+    }
+
+    Value* boundCall(const Type& result, Value* env, const std::vector<Value*>& values) {
+        auto* code = b.CreateAlignedLoad(b.getPtrTy(), env, llvm::Align(1));
+        auto* tag = b.CreateGEP(b.getPtrTy(), env, b.getInt32(1));
+        std::vector<Value*> args{b.CreateAlignedLoad(b.getPtrTy(), tag, llvm::Align(1))};
+        for (auto* v : values) {
+            if (result.kind == TypeKind::Parameter) args.push_back(v);
+            else {
+                auto* slot = scratch(v->getType(), "generic.arg");
+                b.CreateStore(v, slot);
+                args.push_back(slot);
+            }
+        }
+        auto* output = resultStorage(result);
+        args.push_back(output);
+        auto* sig = llvm::FunctionType::get(b.getVoidTy(), std::vector<llvm::Type*>(args.size(), b.getPtrTy()), false);
+        b.CreateCall(sig, code, args);
+        return result.kind == TypeKind::Parameter ? output : b.CreateLoad(type(result), output);
+    }
+
     Value* call(const CallExpr& x) {
         Value* pair = nullptr;
         Value* callee = nullptr;
@@ -834,9 +930,36 @@ class Generator {
         } else fail(x, "unsupported call");
         std::vector<Value*> args;
         for (auto* arg : x.arguments) args.push_back(value(*arg));
-        if (env) args.push_back(env);
-        auto* result = b.CreateCall(signature(x.signature, env != nullptr), callee, args);
-        convention(*result, x.signature);
+        auto ordinary = [&]() -> Value* {
+            if (env) args.push_back(env);
+            auto* result = b.CreateCall(signature(x.signature, env != nullptr), callee, args);
+            convention(*result, x.signature);
+            return result;
+        };
+        Value* result;
+        // Both representations can flow through the same Fn parameter. The
+        // callee and arguments above are evaluated once before dispatch.
+        if (env && x.type.kind == TypeKind::Parameter) {
+            result = boundCall(x.type, env, args);
+        } else if (env && !args.empty() &&
+                   std::all_of(x.signature.parameters.begin(), x.signature.parameters.end(),
+                               [&](auto* p) { return p == &x.type; })) {
+            auto* shared = block("generic");
+            auto* normal = block("ordinary");
+            auto* merge = block("call.end");
+            b.CreateCondBr(b.CreateIsNull(callee), shared, normal);
+            b.SetInsertPoint(shared);
+            auto* a = boundCall(x.type, env, args);
+            b.CreateBr(merge);
+            b.SetInsertPoint(normal);
+            auto* c = ordinary();
+            b.CreateBr(merge);
+            b.SetInsertPoint(merge);
+            auto* phi = b.CreatePHI(type(x.type), 2);
+            phi->addIncoming(a, shared);
+            phi->addIncoming(c, normal);
+            result = phi;
+        } else result = ordinary();
         for (size_t i = 0; i < x.arguments.size(); ++i) release(args[i]);
         if (pair) release(pair);
         return result;
@@ -909,6 +1032,13 @@ class Generator {
     }
 
     Value* emit(const Expr& e) {
+        if (auto* x = dynamic_cast<const TypeValueExpr*>(&e)) return descriptor(x->represented);
+        if (auto* x = dynamic_cast<const TypeViewExpr*>(&e)) {
+            if (x->type.kind == TypeKind::Parameter) return erased(x->operand);
+            return b.CreateAlignedLoad(type(x->type), value(x->operand), llvm::Align(1));
+        }
+        if (auto* x = dynamic_cast<const GenericCallExpr*>(&e)) return genericCall(*x);
+        if (auto* x = dynamic_cast<const BoundGenericExpr*>(&e)) return bindGeneric(*x);
         if (auto* x = dynamic_cast<const SliceExpr*>(&e)) return slice(*x);
         if (auto* x = dynamic_cast<const AllocateExpr*>(&e)) return allocate(*x);
         if (auto* closure = dynamic_cast<const ClosureExpr*>(&e)) return pack(*closure);
@@ -1098,6 +1228,12 @@ class Generator {
         } else if (auto* x = dynamic_cast<const ReturnStmt*>(&s)) {
             if (&x->target != current) fail(s, "wrong return target");
             auto* result = x->result ? value(*x->result) : nullptr;
+            if (current->signature.result.kind == TypeKind::Parameter) {
+                auto* fn = function(*current);
+                auto* bytes = b.CreateLoad(b.getInt64Ty(), fn->getArg(0));
+                b.CreateMemCpy(fn->getArg(fn->arg_size() - 1), llvm::MaybeAlign(), result, llvm::MaybeAlign(), bytes);
+                result = nullptr;
+            }
             cleanup(x->onExit);
             if (result) b.CreateRet(result);
             else b.CreateRetVoid();
@@ -1157,6 +1293,11 @@ public:
         if (!d.captures.empty()) closures.emplace(&f, &d);
         auto* fn = llvm::Function::Create(signature(f.signature, !d.captures.empty()), linkage, name, module);
         convention(*fn, f.signature);
+        if (!f.signature.parameters.empty() && f.signature.parameters.front()->kind == TypeKind::RuntimeType) {
+            fn->addFnAttr(llvm::Attribute::NoInline);
+            fn->addFnAttr(llvm::Attribute::NoIPA);
+            fn->addFnAttr(llvm::Attribute::NoDuplicate);
+        }
         functions.emplace(&f, fn);
         for (unsigned i = 0; i < d.parameters.size(); ++i)
             fn->getArg(i)->setName(d.parameters[i]->name);

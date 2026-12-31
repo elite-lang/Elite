@@ -45,6 +45,8 @@ std::string typeName(const Type& type) {
         return text + typeName(fn->result) + ")";
     }
     switch (type.kind) {
+    case TypeKind::RuntimeType: return "Type";
+    case TypeKind::Parameter: return static_cast<const TypeParameter&>(type).symbol.name;
     case TypeKind::Bool: return "Bool";
     case TypeKind::String: return "String";
     case TypeKind::Void: return "Void";

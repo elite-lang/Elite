@@ -150,9 +150,12 @@ struct Trace {
     }
 
     void expr(const Expr& e) {
+        if (dynamic_cast<const TypeValueExpr*>(&e)) return;
         // For ordinary value operands structural order is evaluation order.
         // Accesses, calls and control flow have their own loan rules below.
-        if (dynamic_cast<const SliceExpr*>(&e) || dynamic_cast<const UnaryExpr*>(&e) ||
+        if (dynamic_cast<const TypeViewExpr*>(&e) || dynamic_cast<const GenericCallExpr*>(&e) ||
+            dynamic_cast<const BoundGenericExpr*>(&e) ||
+            dynamic_cast<const SliceExpr*>(&e) || dynamic_cast<const UnaryExpr*>(&e) ||
             dynamic_cast<const ConversionExpr*>(&e) || dynamic_cast<const PointerExpr*>(&e) ||
             dynamic_cast<const BinaryExpr*>(&e) || dynamic_cast<const CompareExpr*>(&e) ||
             dynamic_cast<const AllocateExpr*>(&e) ||

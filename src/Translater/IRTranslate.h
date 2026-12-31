@@ -29,7 +29,8 @@ public:
     // Map an import in a given unit to one or more independent source units.
     using Resolver = std::function<Units(const std::string&, const std::string&)>;
     Modules translateUnits(IR::IRContext&, const Units&, const Loader&, const Resolver&,
-                           bool allowScript = false) const;
+                           bool allowScript = false,
+                           const std::set<std::string>& ownershipProviders = {}) const;
     Modules translatePackage(IR::IRContext&, const std::string& entry, const Loader&) const;
 
     IRTranslate();
@@ -80,6 +81,12 @@ private:
     Translation* parent;
     const IR::FunctionSymbol* function;
     const IR::Symbol* localOwner;
+    const IR::TypeParameter* parameter = nullptr;
+    const IR::ParameterSymbol* descriptor = nullptr;
+    const IR::Type* refinement = nullptr;
+    bool isDescriptor(AST::Expr) const;
+    const IR::Type& typeArgument(AST::Expr);
+    const IR::ValueExpr& genericCall(const IR::FunctionSymbol&, const std::vector<AST::Expr>&);
     const IR::LabelSymbol* loop;
     const IR::LabelSymbol* region = nullptr;
     IR::Cleanups registered;
@@ -176,6 +183,7 @@ private:
         Run* definingUnit = nullptr;
         bool exported = false;
         const IR::ModuleSymbol* module = nullptr;
+        const IR::TypeParameter* parameter = nullptr;
         bool comptime = false;
         std::vector<size_t> staticParameters;
         std::optional<AST::FunctionDecl> generic;

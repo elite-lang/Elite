@@ -39,6 +39,22 @@ struct SemanticFile {
     }
 };
 
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.RuntimeGenerics") {
+    auto rejects = [&](std::string_view code, std::string_view reason) {
+        CHECK(diagnostic(code).find(reason) != std::string::npos);
+    };
+    rejects("func bad(T: Type, x: T) -> T { return x + x; }", "Expected equal numeric types");
+    rejects("func bad(T: Type, x: T) -> T { return 42; }", "does not match runtime T");
+    rejects("func bad(T: Type, x: T) -> T { if (T == Int) { return x; } return x + x; }",
+            "Expected equal numeric types");
+    rejects("func id(T: Type, x: T) -> T { return x; } func f() -> Int { return id(Int, true); }",
+            "Generic argument type mismatch");
+    rejects("func id(T: Type, x: T) -> T { return x; } func f() -> Int { return id(Void, 1); }",
+            "plain copyable");
+    rejects("func id(T: Type, x: T) -> T { return x; } func f() -> Int { return id(3, 1); }",
+            "Expected a compile-time Type");
+}
+
 TEST_CASE_FIXTURE(SemanticFile, "Slices check endpoints and produce strings or borrowed views") {
     auto& text = returned(translate(R"(func f() -> string { return eval("Elite"[1:4]); })"));
     CHECK_EQ(dynamic_cast<const IR::StringConstant&>(text).value, "lit");

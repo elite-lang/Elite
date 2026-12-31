@@ -6,7 +6,7 @@ namespace IR {
 
 enum class TypeKind {
     Void, Bool, Integer, Float, String, Pointer, Reference, HeapArray, Slice, Array, Tuple,
-    Function, Struct, Enum, Class, Interface, Variant, Closure, Dynamic, Parameter, Extension
+    Function, Struct, Enum, Class, Interface, Variant, Closure, Dynamic, Parameter, RuntimeType, Extension
 };
 
 struct Type : IRNode {
@@ -65,6 +65,8 @@ struct TupleType final : Type {
 
 enum class Convention { Elite, C };
 // Mirrors the native Fn ABI. A null owner selects inline storage.
+// For a bound generic, entry is null and the inline payload holds
+// the shared code pointer followed by the runtime descriptor pointer.
 struct FunctionStorage {
     void* entry;
     void* owner;

@@ -22,6 +22,7 @@ if(MSVC)
 endif()
 set_target_properties(Elite PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 
+target_sources(Elite PRIVATE src/ELP/Package.cpp)
 target_sources(Elite PRIVATE library/variant/src/Expand.cpp)
 target_sources(Elite PRIVATE
     library/oo/src/Expand.cpp
@@ -35,8 +36,6 @@ target_include_directories(Elite PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURC
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/Parser/Elite.sdf3)
 file(READ src/Parser/Elite.sdf3 ELITE_SOURCE)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS packages/ownership/Ownership.sdf3)
-file(READ packages/ownership/Ownership.sdf3 OWNERSHIP_SOURCE)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS library/variant.sdf3)
 file(READ library/variant.sdf3 VARIANT_SOURCE)
 configure_file(src/Parser/EliteSource.h.in generated/EliteSource.h @ONLY)
@@ -67,6 +66,10 @@ if(ELITE_BUILD_CODEGEN)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         find_program(ELITE_LLC NAMES llc-23 llc HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
         if(ELITE_LLC)
+            target_compile_definitions(elite_cli PRIVATE
+                ELITE_LLVM_LIBDIR="${LLVM_LIBRARY_DIRS}"
+                ELITE_LLC="${ELITE_LLC}" ELITE_CXX="${CMAKE_CXX_COMPILER}"
+                ELITE_RUNTIME="$<TARGET_FILE:runtime>")
             add_subdirectory(library/oo)
         endif()
     endif()

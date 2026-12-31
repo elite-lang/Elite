@@ -4,6 +4,51 @@
 
 Run commands from the repository root after [building Elite](../README.md#build-and-test). The examples assume an LLVM-enabled build in `build`.
 
+## Publish an Elite library
+
+```sh
+build/bin/elite --lib examples/generics/operations.e -o operations.elp
+build/bin/elite --inspect operations.elp
+mkdir -p consumer
+cp examples/generics/main.e consumer/
+build/bin/elite --check consumer/main.e
+build/bin/elite --run consumer/main.e
+echo $?  # 42
+```
+
+Only the last run needs LLVM. Use `--lib packages/ownership` to publish a
+directory. The default output is the input stem plus `.elp` in the working
+directory. Directory packages publish direct .e files and .sdf3 grammars.
+Publish dependencies separately, keeping the import hierarchy. Each search
+location prefers a .e file, then a source directory, then an .elp archive.
+A top-level import enables the package's grammar for that file.
+
+The [ELP v1 API and format](../src/ELP/README.md) preserve binary syntax trees
+including private definitions. The consuming compiler reconstructs compile-time
+and runtime behavior. Inspecting records does not evaluate library code.
+Compile only trusted packages.
+
+## Build a native executable
+
+On native Linux, configure with `ELITE_BUILD_CODEGEN=ON` and the matching LLVM 23
+`llc` in the LLVM tools directory. Build the `elite_cli` target. The driver uses
+the configured C++ compiler to link the generated object with Elite's static runtime.
+
+```sh
+build/bin/elite --build examples/generics/main.e -o demo
+./demo
+echo $?  # 42
+build/bin/elite --build test/fixtures/packages/app
+./a.out
+echo $?  # 12
+```
+
+Use a file or package directory with one `func main() -> Int`. The output defaults
+to `a.out` in the current directory. The executable needs compatible system libraries
+but runs without Elite or LLVM. The driver uses build-time paths for the tools and
+runtime archive. Keep them available when compiling. JIT library loading via
+`--load` is only available with `--run`.
+
 ## Run Elite source
 
 After building with LLVM enabled, run trusted source in the current process.
@@ -236,8 +281,8 @@ release entry points.
 ### Ownership checks
 
 Place the [ownership package](../packages/ownership) beside your application
-directory and add `import ownership;` in each checked file. The compiler embeds
-the package grammar at build time and evaluates the imported Elite rules during
+directory and add `import ownership;` in each checked file. The compiler reads
+the grammar from the directory or `ownership.elp` and evaluates Elite rules during
 translation. Run these checks from the repository root.
 
 ```sh

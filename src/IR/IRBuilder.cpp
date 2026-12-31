@@ -16,7 +16,7 @@ const FloatType& TypeContext::floating(unsigned bits) {
 
 const Type& TypeContext::primitive(TypeKind kind) {
     if (kind != TypeKind::Void && kind != TypeKind::Bool &&
-        kind != TypeKind::String && kind != TypeKind::Dynamic)
+        kind != TypeKind::String && kind != TypeKind::Dynamic && kind != TypeKind::RuntimeType)
         throw std::invalid_argument("Expected a primitive type");
     for (auto t : ctx.types)
         if (t->kind == kind) return *t;
