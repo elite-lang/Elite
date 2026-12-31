@@ -50,6 +50,21 @@ check_case(branch_local "if (x == 1) { let p = new Int(2); delete p; } return x;
 check_case(freed "let p = new Int(1); delete p; return *p;" "use after delete for p")
 check_case(deferred "let p = new Int(1); defer delete p; let q := p; return *q;" "use after move for p")
 
+# Only paths reaching the same continuation must agree.
+check_case(return_move "if (x == 1) { let y := x; return y; } return x;" ok)
+check_case(edge_loan "let v = ref x; if (x == 1) { x = 2; } else { let y = v; } return x;" ok)
+check_case(edge_conflict "let v = ref x; if (x == 1) { x = 2; } return v;" "conflicting borrow for x")
+check_case(loop_exit "let v = ref x; while (v > 0) { x = 2; break; } return x;" ok)
+check_case(loop_continue "let v = ref x; while (v > 0) { x = 2; continue; } return x;" "conflicting borrow for x")
+check_case(slice_backedge "let a = [1, 2]; let v = a[:]; while (x > 0) { let n = v[0]; a[0] = n; x = 0; } return x;" "conflicting borrow for a")
+check_case(slice_exit "let a = [1, 2]; let v = a[:]; while (x > 0) { let n = v[0]; a[0] = n; break; } return x;" ok)
+check_case(loop_local "while (x > 0) { let v = ref x; let n = v; x = n - 1; } return x;" ok)
+check_case(loop_backedge "while (x > 0) { let n := x; x = n - 1; continue; } return x;" ok)
+check_case(return_cleanup "let p = new Int(1); defer delete p; if (x == 1) { let q := p; return *q; } return *p;" "use after move for p")
+check_case(break_cleanup "while (x > 0) { let p = new Int(1); defer delete p; let q := p; break; } return x;" "use after move for p")
+check_case(continue_cleanup "while (x > 0) { let p = new Int(1); defer delete p; let q := p; continue; } return x;" "use after move for p")
+check_case(slice_branch "let a = [1, 2]; let b = a[:]; if (x == 1) { a[0] = 3; } else { return b[0]; } return a[0];" ok)
+
 # Both directions use the same fixtures. Only the middle module imports the rules.
 file(WRITE "${root}/app/checked.e" "import ownership;
 func get(n: ref Int) -> Int { return n; }
@@ -125,6 +140,11 @@ file(READ "${root}/ownership/check.e" rules)
 string(REPLACE "func moveOut(s: Int) -> Int {" "func moveOut(s: Int) -> Int { if (s == 0) { return -3; }" rules "${rules}")
 file(WRITE "${root}/ownership/check.e" "${rules}")
 check_case(custom_policy "let y := x; return y;" "conflicting borrow for x")
+
+# The framework delegates merge policy to Elite as well as individual accesses.
+string(REPLACE "func joinOwner(a: Int, b: Int) -> Int {" "func joinOwner(a: Int, b: Int) -> Int { if (a == b) { return -8; }" rules "${rules}")
+file(WRITE "${root}/ownership/check.e" "${rules}")
+check_case(custom_join "if (x == 1) { x = 3; } return x;" "inconsistent ownership across paths for x")
 
 file(WRITE "${root}/app/plain.e" "// import ownership;
 func main() -> Int { let x = 1; let y := x; return y; }

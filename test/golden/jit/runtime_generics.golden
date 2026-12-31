@@ -1,0 +1,43 @@
+#case one compiled body for direct calls, bound values and runtime forwarding
+<<< app
+>>> --run {root}/examples/generics/main.e
+exit 42
+#case end
+#case descriptor identity and refinement on the false edge
+<<< kinds
+struct A { let n: Int; }
+struct B { let n: Int; }
+func score(T: Type, x: T) -> Int {
+    if (A == T) { return x.n; }
+    if (T != Int) { return 10; } else { return x + 1; }
+}
+func main() -> Int {
+    return score(A, A(20)) + score(B, B(99)) + score(Int, 11);
+}
+>>> --run
+exit 42
+#case end
+#case same higher-order call site accepts a closure and a bound generic
+<<< callable
+func first(T: Type, x: T) -> T { return x; }
+func invoke(f: Fn(Int, Int), x: Int) -> Int { return f(x); }
+func main() -> Int {
+    let y = 2;
+    let g: Fn(Int, Int) = (n: Int) => n + y;
+    return invoke(first(Int), 20) + invoke(g, 20);
+}
+>>> --run
+exit 42
+#case end
+#case bind a runtime type inside another generic
+<<< unknown
+func pick(T: Type, a: T, b: T) -> T { return b; }
+func outer(U: Type, x: U, y: U) -> U {
+    let f = pick(U);
+    let tmp: U = y;
+    return f(x, tmp);
+}
+func main() -> Int { return outer(Int, 0, 42); }
+>>> --run
+exit 42
+#case end

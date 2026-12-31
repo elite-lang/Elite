@@ -1,6 +1,46 @@
 # 动态类型、泛型共享与运行时特化
 
-[专题目录](README.md) · [合并稿第 10 章](../Elite-design.md#elite-10) · D13、D14 · 首节记录已实现功能，其余为候选设计
+[专题目录](README.md) · [合并稿第 10 章](../Elite-design.md#elite-10) · D13、D14 · 共享泛型已实现原型，运行时特化仍在讨论
+
+## 一个泛型函数只生成一份机器码
+
+**已确认**　编译函数时可以完全不知道 T 的具体取值。函数内部能根据运行时 T 选择逻辑。无论调用接口有多少种，同一目标上的这个泛型函数只生成一份机器码。下文的特化方案不适用于这种函数。
+
+**已实现的原型**　[泛型库](../../examples/generics/operations.e)可以在没有调用者的情况下独立编译。
+
+```elite
+func combine(T: Type, a: T, b: T) -> T {
+    if (T == Int) { return a + b; }
+    if (T == Float) { return a * b; }
+    if (T == String) { return a + b; }
+    return a;
+}
+
+func forward(T: Type, a: T, b: T) -> T {
+    return combine(T, a, b);
+}
+```
+
+[调用示例](../../examples/generics/main.e)中，调用者既可以直接传入类型和值，也可以只绑定类型，得到可传给高阶函数的普通函数值。
+
+```elite
+let add: Fn(Int, Int, Int) = operations.combine(Int);
+let multiply = operations.combine(Float);
+let n = add(20, 22);
+let x = multiply(2.0, 3.0);
+let name = operations.forward(String, "El", "ite");
+```
+
+在定义泛型的文件中，若顶层导入 `inference`，符合其推断规则的声明优先采用编译期特化。需要共享单份机器码时，可将泛型定义放在未导入 `inference` 的独立文件中。调用方可以单独启用类型推断。
+
+首个参数声明为 `T: Type`。调用处检查各个 T 参数和结果是否一致。编译 forward 时无需知道 T 的具体类型，它把收到的类型描述原样传给 combine。只绑定类型的写法目前要求值参数和返回值都是 T。
+
+直接判断 `T == Int` 会在真分支中将 T 细化为 Int，判断 `T != Int` 则在假分支中细化。未细化时可以复制、转发或返回 T，不能直接写 `a + b`。默认返回 a 是本例的选择。原型支持可按位复制的值，包括整数、浮点数、布尔值、字符串、枚举以及满足条件的记录和定长数组。指针、动态数组、函数值和需要管理生命周期的类型不能作为 T。
+
+**内部调用约定**　调用者传递类型描述指针和各个 T 实参的地址。若结果为 T，调用者还在末尾传入结果存储地址。描述的地址标识类型，描述中的大小用于复制数据。绑定后的函数值保存共享入口和类型描述，无需为每种类型生成跳板。不能把共享入口直接转成不同签名的 C 函数指针。用户定义类型的身份目前只在同一导入图内保证，跨动态库的稳定 ABI 尚未确定。
+
+**验证**　运行 `elite --run examples/generics/main.e` 应返回 42。[GenericABI 测试](../../test/GenericABI.cmake)分别编译独立库和包含调用者的程序，在 LLVM O3 优化后检查每个目标文件中 combine 和 forward 各有一个代码符号。[外部调用者](../../test/GenericABI.cpp)传入库中未声明的 37 字节值，验证完整复制。它还传入两个大小相同的类型，验证只有 Int 进入整数分支。
+
 
 ## 已实现的标准库特化
 

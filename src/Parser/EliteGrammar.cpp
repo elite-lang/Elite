@@ -45,6 +45,7 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bind("MulAssign", "AssignExpr", "*=");
     bind("DivAssign", "AssignExpr", "/=");
     bind("ModAssign", "AssignExpr", "%=");
+    bindings.constructors["Elite.UnionFieldBare.VarDecl"] = {"Elite.VarDecl", {}, {}, {"initializer"}};
     bindings.constructors["Elite.Stmt.EnumDeclTrailing"] = {"Elite.EnumDecl", {}};
     bindings.constructors["Elite.Expr.MatchExprTrailing"] = {"Elite.MatchExpr", {}};
     bindings.constructors["Elite.Stmt.MatchStmtTrailing"] = {"Elite.MatchStmt", {}};
@@ -58,23 +59,6 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bindings.constructors["Elite.Stmt.FunctionDecl"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};
 }
 
-Grammar::Parser ownershipParser()
-{
-    Grammar grammar;
-    AstBindings bindings;
-    loadElite(grammar, bindings);
-    grammar.loadSource({"Ownership.sdf3", ownershipSource});
-    auto& rules = bindings.constructors;
-    rules["Ownership.Place.Field"] = {"Elite.MemberExpr"};
-    rules["Ownership.Place.Element"] = {"Elite.IndexExpr"};
-    rules["Elite.Type.SharedRef"] = {"Elite.RefType", {{"mode", "ref"}}};
-    rules["Elite.Type.MutableRef"] = {"Elite.RefType", {{"mode", "mut ref"}}};
-    rules["Elite.Expr.Borrow"] = {"Elite.UnaryExpr", {{"op", "ref"}}};
-    rules["Elite.Expr.BorrowMut"] = {"Elite.UnaryExpr", {{"op", "mut ref"}}};
-    rules["Elite.Stmt.MoveDecl"] = {"Elite.MoveDecl"};
-    rules["Elite.Stmt.Move"] = {"Elite.MoveStmt"};
-    return grammar.compile("Ownership", {}, bindings);
-}
 
 Grammar::Parser eliteParser()
 {

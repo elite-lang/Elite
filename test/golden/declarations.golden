@@ -71,3 +71,13 @@ return quote { $(x) + 1 };
 >>> ast 4
 Elite.Program(statements=[Elite.ReturnStmt(value=Elite.QuoteExpr(fragment=Elite.BinaryExpr(op="+", left=Elite.SpliceExpr(expression=Elite.Identifier(name="x")), right=Elite.IntLiteral(value=1))))])
 #case end
+#case explicit discriminants and overlapping fields
+<<< 1
+enum Code: UInt8 { Start = 41, Next }
+>>> ast 1
+Elite.Program(statements=[Elite.EnumDecl(name=Elite.Identifier(name="Code"), underlying=Elite.NamedType(name="UInt8"), variants=[Elite.EnumCase(name=Elite.Identifier(name="Start"), initializer=Elite.IntLiteral(value=41)), Elite.EnumCase(name=Elite.Identifier(name="Next"), initializer=none)])])
+<<< 2
+union Bits { raw: UInt32; value: Float32; }
+>>> ast 2
+Elite.Program(statements=[Elite.UnionDecl(name=Elite.Identifier(name="Bits"), body=Elite.Block(statements=[Elite.VarDecl(name=Elite.Identifier(name="raw"), type=Elite.NamedType(name="UInt32"), initializer=none), Elite.VarDecl(name=Elite.Identifier(name="value"), type=Elite.NamedType(name="Float32"), initializer=none)]))])
+#case end

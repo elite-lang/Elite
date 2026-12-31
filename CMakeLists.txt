@@ -22,14 +22,20 @@ if(MSVC)
 endif()
 set_target_properties(Elite PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 
-target_sources(Elite PRIVATE library/oo/src/Expand.cpp src/IR/Aggregates.cpp src/IR/Reflection.cpp src/IR/IRBuilder.cpp src/Translater/Ownership.cpp src/Translater/Comptime.cpp src/Translater/IRTranslate.cpp src/Translater/SourcePackages.cpp src/Translater/Reflection.cpp)
+target_sources(Elite PRIVATE src/ELP/Package.cpp)
+target_sources(Elite PRIVATE library/variant/src/Expand.cpp)
+target_sources(Elite PRIVATE
+    library/oo/src/Expand.cpp
+    src/IR/Aggregates.cpp src/IR/ControlFlow.cpp src/IR/IRBuilder.cpp
+    src/IR/Print.cpp src/IR/Reflection.cpp src/IR/Traversal.cpp
+    src/Translater/Comptime.cpp src/Translater/IRTranslate.cpp src/Translater/Optimize.cpp
+    src/Translater/Ownership.cpp src/Translater/PassManager.cpp
+    src/Translater/Reflection.cpp src/Translater/SourcePackages.cpp src/Translater/TypeInference.cpp)
 target_sources(Elite PRIVATE src/Parser/Sdf.cpp src/Parser/Sglr.cpp src/Parser/Recovery.cpp src/Parser/Imploder.cpp)
 target_include_directories(Elite PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/Parser>")
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/Parser/Elite.sdf3)
 file(READ src/Parser/Elite.sdf3 ELITE_SOURCE)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS packages/ownership/Ownership.sdf3)
-file(READ packages/ownership/Ownership.sdf3 OWNERSHIP_SOURCE)
 # Embed source modules so an installed compiler needs no checkout or search path.
 function(embed_elite_sources output directory prefix)
     file(GLOB sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${directory}/*.e")
@@ -46,6 +52,8 @@ embed_elite_sources(ELITE_STD_MODULES library/std "std.")
 embed_elite_sources(ELITE_STD_TEMPLATES library/std/templates "")
 target_sources(Elite PRIVATE src/Parser/StdSpecialization.cpp)
 configure_file(src/Translater/StandardLibrary.h.in generated/StandardLibrary.h @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS library/variant.sdf3)
+file(READ library/variant.sdf3 VARIANT_SOURCE)
 configure_file(src/Parser/EliteSource.h.in generated/EliteSource.h @ONLY)
 target_include_directories(Elite PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_sources(Elite PRIVATE src/Parser/EliteGrammar.cpp src/Parser/SyntaxImports.cpp)
@@ -74,6 +82,10 @@ if(ELITE_BUILD_CODEGEN)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         find_program(ELITE_LLC NAMES llc-23 llc HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
         if(ELITE_LLC)
+            target_compile_definitions(elite_cli PRIVATE
+                ELITE_LLVM_LIBDIR="${LLVM_LIBRARY_DIRS}"
+                ELITE_LLC="${ELITE_LLC}" ELITE_CXX="${CMAKE_CXX_COMPILER}"
+                ELITE_RUNTIME="$<TARGET_FILE:runtime>")
             add_subdirectory(library/oo)
         endif()
     endif()

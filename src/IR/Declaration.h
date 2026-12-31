@@ -23,7 +23,7 @@ struct FunctionDecl final : Declaration {
         : Declaration(c, std::move(o), f), function(f), parameters(std::move(p)), body(b), isPublic(visible),
           captures(std::move(env)) {
         for (auto capture : captures) {
-            if (!capture || capture->owner != &f || capture->writable || !b)
+            if (!capture || capture->owner != &f.frame || capture->writable || !b)
                 throw std::invalid_argument("Invalid closure binding");
             c.check(*capture);
         }
@@ -32,7 +32,7 @@ struct FunctionDecl final : Declaration {
         if (types.size() != parameters.size()) throw std::invalid_argument("Parameter count");
         for (std::size_t i = 0; i < types.size(); ++i) {
             auto param = parameters[i];
-            if (!param || param->owner != &f || &param->type != types[i])
+            if (!param || param->owner != &f.frame || &param->type != types[i])
                 throw std::invalid_argument("Invalid function parameter");
         }
     }
@@ -46,14 +46,15 @@ struct EnumDecl final : Declaration {
 
 struct StructDecl final : Declaration {
     const TypeSymbol& record;
+    const bool isUnion;
     const std::vector<const FieldSymbol*> fields;
     const FieldSymbol& field(const std::string& name) const {
         for (auto f : fields)
             if (f->name == name) return *f;
         throw std::invalid_argument("Unknown field: " + record.name + "." + name);
     }
-    StructDecl(IRContext& c, Origin o, const TypeSymbol& s, std::vector<const FieldSymbol*> fs)
-        : Declaration(c, std::move(o), s), record(s), fields(std::move(fs)) {
+    StructDecl(IRContext& c, Origin o, const TypeSymbol& s, std::vector<const FieldSymbol*> fs, bool overlap = false)
+        : Declaration(c, std::move(o), s), record(s), isUnion(overlap), fields(std::move(fs)) {
         for (auto f : fields)
             if (!f || f->owner != &s) throw std::invalid_argument("Wrong field owner");
     }

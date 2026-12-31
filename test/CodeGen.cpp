@@ -1,3 +1,4 @@
+#include "IR/Traversal.h"
 #include "Elite/CodeGen/CFunction.h"
 #include "Elite/CodeGen/CodeGen.h"
 #include "Translater/IRTranslate.h"
@@ -33,6 +34,23 @@ TEST_CASE("Fixed array views use the original storage") {
     CHECK(ir.find("@calloc") == std::string::npos);
     CHECK(ir.find("@llvm.memcpy") == std::string::npos);
     CHECK(ir.find("load [2 x i32]") == std::string::npos);
+}
+
+TEST_CASE("Rewritten semantic modules lower independently") {
+    IR::IRContext ctx;
+    IR::IRBuilder b(ctx);
+    const auto& owner = ctx.create<IR::ModuleSymbol>({}, "example");
+    const auto& i = b.types.integer(32);
+    CodeGen::CFunction f(ctx, owner, "answer", i, {});
+    const auto& original = b.integer(i, 7);
+    const auto& fn = f.define({&f.ret(original)});
+    const auto& module = ctx.create<IR::Module>({}, owner, IR::Declarations{&fn});
+    const auto& next = IR::rewrite(ctx, module, [&](const IR::IRNode& n) -> const IR::IRNode& {
+        if (&n == &original) return b.integer(i, 42);
+        return n;
+    });
+    CHECK(CodeGen::emitIR(dynamic_cast<const IR::Module&>(next)).find("ret i32 42") != std::string::npos);
+    CHECK(CodeGen::emitIR(module).find("ret i32 7") != std::string::npos);
 }
 
 TEST_CASE("Parsed program generates verified IR") {

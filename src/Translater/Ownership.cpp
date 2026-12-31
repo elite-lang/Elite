@@ -1,3 +1,6 @@
+#include "IR/ControlFlow.h"
+#include "IR/DataFlow.h"
+#include "IR/Traversal.h"
 #include "Ownership.h"
 #include <algorithm>
 #include <map>
@@ -11,7 +14,7 @@ using Binding = const VariableSymbol*;
     throw OwnershipError(at, reason);
 }
 
-enum class Op { Read, Write, Replace, Move, Drop, Shared, Exclusive, End, Forget, Fork, Else, Join };
+enum class Op { Read, Write, Replace, Move, Drop, Shared, Exclusive, End, Declare, Point, Exit };
 struct Event {
     Op op;
     const Origin& at;
@@ -25,8 +28,67 @@ struct Trace {
     const Ownership& metadata;
     Binding confined = nullptr;
     std::vector<Event> events;
-    std::map<const IRNode*, size_t> last;
-    std::map<const IRNode*, size_t> created;
+    FlowEdges edges;
+    std::set<Binding> locals;
+    std::map<const IRNode*, Binding> parents;
+    std::map<const IRNode*, const Origin*> starts;
+    size_t cursor = 0;
+
+    size_t point(Event event) {
+        events.push_back(event);
+        edges.emplace_back();
+        return events.size() - 1;
+    }
+
+    void emit(Event event) {
+        auto next = point(event);
+        edges[cursor].push_back(next);
+        cursor = next;
+        if (event.op == Op::Exclusive || event.op == Op::Shared) {
+            parents[event.loan] = event.owner;
+            starts[event.loan] = &event.at;
+        }
+    }
+
+    // Splice ordered expression events between statement CFG boundaries.
+    void graph(const ControlFlow& cfg, const Origin& origin) {
+        auto reachable = cfg.reachable();
+        std::vector<size_t> ids;
+        for (auto& vertex : cfg.vertices)
+            ids.push_back(point({Op::Point, vertex.node ? vertex.node->origin : origin}));
+        edges[cursor].push_back(ids[cfg.entry]);
+        for (size_t i = 0; i < ids.size(); ++i) {
+            auto& vertex = cfg.vertices[i];
+            if (!vertex.node || !reachable[i]) continue;
+            cursor = ids[i];
+            if (auto e = dynamic_cast<const Expr*>(vertex.node)) expr(*e);
+            else stmt(dynamic_cast<const Stmt&>(*vertex.node));
+            for (auto successor : vertex.successors) edges[cursor].push_back(ids[successor]);
+        }
+        cursor = ids[ControlFlow::exit];
+    }
+
+    void build(const IRNode& node) {
+        cursor = point({Op::Point, node.origin});
+        if (auto body = dynamic_cast<const BlockStmt*>(&node)) {
+            graph(ControlFlow(*body), node.origin);
+            events[cursor].op = Op::Exit;
+        } else {
+            expr(dynamic_cast<const Expr&>(node));
+            emit({Op::Exit, node.origin});
+        }
+    }
+
+    void alternatives(const Expr& e, const Values& branches) {
+        auto fork = cursor;
+        auto join = point({Op::Point, e.origin});
+        for (auto branch : branches) {
+            cursor = fork;
+            if (branch) expr(*branch);
+            edges[cursor].push_back(join);
+        }
+        cursor = join;
+    }
 
     Binding root(const PlaceExpr& p, bool dereferenced = false) {
         if (auto x = dynamic_cast<const LocalRefExpr*>(&p)) return &x->variable;
@@ -58,8 +120,7 @@ struct Trace {
         if (!v) return nullptr;
         if (metadata.references.contains(v) && (op == Op::Move || op == Op::Drop))
             fail(p.origin, "cannot consume reference " + v->name);
-        if (created.contains(v)) last[v] = events.size();
-        events.push_back({op, p.origin, v});
+        emit({op, p.origin, v});
         return v;
     }
 
@@ -69,10 +130,8 @@ struct Trace {
         if (!owner && dynamic_cast<const MaterializeExpr*>(&a.place)) return false;
         if (!owner || (!argument && metadata.references.contains(owner)))
             fail(a.origin, "a reborrow requires a call argument");
-        if (created.contains(owner)) last[owner] = events.size();
         bool mut = dynamic_cast<const PointerType&>(a.type).writable;
-        created[key] = last[key] = events.size();
-        events.push_back({mut ? Op::Exclusive : Op::Shared, a.origin, owner, key});
+        emit({mut ? Op::Exclusive : Op::Shared, a.origin, owner, key});
         return true;
     }
 
@@ -91,10 +150,17 @@ struct Trace {
     }
 
     void expr(const Expr& e) {
-        if (auto x = dynamic_cast<const SliceExpr*>(&e)) {
-            expr(x->object);
-            if (x->lower) expr(*x->lower);
-            if (x->upper) expr(*x->upper);
+        if (dynamic_cast<const TypeValueExpr*>(&e)) return;
+        // For ordinary value operands structural order is evaluation order.
+        // Accesses, calls and control flow have their own loan rules below.
+        if (dynamic_cast<const TypeViewExpr*>(&e) || dynamic_cast<const GenericCallExpr*>(&e) ||
+            dynamic_cast<const BoundGenericExpr*>(&e) ||
+            dynamic_cast<const SliceExpr*>(&e) || dynamic_cast<const UnaryExpr*>(&e) ||
+            dynamic_cast<const ConversionExpr*>(&e) || dynamic_cast<const PointerExpr*>(&e) ||
+            dynamic_cast<const BinaryExpr*>(&e) || dynamic_cast<const CompareExpr*>(&e) ||
+            dynamic_cast<const AllocateExpr*>(&e) ||
+            dynamic_cast<const AggregateExpr*>(&e)) {
+            forEachChild(e, [&](const IRNode& child) { expr(dynamic_cast<const Expr&>(child)); });
             return;
         }
         if (dynamic_cast<const ConstantExpr*>(&e) || dynamic_cast<const FunctionRefExpr*>(&e)) return;
@@ -103,7 +169,6 @@ struct Trace {
             access(x->place, x->place.writable ? Op::Write : Op::Read);
             return;
         }
-        if (auto x = dynamic_cast<const PointerExpr*>(&e)) { expr(x->left); return expr(x->right); }
         if (auto x = dynamic_cast<const PointerUpdateExpr*>(&e)) {
             access(x->target, Op::Write);
             return expr(x->offset);
@@ -127,20 +192,6 @@ struct Trace {
             access(x->target, Op::Write);
             return;
         }
-        if (auto x = dynamic_cast<const UnaryExpr*>(&e)) return expr(x->operand);
-        if (auto x = dynamic_cast<const ConversionExpr*>(&e)) return expr(x->operand);
-        if (auto x = dynamic_cast<const BinaryExpr*>(&e)) { expr(x->left); return expr(x->right); }
-        if (auto x = dynamic_cast<const CompareExpr*>(&e)) { expr(x->left); return expr(x->right); }
-        if (auto x = dynamic_cast<const LogicalExpr*>(&e)) { expr(x->left); return expr(x->right); }
-        if (auto x = dynamic_cast<const AllocateExpr*>(&e)) {
-            if (x->initial) expr(*x->initial);
-            for (auto dim : x->dimensions) expr(*dim);
-            return;
-        }
-        if (auto x = dynamic_cast<const AggregateExpr*>(&e)) {
-            for (auto element : x->elements) expr(*element);
-            return;
-        }
         if (auto x = dynamic_cast<const CallExpr*>(&e)) {
             if (auto call = dynamic_cast<const IndirectCallExpr*>(x)) expr(call->callee);
             std::vector<const BorrowExpr*> args;
@@ -150,8 +201,7 @@ struct Trace {
                 } else expr(*arg);
             }
             for (auto arg : args) {
-                last[arg] = events.size();
-                events.push_back({Op::End, e.origin});
+                emit({Op::End, e.origin, nullptr, arg});
             }
             return;
         }
@@ -160,45 +210,33 @@ struct Trace {
             else expr(x->initializer);
             return expr(x->body);
         }
-        if (auto x = dynamic_cast<const BlockExpr*>(&e)) { stmt(x->body); return expr(x->result); }
+        if (auto x = dynamic_cast<const BlockExpr*>(&e)) return graph(ControlFlow(*x), e.origin);
+        if (auto x = dynamic_cast<const LogicalExpr*>(&e)) {
+            expr(x->left);
+            return alternatives(e, {&x->right, nullptr});
+        }
+        if (auto x = dynamic_cast<const ConditionalExpr*>(&e)) {
+            expr(x->condition);
+            return alternatives(e, {&x->thenValue, &x->elseValue});
+        }
         if (auto x = dynamic_cast<const MatchExpr*>(&e)) {
             expr(x->subject);
-            for (auto& arm : x->cases) expr(arm.body);
-            return;
+            Values arms;
+            for (auto& arm : x->cases) arms.push_back(&arm.body);
+            return alternatives(e, arms);
         }
         fail(e.origin, "unsupported expression");
     }
 
-    // Keep outside loans used on a conditional path live through the merge.
-    // Loops must preserve their entry state, including on the zero-trip path.
-    void paths(const Stmt& s, const Stmt& yes, const Stmt* no, const Expr* step = nullptr,
-               const Expr* repeatedCondition = nullptr) {
-        auto start = events.size();
-        events.push_back({Op::Fork, s.origin});
-        if (repeatedCondition) expr(*repeatedCondition);
-        stmt(yes);
-        if (step) expr(*step);
-        events.push_back({Op::Else, s.origin});
-        if (no) stmt(*no);
-        for (auto& [key, end] : last)
-            if (created.at(key) < start && end >= start) end = events.size();
-        events.push_back({Op::Join, s.origin});
-    }
-
     void stmt(const Stmt& s) {
-        if (auto x = dynamic_cast<const BlockStmt*>(&s)) {
-            for (auto item : x->statements) stmt(*item);
-            for (auto cleanup : x->onFallthrough) stmt(cleanup->action);
-            for (auto item : x->statements)
-                if (auto decl = dynamic_cast<const VariableDeclStmt*>(item))
-                    events.push_back({Op::Forget, decl->origin, &decl->variable});
-        } else if (auto x = dynamic_cast<const VariableDeclStmt*>(&s)) {
+        if (auto x = dynamic_cast<const VariableDeclStmt*>(&s)) {
+            locals.insert(&x->variable);
+            emit({Op::Declare, s.origin, &x->variable});
             if (auto a = dynamic_cast<const BorrowExpr*>(x->initializer)) borrow(*a, &x->variable);
             else if (auto view = dynamic_cast<const SliceType*>(&x->variable.type)) {
                 auto owner = sliceSource(*x->initializer);
                 auto key = &x->variable;
-                created[key] = last[key] = events.size();
-                events.push_back({view->writable ? Op::Exclusive : Op::Shared, s.origin, owner, key});
+                emit({view->writable ? Op::Exclusive : Op::Shared, s.origin, owner, key});
             } else if (x->initializer) expr(*x->initializer);
         } else if (auto x = dynamic_cast<const ExprStmt*>(&s)) expr(x->expression);
         else if (auto x = dynamic_cast<const FreeStmt*>(&s)) {
@@ -208,80 +246,79 @@ struct Trace {
             if (x->result) expr(*x->result);
         } else if (auto x = dynamic_cast<const IfStmt*>(&s)) {
             expr(x->condition);
-            paths(s, x->thenBranch, x->elseBranch);
-        } else if (auto x = dynamic_cast<const WhileStmt*>(&s)) {
-            auto loop = dynamic_cast<const ForStmt*>(x);
-            if (loop) stmt(loop->init);
-            paths(s, x->body, nullptr, loop ? &loop->step : nullptr, &x->condition);
-        } else if (auto x = dynamic_cast<const SwitchStmt*>(&s)) {
-            expr(x->subject);
-            for (auto& arm : x->cases) paths(s, arm.body, nullptr);
-        } else if (!dynamic_cast<const CleanupStmt*>(&s) && !dynamic_cast<const JumpStmt*>(&s))
+        } else if (auto x = dynamic_cast<const WhileStmt*>(&s)) expr(x->condition);
+        else if (auto x = dynamic_cast<const SwitchStmt*>(&s)) expr(x->subject);
+        else if (!dynamic_cast<const CleanupStmt*>(&s) && !dynamic_cast<const JumpStmt*>(&s) &&
+                 !dynamic_cast<const BlockStmt*>(&s) && !dynamic_cast<const LoopStmt*>(&s))
             fail(s.origin, "unsupported statement");
     }
 };
-}
 
-void Ownership::verifyPointer(const IR::BlockStmt& body, const IR::ParameterSymbol& param) const {
-    Trace trace{*this, &param};
-    trace.stmt(body);
-}
+using Live = std::set<const IRNode*>;
+struct Loan {
+    Binding owner;
+    int slot;
+    bool operator==(const Loan&) const = default;
+};
+struct State {
+    std::map<Binding, int> owners;
+    std::map<const IRNode*, Loan> loans;
+    bool operator==(const State&) const = default;
+};
 
-void Ownership::check(const IR::IRNode& node, const Rule& rule) const {
-    Trace trace{*this};
-    if (auto body = dynamic_cast<const IR::BlockStmt*>(&node)) trace.stmt(*body);
-    else trace.expr(dynamic_cast<const IR::Expr&>(node));
-    // Keep the parent alive until a call-scoped reborrow ends, including
-    // named arguments lowered into temporaries before the call.
-    for (auto it = trace.events.rbegin(); it != trace.events.rend(); ++it) {
-        if (it->loan && trace.created.contains(it->owner)) {
-            auto& end = trace.last.at(it->owner);
-            end = std::max(end, trace.last.at(it->loan));
+struct Analysis {
+    const Trace& trace;
+    const Ownership::Rule& rule;
+
+    Live before(size_t i, Live live) const {
+        auto& e = trace.events[i];
+        if (e.op == Op::Declare) {
+            live.erase(e.owner);
+            return live;
         }
+        if (e.loan && e.op != Op::End) live.erase(e.loan);
+        // A subview or call reborrow keeps its complete parent chain alive.
+        auto key = e.op == Op::End ? e.loan : e.owner;
+        while (key && trace.parents.contains(key)) {
+            live.insert(key);
+            key = trace.parents.at(key);
+        }
+        return live;
     }
-    using States = std::map<Binding, int>;
-    States states;
-    struct Branch { States before, yes; };
-    std::vector<Branch> stack;
-    struct Loan { Binding owner; int slot; };
-    std::map<const IRNode*, Loan> active;
-    std::multimap<size_t, const IRNode*> endings;
-    for (auto [key, end] : trace.last) endings.emplace(end, key);
-    for (size_t i = 0; i < trace.events.size(); ++i) {
+
+    void apply(State& state, const Origin& at, Binding owner, const char* name, int arg = -1) const {
+        auto& value = state.owners[owner];
+        value = rule(name, value, arg);
+        if (value >= 0) return;
+        static const std::map<int, std::string> reasons{
+            {-1, "use after move"}, {-2, "use after delete"}, {-3, "conflicting borrow"},
+            {-4, "too many simultaneous loans"}, {-5, "duplicate loan"},
+            {-6, "expired loan"}, {-7, "write through shared reference"},
+            {-8, "inconsistent ownership across paths"}
+        };
+        auto reason = reasons.contains(value) ? reasons.at(value) : "rejected access";
+        auto message = reason + " for " + owner->name;
+        for (auto [key, loan] : state.loans) {
+            if (loan.owner != owner) continue;
+            const auto& start = *trace.starts.at(key);
+            message += ", borrowed at " + std::to_string(start.line) + ":" + std::to_string(start.column);
+            break;
+        }
+        fail(at, message);
+    }
+
+    State transfer(size_t i, State result) const {
         auto& event = trace.events[i];
         auto v = event.owner;
+        auto& states = result.owners;
+        auto& active = result.loans;
         auto apply = [&](Binding owner, const char* name, int arg = -1) {
-            auto& state = states[owner];
-            state = rule(name, state, arg);
-            if (state >= 0) return;
-            static const std::map<int, std::string> reasons{
-                {-1, "use after move"}, {-2, "use after delete"}, {-3, "conflicting borrow"},
-                {-4, "too many simultaneous loans"}, {-5, "duplicate loan"},
-                {-6, "expired loan"}, {-7, "write through shared reference"},
-                {-8, "inconsistent ownership across paths"}
-            };
-            auto reason = reasons.contains(state) ? reasons.at(state) : "rejected access";
-            auto message = reason + " for " + owner->name;
-            for (auto [key, loan] : active) {
-                if (loan.owner != owner) continue;
-                const auto& start = trace.events.at(trace.created.at(key)).at;
-                message += ", borrowed at " + std::to_string(start.line) + ":" + std::to_string(start.column);
-                break;
-            }
-            fail(event.at, message);
+            this->apply(result, event.at, owner, name, arg);
         };
         switch (event.op) {
-        case Op::Forget: states.erase(v); break;
-        case Op::Fork: stack.push_back({states, {}}); break;
-        case Op::Else:
-            stack.back().yes = std::move(states);
-            states = stack.back().before;
-            break;
-        case Op::Join:
-            for (auto [owner, state] : stack.back().yes) states.try_emplace(owner, 0);
-            for (auto [owner, state] : states) apply(owner, "joinOwner", stack.back().yes[owner]);
-            stack.pop_back();
-            break;
+        case Op::Declare: states[v] = 0; break;
+        case Op::Point:
+        case Op::Exit: break;
         case Op::Shared:
         case Op::Exclusive: {
             int slot = 0;
@@ -307,12 +344,55 @@ void Ownership::check(const IR::IRNode& node, const Rule& rule) const {
         case Op::Drop: apply(v, "dropOwner"); break;
         case Op::End: break;
         }
-        auto [first, end] = endings.equal_range(i);
-        for (auto it = first; it != end; ++it) {
-            auto [owner, slot] = active.at(it->second);
-            apply(owner, "endBorrow", slot);
-            active.erase(it->second);
-        }
+        return result;
     }
+
+    State join(size_t i, State a, const State& b) const {
+        auto& at = trace.events[i].at;
+        if (a.loans != b.loans) fail(at, "inconsistent loans across paths");
+        // A local declared in just one arm is out of scope at the merge.
+        std::erase_if(a.owners, [&](const auto& entry) {
+            return trace.locals.contains(entry.first) && !b.owners.contains(entry.first);
+        });
+        for (auto [v, value] : b.owners)
+            if (!trace.locals.contains(v)) a.owners.try_emplace(v, 0);
+        for (auto [v, value] : a.owners)
+            apply(a, at, v, "joinOwner", b.owners.contains(v) ? b.owners.at(v) : 0);
+        return a;
+    }
+
+    void run() const {
+        auto live = solveFlow(trace.edges, 0, Direction::Backward, Live{},
+            [&](size_t i, const Live& out) { return before(i, out); },
+            [](size_t, Live a, const Live& b) { a.insert(b.begin(), b.end()); return a; });
+        for (size_t i = 0; i < live.size(); ++i)
+            if (live[i]) live[i] = before(i, *live[i]);
+
+        solveFlow(trace.edges, 0, Direction::Forward, State{},
+            [&](size_t i, const State& in) { return transfer(i, in); },
+            [&](size_t i, const State& a, const State& b) { return join(i, a, b); },
+            [&](size_t from, size_t to, State state) {
+                // End a loan on the specific outgoing edge where it stops being live.
+                for (auto it = state.loans.begin(); it != state.loans.end();) {
+                    if (live[to]->contains(it->first)) { ++it; continue; }
+                    auto [owner, slot] = it->second;
+                    apply(state, trace.events[from].at, owner, "endBorrow", slot);
+                    it = state.loans.erase(it);
+                }
+                // Independent returns have no shared continuation.
+                return trace.events[to].op == Op::Exit ? State{} : state;
+            });
+    }
+};
+}
+
+void Ownership::verifyPointer(const IR::BlockStmt& body, const IR::ParameterSymbol& param) const {
+    Trace{*this, &param}.build(body);
+}
+
+void Ownership::check(const IR::IRNode& node, const Rule& rule) const {
+    Trace trace{*this};
+    trace.build(node);
+    Analysis{trace, rule}.run();
 }
 }

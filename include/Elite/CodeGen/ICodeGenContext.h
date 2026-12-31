@@ -14,7 +14,8 @@ using namespace std;
 
 class Node;
 class Pass;
-class PassManager;
+namespace Elite::Translater { class PassManager; }
+using PassManager = Elite::Translater::PassManager;
 class IDTable;
 struct id;
 

@@ -163,3 +163,11 @@ Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="**", left=
 %3 = pow %0, %2
 ret %3
 #case end
+#case typed IR preserves literal types
+<<< typed
+42;
+>>> typed-ir typed
+%0 = BlockStmt [%1] []
+%1 = ExprStmt %2
+%2 = IntegerConstant : Int32 42
+#case end

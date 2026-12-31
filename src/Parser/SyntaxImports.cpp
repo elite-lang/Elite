@@ -1,4 +1,6 @@
 #include "EliteGrammar.h"
+#include "EliteSource.h"
+#include "../../library/variant/src/Expand.h"
 #include "../../library/oo/src/Expand.h"
 #include <algorithm>
 #include <cctype>
@@ -27,7 +29,7 @@ bool identifier(std::string_view name) {
 }
 
 // Mask only the directive. Keep byte offsets and line numbers for the full parse.
-std::vector<Import> scan(std::string& text) {
+std::vector<Import> scan(std::string& text, std::vector<std::string>* packages = nullptr) {
     std::vector<Import> imports;
     std::vector<std::vector<size_t>> blocks(1);
     const std::string_view input(text);
@@ -82,6 +84,15 @@ std::vector<Import> scan(std::string& text) {
                     continue;
                 }
             }
+            if (packages && name == "import" && blocks.size() == 1) {
+                auto pos = skip(i);
+                bool quoted = pos < text.size() && text[pos] == '"';
+                if (quoted) ++pos;
+                const auto first = pos;
+                while (pos < text.size() && (word(text[pos]) || text[pos] == '.')) ++pos;
+                if (pos > first && (!quoted || (pos < text.size() && text[pos] == '"')))
+                    packages->push_back(text.substr(first, pos - first));
+            }
             boundary = false;
         } else {
             auto c = text[i++];
@@ -111,6 +122,11 @@ fs::path locate(const fs::path& root, const fs::path& directory, std::string nam
 
 // Bind extension constructors to the same typed IR rules as ordinary Elite expressions.
 void bindRules(const fs::path& file, const std::string& module, const std::string& text, AstBindings& bindings) {
+    if (module == "library.variant") {
+        bindings.constructors[module + ":Elite.Stmt.VariantDecl"] = {"Elite.VariantDecl"};
+        bindings.constructors[module + ":Elite.Stmt.VariantTrailing"] = {"Elite.VariantDecl"};
+        bindings.constructors[module + ":library.variant.Alternative.VariantCase"] = {"Elite.VariantCase"};
+    }
     if (module == "library.oo") {
         for (std::string kind : {"OOClassDecl", "OOInterfaceDecl"})
             bindings.constructors[module + ":Elite.Stmt." + kind] = {"Elite." + kind};
@@ -120,7 +136,21 @@ void bindRules(const fs::path& file, const std::string& module, const std::strin
     while (std::getline(lines, line)) {
         std::istringstream fields(line);
         std::string marker, directive, ctor, kind, target, extra;
-        if (!(fields >> marker >> directive) || marker != "//" || directive != "@ir") continue;
+        if (!(fields >> marker >> directive) || marker != "//") continue;
+        if (directive == "@node") {
+            AstBinding binding;
+            if (!(fields >> ctor >> binding.kind) || !bindings.registry.contains(binding.kind))
+                throw std::invalid_argument(file.string() + ": invalid @node binding");
+            if (fields >> target) {
+                std::getline(fields >> std::ws, extra);
+                if (extra.empty()) throw std::invalid_argument("Missing @node constant");
+                binding.constants[target] = extra;
+            }
+            if (!bindings.constructors.emplace(module + ":" + ctor, std::move(binding)).second)
+                throw std::invalid_argument("Duplicate @node binding: " + ctor);
+            continue;
+        }
+        if (directive != "@ir") continue;
         if (!(fields >> ctor >> kind >> target) || fields >> extra || !identifier(ctor))
             throw std::invalid_argument(file.string() + ": invalid @ir directive");
         AstBinding binding;
@@ -137,11 +167,17 @@ void bindRules(const fs::path& file, const std::string& module, const std::strin
 }
 }
 
+std::vector<std::string> packageImports(std::string text) {
+    std::vector<std::string> result;
+    if (text.find("import") != std::string::npos) scan(text, &result);
+    return result;
+}
+
 AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
-                         const fs::path& root, const fs::path& file) {
+                         const fs::path& root, const fs::path& file, const Extensions& extensions) {
     if (text.find("import") == std::string::npos) return specializeStandard(base, base.parse(text));
     auto imports = scan(text);
-    if (imports.empty()) return specializeStandard(base, base.parse(text));
+    if (imports.empty() && extensions.empty()) return specializeStandard(base, base.parse(text));
 
     Grammar grammar;
     AstBindings bindings;
@@ -161,16 +197,23 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
             throw std::invalid_argument("Invalid syntax module name: " + name);
         while (std::getline(parts, part, '.'))
             if (!identifier(part)) throw std::invalid_argument("Invalid syntax module name: " + name);
-        auto path = locate(root, directory, name);
+        // The standard variant grammar travels with the compiler, but is
+        // activated only in source scopes that explicitly import it.
+        const bool builtin = name == "library.variant";
+        auto path = builtin ? fs::path("library/variant.sdf3") : locate(root, directory, name);
         auto [node, fresh] = graph.try_emplace(name, Extension{path, {}});
         if (node->second.path != path)
             throw std::invalid_argument("Conflicting syntax module paths for " + name);
         if (!seen.insert(name).second) return;
         scopes[name].emplace_back(scope.begin, scope.end);
         if (fresh) {
-            std::ifstream input(path, std::ios::binary);
-            if (!input) throw std::runtime_error("Cannot open " + path.string());
-            std::string source(std::istreambuf_iterator<char>(input), {});
+            std::string source;
+            if (builtin) source = variantSource;
+            else {
+                std::ifstream input(path, std::ios::binary);
+                if (!input) throw std::runtime_error("Cannot open " + path.string());
+                source.assign(std::istreambuf_iterator<char>(input), {});
+            }
             if (grammar.loadSource({path.string(), source}) != name)
                 throw std::invalid_argument(path.string() + ": expected module " + name);
             node->second.dependencies = grammar.extensionImports(name);
@@ -180,6 +223,12 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
             self(self, dep, path.parent_path(), scope, seen);
     };
     std::string wrapper = "module __EliteSource\nimports Elite";
+    for (const auto& [path, source] : extensions) {
+        auto name = grammar.loadSource({path, source});
+        bindRules(path, name, source, bindings);
+        wrapper += " " + name;
+        scopes[name].emplace_back(0, text.size());
+    }
     for (const auto& scope : imports) {
         std::set<std::string> seen;
         visit(visit, scope.name, file.parent_path(), scope, seen);
@@ -188,6 +237,8 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
     auto module = grammar.loadSource({"<syntax imports>", wrapper});
     auto parser = grammar.compile(module, "Program", std::move(bindings));
     auto rootNode = parser.parse(text, scopes);
+    if (graph.contains("library.variant"))
+        rootNode = Variant::expand(parser.astRegistry(), AST::Program(rootNode));
     if (graph.contains("library.oo"))
         rootNode = OO::expand(parser.astRegistry(), AST::Program(rootNode));
     return specializeStandard(parser, rootNode);

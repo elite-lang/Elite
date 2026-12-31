@@ -39,6 +39,7 @@ struct HeaderTypes {
 
 std::string HeaderTypes::spelling(const Type& t) {
     switch (t.kind) {
+    case TypeKind::Enum: return spelling(static_cast<const EnumType&>(t).underlying);
     case TypeKind::Void: return "void";
     case TypeKind::Bool: return "bool";
     case TypeKind::String: return "const char *";
@@ -57,7 +58,8 @@ std::string HeaderTypes::spelling(const Type& t) {
     case TypeKind::Struct: {
         auto& symbol = static_cast<const StructType&>(t).symbol;
         if (!identifier(symbol.name)) throw std::invalid_argument("Invalid C record name");
-        records.insert(symbol.name);
+        if (t.context.definition(symbol).isUnion) throw std::invalid_argument("Unsupported C union by value");
+        records.insert("struct " + symbol.name);
         auto name = "struct " + symbol.name;
         if (defined.insert(&t).second) {
             std::ostringstream fields;
@@ -93,8 +95,8 @@ std::string HeaderTypes::spelling(const Type& t) {
             if (auto record = dynamic_cast<const StructType*>(&p.element)) {
                 const auto& name = record->symbol.name;
                 if (!identifier(name)) throw std::invalid_argument("Invalid C struct name: " + name);
-                records.insert(name);
-                element = "struct " + name;
+                element = (t.context.definition(record->symbol).isUnion ? "union " : "struct ") + name;
+                records.insert(element);
             } else {
                 element = spelling(p.element);
             }
@@ -121,6 +123,7 @@ std::string emitCHeader(const IR::Module& module) {
     for (auto member : module.members) {
         auto fn = dynamic_cast<const IR::FunctionDecl*>(member);
         if (!fn || !fn->isPublic || fn->function.name == "main") continue;
+        if (!fn->parameters.empty() && fn->parameters.front()->type.kind == IR::TypeKind::RuntimeType) continue;
         const auto& name = fn->function.name;
         if (!identifier(name) || !names.insert(name).second)
             throw std::invalid_argument("Invalid or duplicate C function name: " + name);
@@ -140,7 +143,7 @@ std::string emitCHeader(const IR::Module& module) {
         if (fn->function.signature.convention == Convention::CVariadic) prototypes << ", ...";
         prototypes << ");\n";
     }
-    for (const auto& name : types.records) out << "struct " << name << ";\n";
+    for (const auto& name : types.records) out << name << ";\n";
     out << types.definitions.str() << prototypes.str();
     out << "\n#ifdef __cplusplus\n}\n#endif\n";
     return out.str();

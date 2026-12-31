@@ -1,3 +1,5 @@
+#include "IR/Schema.h"
+#include "Translater/IRTranslate.h"
 #include "AST/Print.h"
 #include "FixtureGrammar.h"
 #include "IR/Linear.h"
@@ -104,8 +106,8 @@ std::vector<Case> readCases(std::istream& file)
                 if (id.empty())
                     id = last;
                 require(current->inputs.contains(id), "unknown input " + id);
-                require(kind == "ast" || kind == "ir" || kind == "error" || kind == "command",
-                        "expected ast, ir, error or command");
+                require(kind == "ast" || kind == "ir" || kind == "typed-ir" || kind == "error" || kind == "command",
+                        "expected ast, ir, typed-ir, error or command");
                 current->outputs.push_back({kind, id, {}, number + 1, command});
                 body = &current->outputs.back().expected;
             }
@@ -159,7 +161,11 @@ bool check(const Case& test, bool dump)
                 }
                 if (!ast)
                     actual = error;
-                else if (output.kind == "ir")
+                else if (output.kind == "typed-ir") {
+                    Elite::IR::IRContext ctx;
+                    const auto& block = Elite::Translater::IRTranslate{}.translate(ctx, Elite::AST::Program(ast));
+                    actual = Elite::IR::print(block);
+                } else if (output.kind == "ir")
                     actual = Elite::IR::print(Elite::IR::lower(ast));
                 else
                     actual = Elite::AST::print(*ast) + "\n";

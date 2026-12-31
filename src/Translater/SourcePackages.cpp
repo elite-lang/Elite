@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iterator>
 #include <regex>
+#include <sstream>
 
 namespace Elite::Translater {
 namespace fs = std::filesystem;
@@ -28,58 +29,151 @@ static IRTranslate::Units sources(const fs::path& root, const fs::path& path) {
     return files;
 }
 
+static std::string readFile(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw std::runtime_error("Cannot open " + path.string());
+    return std::string(std::istreambuf_iterator<char>(input), {});
+}
+
+static Sdf::Extensions grammars(const fs::path& directory) {
+    Sdf::Extensions result;
+    for (const auto& item : fs::directory_iterator(directory))
+        if (item.path().extension() == ".sdf3" && !item.is_symlink() && item.is_regular_file())
+            result.emplace(item.path().filename().string(), readFile(item.path()));
+    return result;
+}
+
+static bool requestsOwnership(const Sdf::Extensions& extensions) {
+    bool enabled = false;
+    for (const auto& [name, text] : extensions) {
+        std::istringstream lines(text);
+        std::string line;
+        while (std::getline(lines, line)) {
+            std::istringstream words(line);
+            std::string comment, directive, capability;
+            if (words >> comment >> directive && comment == "//" && directive == "@semantic") {
+                words >> capability;
+                if (capability != "ownership")
+                    throw std::invalid_argument(name + ": unsupported semantic capability " + capability);
+                enabled = true;
+            }
+        }
+    }
+    return enabled;
+}
+
 IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry,
-                                   const Sdf::Grammar::Parser& parser) {
+                                   const Sdf::Grammar::Parser& parser, ELP::Package* output) {
     auto path = fs::canonical(entry);
     auto directory = fs::is_directory(path) ? path : path.parent_path();
     auto root = directory.parent_path();
-    auto load = [&](const std::string& unit) {
-        if (unit.starts_with("@std.") && standardLibrary.contains(unit.substr(1)))
-            return parser.parse(standardLibrary.at(unit.substr(1)));
-        std::ifstream input(root / unit, std::ios::binary);
-        if (!input) throw std::runtime_error("Cannot open " + unit);
-        std::string text(std::istreambuf_iterator<char>(input), {});
-        try {
-            // The extended grammar is opt-in. Verify the parsed import before
-            // accepting any extended syntax, including for dependency files.
-            if (text.find("ownership") != std::string::npos) {
-                static const auto extended = Sdf::ownershipParser();
-                try {
-                    auto node = extended.parse(text);
-                    for (auto stmt : AST::Program(node).statements())
-                        if (stmt.is<AST::ImportDecl>() && stmt.as<AST::ImportDecl>().path() == "ownership")
-                            return node;
-                } catch (const Sdf::ParseError&) {
-                    // Let the caller's grammar handle unrelated source.
-                }
-            }
-            return Sdf::parseSource(parser, std::move(text), root, root / unit);
-        } catch (const std::exception& e) {
-            throw std::invalid_argument(unit + ": " + e.what());
-        }
+    IRTranslate::Units entries;
+    auto publishing = [&](const std::string& unit) {
+        return output && std::binary_search(entries.begin(), entries.end(), unit);
     };
-    auto resolve = [&](const std::string& unit, const std::string& name) {
+    if (output && fs::is_directory(path)) {
+        auto extensions = grammars(path);
+        if (!extensions.empty()) {
+            // Validate the exported grammar and constructor bindings before publication.
+            Sdf::parseSource(parser, "import validation;", root, path, extensions);
+        }
+        if (requestsOwnership(extensions)) output->add("semantic/ownership", {1, true, {}});
+        for (auto& [name, text] : extensions)
+            output->add("grammar/" + name, {1, true, std::move(text)});
+    }
+
+    entries = sources(root, path);
+
+    // Archive units use virtual names and never need extraction to disk.
+    std::set<std::string> ownershipProviders;
+    std::map<fs::path, ELP::Package> packages;
+    std::map<std::string, fs::path> owners;
+    auto archive = [&](const fs::path& file) -> const ELP::Package& {
+        auto it = packages.find(file);
+        if (it != packages.end()) return it->second;
+        auto package = ELP::Package::open(file);
+        package.checkCompatibility();
+        return packages.emplace(file, std::move(package)).first->second;
+    };
+    auto locate = [&](const std::string& unit, const std::string& name) -> fs::path {
         static const std::regex valid(R"([a-zA-Z_][a-zA-Z_0-9]*(\.[a-zA-Z_][a-zA-Z_0-9]*)*)");
         if (!std::regex_match(name, valid))
             throw std::invalid_argument(unit + ": invalid import " + name);
         auto relative = name;
         std::replace(relative.begin(), relative.end(), '.', '/');
-        // Search relative to the importing file first, then the common package root.
-        for (const auto& base : {(root / unit).parent_path(), root}) {
-            auto file = base / (relative + ".e");
-            if (fs::is_regular_file(file)) return sources(root, fs::canonical(file));
-            auto package = base / relative;
-            if (fs::is_directory(package)) return sources(root, fs::canonical(package));
+        auto local = owners.contains(unit) ? owners.at(unit).parent_path() : (root / unit).parent_path();
+        for (const auto& base : {local, root}) {
+            for (auto suffix : {".e", "", ".elp"}) {
+                auto file = base / (relative + suffix);
+                if (*suffix ? !fs::is_regular_file(file) : !fs::is_directory(file)) continue;
+                auto resolved = fs::canonical(file);
+                if (*resolved.lexically_relative(root).begin() == "..")
+                    throw std::invalid_argument("Package outside import root: " + name);
+                return resolved;
+            }
         }
-        if (name == "std") {
-            IRTranslate::Units all;
-            for (auto& [module, _] : standardLibrary) all.push_back("@" + std::string(module));
-            return all;
-        }
-        if (standardLibrary.contains(name)) return IRTranslate::Units{"@" + name};
+        if (name == "std" || standardLibrary.contains(name)) return {};
         throw std::invalid_argument(unit + ": package or file not found: " + name);
     };
-    auto entries = sources(root, path);
-    return IRTranslate().translateUnits(context, entries, load, resolve, fs::is_regular_file(path));
+    auto load = [&](const std::string& unit) -> AST::NodeRef {
+        try {
+            if (unit.starts_with("@std.")) return parser.parse(standardLibrary.at(unit.substr(1)));
+            if (owners.contains(unit))
+                return archive(owners.at(unit)).unit(fs::path(unit).filename().string(), parser.astRegistry());
+            auto text = readFile(root / unit);
+            Sdf::Extensions extensions;
+            for (const auto& name : Sdf::packageImports(text)) {
+                auto file = locate(unit, name);
+                if (file.extension() == ".elp") {
+                    const auto& package = archive(file);
+                    for (const auto& key : package.grammars())
+                        extensions.emplace(file.string() + "/" + key, package.find("grammar/" + key)->bytes);
+                } else if (fs::is_directory(file)) {
+                    for (auto& [key, source] : grammars(file))
+                        extensions.emplace((file / key).string(), std::move(source));
+                }
+            }
+            auto tree = Sdf::parseSource(parser, std::move(text), root, root / unit, extensions);
+            if (publishing(unit)) output->addUnit(fs::path(unit).filename().string(), *tree);
+            return tree;
+        } catch (const std::exception& e) {
+            throw std::invalid_argument(unit + ": " + e.what());
+        }
+    };
+    auto resolve = [&](const std::string& unit, const std::string& name) {
+        if (owners.contains(unit)) {
+            auto file = owners.at(unit);
+            if (archive(file).find("ast/" + name + ".e"))
+                return IRTranslate::Units{(file.lexically_relative(root) / (name + ".e")).generic_string()};
+        }
+        auto file = locate(unit, name);
+        if (file.empty()) {
+            if (name == "std") {
+                IRTranslate::Units all;
+                for (auto& [module, _] : standardLibrary) all.push_back("@" + std::string(module));
+                return all;
+            }
+            if (standardLibrary.contains(name)) return IRTranslate::Units{"@" + name};
+        }
+        if (publishing(unit) && !publishing(file.lexically_relative(root).generic_string()) && !output->find("import/" + name))
+            output->add("import/" + name, {1, true, {}});
+        if (file.extension() != ".elp") {
+            auto units = sources(root, file);
+            if (fs::is_directory(file) && requestsOwnership(grammars(file)))
+                ownershipProviders.insert(units.begin(), units.end());
+            return units;
+        }
+        IRTranslate::Units units;
+        for (const auto& name : archive(file).units()) {
+            auto id = (file.lexically_relative(root) / name).generic_string();
+            owners.emplace(id, file);
+            units.push_back(id);
+        }
+        if (archive(file).find("semantic/ownership"))
+            ownershipProviders.insert(units.begin(), units.end());
+        return units;
+    };
+    return IRTranslate().translateUnits(context, entries, load, resolve, !output && fs::is_regular_file(path),
+                                        ownershipProviders);
 }
 }

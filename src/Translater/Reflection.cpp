@@ -92,7 +92,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
     auto name = call.callee().as<A::Identifier>().name();
     static const std::set<std::string> builtins{
         "typeOf", "typeName", "sizeOf", "alignOf", "fields", "fieldCount", "isInteger",
-        "isFloat", "isSigned", "isStruct", "isArray", "isPointer", "isFunction", "bitWidth"
+        "isFloat", "isSigned", "isStruct", "isUnion", "isEnum", "underlyingType", "isArray", "isPointer", "isFunction", "bitWidth"
     };
     if (!builtins.contains(name) || shadowsBuiltin(name)) return {};
     auto args = call.arguments();
@@ -104,7 +104,16 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
     if (name == "alignOf") return number(I::nativeLayout(*type).alignment);
     if (name == "isInteger") return boolean(type->kind == I::TypeKind::Integer);
     if (name == "isFloat") return boolean(type->kind == I::TypeKind::Float);
-    if (name == "isStruct") return boolean(type->kind == I::TypeKind::Struct);
+    if (name == "isEnum") return boolean(type->kind == I::TypeKind::Enum);
+    if (name == "underlyingType") {
+        auto e = dynamic_cast<const I::EnumType*>(type);
+        if (!e) throw std::invalid_argument("underlyingType expects an enum");
+        return &e->underlying;
+    }
+    if (name == "isStruct" || name == "isUnion") {
+        auto record = dynamic_cast<const I::StructType*>(type);
+        return boolean(record && builder.types.definition(*record).isUnion == (name == "isUnion"));
+    }
     if (name == "isArray") return boolean(type->kind == I::TypeKind::Array || type->kind == I::TypeKind::HeapArray);
     if (name == "isPointer") return boolean(type->kind == I::TypeKind::Pointer);
     if (name == "isFunction") return boolean(type->kind == I::TypeKind::Function);

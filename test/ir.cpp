@@ -1,3 +1,5 @@
+#include "IR/DataFlow.h"
+#include "IR/Traversal.h"
 #include "IR/IRBuilder.h"
 #include "AstTestSupport.h"
 #include <zeroerr.h>
@@ -99,6 +101,14 @@ TEST_CASE("SemanticIR.CheckedExtension") {
         });
     const auto& expr = ctx.create<ExtensionExpr>({}, t, op, Values{&b.integer(t, 18)});
     CHECK_EQ(expr.operation.effects, Effects::Unknown);
+    const auto& stmt = ctx.create<ExtensionStmt>({}, expr);
+    const auto& next = dynamic_cast<const ExtensionStmt&>(rewrite(ctx, stmt,
+        [&](const IRNode& n) -> const IRNode& {
+            if (&n == expr.operands.front()) return b.integer(t, 19);
+            return n;
+        }));
+    CHECK_EQ(&next.operation.operation, &op);
+    CHECK_EQ(dynamic_cast<const IntegerConstant&>(*next.operation.operands.front()).value, 19);
     CHECK(throwsInvalidArgument([&] { (void)ctx.create<ExtensionExpr>({}, t, op, Values{}); }));
 }
 }
@@ -149,4 +159,138 @@ TEST_CASE("Rectangular array identity includes the shape") {
     CHECK_NE(&matrix, &types.array(types.array(i, 3), 2));
     CHECK_THROWS(types.array(i, Shape{UINT64_MAX, 2}));
     CHECK_THROWS(types.array(i, Shape{}));
+}
+
+namespace {
+using namespace Elite::IR;
+
+TEST_CASE("SemanticIR.WalkOccurrencesAndRewriteSharedNodes") {
+    IRContext ctx;
+    IRBuilder b(ctx, Origin{37, 0, "walk.e", 3, 7});
+    const auto& type = b.types.integer(32);
+    const auto& one = b.integer(type, 1);
+    const auto& two = b.integer(type, 2);
+    const auto& sum = b.binary(BinaryOp::Add, one, two);
+    const auto& product = b.binary(BinaryOp::Multiply, sum, sum);
+    std::vector<const IRNode*> seen;
+    auto record = [&](const IRNode& n) { seen.push_back(&n); };
+    walk(product, record);
+    std::vector<const IRNode*> pre{&product, &sum, &one, &two, &sum, &one, &two};
+    CHECK(seen == pre);
+    seen.clear();
+    walk(product, record, WalkOrder::PostOrder);
+    std::vector<const IRNode*> post{&one, &two, &sum, &one, &two, &sum, &product};
+    CHECK(seen == post);
+    int count = 0;
+    auto unchanged = [&](const IRNode& n) -> const IRNode& { ++count; return n; };
+    CHECK_EQ(&rewrite(ctx, product, unchanged), &product);
+    CHECK_EQ(count, 4);
+    const auto& result = dynamic_cast<const BinaryExpr&>(rewrite(ctx, product,
+        [&](const IRNode& n) -> const IRNode& { return &n == &one ? two : n; }));
+    CHECK_EQ(&result.left, &result.right);
+    CHECK_EQ(result.origin.generatedFrom, product.id);
+    CHECK_EQ(result.left.origin.syntaxId, 37u);
+    CHECK_EQ(&dynamic_cast<const BinaryExpr&>(result.left).left, &two);
+    CHECK_EQ(&sum.left, &one);
+}
+
+TEST_CASE("SemanticIR.RebuildModuleWithPatternsAndSharedCleanup") {
+    IRContext ctx;
+    IRBuilder b(ctx);
+    const auto& i = b.types.integer(32);
+    const auto& m = ctx.create<ModuleSymbol>({}, "test");
+    const auto& f = ctx.create<FunctionSymbol>({}, "f", b.types.function({}, i), &m);
+    const auto& label = ctx.create<LabelSymbol>({}, "exit", &f);
+    const auto& one = b.integer(i, 1);
+    const auto& two = b.integer(i, 2);
+    const auto& match = ctx.create<MatchExpr>({}, two, std::vector<MatchArm>{{&one, two}, {nullptr, one}});
+    const auto& action = ctx.create<CleanupStmt>({}, label, ctx.create<ExprStmt>({}, one));
+    const auto& ret = ctx.create<ReturnStmt>({}, f, &match, Cleanups{&action});
+    const auto& body = ctx.create<BlockStmt>({}, Statements{&ret}, Cleanups{&action});
+    const auto& fn = ctx.create<FunctionDecl>({}, f, Parameters{}, &body);
+    const auto& module = ctx.create<Module>({}, m, Declarations{&fn});
+    const auto& out = dynamic_cast<const Module&>(rewrite(ctx, module,
+        [&](const IRNode& n) -> const IRNode& { return &n == &one ? two : n; }));
+    auto block = dynamic_cast<const FunctionDecl&>(*out.members.front()).body;
+    const auto& exit = dynamic_cast<const ReturnStmt&>(*block->statements.front());
+    CHECK_EQ(&exit.target, &f);
+    CHECK_EQ(exit.onExit.front(), block->onFallthrough.front());
+    CHECK_NE(exit.onExit.front(), &action);
+    const auto& arms = dynamic_cast<const MatchExpr&>(*exit.result).cases;
+    CHECK_EQ(arms.front().pattern, &two);
+    CHECK(arms.back().pattern == nullptr);
+    CHECK_EQ(&arms.back().body, &two);
+}
+
+TEST_CASE("SemanticIR.RejectMalformedGraphsAndReplacements") {
+    IRContext ctx, foreign;
+    IRBuilder b(ctx), other(foreign);
+    const auto& i = b.types.integer(32);
+    const auto& one = b.integer(i, 1);
+    const auto& wide = b.integer(b.types.integer(64), 1);
+    const auto& outside = other.integer(other.types.integer(32), 1);
+    const auto& local = b.local(ctx.create<LocalSymbol>({}, "x", i));
+    auto replace = [&](const IRNode& node) {
+        rewrite(ctx, one, [&](const IRNode&) -> const IRNode& { return node; });
+    };
+    CHECK(throwsInvalidArgument([&] { replace(wide); }));
+    CHECK(throwsInvalidArgument([&] { replace(outside); }));
+    CHECK(throwsInvalidArgument([&] { replace(local); }));
+    CHECK(throwsInvalidArgument([&] { verify(ctx.create<LoadExpr>({}, wide.type, local)); }));
+    CHECK(throwsInvalidArgument([&] { verify(ctx.create<BinaryExpr>({}, i, BinaryOp::Add, one, wide)); }));
+    CHECK(throwsInvalidArgument([&] { verify(ctx.create<SliceExpr>({}, b.types.slice(i, true), one, nullptr, nullptr)); }));
+    const auto& f = ctx.create<FunctionSymbol>({}, "f", b.types.function({}, i));
+    const auto& g = ctx.create<FunctionSymbol>({}, "g", f.signature);
+    const auto& label = ctx.create<LabelSymbol>({}, "loop", &f);
+    auto check = [&](const Stmt& s) {
+        auto& body = ctx.create<BlockStmt>({}, Statements{&s});
+        verify(ctx.create<FunctionDecl>({}, f, Parameters{}, &body));
+    };
+    CHECK(throwsInvalidArgument([&] { check(ctx.create<ReturnStmt>({}, g, &one)); }));
+    const auto& jump = ctx.create<BreakStmt>({}, label);
+    const auto& loop = ctx.create<LoopStmt>({}, label, jump);
+    check(loop);
+    CHECK(throwsInvalidArgument([&] { check(ctx.create<BlockStmt>({}, Statements{&loop, &jump})); }));
+}
+}
+
+TEST_CASE("SemanticIR.VisibilityUsesSymbolIdentityAndBlockScope") {
+    using namespace Elite::IR;
+    IRContext ctx;
+    IRBuilder b(ctx);
+    const auto& i = b.types.integer(32);
+    const auto& f = ctx.create<FunctionSymbol>({}, "f", b.types.function({}, i));
+    const auto& v = ctx.create<LocalSymbol>({}, "x", i, false, &f);
+    const auto& decl = ctx.create<VariableDeclStmt>({}, v, &b.integer(i, 1));
+    const auto& ret = ctx.create<ReturnStmt>({}, f, &b.load(b.local(v)));
+    auto check = [&](Statements statements) {
+        const auto& block = ctx.create<BlockStmt>({}, std::move(statements));
+        verify(ctx.create<FunctionDecl>({}, f, Parameters{}, &block));
+    };
+    check({&decl, &ret});
+    CHECK(throwsInvalidArgument([&] { check({&ret, &decl}); }));
+    const auto& inner = ctx.create<BlockStmt>({}, Statements{&decl, &ret});
+    CHECK(throwsInvalidArgument([&] { check({&inner, &ret}); }));
+}
+
+TEST_CASE("DataFlow.PropagatesBackedgesAndSkipsUnreachableVertices") {
+    using namespace Elite::IR;
+    // 0 -> 1 -> 2 -> 1, with an exit from 1. Vertex 4 is disconnected.
+    FlowEdges edges{{1}, {2, 3}, {1}, {}, {3}};
+    auto transfer = [](size_t vertex, unsigned bits) { return bits | (1u << vertex); };
+    auto join = [](size_t, unsigned a, unsigned b) { return a | b; };
+    auto forward = solveFlow(edges, 0, Direction::Forward, 0u, transfer, join);
+    CHECK_EQ(forward.at(1).value(), 7u);
+    CHECK_EQ(forward.at(3).value(), 7u);
+    CHECK(!forward.at(4).has_value());
+
+    auto backward = solveFlow(edges, 0, Direction::Backward, 0u, transfer, join);
+    CHECK_EQ(backward.at(0).value(), 14u);
+    CHECK_EQ(backward.at(3).value(), 0u);
+    CHECK(!backward.at(4).has_value());
+    // A backward solver seeded only at function exits misses this cycle.
+    edges[1] = {2};
+    auto infinite = solveFlow(edges, 0, Direction::Backward, 0u, transfer, join);
+    CHECK_EQ(infinite.at(0).value(), 6u);
+    CHECK(!infinite.at(3).has_value());
 }

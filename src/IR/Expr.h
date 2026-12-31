@@ -327,6 +327,47 @@ struct BlockExpr final : ValueExpr {
         : ValueExpr(c, std::move(o), v.type), body(b), result(v) {}
 };
 
+// The runtime descriptor and the storage it describes travel together.
+// Only a proven type equality permits a concrete view of erased storage.
+struct TypeViewExpr final : ValueExpr {
+    const ValueExpr& operand;
+    TypeViewExpr(IRContext& c, Origin o, const Type& result, const ValueExpr& value)
+        : ValueExpr(c, std::move(o), result), operand(value) {
+        c.check(value);
+        if ((result.kind == TypeKind::Parameter) == (value.type.kind == TypeKind::Parameter))
+            throw std::invalid_argument("Expected one erased side of a type view");
+    }
+};
+
+struct GenericCallExpr final : ValueExpr {
+    const Type& actualType;
+    const FunctionSymbol& function;
+    const ValueExpr& descriptor;
+    const Values arguments;
+    GenericCallExpr(IRContext& c, Origin o, const Type& actual, const FunctionSymbol& fn,
+                    const ValueExpr& tag, Values args)
+        : ValueExpr(c, std::move(o), fn.signature.result.kind == TypeKind::Parameter ? actual : fn.signature.result),
+          actualType(actual), function(fn), descriptor(tag), arguments(std::move(args)) {
+        const auto& params = fn.signature.parameters;
+        if (params.size() != arguments.size() + 1 || params.front() != &tag.type ||
+            tag.type.kind != TypeKind::RuntimeType)
+            throw std::invalid_argument("Invalid generic call signature");
+        for (size_t i = 0; i < arguments.size(); ++i) {
+            auto* expected = params[i + 1];
+            if (&arguments[i]->type != (expected->kind == TypeKind::Parameter ? &actual : expected))
+                throw std::invalid_argument("Generic argument type mismatch at " + std::to_string(i + 1));
+        }
+    }
+};
+
+struct BoundGenericExpr final : ValueExpr {
+    const FunctionSymbol& function;
+    const ValueExpr& descriptor;
+    BoundGenericExpr(IRContext& c, Origin o, const FunctionType& sig, const FunctionSymbol& fn,
+                     const ValueExpr& tag)
+        : ValueExpr(c, std::move(o), sig), function(fn), descriptor(tag) {}
+};
+
 struct TypeValueExpr final : ValueExpr {
     const Type& represented;
     TypeValueExpr(IRContext& c, Origin o, const Type& meta, const Type& t)

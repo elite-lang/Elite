@@ -6,7 +6,7 @@ namespace IR {
 
 enum class TypeKind {
     Void, Bool, Integer, Float, String, Pointer, Reference, HeapArray, Slice, Array, Tuple,
-    Function, Struct, Enum, Class, Interface, Variant, Closure, Dynamic, Parameter, Extension
+    Function, Struct, Enum, Class, Interface, Variant, Closure, Dynamic, Parameter, RuntimeType, Extension
 };
 
 struct Type : IRNode {
@@ -65,6 +65,8 @@ struct TupleType final : Type {
 
 enum class Convention { Elite, C, CPointer, CVariadic };
 // Mirrors the native Fn ABI. A null owner selects inline storage.
+// For a bound generic, entry is null and the inline payload holds
+// the shared code pointer followed by the runtime descriptor pointer.
 struct FunctionStorage {
     void* entry;
     void* owner;
@@ -92,8 +94,14 @@ struct NamedType final : Type {
 struct EnumType final : Type {
     const TypeSymbol& symbol;
     const std::vector<std::string> variants;
-    EnumType(IRContext& c, Origin o, const TypeSymbol& s, std::vector<std::string> names)
-        : Type(c, std::move(o), TypeKind::Enum), symbol(s), variants(std::move(names)) {}
+    const IntegerType& underlying;
+    const std::vector<std::uint64_t> values;
+    EnumType(IRContext& c, Origin o, const TypeSymbol& s, std::vector<std::string> names,
+             const IntegerType& base, std::vector<std::uint64_t> tags)
+        : Type(c, std::move(o), TypeKind::Enum), symbol(s), variants(std::move(names)),
+          underlying(base), values(std::move(tags)) {
+        if (variants.size() != values.size()) throw std::invalid_argument("Invalid enum values");
+    }
 };
 
 using StructType = NamedType<TypeKind::Struct>;

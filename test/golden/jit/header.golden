@@ -33,3 +33,26 @@ exit 1
 stderr:
 {input}: Invalid or duplicate C function name: switch
 #case end
+#case C sees union pointer and fixed width enum
+<<< cell
+enum State: UInt8 { Ready = 42 }
+union Cell { x: Float64; y: Int; }
+func read(c: *Cell) -> State { return State.Ready; }
+>>> --emit-c-header
+exit 0
+stdout:
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+union Cell;
+uint8_t read(union Cell * c);
+
+#ifdef __cplusplus
+}
+#endif
+#case end

@@ -5,7 +5,7 @@ FetchContent_Declare(zeroerr
 )
 FetchContent_MakeAvailable(zeroerr)
 
-add_executable(all_test apptest.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp ir.cpp ir_translate.cpp)
+add_executable(all_test apptest.cpp ELP.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp ir.cpp ir_translate.cpp)
 target_compile_definitions(all_test PRIVATE SDF_CASES="${PROJECT_SOURCE_DIR}/doc/design/grammar-cases/sdf3")
 target_compile_definitions(all_test PRIVATE OWNERSHIP_GRAMMAR="${PROJECT_SOURCE_DIR}/packages/ownership/Ownership.sdf3")
 target_link_libraries(all_test PRIVATE Elite zeroerr)
@@ -45,6 +45,17 @@ endif()
 if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
     find_program(ELITE_LLC NAMES llc-23 llc HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
     find_program(ELITE_CC NAMES cc clang gcc)
+    find_program(ELITE_OPT NAMES opt-23 opt HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
+    find_program(ELITE_NM NAMES llvm-nm-23 llvm-nm HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
+    if(ELITE_LLC)
+        add_test(NAME NativeBuild COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/NativeBuild.cmake")
+    endif()
+    if(ELITE_LLC AND ELITE_OPT AND ELITE_NM)
+        add_test(NAME GenericABI COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DNM=${ELITE_NM} -DRUNTIME=$<TARGET_FILE:runtime>
+            -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/GenericABI.cmake")
+    endif()
     if(ELITE_LLC AND ELITE_CC)
         add_executable(emit_interop CInterop.cpp)
         target_link_libraries(emit_interop PRIVATE EliteCodeGen)
@@ -99,3 +110,11 @@ if(TARGET EliteJIT)
         -P "${CMAKE_CURRENT_SOURCE_DIR}/StandardLibrary.cmake")
     set_tests_properties(StandardLibrary PROPERTIES LABELS "integration;jit" TIMEOUT 90)
 endif()
+
+add_test(NAME TypeInference COMMAND ${CMAKE_COMMAND}
+    -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/packages/inference
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/Inference.cmake")
+
+add_test(NAME BinaryPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+    -Droot=${PROJECT_SOURCE_DIR} -Djit=${ELITE_BUILD_CODEGEN} -Dnative=${ELITE_LLC}
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/ELP.cmake")

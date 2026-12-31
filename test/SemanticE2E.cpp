@@ -39,6 +39,22 @@ struct SemanticFile {
     }
 };
 
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.RuntimeGenerics") {
+    auto rejects = [&](std::string_view code, std::string_view reason) {
+        CHECK(diagnostic(code).find(reason) != std::string::npos);
+    };
+    rejects("func bad(T: Type, x: T) -> T { return x + x; }", "Expected equal numeric types");
+    rejects("func bad(T: Type, x: T) -> T { return 42; }", "does not match runtime T");
+    rejects("func bad(T: Type, x: T) -> T { if (T == Int) { return x; } return x + x; }",
+            "Expected equal numeric types");
+    rejects("func id(T: Type, x: T) -> T { return x; } func f() -> Int { return id(Int, true); }",
+            "Generic argument type mismatch");
+    rejects("func id(T: Type, x: T) -> T { return x; } func f() -> Int { return id(Void, 1); }",
+            "plain copyable");
+    rejects("func id(T: Type, x: T) -> T { return x; } func f() -> Int { return id(3, 1); }",
+            "Expected a compile-time Type");
+}
+
 TEST_CASE_FIXTURE(SemanticFile, "Slices check endpoints and produce strings or borrowed views") {
     auto& text = returned(translate(R"(func f() -> string { return eval("Elite"[1:4]); })"));
     CHECK_EQ(dynamic_cast<const IR::StringConstant&>(text).value, "lit");
@@ -954,6 +970,26 @@ TEST_CASE_FIXTURE(SemanticFile, "Stages.ComptimeDiagnostics") {
               .find("Duplicate") != std::string::npos);
     CHECK(diagnostic("func f(@other x: Int) -> Int { return x; }")
               .find("@other") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.EnumRepresentation") {
+    auto& result = returned(translate("enum E: UInt16 { A = 3, B, C = 99 } func f() -> E { return E.B; }"));
+    const auto& type = dynamic_cast<const IR::EnumType&>(result.type);
+    CHECK_EQ(type.underlying.bits, 16u);
+    CHECK(!type.underlying.isSigned);
+    CHECK_EQ(type.values.at(1), 4u);
+    CHECK(diagnostic("enum E: Float { A }").find("integer") != std::string::npos);
+    CHECK(diagnostic("enum E: UInt8 { A = 255, B }").find("out of range") != std::string::npos);
+    CHECK(diagnostic("enum E: UInt8 { A = -1 }").find("out of range") != std::string::npos);
+    CHECK(diagnostic("enum E: Int8 { A = 128 }").find("out of range") != std::string::npos);
+    CHECK(diagnostic("enum E { A = 42, B = 42 }").find("Duplicate enum value") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.UnionDiagnostics") {
+    CHECK(diagnostic("union U { x: Int; x: Float; }").find("Duplicate field") != std::string::npos);
+    CHECK(diagnostic("union U { x: U; }").find("Recursive value") != std::string::npos);
+    CHECK(diagnostic("union U { x: Fn(Int, Int); }").find("trivial") != std::string::npos);
+    CHECK(diagnostic("union U { next: *U; x: Int; }").empty());
 }
 }
 

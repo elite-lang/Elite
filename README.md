@@ -27,6 +27,8 @@ The compiler already tracks scopes, types, and control flow. **What could librar
 
 Today, Elite supports functions, macros, structs, arrays, and enums. You can run programs with the LLVM JIT and generate C headers. The compiler extension API and runtime type construction are still experimental.
 
+On Linux with LLVM 23 and `llc`, [build a native executable](doc/compiler-guide.md#build-a-native-executable) with `build/bin/elite --build examples/sum.e -o sum`, then run `./sum`.
+
 ## Examples you can run
 
 After [building with LLVM](#enable-llvm-and-the-jit), save any one of these programs as `demo.e`. Run `build/bin/elite --run demo.e`, then immediately run `echo $?` in Bash. Elite uses the return value of `main` as the process exit status.

@@ -1,3 +1,6 @@
+#include "IR/ControlFlow.h"
+#include "Translater/Optimize.h"
+#include "IR/Schema.h"
 #include "Translater/IRTranslate.h"
 #include "AstTestSupport.h"
 #include <zeroerr.h>
@@ -287,5 +290,127 @@ TEST_CASE_FIXTURE(IRTranslateTest, "IRTranslateTest.RejectsCallbackResultsOwnedB
         return other.create<I::ExprStmt>({}, foreign);
     });
     CHECK(throwsInvalidArgument([&] { (void)pass.translate(ctx, A::Program(r, {A::BreakStmt(r)})); }));
+}
+}
+
+namespace {
+struct LiteralSum {
+    static inline int runs;
+    int operator()(const I::Module& module) const {
+        ++runs;
+        int sum = 0;
+        I::walk(module, [&](const I::IRNode& node) {
+            if (I::kindOf(node) == I::NodeKind::IntegerConstant)
+                sum += static_cast<const I::IntegerConstant&>(node).value;
+        });
+        return sum;
+    }
+};
+
+struct ReplaceSeven {
+    I::IRBuilder& builder;
+    const I::IRNode& operator()(const I::IRNode& node) const { return node; }
+    const I::IRNode& operator()(const I::IntegerConstant& value) const {
+        if (value.value == 7) return builder.integer(builder.types.integer(32), 42);
+        return value;
+    }
+};
+
+TEST_CASE_FIXTURE(IRTranslateTest, "PassManager.PipelineOrderAndAnalysisLifetime") {
+    LiteralSum::runs = 0;
+    std::vector<int> results;
+    auto observe = [&](ModuleAnalyses& a) { results.push_back(a.get<LiteralSum>()); };
+    pass.passes.addCheck("before", observe);
+    pass.passes.add("noop", [](I::IRContext&, ModuleAnalyses& a) -> const I::Module& { return a.module(); });
+    pass.passes.addCheck("cached", observe);
+    pass.passes.add("replace", [](I::IRContext& arena, ModuleAnalyses& a) -> const I::Module& {
+        I::IRBuilder b(arena);
+        return dynamic_cast<const I::Module&>(I::rewriteTyped(arena, a.module(), ReplaceSeven{b}));
+    });
+    pass.passes.addCheck("after", observe);
+    auto program = A::Program(r, {A::ReturnStmt(r, number(7))});
+    const auto& module = pass.translateMain(ctx, program);
+    std::vector<int> expected{7, 7, 42};
+    CHECK(results == expected);
+    CHECK_EQ(LiteralSum::runs, 2);
+    CHECK(I::print(module).find("42") != std::string::npos);
+    pass.passes.addCheck("only", observe, "inspect");
+    CHECK_EQ(&pass.passes.run(ctx, module, "inspect"), &module);
+    CHECK_EQ(LiteralSum::runs, 3);
+    CHECK(throwsInvalidArgument([&] { pass.passes.addCheck("only", observe, "inspect"); }));
+    CHECK(throwsInvalidArgument([&] { pass.passes.run(ctx, module, "unknown"); }));
+}
+
+TEST_CASE_FIXTURE(IRTranslateTest, "PassManager.RejectsInvalidOutputBeforeNextStage") {
+    const auto& module = pass.translateMain(ctx, A::Program(r, {}));
+    bool reached = false;
+    pass.passes.add("broken", [](I::IRContext& arena, ModuleAnalyses& a) -> const I::Module& {
+        auto& m = a.module();
+        auto& owner = static_cast<const I::ModuleSymbol&>(m.symbol);
+        auto f = m.members.front();
+        return arena.create<I::Module>({}, owner, I::Declarations{f, f});
+    });
+    pass.passes.addCheck("unreachable", [&](ModuleAnalyses&) { reached = true; });
+    std::string diagnostic;
+    try { pass.passes.run(ctx, module); }
+    catch (const std::invalid_argument& e) { diagnostic = e.what(); }
+    CHECK(diagnostic.find("module/broken") != std::string::npos);
+    CHECK(diagnostic.find("duplicate declaration") != std::string::npos);
+    CHECK(!reached);
+}
+}
+
+namespace {
+TEST_CASE_FIXTURE(IRTranslateTest, "PassManager.PrunesOnlyDeadOccurrencesAndPreservesCleanup") {
+    I::IRBuilder b(ctx);
+    const auto& i = b.types.integer(32);
+    const auto& m = ctx.create<I::ModuleSymbol>({}, "test");
+    const auto& f = ctx.create<I::FunctionSymbol>({}, "f", b.types.function({}, i), &m);
+    const auto& label = ctx.create<I::LabelSymbol>({}, "exit", &f);
+    const auto& effect = ctx.create<I::ExprStmt>({}, b.integer(i, 9));
+    const auto& cleanup = ctx.create<I::CleanupStmt>({}, label, effect);
+    const auto& ret = ctx.create<I::ReturnStmt>({}, f, &b.integer(i, 42), I::Cleanups{&cleanup});
+    const auto& cond = ctx.create<I::BoolConstant>({}, b.types.primitive(I::TypeKind::Bool), true);
+    const auto& branch = ctx.create<I::IfStmt>({}, cond, ret, &ret);
+    const auto& body = ctx.create<I::BlockStmt>({}, I::Statements{&effect, &branch, &effect}, I::Cleanups{&cleanup});
+    const auto& fn = ctx.create<I::FunctionDecl>({}, f, I::Parameters{}, &body);
+    const auto& module = ctx.create<I::Module>({}, m, I::Declarations{&fn});
+    pass.passes.add("prune", pruneUnreachable);
+    const auto& result = pass.passes.run(ctx, module);
+    auto out = dynamic_cast<const I::FunctionDecl&>(*result.members.front()).body;
+    CHECK_EQ(out->statements.size(), 2u);
+    CHECK_EQ(out->statements.front(), &effect);
+    CHECK_EQ(out->statements.back(), &branch);
+    CHECK(out->onFallthrough.empty());
+    CHECK_EQ(ret.onExit.front(), &cleanup);
+    CHECK_EQ(&pass.passes.run(ctx, result), &result);
+}
+
+TEST_CASE_FIXTURE(IRTranslateTest, "ControlFlow.ContinueThroughStepAndBreakThroughExit") {
+    I::IRBuilder b(ctx);
+    const auto& label = ctx.create<I::LabelSymbol>({}, "loop");
+    const auto& cond = ctx.create<I::BoolConstant>({}, b.types.primitive(I::TypeKind::Bool), true);
+    const auto& step = b.integer(b.types.integer(32), 1);
+    const auto& init = ctx.create<I::BlockStmt>({}, I::Statements{});
+    const auto& again = ctx.create<I::ContinueStmt>({}, label);
+    const auto& stop = ctx.create<I::BreakStmt>({}, label);
+    const auto& branch = ctx.create<I::IfStmt>({}, cond, again, &stop);
+    const auto& loop = ctx.create<I::ForStmt>({}, label, init, cond, step, branch);
+    const auto& block = ctx.create<I::BlockStmt>({}, I::Statements{&loop});
+    I::ControlFlow graph(block);
+    auto reached = graph.reachable();
+    size_t checked = 0;
+    for (size_t i = 0; i < graph.vertices.size(); ++i) {
+        auto& v = graph.vertices[i];
+        CHECK(reached[i]);
+        if (v.node == &again || v.node == &stop || v.node == &step) {
+            ++checked;
+            auto target = graph.vertices.at(v.successors.at(0)).node;
+            if (v.node == &again) CHECK_EQ(target, &step);
+            if (v.node == &stop) CHECK(target == nullptr);
+            if (v.node == &step) CHECK_EQ(target, &loop);
+        }
+    }
+    CHECK_EQ(checked, 3u);
 }
 }

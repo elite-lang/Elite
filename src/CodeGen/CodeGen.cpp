@@ -1,5 +1,7 @@
 #include "Elite/CodeGen/CodeGen.h"
+#include "IR/Traversal.h"
 #include "Translater/IRTranslate.h"
+#include "IR/Reflection.h"
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/raw_ostream.h>
@@ -18,6 +20,7 @@ using Block = llvm::BasicBlock;
 }
 
 bool signedInt(const Type& t) {
+    if (auto e = dynamic_cast<const EnumType*>(&t)) return e->underlying.isSigned;
     auto* i = dynamic_cast<const IntegerType*>(&t);
     return i && i->isSigned;
 }
@@ -27,7 +30,6 @@ bool signedInt(const Type& t) {
 bool callOnly(const IRNode& node, const LocalSymbol& local) {
     auto safe = [&](const IRNode& n) { return callOnly(n, local); };
     if (auto* v = dynamic_cast<const LocalRefExpr*>(&node)) return &v->variable != &local;
-    if (auto* load = dynamic_cast<const LoadExpr*>(&node)) return safe(load->place);
     if (auto* call = dynamic_cast<const CallExpr*>(&node)) {
         if (auto* indirect = dynamic_cast<const IndirectCallExpr*>(call)) {
             auto* load = dynamic_cast<const LoadExpr*>(&indirect->callee);
@@ -37,33 +39,19 @@ bool callOnly(const IRNode& node, const LocalSymbol& local) {
         for (auto* arg : call->arguments) if (!safe(*arg)) return false;
         return true;
     }
-    if (auto* block = dynamic_cast<const BlockStmt*>(&node)) {
-        if (!block->onFallthrough.empty()) return false;
-        for (auto* stmt : block->statements) if (!safe(*stmt)) return false;
-        return true;
-    }
-    if (auto* decl = dynamic_cast<const VariableDeclStmt*>(&node))
-        return !decl->initializer || safe(*decl->initializer);
-    if (auto* ret = dynamic_cast<const ReturnStmt*>(&node))
-        return ret->onExit.empty() && (!ret->result || safe(*ret->result));
-    if (auto* stmt = dynamic_cast<const ExprStmt*>(&node)) return safe(stmt->expression);
-    if (auto* branch = dynamic_cast<const IfStmt*>(&node))
-        return safe(branch->condition) && safe(branch->thenBranch) &&
-               (!branch->elseBranch || safe(*branch->elseBranch));
-    if (auto* bin = dynamic_cast<const BinaryExpr*>(&node)) return safe(bin->left) && safe(bin->right);
-    if (auto* cmp = dynamic_cast<const CompareExpr*>(&node)) return safe(cmp->left) && safe(cmp->right);
-    if (auto* agg = dynamic_cast<const AggregateExpr*>(&node)) {
-        for (auto* item : agg->elements) if (!safe(*item)) return false;
-        return true;
-    }
-    return dynamic_cast<const ConstantExpr*>(&node) || dynamic_cast<const ParameterRefExpr*>(&node) ||
-           dynamic_cast<const FunctionRefExpr*>(&node);
+    if (dynamic_cast<const CleanupStmt*>(&node)) return false;
+    bool result = true;
+    IR::forEachChild(node, [&](const IRNode& child) {
+        if (result) result = safe(child);
+    });
+    return result;
 }
 
 class Generator {
     llvm::Module& module;
     llvm::IRBuilder<> b;
     std::unordered_map<const FunctionSymbol*, llvm::Function*> functions;
+    std::unordered_map<const Type*, llvm::GlobalVariable*> descriptors;
     std::unordered_map<const VariableSymbol*, Value*> slots;
     std::unordered_map<const FunctionSymbol*, const FunctionDecl*> closures;
     std::unordered_map<const FunctionSymbol*, llvm::Function*> adapters;
@@ -100,6 +88,12 @@ class Generator {
             auto* element = type(field->type);
             if (!llvm::StructType::isValidElementType(element) || !element->isSized())
                 fail(*field, "unsized struct field");
+            if (decl.isUnion) {
+                bytes = std::max(bytes, dl.getTypeAllocSize(element).getFixedValue());
+                if (fields.empty() || dl.getABITypeAlign(element) > dl.getABITypeAlign(fields.front()))
+                    fields = {element};
+                continue;
+            }
             // Bound the running size before LLVM computes offsets and bit sizes.
             bytes = llvm::alignTo(bytes, dl.getABITypeAlign(element));
             auto size = dl.getTypeAllocSize(element).getFixedValue();
@@ -107,6 +101,12 @@ class Generator {
                 fail(*field, "struct layout overflow");
             bytes += size;
             fields.push_back(element);
+        }
+        if (decl.isUnion) {
+            // A zero-length array supplies alignment without creating padding
+            // inside the payload. Aggregate copies preserve every storage byte.
+            if (fields.empty() || bytes > maxBytes()) fail(decl, "invalid union layout");
+            fields = {llvm::ArrayType::get(fields.front(), 0), llvm::ArrayType::get(b.getInt8Ty(), bytes)};
         }
         result->setBody(fields, false);
         if (dl.getTypeAllocSize(result).getFixedValue() > maxBytes())
@@ -135,7 +135,7 @@ class Generator {
             return llvm::ArrayType::get(element, array->length);
         }
         case TypeKind::Void: return b.getVoidTy();
-        case TypeKind::Enum: return b.getInt32Ty();
+        case TypeKind::Enum: return type(static_cast<const EnumType&>(t).underlying);
         case TypeKind::Bool: return b.getInt1Ty();
         case TypeKind::Function:
             if (static_cast<const FunctionType&>(t).convention == Convention::CPointer) return b.getPtrTy();
@@ -144,6 +144,8 @@ class Generator {
         case TypeKind::String:
         case TypeKind::HeapArray:
         case TypeKind::Pointer:
+        case TypeKind::RuntimeType:
+        case TypeKind::Parameter:
         case TypeKind::Reference: return b.getPtrTy();
         case TypeKind::Integer:
             if (auto* i = dynamic_cast<const IntegerType*>(&t)) {
@@ -177,7 +179,7 @@ class Generator {
     void classify(const Type& t, uint64_t offset, bool integer[2]) {
         if (t.kind == TypeKind::Struct) {
             auto& d = definition(t);
-            if (d.fields.empty()) fail(t, "Empty C struct");
+            if (d.isUnion || d.fields.empty()) fail(t, "Expected nonempty C struct");
             auto* layout = module.getDataLayout().getStructLayout(record(d));
             for (unsigned i = 0; i < d.fields.size(); ++i)
                 classify(d.fields[i]->type, offset + layout->getElementOffset(i), integer);
@@ -247,6 +249,10 @@ class Generator {
         for (auto* p : sig.parameters) {
             if (!p || p->kind == TypeKind::Void) fail(sig, "invalid parameter type");
             lower(*p, false);
+        }
+        if (sig.result.kind == TypeKind::Parameter) {
+            args.push_back(b.getPtrTy());
+            ret = b.getVoidTy();
         }
         if (environment) args.push_back(b.getPtrTy());
         plan.signature = llvm::FunctionType::get(ret, args, sig.convention == Convention::CVariadic);
@@ -422,6 +428,7 @@ class Generator {
             const auto& decl = definition(field->object.type);
             auto it = std::find(decl.fields.begin(), decl.fields.end(), &field->field);
             if (it == decl.fields.end()) fail(p, "field not in record");
+            if (decl.isUnion) return address(field->object);
             return b.CreateStructGEP(record(decl), address(field->object),
                                      static_cast<unsigned>(it - decl.fields.begin()), field->field.name);
         }
@@ -927,6 +934,94 @@ class Generator {
         return pair;
     }
 
+    // Address identity distinguishes even equal-sized, nominally different types.
+    // Do not give these constants unnamed_addr: their addresses are observable.
+    Value* descriptor(const Type& t) {
+        auto& global = descriptors[&t];
+        if (!global) {
+            auto size = module.getDataLayout().getTypeAllocSize(type(t)).getFixedValue();
+            // Independently compiled units must agree on built-in identities.
+            // User-defined types currently have identity within one import graph.
+            bool builtin = t.kind == TypeKind::Integer || t.kind == TypeKind::Float ||
+                           t.kind == TypeKind::String || t.kind == TypeKind::Bool;
+            global = new llvm::GlobalVariable(module, b.getInt64Ty(), true,
+                builtin ? llvm::GlobalValue::WeakODRLinkage : llvm::GlobalValue::PrivateLinkage,
+                b.getInt64(size), builtin ? "__elite.type." + typeName(t) : "elite.type");
+        }
+        return global;
+    }
+
+    Value* erased(const ValueExpr& input) {
+        auto* v = value(input);
+        if (input.type.kind == TypeKind::Parameter) return v;
+        auto* slot = scratch(v->getType(), "generic.arg");
+        b.CreateStore(v, slot);
+        return slot;
+    }
+
+    Value* resultStorage(const Type& result) {
+        if (result.kind != TypeKind::Parameter) return scratch(type(result), "generic.result");
+        // The enclosing function forwards its own unknown T. Allocate once
+        // per call site per frame, even if this expression occurs in a loop.
+        auto* fn = function(*current);
+        auto& entry = fn->getEntryBlock();
+        llvm::IRBuilder<> alloc(&entry, entry.begin());
+        auto* bytes = alloc.CreateLoad(b.getInt64Ty(), fn->getArg(0));
+        auto* slot = alloc.CreateAlloca(b.getInt8Ty(), bytes, "generic.result");
+        slot->setAlignment(llvm::Align(16));
+        return slot;
+    }
+
+    Value* genericCall(const GenericCallExpr& x) {
+        const auto& sig = x.function.signature;
+        std::vector<Value*> args{value(x.descriptor)};
+        for (size_t i = 0; i < x.arguments.size(); ++i) {
+            auto& arg = *x.arguments[i];
+            args.push_back(sig.parameters[i + 1]->kind == TypeKind::Parameter ? erased(arg) : value(arg));
+        }
+        Value* output = nullptr;
+        if (sig.result.kind == TypeKind::Parameter) {
+            output = resultStorage(x.type);
+            args.push_back(output);
+        }
+        auto* call = b.CreateCall(function(x.function), args);
+        convention(*call, sig);
+        for (size_t i = 0; i < x.arguments.size(); ++i)
+            if (sig.parameters[i + 1]->kind != TypeKind::Parameter) release(args[i + 1]);
+        if (!output) return call;
+        return x.type.kind == TypeKind::Parameter ? output : b.CreateLoad(type(x.type), output);
+    }
+
+    // A bound generic stores the entry and descriptor in a normal Fn value.
+    // It never needs a per-signature adapter or a heap environment.
+    Value* bindGeneric(const BoundGenericExpr& x) {
+        auto* env = scratch(environmentType(), "generic.env");
+        b.CreateStore(llvm::Constant::getNullValue(environmentType()), env);
+        b.CreateAlignedStore(function(x.function), env, llvm::Align(1));
+        auto* tag = b.CreateGEP(b.getPtrTy(), env, b.getInt32(1));
+        b.CreateAlignedStore(value(x.descriptor), tag, llvm::Align(1));
+        return b.CreateInsertValue(llvm::Constant::getNullValue(fnType()), b.CreateLoad(environmentType(), env), 2);
+    }
+
+    Value* boundCall(const Type& result, Value* env, const std::vector<Value*>& values) {
+        auto* code = b.CreateAlignedLoad(b.getPtrTy(), env, llvm::Align(1));
+        auto* tag = b.CreateGEP(b.getPtrTy(), env, b.getInt32(1));
+        std::vector<Value*> args{b.CreateAlignedLoad(b.getPtrTy(), tag, llvm::Align(1))};
+        for (auto* v : values) {
+            if (result.kind == TypeKind::Parameter) args.push_back(v);
+            else {
+                auto* slot = scratch(v->getType(), "generic.arg");
+                b.CreateStore(v, slot);
+                args.push_back(slot);
+            }
+        }
+        auto* output = resultStorage(result);
+        args.push_back(output);
+        auto* sig = llvm::FunctionType::get(b.getVoidTy(), std::vector<llvm::Type*>(args.size(), b.getPtrTy()), false);
+        b.CreateCall(sig, code, args);
+        return result.kind == TypeKind::Parameter ? output : b.CreateLoad(type(result), output);
+    }
+
     Value* call(const CallExpr& x) {
         Value* pair = nullptr;
         Value* callee = nullptr;
@@ -969,9 +1064,36 @@ class Generator {
                 v = b.CreateIntCast(v, b.getInt32Ty(), signedInt(arg->type));
             args.push_back(v);
         }
-        if (env) args.push_back(env);
-        auto* result = b.CreateCall(plan.signature, callee, args);
-        convention(*result, x.signature);
+        auto ordinary = [&]() -> Value* {
+            if (env) args.push_back(env);
+            auto* result = b.CreateCall(plan.signature, callee, args);
+            convention(*result, x.signature);
+            return result;
+        };
+        Value* result;
+        // Both representations can flow through the same Fn parameter. The
+        // callee and arguments above are evaluated once before dispatch.
+        if (env && x.type.kind == TypeKind::Parameter) {
+            result = boundCall(x.type, env, args);
+        } else if (env && !args.empty() &&
+                   std::all_of(x.signature.parameters.begin(), x.signature.parameters.end(),
+                               [&](auto* p) { return p == &x.type; })) {
+            auto* shared = block("generic");
+            auto* normal = block("ordinary");
+            auto* merge = block("call.end");
+            b.CreateCondBr(b.CreateIsNull(callee), shared, normal);
+            b.SetInsertPoint(shared);
+            auto* a = boundCall(x.type, env, args);
+            b.CreateBr(merge);
+            b.SetInsertPoint(normal);
+            auto* c = ordinary();
+            b.CreateBr(merge);
+            b.SetInsertPoint(merge);
+            auto* phi = b.CreatePHI(type(x.type), 2);
+            phi->addIncoming(a, shared);
+            phi->addIncoming(c, normal);
+            result = phi;
+        } else result = ordinary();
         for (auto* v : originals) release(v);
         if (pair) release(pair);
         return unpack(x.signature.result, plan.result, [&](unsigned i) -> Value* {
@@ -1048,6 +1170,13 @@ class Generator {
     }
 
     Value* emit(const Expr& e) {
+        if (auto* x = dynamic_cast<const TypeValueExpr*>(&e)) return descriptor(x->represented);
+        if (auto* x = dynamic_cast<const TypeViewExpr*>(&e)) {
+            if (x->type.kind == TypeKind::Parameter) return erased(x->operand);
+            return b.CreateAlignedLoad(type(x->type), value(x->operand), llvm::Align(1));
+        }
+        if (auto* x = dynamic_cast<const GenericCallExpr*>(&e)) return genericCall(*x);
+        if (auto* x = dynamic_cast<const BoundGenericExpr*>(&e)) return bindGeneric(*x);
         if (auto* x = dynamic_cast<const SliceExpr*>(&e)) return slice(*x);
         if (auto* x = dynamic_cast<const AllocateExpr*>(&e)) return allocate(*x);
         if (auto* closure = dynamic_cast<const ClosureExpr*>(&e)) return pack(*closure);
@@ -1069,7 +1198,10 @@ class Generator {
             }
             return result;
         }
-        if (auto* x = dynamic_cast<const EnumConstant*>(&e)) return b.getInt32(x->tag);
+        if (auto* x = dynamic_cast<const EnumConstant*>(&e)) {
+            const auto& enumeration = static_cast<const EnumType&>(x->type);
+            return llvm::ConstantInt::get(type(x->type), enumeration.values.at(x->tag));
+        }
         if (auto* x = dynamic_cast<const MatchExpr*>(&e)) return emitMatch(*x);
         if (auto* x = dynamic_cast<const UnsignedConstant*>(&e))
             return llvm::ConstantInt::get(type(e.type), x->value);
@@ -1238,6 +1370,12 @@ class Generator {
         } else if (auto* x = dynamic_cast<const ReturnStmt*>(&s)) {
             if (&x->target != current) fail(s, "wrong return target");
             auto* result = x->result ? value(*x->result) : nullptr;
+            if (current->signature.result.kind == TypeKind::Parameter) {
+                auto* fn = function(*current);
+                auto* bytes = b.CreateLoad(b.getInt64Ty(), fn->getArg(0));
+                b.CreateMemCpy(fn->getArg(fn->arg_size() - 1), llvm::MaybeAlign(), result, llvm::MaybeAlign(), bytes);
+                result = nullptr;
+            }
             cleanup(x->onExit);
             auto plan = abi(current->signature);
             if (plan.result.memory) {
@@ -1258,6 +1396,8 @@ class Generator {
         } else if (auto* x = dynamic_cast<const VariableDeclStmt*>(&s)) {
             if (auto* closure = dynamic_cast<const ClosureExpr*>(x->initializer))
                 bind(x->variable, pack(*closure, &x->variable));
+            else if (!x->initializer && x->variable.type.kind == TypeKind::Struct && definition(x->variable.type).isUnion)
+                bind(x->variable, llvm::Constant::getNullValue(type(x->variable.type)));
             else
                 bind(x->variable, x->initializer ? value(*x->initializer) : nullptr);
         } else if (auto* x = dynamic_cast<const FreeStmt*>(&s)) {
@@ -1309,6 +1449,11 @@ public:
         if (!d.captures.empty()) closures.emplace(&f, &d);
         auto* fn = llvm::Function::Create(signature(f.signature, !d.captures.empty()), linkage, name, module);
         convention(*fn, f.signature);
+        if (!f.signature.parameters.empty() && f.signature.parameters.front()->kind == TypeKind::RuntimeType) {
+            fn->addFnAttr(llvm::Attribute::NoInline);
+            fn->addFnAttr(llvm::Attribute::NoIPA);
+            fn->addFnAttr(llvm::Attribute::NoDuplicate);
+        }
         functions.emplace(&f, fn);
         auto plan = abi(f.signature);
         for (unsigned i = 0; i < d.parameters.size(); ++i)
@@ -1388,6 +1533,7 @@ std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext&
     std::vector<const IR::FunctionDecl*> functions;
     // Resolve calls by symbol identity across the complete import graph.
     auto declareAll = [&](const IR::Module& package, const std::string& prefix) {
+        IR::verify(package);
         for (auto* member : package.members) {
             if (dynamic_cast<const IR::EnumDecl*>(member)) continue;
             if (auto* record = dynamic_cast<const IR::StructDecl*>(member)) {
@@ -1430,7 +1576,7 @@ std::string emitIR(const AST::Program& program) {
     IR::IRContext context;
     Translater::IRTranslate pass;
     for (auto stmt : program.statements())
-        if (stmt.is<AST::FunctionDecl>() || stmt.is<AST::StructDecl>() || stmt.is<AST::EnumDecl>())
+        if (stmt.is<AST::FunctionDecl>() || stmt.is<AST::UnionDecl>() || stmt.is<AST::StructDecl>() || stmt.is<AST::EnumDecl>())
             return emitIR(pass.translate(context, program, "Elite"));
     return emitIR(pass.translateMain(context, program));
 }
