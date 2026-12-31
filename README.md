@@ -10,7 +10,6 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-# Elite
 
 Elite is an experimental programming language that explores how much of a language you can build with ordinary functions and libraries.
 
