@@ -208,3 +208,24 @@ generated. The typed IR API also supports signed and unsigned 8/16/32/64-bit
 integers, float32, pointers and references. Structure pointers use forward
 declarations. The caller supplies the matching layout. Aggregate values and variadic
 functions are unsupported. Use C-compatible names and a matching host ABI.
+
+### Fixed-size multidimensional arrays
+
+```elite
+let a: [Int; 2, 3] = [[1, 2, 3], [4, 5, 6]];
+a[1, 2] = 42;
+return a[5];
+```
+
+Dimensions are non-negative integer literals in outermost-to-innermost order.
+The array stores six consecutive integers in row-major order. Each coordinate
+is zero-based. Use either all coordinates or one linear index. For example,
+`a[1, 2]` and `a[5]` refer to the same element. The compiler rejects
+`a[0, 3]` even though the corresponding linear offset would fit. Dynamic
+out-of-range indices trap at runtime.
+
+Use nested lists matching the declared shape. Shape is part of the type,
+so `[Int; 2, 3]`, `[Int; 3, 2]` and `[Int; 6]` are distinct. The existing
+nested array type `[[Int; 3]; 2]` still supports selecting a row with
+`a[1]` and an element with `a[1][2]`. Unannotated nested literals retain
+that nested array type.

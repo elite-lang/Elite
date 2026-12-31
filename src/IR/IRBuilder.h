@@ -22,6 +22,7 @@ public:
     const ArrayExpr& array(Values elements);
     const FieldRefExpr& field(const PlaceExpr&, const std::string& name);
     const IndexExpr& index(const PlaceExpr&, const ValueExpr&);
+    const IndexExpr& index(const PlaceExpr&, Values coordinates);
     const LocalRefExpr& local(const LocalSymbol& variable);
     const LoadExpr& load(const PlaceExpr& place);
     const BorrowExpr& borrow(const PlaceExpr& place, bool writable = false);

@@ -1,5 +1,6 @@
 #include "IRBuilder.h"
 #include <unordered_set>
+#include <limits>
 
 namespace Elite::IR {
 
@@ -53,14 +54,33 @@ const PointerType& TypeContext::pointer(const Type& element, bool writable) {
     return result;
 }
 
+static std::uint64_t elementCount(const Shape& shape) {
+    if (shape.empty()) throw std::invalid_argument("Empty array shape");
+    std::uint64_t total = 1;
+    for (auto n : shape) {
+        if (n && total > std::numeric_limits<std::uint64_t>::max() / n)
+            throw std::invalid_argument("Array shape overflow");
+        total *= n;
+    }
+    return total;
+}
+
+ArrayType::ArrayType(IRContext& c, Origin o, const Type& t, bool mut, Shape dimensions)
+    : Type(c, std::move(o), TypeKind::Array), element(t), writable(mut),
+      shape(std::move(dimensions)), length(elementCount(shape)) {}
+
 const ArrayType& TypeContext::array(const Type& element, std::uint64_t length) {
+    return array(element, Shape{length});
+}
+
+const ArrayType& TypeContext::array(const Type& element, Shape shape) {
     ctx.check(element);
     if (element.kind == TypeKind::Void) throw std::invalid_argument("Array of Void");
     for (auto type : ctx.types) {
         auto arr = dynamic_cast<const ArrayType*>(type);
-        if (arr && &arr->element == &element && arr->length == length) return *arr;
+        if (arr && &arr->element == &element && arr->shape == shape) return *arr;
     }
-    const auto& result = ctx.create<ArrayType>({}, element, true, length);
+    const auto& result = ctx.create<ArrayType>({}, element, true, std::move(shape));
     ctx.types.push_back(&result);
     return result;
 }
@@ -107,19 +127,32 @@ const FieldRefExpr& IRBuilder::field(const PlaceExpr& base, const std::string& n
     return ctx.create<FieldRefExpr>(origin, base, field);
 }
 
-const IndexExpr& IRBuilder::index(const PlaceExpr& base, const ValueExpr& index) {
-    auto array = dynamic_cast<const ArrayType*>(&base.type);
-    if (!array) throw std::invalid_argument("Indexing requires an array");
+static void checkIndex(const ValueExpr& index, std::uint64_t length) {
     if (index.type.kind != TypeKind::Integer) throw std::invalid_argument("Expected integer index");
     if (auto unary = dynamic_cast<const UnaryExpr*>(&index); unary && unary->operation == UnaryOp::Negate) {
         auto literal = dynamic_cast<const IntegerConstant*>(&unary->operand);
         if (literal && literal->value > 0) throw std::invalid_argument("Array index out of bounds");
     }
     if (auto i = dynamic_cast<const IntegerConstant*>(&index)) {
-        if (i->value < 0 || static_cast<std::uint64_t>(i->value) >= array->length)
+        if (i->value < 0 || static_cast<std::uint64_t>(i->value) >= length)
             throw std::invalid_argument("Array index out of bounds");
     }
-    return ctx.create<IndexExpr>(origin, array->element, base, index);
+}
+
+const IndexExpr& IRBuilder::index(const PlaceExpr& base, const ValueExpr& index) {
+    return this->index(base, Values{&index});
+}
+
+const IndexExpr& IRBuilder::index(const PlaceExpr& base, Values coords) {
+    auto array = dynamic_cast<const ArrayType*>(&base.type);
+    if (!array) throw std::invalid_argument("Indexing requires an array");
+    if (coords.size() != 1 && coords.size() != array->shape.size())
+        throw std::invalid_argument("Array index rank mismatch");
+    for (size_t i = 0; i < coords.size(); ++i) {
+        if (!coords[i]) throw std::invalid_argument("Null array index");
+        checkIndex(*coords[i], coords.size() == 1 ? array->length : array->shape[i]);
+    }
+    return ctx.create<IndexExpr>(origin, array->element, base, std::move(coords));
 }
 
 }

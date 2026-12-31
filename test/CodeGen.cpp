@@ -126,3 +126,17 @@ TEST_CASE("By-value C aggregates require an ABI adapter") {
     CHECK_THROWS(CodeGen::emitIR(module));
 }
 }
+
+TEST_CASE("Each dynamic coordinate is checked before row-major addressing") {
+    using namespace Elite;
+    auto parser = fixtures::compile();
+    AST::Program root(parser.parse(
+        "func get(a: [Int; 2, 3], i: Int, j: Int) -> Int { return a[i, j]; }"));
+    auto text = CodeGen::emitIR(root);
+    auto first = text.find("icmp ult");
+    REQUIRE(first != std::string::npos);
+    auto second = text.find("icmp ult", first + 1);
+    REQUIRE(second != std::string::npos);
+    CHECK(second < text.find("getelementptr inbounds"));
+    CHECK(text.find("[6 x i32]") != std::string::npos);
+}

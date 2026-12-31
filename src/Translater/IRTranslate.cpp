@@ -301,6 +301,18 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
         if (!writable) base = base.as<A::ConstType>().base();
         return builder.types.pointer(type(base), writable);
     }
+    if (syntax.is<A::RectArrayType>()) {
+        auto array = syntax.as<A::RectArrayType>();
+        auto dimensions = array.remaining();
+        dimensions.insert(dimensions.begin(), array.first());
+        I::Shape shape;
+        for (auto dim : dimensions) {
+            if (!dim.is<A::IntLiteral>() || dim.as<A::IntLiteral>().value() < 0)
+                throw std::invalid_argument("Expected a non-negative fixed array length");
+            shape.push_back(dim.as<A::IntLiteral>().value());
+        }
+        return builder.types.array(type(array.element()), std::move(shape));
+    }
     if (syntax.is<A::ArrayType>()) {
         auto array = syntax.as<A::ArrayType>();
         auto size = array.size();
@@ -837,16 +849,24 @@ const I::ValueExpr& Translation::expected(A::Expr e, const I::Type& target) {
         return context.create<I::NullConstant>(source(e), target);
     if (e.is<A::ListNode>()) {
         if (auto array = dynamic_cast<const I::ArrayType*>(&target)) {
-            auto items = e.as<A::ListNode>().items();
-            if (items.size() != array->length)
-                throw std::invalid_argument("Array length mismatch");
             I::Values elements;
-            for (auto item : items) {
-                const auto& element = expected(A::Expr(item.node()), array->element);
-                if (&element.type != &array->element)
-                    throw std::invalid_argument("Array element type mismatch");
-                elements.push_back(&element);
-            }
+            auto collect = [&](auto& self, A::ListNode list, size_t axis) -> void {
+                auto items = list.items();
+                if (items.size() != array->shape[axis])
+                    throw std::invalid_argument("Array length mismatch");
+                for (auto item : items) {
+                    if (axis + 1 < array->shape.size()) {
+                        if (!item.is<A::ListNode>()) throw std::invalid_argument("Expected nested array");
+                        self(self, item.as<A::ListNode>(), axis + 1);
+                    } else {
+                        const auto& element = expected(A::Expr(item.node()), array->element);
+                        if (&element.type != &array->element)
+                            throw std::invalid_argument("Array element type mismatch");
+                        elements.push_back(&element);
+                    }
+                }
+            };
+            collect(collect, e.as<A::ListNode>(), 0);
             return context.create<I::ArrayExpr>(source(e), target, std::move(elements));
         }
     }
@@ -871,6 +891,12 @@ const I::PlaceExpr& Translation::place(A::Expr e) {
     if (e.is<A::IndexExpr>()) {
         auto subscript = e.as<A::IndexExpr>();
         const auto* base = &projectionBase(subscript.object());
+        if (auto array = dynamic_cast<const I::ArrayType*>(&base->type);
+            array && array->shape.size() > 1) {
+            I::Values coordinates;
+            for (auto index : subscript.indices()) coordinates.push_back(&expression(index));
+            return builder.index(*base, std::move(coordinates));
+        }
         for (auto index : subscript.indices()) {
             const auto& value = expression(index);
             base = &builder.index(*base, value);
