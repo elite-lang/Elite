@@ -16,6 +16,9 @@ target_compile_features(Elite PUBLIC cxx_std_20)
 if(MSVC)
     # EliteNodes.h forwards variadic field tuples through nested macros.
     target_compile_options(Elite PUBLIC /Zc:preprocessor)
+    # Allow recursive macro expansion to reach its 64-level diagnostic on MSVC.
+    # Reserve 8 MiB for executable stacks without committing it up front.
+    target_link_options(Elite INTERFACE "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:/STACK:8388608>")
 endif()
 set_target_properties(Elite PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 
