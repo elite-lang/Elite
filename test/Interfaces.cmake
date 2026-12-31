@@ -1,0 +1,73 @@
+set(root "${CMAKE_CURRENT_BINARY_DIR}/oo-views")
+file(MAKE_DIRECTORY "${root}/library/oo")
+file(COPY "${SOURCE}/library/oo.sdf3" DESTINATION "${root}/library")
+file(COPY "${SOURCE}/library/oo/views.e" DESTINATION "${root}/library/oo")
+set(imports "import syntax library.oo;\nimport library.oo.views;\n")
+
+function(check file expected)
+    execute_process(COMMAND "${ELITE}" --run "${file}" RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(NOT status STREQUAL expected)
+        message(FATAL_ERROR "${file} returned ${status}, expected ${expected}. ${error}")
+    endif()
+endfunction()
+check("${SOURCE}/examples/interfaces.e" 42)
+
+file(WRITE "${root}/shapes.e" "${imports}" [=[
+interface Shape { func area() -> Int; }
+interface Scale { func scale(by: Int) -> Void; }
+class Square extends Rectangle implements Scale, Shape {
+    @override func area() -> Int { return super.area() + 1; }
+    func scale(by: Int) -> Void { self.size = self.size * by; }
+}
+class Special extends Square {
+    @override func area() -> Int { return super.area() + 2; }
+}
+class Rectangle implements Shape {
+    let size: Int;
+    func area() -> Int { return self.size * self.size; }
+}
+class Holder { let item: Shape; func stored() -> Int { return self.item.area(); } }
+class Fixed implements Shape { func area() -> Int { return 3; } }
+func build() -> Shape { return Special(3); }
+func measure(x: Shape) -> Int { return x.area(); }
+]=])
+file(WRITE "${root}/app.e" [=[
+import shapes;
+func main() -> Int {
+    let a = Special(3);
+    if (Holder(build()).stored() != 12) { return 2; }
+    if (Special(3).area() != 12) { return 3; }
+    let b: Scale = a;
+    let c: Shape = a;
+    let d = build();
+    let e = d;
+    d = Fixed();
+    b.scale(2);
+    if (measure(e) != 12 || measure(a) != 39) { return 1; }
+    return c.area() + d.area();
+}
+]=])
+check("${root}/app.e" 42)
+
+function(reject pattern program)
+    file(WRITE "${root}/invalid.e" "${imports}${program}")
+    execute_process(COMMAND "${ELITE}" --check "${root}/invalid.e" RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(NOT status STREQUAL "1" OR NOT error MATCHES "${pattern}")
+        message(FATAL_ERROR "${program} expected ${pattern}, got ${status} ${error}")
+    endif()
+endfunction()
+set(contract "interface I { func get() -> Int; } ")
+set(base "class A { func get() -> Int { return 0; } } ")
+reject("Missing method" "${contract} class A implements I {}")
+reject("Interface signature mismatch" "${contract} class A implements I { func get(x: Int) -> Int { return x; } }")
+reject("Missing @override" "${base} class B extends A { func get() -> Int { return 1; } }")
+reject("Nothing to override" "class A { @override func get() -> Int { return 1; } }")
+reject("Override signature mismatch" "${base} class B extends A { @override func get() -> Bool { return true; } }")
+reject("Inheritance cycle" "class B extends A {} class A extends B {}")
+reject("Expected base class" "${contract} class A extends I {}")
+reject("Expected interface" "${base} class B implements A {}")
+reject("Duplicate interface" "${contract} class A implements I, I {}")
+reject("Invalid method body" "interface I { func get() -> Int { return 1; } }")
+reject("Return type mismatch" "${contract} ${base} func bad() -> I { return A(); }")
+reject("Expected member access" "class Bad { func bad() -> Void { delete self; } }")
+reject("Unknown method" "${contract} func bad(x: I) -> Int { return x.missing(); }")

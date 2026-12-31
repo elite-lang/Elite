@@ -228,7 +228,7 @@ struct Linker {
             lhs.resize(dot);
         }
         p.sort = lhs == "LAYOUT" ? "#space." + at.module : resolve(at, lhs);
-        auto owner = p.sort.substr(0, p.sort.find('.'));
+        auto owner = p.sort.substr(0, p.sort.rfind('.'));
         auto space = layout(owner);
         if (!p.constructor.empty()) {
             p.group = p.sort + "." + p.constructor;
@@ -298,7 +298,7 @@ struct Linker {
                 part.push_back({{}, characterClass(token, at)});
             } else if (embedded) {
                 auto target = resolve(at, w[i + 2]);
-                auto inner = ref(layout(target.substr(0, target.find('.'))));
+                auto inner = ref(layout(target.substr(0, target.rfind('.'))));
                 part = {inner, ref(target), inner};
                 i += 3;
             } else {
@@ -381,7 +381,7 @@ struct Linker {
             at = modules.at(root)->startDeclaration;
         }
         auto entry = resolve(at, start);
-        auto space = ref(layout(entry.substr(0, entry.find('.'))));
+        auto space = ref(layout(entry.substr(0, entry.rfind('.'))));
         auxiliary("#accept", at, {ref("#root")});
         auxiliary("#root", at, {space, ref(entry), space});
         for (auto& [name, m] : modules) {

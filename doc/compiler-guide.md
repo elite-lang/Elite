@@ -29,6 +29,71 @@ Use `--check` for front-end diagnostics and package declaration counts without
 execution. Checking is the default for both directories and individual files.
 Both check modes work without LLVM.
 
+### Interfaces and single inheritance
+
+Run `build/bin/elite --run examples/interfaces.e` from the repository root.
+The [complete example](../examples/interfaces.e) exits with 42. Import the
+[grammar](../library/oo.sdf3) before the declarations and the
+[Elite ownership helpers](../library/oo/views.e) in the same source file.
+
+```elite
+import syntax library.oo;
+import library.oo.views;
+
+interface Readable { func value() -> Int; }
+interface Adjustable { func add(n: Int) -> Void; }
+
+class Base {
+    let count: Int;
+    func value() -> Int { return self.count; }
+    func twice() -> Int { return self.value() * 2; }
+}
+
+class Counter extends Base implements Readable, Adjustable {
+    let offset: Int;
+    @override func value() -> Int { return super.value() + self.offset; }
+    func add(n: Int) -> Void { self.count = self.count + n; }
+}
+
+func main() -> Int {
+    let x = Counter(15, 4);
+    let writer: Adjustable = x;
+    let reader: Readable = x;
+    let base: Base = x;
+    writer.add(2);
+    if (reader.value() != 21) { return 1; }
+    return base.twice();
+}
+```
+
+The generated constructor takes inherited fields first, followed by local
+fields in source order. Use `Counter(...)` directly. Methods access state
+through `self`. Every view of an instance shares the same state. In this example
+the write changes the count to 17. The inherited `twice` calls the override,
+which calls the parent implementation and adds 4.
+
+- An interface lists bodyless methods. Each implementation must match method
+  names, ordered parameter types and result types. Parameter names may differ.
+  Identical requirements can share one implementation. Methods use positional
+  arguments. Overloads and default method arguments are unsupported.
+- A class may extend one class and implement multiple interfaces. It inherits
+  its parent's contracts. Replacing a method requires `@override`. A missing
+  target, a signature change, a duplicate member or a cycle fails compilation.
+- Upcasts to declared interfaces and ancestors are implicit at typed bindings,
+  assignments, arguments and returns. Matching method names alone grant no
+  conversion. There are no downcasts or multiple base classes.
+- Declare a hierarchy and its contracts together in one source file, in any
+  order. Other files can import and use those types, constructors and methods.
+  This version cannot extend or implement a declaration from another file.
+
+The [OO expansion pass](../library/oo/src/Expand.cpp) checks declarations and
+builds Elite records, functions and typed closures before ordinary type
+checking. A view holds a shared owner and one bound closure per method. The
+Elite lifetime hooks retain the owner on copy and destroy the concrete state
+on the final release. Keep views on one thread and avoid ownership cycles.
+The generated code uses the regular Elite runtime and needs no `--load`.
+The separate handle-based example below demonstrates loading native code.
+
 ### Load an object library
 
 With a native Linux build, LLVM 23 and its matching `llc`, run the following commands.
@@ -64,8 +129,8 @@ Scope exit releases each owner automatically. Keep objects on the creating
 thread and release them before destroying the JIT engine. Invalid handles report
 `alive() == false`, return zero from `value()`, and ignore updates and drops.
 Handles are read-only integers in the wrapper and can be forged. Use them
-only within a trusted program. The prototype has one fixed interface and
-does not implement class declarations, inheritance or hot unloading.
+only within a trusted program. This binary exposes a fixed counter interface.
+Hot unloading is unsupported.
 
 ### Define function annotations
 

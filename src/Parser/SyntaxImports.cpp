@@ -1,4 +1,5 @@
 #include "EliteGrammar.h"
+#include "../../library/oo/src/Expand.h"
 #include <algorithm>
 #include <cctype>
 #include <fstream>
@@ -110,6 +111,10 @@ fs::path locate(const fs::path& root, const fs::path& directory, std::string nam
 
 // Bind extension constructors to the same typed IR rules as ordinary Elite expressions.
 void bindRules(const fs::path& file, const std::string& module, const std::string& text, AstBindings& bindings) {
+    if (module == "library.oo") {
+        for (std::string kind : {"OOClassDecl", "OOInterfaceDecl"})
+            bindings.constructors[module + ":Elite.Stmt." + kind] = {"Elite." + kind};
+    }
     std::istringstream lines(text);
     std::string line;
     while (std::getline(lines, line)) {
@@ -181,6 +186,10 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
         wrapper += " " + scope.name;
     }
     auto module = grammar.loadSource({"<syntax imports>", wrapper});
-    return grammar.compile(module, "Program", std::move(bindings)).parse(text, scopes);
+    auto parser = grammar.compile(module, "Program", std::move(bindings));
+    auto rootNode = parser.parse(text, scopes);
+    if (graph.contains("library.oo"))
+        return OO::expand(parser.astRegistry(), AST::Program(rootNode));
+    return rootNode;
 }
 }

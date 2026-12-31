@@ -1,6 +1,25 @@
 # 继承、组合与开放操作
 
-[专题目录](README.md) · [合并稿第 7 章](../Elite-design.md#elite-7) · D07、D08、D09 · 候选设计，示例未实现
+[专题目录](README.md) · [合并稿第 7 章](../Elite-design.md#elite-7) · D07、D08、D09 · 第一个示例可运行，后文为候选设计
+
+## 已实现的接口和单继承
+
+运行 `build/bin/elite --run examples/interfaces.e`，预期退出码为 42。
+[示例源文件](../../examples/interfaces.e) 用 `import syntax library.oo;` 启用声明语法，用 `import library.oo.views;` 引入 Elite 实现的共享所有权和自动释放逻辑。
+
+```elite
+class OffsetCounter extends CounterBase implements Adjustable, Readable {
+    let offset: Int;
+    @override func value() -> Int { return super.value() + self.offset; }
+    func add(n: Int) -> Void { self.count = self.count + n; }
+}
+```
+
+构造参数按基类到派生类的字段顺序排列。把同一实例赋给接口或基类变量时，所有变量共享状态。通过 `Adjustable` 修改计数后，`Readable` 能立即读到新值。基类方法调用 `self.value()` 会分派到派生实现，`super.value()` 从当前方法定义处的直接父类开始查找。
+
+接口用无函数体的方法声明契约。实现按方法名、参数类型顺序和返回类型检查，允许用继承来的方法履约。重写必须显式标注 `@override`。编译器拒绝缺失实现、签名冲突、重复成员和继承环。只有声明过的接口及祖先类型才能用于隐式向上转换。
+
+当前要求同一继承体系及其接口定义在同一源文件，其他文件可以导入并使用它们。暂不支持多基类、向下转换、方法重载和默认方法参数。引用计数适用于单线程，不能回收循环引用。见[完整用法及实现边界](../compiler-guide.md#interfaces-and-single-inheritance)。
 
 ## 两个库没有见过彼此，如何共享一个节点？
 

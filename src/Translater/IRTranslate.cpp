@@ -1,4 +1,5 @@
 #include "IRTranslate.h"
+#include "../../library/oo/src/Expand.h"
 #include "IR/Reflection.h"
 #include "Comptime.h"
 #include "Ownership.h"
@@ -208,8 +209,15 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type& expec
         parameters.push_back(&param);
     }
     const auto& result = body.own(body.checkedExpression(expr.body(), signature->result));
-    const auto& ret = context.create<I::ReturnStmt>(origin, symbol, &result);
-    const auto& block = context.create<I::BlockStmt>(origin, I::Statements{&ret});
+    I::Statements statements;
+    if (signature->result.kind == I::TypeKind::Void) {
+        if (result.type.kind != I::TypeKind::Void) throw std::invalid_argument("Lambda result mismatch");
+        statements.push_back(&context.create<I::ExprStmt>(origin, result));
+        statements.push_back(&context.create<I::ReturnStmt>(origin, symbol));
+    } else {
+        statements.push_back(&context.create<I::ReturnStmt>(origin, symbol, &result));
+    }
+    const auto& block = context.create<I::BlockStmt>(origin, std::move(statements));
     run.generated.push_back(&context.create<I::FunctionDecl>(origin, symbol, std::move(parameters), &block,
                                                               false, std::move(body.captures)));
     if (body.snapshots.empty()) return context.create<I::FunctionRefExpr>(origin, symbol);
@@ -219,7 +227,21 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type& expec
 const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& expected) {
     if (expr.is<A::LambdaExpr>())
         return lambda(expr.as<A::LambdaExpr>(), expected);
-    return this->expected(expr, expected);
+    const auto& value = this->expected(expr, expected);
+    auto from = dynamic_cast<const I::StructType*>(&value.type);
+    auto to = dynamic_cast<const I::StructType*>(&expected);
+    if (!from || !to || from == to || !from->symbol.owner || from->symbol.owner != to->symbol.owner) return value;
+    Run* owner = &run;
+    if (from->symbol.owner != run.module) {
+        auto unit = visible.units.find(from->symbol.owner->name);
+        if (unit == visible.units.end()) return value;
+        owner = unit->second;
+    }
+    auto it = owner->callables.find(OO::projection(from->symbol.name, to->symbol.name));
+    if (it == owner->callables.end()) return value;
+    return bindArguments({&value}, {0}, &it->second, [&](I::Values args) -> const I::ValueExpr& {
+        return builder.call(*it->second.function, std::move(args));
+    });
 }
 
 static bool aggregate(const I::Type* t) {
@@ -458,6 +480,9 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
             }
             if (name != "Fn" && !run.generators.contains(name)) owner = syntaxGenerator(name);
         } else if (call.callee().is<A::MemberExpr>()) {
+            auto root = call.callee().as<A::MemberExpr>().object();
+            while (root.is<A::MemberExpr>()) root = root.as<A::MemberExpr>().object();
+            if (!root.is<A::Identifier>() || lookup(identifier(root))) return {};
             std::tie(qualifier, name) = qualifiedName(call.callee().as<A::MemberExpr>());
             owner = syntaxGenerator(name, qualifier);
         } else return {};
@@ -596,9 +621,15 @@ void Translation::declareType(A::Decl decl) {
     }
     const auto& type = builder.types.record(symbol);
     run.namedTypes.emplace(name, &type);
-    auto& ctor = run.callables[name];
+    // Only generated view constructors accept a raw owner and method slots.
+    // The public class name is reserved for its field-based factory.
+    auto body = decl.as<A::StructDecl>().body();
+    auto fields = body ? body.value().statements() : std::vector<A::Stmt>{};
+    bool view = !fields.empty() && fields.front().is<A::VarDecl>() &&
+                fields.front().as<A::VarDecl>().name().name() == "$owner";
+    auto& ctor = run.callables[view ? "$view$" + name : name];
     ctor.record = &type;
-    run.exports.emplace(name, &ctor);
+    if (!view) run.exports.emplace(name, &ctor);
 }
 
 const I::ValueExpr* Translation::defaultValue(A::OptionalChild<A::Expr> syntax,
@@ -622,7 +653,8 @@ void Translation::prescan(A::Decl decl) {
         const auto& symbol = static_cast<const I::StructType&>(*run.namedTypes.at(record.name().name())).symbol;
         if (!record.body()) throw std::invalid_argument("Missing struct body: " + symbol.name);
         std::vector<const I::FieldSymbol*> fields;
-        auto& ctor = run.callables.at(symbol.name);
+        auto hidden = "$view$" + symbol.name;
+        auto& ctor = run.callables.at(run.callables.contains(hidden) ? hidden : symbol.name);
         for (auto s : record.body().value().statements()) {
             auto field = s.as<A::VarDecl>();
             auto name = field.name().name();
@@ -1328,19 +1360,9 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
             return convert(*type, args.back());
         }
     }
-    if (!indirect) {
-        if (auto value = evaluate(syntax)) {
-            if (auto fn = std::get_if<const I::FunctionSymbol*>(&*value))
-                return context.create<I::FunctionRefExpr>(source(syntax), **fn);
-            if (auto scalar = std::get_if<const I::ConstantExpr*>(&*value)) return **scalar;
-            throw std::invalid_argument("Compile-time result in runtime position: " +
-                (callee.is<A::Identifier>() ? identifier(callee) : callee.as<A::MemberExpr>().member().name()));
-        }
-    }
     // Bind in source order if signature order differs or a borrowed argument
     // needs temporary storage. The result is evaluated before any drops.
-    if (indirect) {
-        const auto& target = generated ? *generated : expression(callee);
+    auto invoke = [&](const I::ValueExpr& target) -> const I::ValueExpr& {
         auto signature = dynamic_cast<const I::FunctionType*>(&target.type);
         if (!signature) throw std::invalid_argument("Not callable");
         auto actual = syntax.arguments();
@@ -1357,6 +1379,40 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
             bound.erase(bound.begin());
             return context.create<I::IndirectCallExpr>(source(syntax), fn, std::move(bound));
         });
+    };
+    if (indirect) return invoke(generated ? *generated : expression(callee));
+    if (callee.is<A::MemberExpr>()) {
+        auto member = callee.as<A::MemberExpr>();
+        auto object = member.object();
+        auto root = object;
+        while (root.is<A::MemberExpr>()) root = root.as<A::MemberExpr>().object();
+        // Leave package-qualified functions and ordinary receiver sugar alone.
+        bool local = !root.is<A::Identifier>() ||
+            (!visible.qualifiers.contains(identifier(root)) && lookup(identifier(root)) && !constant(identifier(root)));
+        if (local) {
+            auto& value = expression(object);
+            auto record = dynamic_cast<const I::StructType*>(&value.type);
+            if (record) {
+                auto& fields = context.definition(record->symbol).fields;
+                if (!fields.empty() && fields.front()->name == "$owner") {
+                    auto key = "$method$" + member.member().name();
+                    if (std::ranges::none_of(fields, [&](auto f) { return f->name == key; }))
+                        throw std::invalid_argument("Unknown method: " + record->symbol.name + "." + member.member().name());
+                    // A temporary receiver must stay alive through the indirect call.
+                    return bindArguments({&value}, {0}, nullptr, [&](I::Values args) -> const I::ValueExpr& {
+                        auto& load = dynamic_cast<const I::LoadExpr&>(*args.front());
+                        return invoke(builder.load(builder.field(load.place, key)));
+                    });
+                }
+            }
+        }
+    }
+    if (auto value = evaluate(syntax)) {
+        if (auto fn = std::get_if<const I::FunctionSymbol*>(&*value))
+            return context.create<I::FunctionRefExpr>(source(syntax), **fn);
+        if (auto scalar = std::get_if<const I::ConstantExpr*>(&*value)) return **scalar;
+        throw std::invalid_argument("Compile-time result in runtime position: " +
+            (callee.is<A::Identifier>() ? identifier(callee) : callee.as<A::MemberExpr>().member().name()));
     }
     std::optional<A::Expr> receiver;
     if (callee.is<A::MemberExpr>()) {
@@ -1952,6 +2008,8 @@ IRTranslate::IRTranslate() {
                 if (dep->module == record->symbol.owner) owner = dep;
             if (owner->module != record->symbol.owner)
                 throw std::invalid_argument("No visible constructor: " + name);
+            if (owner->callables.contains("$view$" + name))
+                throw std::invalid_argument("OO views use class factories, not new: " + name);
             init = &t.apply(owner->callables.at(name), args);
         } else if (!args.empty()) {
             if (args.size() != 1) throw std::invalid_argument("Expected one initializer");
@@ -2253,6 +2311,22 @@ IRTranslate::IRTranslate() {
             throw std::invalid_argument(array ? "delete[] requires a heap array" : "delete requires a pointer");
         if (addressOrigin(target) || dynamic_cast<const I::PointerExpr*>(&target))
             throw std::invalid_argument("delete requires the original allocation pointer");
+        // Heap records own their fields just like local records. Evaluate
+        // the pointer once and run lifecycle hooks before native destruction.
+        auto ptr = dynamic_cast<const I::PointerType*>(&target.type);
+        if (ptr && t.managed(ptr->element, Translation::Event::Exit)) {
+            auto origin = source(s);
+            auto& tmp = t.context.create<I::LocalSymbol>(origin, "allocation", target.type, false, t.localOwner);
+            auto& save = t.context.create<I::VariableDeclStmt>(origin, tmp, &target);
+            auto& address = t.builder.load(t.builder.local(tmp));
+            auto& zero = t.context.create<I::NullConstant>(origin, target.type);
+            auto& live = t.context.create<I::CompareExpr>(origin, t.builder.types.primitive(I::TypeKind::Bool),
+                                                          I::CompareOp::NotEqual, address, zero);
+            auto& element = t.context.create<I::DereferenceExpr>(origin, ptr->element, ptr->writable, address);
+            auto& drop = t.context.create<I::IfStmt>(origin, live, t.lifetime(element, Translation::Event::Exit));
+            auto& free = t.context.create<I::FreeStmt>(origin, address);
+            return t.context.create<I::BlockStmt>(origin, I::Statements{&save, &drop, &free});
+        }
         return t.context.create<I::FreeStmt>(source(s), target);
     };
     onStmt(A::DeleteStmt::kindName(), release);

@@ -271,3 +271,13 @@ ELITE_NODE(MoveDecl, Stmt,
 ELITE_NODE(MoveStmt, Stmt,
     (target, Target, Expr, One),
     (value, Value, Expr, One))
+
+ELITE_NODE(OOClassDecl, Decl,
+    (name, Name, Identifier, One),
+    (parent, Parent, Identifier, Optional),
+    (contracts, Contracts, Identifier, Many),
+    (body, Body, Block, One))
+
+ELITE_NODE(OOInterfaceDecl, Decl,
+    (name, Name, Identifier, One),
+    (body, Body, Block, One))

@@ -82,6 +82,8 @@ This returns `60`. Try adding `Wait` to `Signal`, then run `build/bin/elite --ch
 
 ### Load the OO library
 
+Run `build/bin/elite --run examples/interfaces.e` to try [interfaces and single inheritance](doc/compiler-guide.md#interfaces-and-single-inheritance). The example exits with 42 and needs no native OO library.
+
 On native Linux with LLVM 23 and `llc`, the [object example](examples/objects.e) runs with `build/bin/elite --run --load build/lib/libelite_oo.so examples/objects.e` and returns 42. The library registers [lifetime hooks](doc/compiler-guide.md#register-lifetime-hooks) so objects are released automatically at scope exit. See the [build and lifetime notes](doc/compiler-guide.md#load-an-object-library).
 
 ## Design sketches

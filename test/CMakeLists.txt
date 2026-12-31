@@ -85,3 +85,10 @@ add_test(NAME OwnershipIntegration COMMAND ${CMAKE_COMMAND}
     -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/packages/ownership
     -P "${CMAKE_CURRENT_SOURCE_DIR}/Ownership.cmake")
 add_test(NAME OwnershipInterop COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/packages/ownership_interop/main.e")
+
+if(TARGET EliteJIT)
+    add_test(NAME ObjectInterfaces COMMAND ${CMAKE_COMMAND}
+        -DELITE=$<TARGET_FILE:elite_cli> -DSOURCE=${PROJECT_SOURCE_DIR}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/Interfaces.cmake")
+    set_tests_properties(ObjectInterfaces PROPERTIES LABELS "integration;jit" TIMEOUT 90)
+endif()
