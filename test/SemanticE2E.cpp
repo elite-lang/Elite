@@ -39,6 +39,17 @@ struct SemanticFile {
     }
 };
 
+TEST_CASE_FIXTURE(SemanticFile, "Generic records share concrete types through the direct AST API") {
+    CHECK(diagnostic(R"(
+        struct Cell(T: Type) { let data: T; }
+        func unwrap(c: Cell(Int)) -> Int { return c.data; }
+        func f() -> Int { return unwrap(Cell(Int)(42)); }
+    )").empty());
+    CHECK(diagnostic("struct Pair(T: Type, T: Type) { let first: T; }").find("Duplicate type parameter") != std::string::npos);
+    CHECK(diagnostic("specialize X = Missing(Int);").find("Unknown record template") != std::string::npos);
+    CHECK(diagnostic("struct X(T: Type) { let x: T; } func f() -> X(Bool) { return X(Int)(1); }").size() > 0);
+}
+
 TEST_CASE_FIXTURE(SemanticFile, "Semantic.RuntimeGenerics") {
     auto rejects = [&](std::string_view code, std::string_view reason) {
         CHECK(diagnostic(code).find(reason) != std::string::npos);

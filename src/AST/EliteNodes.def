@@ -310,3 +310,13 @@ ELITE_NODE(ExpansionDecl, Decl,
     (scope, Scope, std::string, One),
     (callee, Callee, Identifier, One),
     (arguments, Arguments, Syntax, Many))
+
+ELITE_NODE(GenericStructDecl, Decl,
+    (name, Name, Identifier, One),
+    (parameters, Parameters, Identifier, OneOrMore),
+    (body, Body, Block, One))
+
+ELITE_NODE(RecordSpecialization, Decl,
+    (name, Name, Identifier, One),
+    (family, Family, Identifier, One),
+    (arguments, Arguments, TypeExpr, OneOrMore))
