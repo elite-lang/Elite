@@ -44,6 +44,11 @@ ELITE_NODE(ApplyType, TypeExpr,
     (name, Name, std::string, One),
     (arguments, Arguments, TypeExpr, Many))
 
+ELITE_NODE(RectArrayType, TypeExpr,
+    (element, Element, TypeExpr, One),
+    (first, First, Expr, One),
+    (remaining, Remaining, Expr, OneOrMore))
+
 ELITE_NODE(FunctionType, TypeExpr,
     (result, Result, TypeExpr, One),
     (parameters, Parameters, TypeExpr, Many))

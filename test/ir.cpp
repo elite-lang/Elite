@@ -135,3 +135,18 @@ TEST_CASE("SemanticIR.CompositeTypeIdentity") {
     CHECK_THROWS(a.pointer(TypeContext(other).integer(32)));
     CHECK_THROWS(a.array(a.primitive(TypeKind::Void), 2));
 }
+
+TEST_CASE("Rectangular array identity includes the shape") {
+    using namespace Elite::IR;
+    IRContext ctx;
+    TypeContext types(ctx);
+    const auto& i = types.integer(32);
+    const auto& matrix = types.array(i, Shape{2, 3});
+    CHECK_EQ(matrix.length, 6u);
+    CHECK_EQ(&matrix, &types.array(i, Shape{2, 3}));
+    CHECK_NE(&matrix, &types.array(i, Shape{3, 2}));
+    CHECK_NE(&matrix, &types.array(i, 6));
+    CHECK_NE(&matrix, &types.array(types.array(i, 3), 2));
+    CHECK_THROWS(types.array(i, Shape{UINT64_MAX, 2}));
+    CHECK_THROWS(types.array(i, Shape{}));
+}

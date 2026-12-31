@@ -182,20 +182,29 @@ class Generator {
         }
         if (auto* item = dynamic_cast<const IndexExpr*>(&p)) {
             auto* array = dynamic_cast<const ArrayType*>(&item->object.type);
-            if (!array || &array->element != &p.type || item->index.type.kind != TypeKind::Integer)
+            const auto rank = item->indices.size();
+            if (!array || &array->element != &p.type || (rank != 1 && rank != array->shape.size()))
                 fail(p, "invalid array projection");
             auto* base = address(item->object);
-            auto* index = b.CreateIntCast(value(item->index), b.getInt64Ty(), signedInt(item->index.type));
-            // Unsigned comparison also rejects sign-extended negative indices.
-            auto* valid = b.CreateICmpULT(index, b.getInt64(array->length));
-            if (!llvm::isa<llvm::ConstantInt>(valid) || !llvm::cast<llvm::ConstantInt>(valid)->isOne()) {
-                auto* ok = block("index.ok");
-                auto* trap = block("index.out.of.bounds");
-                b.CreateCondBr(valid, ok, trap);
-                b.SetInsertPoint(trap);
-                b.CreateIntrinsic(llvm::Intrinsic::trap, {});
-                b.CreateUnreachable();
-                b.SetInsertPoint(ok);
+            Value* index = b.getInt64(0);
+            for (size_t axis = 0; axis < rank; ++axis) {
+                auto* coord = item->indices[axis];
+                if (!coord || coord->type.kind != TypeKind::Integer) fail(p, "invalid array index");
+                auto* extent = b.getInt64(rank == 1 ? array->length : array->shape[axis]);
+                auto* part = b.CreateIntCast(value(*coord), b.getInt64Ty(), signedInt(coord->type));
+                // Unsigned comparison also rejects sign-extended negative indices.
+                auto* valid = b.CreateICmpULT(part, extent);
+                if (!llvm::isa<llvm::ConstantInt>(valid) || !llvm::cast<llvm::ConstantInt>(valid)->isOne()) {
+                    auto* ok = block("index.ok");
+                    auto* trap = block("index.out.of.bounds");
+                    b.CreateCondBr(valid, ok, trap);
+                    b.SetInsertPoint(trap);
+                    b.CreateIntrinsic(llvm::Intrinsic::trap, {});
+                    b.CreateUnreachable();
+                    b.SetInsertPoint(ok);
+                }
+                // Row-major offset. The shape product was checked when constructing the type.
+                index = b.CreateAdd(b.CreateMul(index, extent), part);
             }
             return b.CreateInBoundsGEP(type(*array), base, {b.getInt32(0), index});
         }

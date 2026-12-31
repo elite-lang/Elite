@@ -38,7 +38,16 @@ struct ElementType final : Type {
 };
 using PointerType = ElementType<TypeKind::Pointer>;
 using ReferenceType = ElementType<TypeKind::Reference>;
-using ArrayType = ElementType<TypeKind::Array>;
+using Shape = std::vector<std::uint64_t>;
+struct ArrayType final : Type {
+    const Type& element;
+    const bool writable;
+    const Shape shape;
+    const std::uint64_t length; // Total element count in contiguous storage.
+    ArrayType(IRContext& c, Origin o, const Type& t, bool mut, Shape dimensions);
+    ArrayType(IRContext& c, Origin o, const Type& t, bool mut, std::uint64_t n)
+        : ArrayType(c, std::move(o), t, mut, Shape{n}) {}
+};
 
 struct TupleType final : Type {
     const Types elements;
@@ -88,6 +97,7 @@ public:
     const StructDecl& definition(const StructType&) const;
     const PointerType& pointer(const Type& element, bool writable = true);
     const ArrayType& array(const Type& element, std::uint64_t length);
+    const ArrayType& array(const Type& element, Shape shape);
     const TupleType& tuple(Types elements);
     const ReferenceType& reference(const Type& element, bool writable);
 };

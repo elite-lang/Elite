@@ -67,6 +67,7 @@ context-free syntax
   Type.ApplyType = ID "(" {Type ","}* ")"
   Type.PointerType = "*" Type
   Type.ConstType = ConstKeyword Type
+  Type.RectArrayType = "[" Type ";" Expr "," {Expr ","}+ "]"
   Type.ArrayType = "[" Type ";" Expr? "]"
   Annotation = ":" Type
   Init = "=" Expr

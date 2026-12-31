@@ -1,0 +1,57 @@
+#case row major read and write with dynamic coordinates
+<<< matrix
+func main() -> Int {
+    let a: [Int; 2, 3] = [[1, 2, 3], [4, 5, 6]];
+    let row = 1;
+    let col = 2;
+    a[row, col] = a[0, 1] + 40;
+    return a[5];
+}
+>>> --run
+exit 42
+#case end
+#case three dimensional function argument and linear write
+<<< cube
+func get(a: [Int; 2, 2, 2]) -> Int { return a[1, 0, 1]; }
+func main() -> Int {
+    let a: [Int; 2, 2, 2] = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]];
+    a[5] = 17;
+    return get(a);
+}
+>>> --run
+exit 17
+#case end
+#case nested arrays keep their row semantics
+<<< nested
+let a: [[Int; 2]; 2] = [[1, 2], [3, 4]];
+a[1][0] = 9;
+return a[1, 0];
+>>> --run
+exit 9
+#case end
+#case invalid column cannot spill into next row
+<<< column
+let a: [Int; 2, 3];
+return a[0, 3];
+>>> --check
+exit 1
+stderr:
+{input}: 2:8: Array index out of bounds
+#case end
+#case wrong rank
+<<< rank
+let a: [Int; 2, 3, 4];
+return a[1, 1];
+>>> --check
+exit 1
+stderr:
+{input}: 2:8: Array index rank mismatch
+#case end
+#case ragged initializer
+<<< ragged
+let a: [Int; 2, 2] = [[1], [2, 3, 4]];
+>>> --check
+exit 1
+stderr:
+{input}: 1:1: Array length mismatch
+#case end

@@ -54,10 +54,11 @@ struct FieldRefExpr final : PlaceExpr {
 
 struct IndexExpr final : PlaceExpr {
     const PlaceExpr& object;
-    const ValueExpr& index;
-    IndexExpr(IRContext& c, Origin o, const Type& element, const PlaceExpr& base,
-              const ValueExpr& i)
-        : PlaceExpr(c, std::move(o), element, base.writable), object(base), index(i) {}
+    const Values indices;
+    IndexExpr(IRContext& c, Origin o, const Type& element, const PlaceExpr& base, Values coords)
+        : PlaceExpr(c, std::move(o), element, base.writable), object(base), indices(std::move(coords)) {}
+    IndexExpr(IRContext& c, Origin o, const Type& element, const PlaceExpr& base, const ValueExpr& i)
+        : IndexExpr(c, std::move(o), element, base, Values{&i}) {}
 };
 
 struct DereferenceExpr final : PlaceExpr {
