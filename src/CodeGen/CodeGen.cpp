@@ -22,6 +22,44 @@ bool signedInt(const Type& t) {
     return i && i->isSigned;
 }
 
+// Prove that a local is only ever used as a callee. Unknown uses (including
+// address-taking, deferred code and projections) conservatively escape.
+bool callOnly(const IRNode& node, const LocalSymbol& local) {
+    auto safe = [&](const IRNode& n) { return callOnly(n, local); };
+    if (auto* v = dynamic_cast<const LocalRefExpr*>(&node)) return &v->variable != &local;
+    if (auto* load = dynamic_cast<const LoadExpr*>(&node)) return safe(load->place);
+    if (auto* call = dynamic_cast<const CallExpr*>(&node)) {
+        if (auto* indirect = dynamic_cast<const IndirectCallExpr*>(call)) {
+            auto* load = dynamic_cast<const LoadExpr*>(&indirect->callee);
+            auto* ref = load ? dynamic_cast<const LocalRefExpr*>(&load->place) : nullptr;
+            if ((!ref || &ref->variable != &local) && !safe(indirect->callee)) return false;
+        } else if (!dynamic_cast<const DirectCallExpr*>(call)) return false;
+        for (auto* arg : call->arguments) if (!safe(*arg)) return false;
+        return true;
+    }
+    if (auto* block = dynamic_cast<const BlockStmt*>(&node)) {
+        if (!block->onFallthrough.empty()) return false;
+        for (auto* stmt : block->statements) if (!safe(*stmt)) return false;
+        return true;
+    }
+    if (auto* decl = dynamic_cast<const VariableDeclStmt*>(&node))
+        return !decl->initializer || safe(*decl->initializer);
+    if (auto* ret = dynamic_cast<const ReturnStmt*>(&node))
+        return ret->onExit.empty() && (!ret->result || safe(*ret->result));
+    if (auto* stmt = dynamic_cast<const ExprStmt*>(&node)) return safe(stmt->expression);
+    if (auto* branch = dynamic_cast<const IfStmt*>(&node))
+        return safe(branch->condition) && safe(branch->thenBranch) &&
+               (!branch->elseBranch || safe(*branch->elseBranch));
+    if (auto* bin = dynamic_cast<const BinaryExpr*>(&node)) return safe(bin->left) && safe(bin->right);
+    if (auto* cmp = dynamic_cast<const CompareExpr*>(&node)) return safe(cmp->left) && safe(cmp->right);
+    if (auto* agg = dynamic_cast<const AggregateExpr*>(&node)) {
+        for (auto* item : agg->elements) if (!safe(*item)) return false;
+        return true;
+    }
+    return dynamic_cast<const ConstantExpr*>(&node) || dynamic_cast<const ParameterRefExpr*>(&node) ||
+           dynamic_cast<const FunctionRefExpr*>(&node);
+}
+
 class Generator {
     llvm::Module& module;
     llvm::IRBuilder<> b;
@@ -29,9 +67,14 @@ class Generator {
     std::unordered_map<const VariableSymbol*, Value*> slots;
     std::unordered_map<const FunctionSymbol*, const FunctionDecl*> closures;
     std::unordered_map<const FunctionSymbol*, llvm::Function*> adapters;
+    llvm::Function *retainFn = nullptr, *releaseFn = nullptr;
+    llvm::StructType* callable = nullptr;
+    std::unordered_map<llvm::StructType*, llvm::Function*> destructors;
+    std::vector<llvm::AllocaInst*> owned;
     struct Loop { Block* exit; Block* next; };
     std::unordered_map<const LabelSymbol*, Loop> loops;
     const FunctionSymbol* current = nullptr;
+    const BlockStmt* frame = nullptr;
 
     // Resolve nominal identity once per module. Pointer fields never recurse into
     // their pointee. An opaque record reached by value is an illegal layout cycle.
@@ -95,7 +138,7 @@ class Generator {
         case TypeKind::Enum: return b.getInt32Ty();
         case TypeKind::Bool: return b.getInt1Ty();
         case TypeKind::Function:
-            return llvm::StructType::get(b.getPtrTy(), environmentType());
+            return fnType();
         case TypeKind::String:
         case TypeKind::HeapArray:
         case TypeKind::Pointer:
@@ -168,7 +211,8 @@ class Generator {
         llvm::IRBuilder<> alloc(&entry, entry.begin());
         auto* slot = alloc.CreateAlloca(type(v.type), nullptr, v.name + ".addr");
         slots.emplace(&v, slot);
-        if (init) b.CreateStore(init, slot);
+        if (dynamic_cast<const ParameterSymbol*>(&v)) b.CreateStore(init, slot); // borrowed
+        else initialize(slot, init);
     }
 
     void guard(Value* valid, const char* reason) {
@@ -263,7 +307,7 @@ class Generator {
             auto& entry = function(*current)->getEntryBlock();
             llvm::IRBuilder<> alloc(&entry, entry.begin());
             auto* slot = alloc.CreateAlloca(type(tmp->type), nullptr, "temporary");
-            b.CreateStore(value(tmp->value), slot);
+            initialize(slot, value(tmp->value));
             return slot;
         }
         if (auto* item = dynamic_cast<const IndexExpr*>(&p)) {
@@ -451,17 +495,143 @@ class Generator {
     llvm::StructType* captureLayout(const FunctionDecl& d) {
         std::vector<llvm::Type*> fields;
         for (auto* p : d.captures) fields.push_back(type(p->type));
-        auto* layout = llvm::StructType::get(b.getContext(), fields);
-        if (module.getDataLayout().getTypeAllocSize(layout) > sizeof(FunctionStorage::environment))
-            fail(d, "Closure environment exceeds inline capacity of " +
-                    std::to_string(sizeof(FunctionStorage::environment)) + " bytes");
-        return layout;
+        return llvm::StructType::get(b.getContext(), fields);
     }
 
-    Value* environmentSlot() {
+    llvm::StructType* headerType() {
+        return llvm::StructType::get(b.getInt64Ty(), b.getPtrTy());
+    }
+
+    llvm::StructType* fnType() {
+        if (!callable)
+            callable = llvm::StructType::create(b.getContext(), {b.getPtrTy(), b.getPtrTy(), environmentType()},
+                                                "elite.fn");
+        return callable;
+    }
+
+    // Only owned, out-of-line environments need lifetime management. The
+    // destroy callback knows the concrete capture types behind an erased Fn.
+    // Loads acquire a reference. Stores and returns transfer it. Parameters
+    // borrow from caller-owned arguments until the call completes.
+    llvm::Function* refOperation(bool retain) {
+        auto*& op = retain ? retainFn : releaseFn;
+        if (op) return op;
+        llvm::IRBuilderBase::InsertPointGuard restore(b);
+        auto* sig = llvm::FunctionType::get(b.getVoidTy(), {b.getPtrTy()}, false);
+        op = llvm::Function::Create(sig, llvm::Function::InternalLinkage,
+                                    retain ? "closure.retain" : "closure.release", module);
+        auto next = [&](const char* name) { return Block::Create(b.getContext(), name, op); };
+        b.SetInsertPoint(next("entry"));
+        auto* check = next("check");
+        auto* update = next("update");
+        auto* exit = next("exit");
+        auto* ptr = op->getArg(0);
+        b.CreateCondBr(b.CreateIsNull(ptr), exit, check);
+        b.SetInsertPoint(check);
+        auto* destroy = b.CreateLoad(b.getPtrTy(), b.CreateStructGEP(headerType(), ptr, 1));
+        b.CreateCondBr(b.CreateIsNull(destroy), exit, update);
+        b.SetInsertPoint(update);
+        auto* old = b.CreateLoad(b.getInt64Ty(), ptr);
+        auto* count = b.CreateAdd(old, b.getInt64(retain ? 1 : -1));
+        b.CreateStore(count, ptr);
+        if (!retain) {
+            auto* last = next("last");
+            b.CreateCondBr(b.CreateIsNull(count), last, exit);
+            b.SetInsertPoint(last);
+            b.CreateCall(sig, destroy, {ptr});
+        }
+        b.CreateBr(exit);
+        b.SetInsertPoint(exit);
+        b.CreateRetVoid();
+        return op;
+    }
+
+    bool managed(llvm::Type* ty) {
+        if (ty == fnType()) return true;
+        if (auto* array = llvm::dyn_cast<llvm::ArrayType>(ty)) return managed(array->getElementType());
+        if (auto* record = llvm::dyn_cast<llvm::StructType>(ty))
+            for (auto* field : record->elements()) if (managed(field)) return true;
+        return false;
+    }
+
+    void manageRange(llvm::Type* ty, Value* data, Value* length, bool retain) {
+        auto* start = b.GetInsertBlock();
+        auto next = [&](const char* name) { return Block::Create(b.getContext(), name, start->getParent()); };
+        auto* test = next("refs.test");
+        auto* body = next("refs.body");
+        auto* exit = next("refs.end");
+        b.CreateBr(test);
+        b.SetInsertPoint(test);
+        auto* i = b.CreatePHI(b.getInt64Ty(), 2);
+        i->addIncoming(b.getInt64(0), start);
+        b.CreateCondBr(b.CreateICmpULT(i, length), body, exit);
+        b.SetInsertPoint(body);
+        manageAt(ty, b.CreateInBoundsGEP(ty, data, i), retain);
+        auto* step = b.CreateAdd(i, b.getInt64(1));
+        i->addIncoming(step, b.GetInsertBlock());
+        b.CreateBr(test);
+        b.SetInsertPoint(exit);
+    }
+
+    void manageAt(llvm::Type* ty, Value* ptr, bool retain) {
+        if (!managed(ty)) return;
+        if (ty == fnType()) {
+            auto* owner = b.CreateLoad(b.getPtrTy(), b.CreateStructGEP(ty, ptr, 1));
+            b.CreateCall(refOperation(retain), {owner});
+        } else if (auto* array = llvm::dyn_cast<llvm::ArrayType>(ty)) {
+            manageRange(array->getElementType(), ptr, b.getInt64(array->getNumElements()), retain);
+        } else {
+            auto* record = llvm::cast<llvm::StructType>(ty);
+            for (unsigned i = 0; i < record->getNumElements(); ++i)
+                if (managed(record->getElementType(i)))
+                    manageAt(record->getElementType(i), b.CreateStructGEP(ty, ptr, i), retain);
+        }
+    }
+
+    Value* scratch(llvm::Type* ty, const char* name) {
         auto& entry = function(*current)->getEntryBlock();
         llvm::IRBuilder<> alloc(&entry, entry.begin());
-        return alloc.CreateAlloca(environmentType(), nullptr, "env");
+        return alloc.CreateAlloca(ty, nullptr, name);
+    }
+
+    void release(Value* v) {
+        if (!managed(v->getType())) return;
+        if (v->getType() == fnType()) {
+            b.CreateCall(refOperation(false), {b.CreateExtractValue(v, 1)});
+            return;
+        }
+        auto* tmp = scratch(v->getType(), "drop");
+        b.CreateStore(v, tmp);
+        manageAt(v->getType(), tmp, false);
+    }
+
+    // Locals own their initializer. Entry zeroing makes branch-only bindings
+    // safe to clean on every return, including returns emitted before the bind.
+    void initialize(llvm::AllocaInst* slot, Value* init) {
+        auto* ty = slot->getAllocatedType();
+        if (managed(ty)) {
+            llvm::IRBuilder<> zero(slot->getParent(), std::next(slot->getIterator()));
+            zero.CreateStore(llvm::Constant::getNullValue(ty), slot);
+            owned.push_back(slot);
+            manageAt(ty, slot, false);
+            if (!init) init = llvm::Constant::getNullValue(ty);
+        }
+        if (init) b.CreateStore(init, slot);
+    }
+
+    llvm::Function* destructor(llvm::StructType* layout) {
+        auto*& drop = destructors[layout];
+        if (drop) return drop;
+        llvm::IRBuilderBase::InsertPointGuard restore(b);
+        auto* sig = llvm::FunctionType::get(b.getVoidTy(), {b.getPtrTy()}, false);
+        drop = llvm::Function::Create(sig, llvm::Function::InternalLinkage, "closure.destroy", module);
+        b.SetInsertPoint(Block::Create(b.getContext(), "entry", drop));
+        auto* ptr = drop->getArg(0);
+        manageAt(layout, b.CreateInBoundsGEP(headerType(), ptr, b.getInt32(1)), false);
+        auto freeFn = module.getOrInsertFunction("free", b.getVoidTy(), b.getPtrTy());
+        b.CreateCall(freeFn, {ptr});
+        b.CreateRetVoid();
+        return drop;
     }
 
     // Ordinary functions keep their direct ABI. Only a first-class reference
@@ -483,24 +653,55 @@ class Generator {
         return thunk;
     }
 
-    Value* pack(const ClosureExpr& x) {
+    enum class Storage { Inline, Stack, Heap };
+
+    Storage storageFor(llvm::StructType* layout, const LocalSymbol* local) {
+        const auto bytes = module.getDataLayout().getTypeAllocSize(layout).getFixedValue();
+        // Cap stack use per site. A captured Fn needs a destructor even if
+        // the outer closure never leaves the frame.
+        constexpr uint64_t stackBudget = 4096;
+        if (!managed(layout)) {
+            if (bytes <= sizeof(FunctionStorage::environment)) return Storage::Inline;
+            if (local && bytes <= stackBudget && callOnly(*frame, *local)) return Storage::Stack;
+        }
+        return Storage::Heap;
+    }
+
+    Value* pack(const ClosureExpr& x, const LocalSymbol* local = nullptr) {
         auto it = closures.find(&x.function);
         if (it == closures.end() || it->second->captures.size() != x.elements.size())
             fail(x, "closure binding count mismatch");
         auto& d = *it->second;
         auto* layout = captureLayout(d);
-        auto* env = environmentSlot();
-        b.CreateStore(llvm::Constant::getNullValue(environmentType()), env);
+        auto* pair = b.CreateInsertValue(llvm::Constant::getNullValue(fnType()), function(x.function), 0);
+        const auto strategy = storageFor(layout, local);
+        Value* env;
+        if (strategy == Storage::Inline) {
+            env = scratch(environmentType(), "env.inline");
+            b.CreateStore(llvm::Constant::getNullValue(environmentType()), env);
+        } else {
+            auto* storage = llvm::StructType::get(headerType(), layout);
+            const bool stack = strategy == Storage::Stack;
+            Value* owner = stack ? scratch(storage, "env.stack") : buffer(storage, {});
+            b.CreateStore(b.getInt64(1), owner);
+            Value* destroy = stack ? static_cast<Value*>(llvm::ConstantPointerNull::get(b.getPtrTy()))
+                                   : destructor(layout);
+            b.CreateStore(destroy, b.CreateStructGEP(headerType(), owner, 1));
+            env = b.CreateStructGEP(storage, owner, 1);
+            pair = b.CreateInsertValue(pair, owner, 1);
+        }
         for (unsigned i = 0; i < x.elements.size(); ++i) {
             if (&d.captures[i]->type != &x.elements[i]->type) fail(x, "closure binding type mismatch");
             auto* field = b.CreateStructGEP(layout, env, i);
             b.CreateAlignedStore(value(*x.elements[i]), field, llvm::Align(1));
         }
-        auto* pair = b.CreateInsertValue(llvm::Constant::getNullValue(type(x.type)), function(x.function), 0);
-        return b.CreateInsertValue(pair, b.CreateLoad(environmentType(), env), 1);
+        if (strategy == Storage::Inline)
+            return b.CreateInsertValue(pair, b.CreateLoad(environmentType(), env), 2);
+        return pair;
     }
 
     Value* call(const CallExpr& x) {
+        Value* pair = nullptr;
         Value* callee = nullptr;
         Value* env = nullptr;
         if (auto* direct = dynamic_cast<const DirectCallExpr*>(&x)) {
@@ -509,16 +710,21 @@ class Generator {
             if (closures.contains(&direct->function)) fail(x, "missing closure environment");
             callee = function(direct->function);
         } else if (auto* indirect = dynamic_cast<const IndirectCallExpr*>(&x)) {
-            auto* pair = value(indirect->callee);
+            pair = value(indirect->callee);
             callee = b.CreateExtractValue(pair, 0);
-            env = environmentSlot();
-            b.CreateStore(b.CreateExtractValue(pair, 1), env);
+            auto* inlineEnv = scratch(environmentType(), "env.inline");
+            b.CreateStore(b.CreateExtractValue(pair, 2), inlineEnv);
+            auto* owner = b.CreateExtractValue(pair, 1);
+            auto* payload = b.CreateGEP(headerType(), owner, b.getInt32(1));
+            env = b.CreateSelect(b.CreateIsNull(owner), inlineEnv, payload);
         } else fail(x, "unsupported call");
         std::vector<Value*> args;
         for (auto* arg : x.arguments) args.push_back(value(*arg));
         if (env) args.push_back(env);
         auto* result = b.CreateCall(signature(x.signature, env != nullptr), callee, args);
         convention(*result, x.signature);
+        for (size_t i = 0; i < x.arguments.size(); ++i) release(args[i]);
+        if (pair) release(pair);
         return result;
     }
 
@@ -569,7 +775,9 @@ class Generator {
         if (auto* x = dynamic_cast<const CallExpr*>(&e)) return call(*x);
         if (auto* x = dynamic_cast<const LoadExpr*>(&e)) {
             if (&x->place.type != &e.type || e.type.kind == TypeKind::Void) fail(e, "invalid load");
-            return b.CreateLoad(type(e.type), address(x->place));
+            auto* ptr = address(x->place);
+            manageAt(type(e.type), ptr, true);
+            return b.CreateLoad(type(e.type), ptr);
         }
         if (auto* x = dynamic_cast<const AddressOfExpr*>(&e)) return address(x->place);
         if (auto* x = dynamic_cast<const BorrowExpr*>(&e)) return address(x->place);
@@ -589,7 +797,9 @@ class Generator {
         }
         if (auto* x = dynamic_cast<const AssignExpr*>(&e)) {
             auto* ptr = address(x->target);
-            return b.CreateStore(value(x->value), ptr);
+            auto* next = value(x->value);
+            manageAt(next->getType(), ptr, false);
+            return b.CreateStore(next, ptr);
         }
         if (auto* x = dynamic_cast<const BinaryExpr*>(&e)) return binary(*x);
         if (auto* x = dynamic_cast<const CompareExpr*>(&e)) return compare(*x);
@@ -676,7 +886,7 @@ class Generator {
             if (!done()) b.CreateBr(next);
             if (counted) {
                 b.SetInsertPoint(next);
-                value(counted->step);
+                release(value(counted->step));
                 b.CreateBr(test);
             }
             loops.erase(&x.label);
@@ -697,12 +907,33 @@ class Generator {
             if (result) b.CreateRet(result);
             else b.CreateRetVoid();
         } else if (auto* x = dynamic_cast<const VariableDeclStmt*>(&s)) {
-            bind(x->variable, x->initializer ? value(*x->initializer) : nullptr);
+            if (auto* closure = dynamic_cast<const ClosureExpr*>(x->initializer))
+                bind(x->variable, pack(*closure, &x->variable));
+            else
+                bind(x->variable, x->initializer ? value(*x->initializer) : nullptr);
         } else if (auto* x = dynamic_cast<const FreeStmt*>(&s)) {
             auto release = module.getOrInsertFunction("free", b.getVoidTy(), b.getPtrTy());
-            b.CreateCall(release, {value(x->target)});
+            auto* ptr = value(x->target);
+            auto* array = dynamic_cast<const HeapArrayType*>(&x->target.type);
+            auto* pointer = dynamic_cast<const PointerType*>(&x->target.type);
+            if (!array && !pointer) fail(s, "expected pointer or heap array");
+            auto* element = type(array ? array->element : pointer->element);
+            if (managed(element)) {
+                auto* drop = block("delete.elements");
+                auto* end = block("delete.end");
+                b.CreateCondBr(b.CreateIsNull(ptr), end, drop);
+                b.SetInsertPoint(drop);
+                if (array) {
+                    auto* offset = b.getInt64(headerSize(element, array->rank));
+                    auto* data = b.CreateInBoundsGEP(b.getInt8Ty(), ptr, offset);
+                    manageRange(element, data, b.CreateLoad(b.getInt64Ty(), ptr), false);
+                } else manageAt(element, ptr, false);
+                b.CreateBr(end);
+                b.SetInsertPoint(end);
+            }
+            b.CreateCall(release, {ptr});
         } else if (auto* x = dynamic_cast<const ExprStmt*>(&s)) {
-            value(x->expression);
+            release(value(x->expression));
         } else if (auto* x = dynamic_cast<const MatchStmt*>(&s)) {
             emitMatch(*x);
         } else if (auto* x = dynamic_cast<const IfStmt*>(&s)) {
@@ -754,7 +985,9 @@ public:
     void define(const FunctionDecl& d) {
         if (!d.body) return;
         current = &d.function;
+        frame = d.body;
         slots.clear();
+        owned.clear();
         b.SetInsertPoint(block("entry"));
         for (unsigned i = 0; i < d.parameters.size(); ++i)
             bind(*d.parameters[i], function(*current)->getArg(i));
@@ -771,6 +1004,19 @@ public:
             if (current->signature.result.kind != TypeKind::Void)
                 fail(d, "missing return in " + current->name);
             b.CreateRetVoid();
+        }
+        if (owned.empty()) return;
+        std::vector<llvm::ReturnInst*> exits;
+        for (auto& bb : *function(*current))
+            if (auto* ret = llvm::dyn_cast<llvm::ReturnInst>(bb.getTerminator())) exits.push_back(ret);
+        for (auto* ret : exits) {
+            auto* result = ret->getReturnValue();
+            auto* bb = ret->getParent();
+            ret->eraseFromParent();
+            b.SetInsertPoint(bb);
+            for (auto* slot : owned) manageAt(slot->getAllocatedType(), slot, false);
+            if (result) b.CreateRet(result);
+            else b.CreateRetVoid();
         }
     }
 };

@@ -63,9 +63,10 @@ struct TupleType final : Type {
 };
 
 enum class Convention { Elite, C };
-// Inline snapshots keep Fn values self-contained across returns and copies.
+// Mirrors the native Fn ABI. A null owner selects inline storage.
 struct FunctionStorage {
     void* entry;
+    void* owner;
     std::uint8_t environment[64];
 };
 

@@ -8,15 +8,22 @@ namespace {
 using namespace Elite;
 using namespace Elite::AST;
 
-TEST_CASE("Closures check the target layout before writing inline captures") {
+TEST_CASE("Closure storage follows layout and escape behavior") {
     auto parser = fixtures::compile();
     auto compile = [&](unsigned count) {
         auto code = "func make(a: [Int; " + std::to_string(count) +
                     "]) -> Fn(Int) { return () => a[0]; } func main() -> Int { return 0; }";
         return CodeGen::emitIR(Program(parser.parse(code)));
     };
-    CHECK(compile(16).find("$lambda") != std::string::npos);
-    CHECK_THROWS(compile(17));
+    CHECK(compile(16).find("@calloc") == std::string::npos);
+    auto escaped = compile(17);
+    CHECK(escaped.find("@calloc") != std::string::npos);
+    CHECK(escaped.find("@free") != std::string::npos);
+    auto local = CodeGen::emitIR(Program(parser.parse(
+        "func run(a: [Int; 17]) -> Int { let f: Fn(Int) = () => a[0]; return f() + f(); } "
+        "func main() -> Int { return 0; }")));
+    CHECK(local.find("env.stack") != std::string::npos);
+    CHECK(local.find("@calloc") == std::string::npos);
 }
 
 TEST_CASE("Parsed program generates verified IR") {

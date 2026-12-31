@@ -7,6 +7,74 @@
 namespace {
 using namespace Elite;
 
+TEST_CASE("Loop assignments replace owned closures without invalidating older copies") {
+    auto parser = Sdf::eliteParser();
+    auto syntax = AST::Program(parser.parse(R"(
+        func wrap(f: Fn(Int, Int)) -> Fn(Int, Int) { return (x: Int) => f(x) + 1; }
+        func make(n: Int) -> Fn(Int, Int) { return wrap((x: Int) => n + x); }
+        func main() -> Int {
+            let f = make(1);
+            let i = 0;
+            while (i < 10000) {
+                let old = f;
+                f = make(i);
+                if (i > 0 && old(0) != i) { return 0; }
+                i = i + 1;
+            }
+            return f(0) - 9958;
+        }
+    )"));
+    IR::IRContext ctx;
+    JIT::Engine jit(Translater::IRTranslate{}.translate(ctx, syntax, "replace"));
+    CHECK_EQ(jit.run(), 42);
+}
+
+TEST_CASE("Large closures own captured functions through copies and reassignment") {
+    auto parser = Sdf::eliteParser();
+    auto syntax = AST::Program(parser.parse(R"(
+        func make(a: [Int; 17]) -> Fn(Int, Int) {
+            return (x: Int) => a[16] + x;
+        }
+        func twice(f: Fn(Int, Int)) -> Fn(Int, Int) {
+            return (x: Int) => f(f(x));
+        }
+        func main() -> Int {
+            let a: [Int; 17] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,10];
+            let f = twice(make(a));
+            let copy = f;
+            a[16] = 1;
+            f = twice(make(a));
+            copy = copy;
+            return copy(f(20));
+        }
+    )"));
+    IR::IRContext ctx;
+    JIT::Engine jit(Translater::IRTranslate{}.translate(ctx, syntax, "large"));
+    CHECK_EQ(jit.run(), 42);
+}
+
+TEST_CASE("Closure ownership survives deferred deletion and early returns") {
+    auto parser = Sdf::eliteParser();
+    auto syntax = AST::Program(parser.parse(R"(
+        struct Box { let f: Fn(Int, Int); }
+        func wrap(f: Fn(Int, Int)) -> Fn(Int, Int) {
+            return (x: Int) => f(x) + 1;
+        }
+        func choose(n: Int) -> Fn(Int, Int) {
+            let boxes = new Box[2];
+            defer delete[] boxes;
+            boxes[0] = Box(wrap((x: Int) => x + n));
+            if (n == 40) { return boxes[0].f; }
+            let other = wrap(boxes[0].f);
+            return other;
+        }
+        func main() -> Int { return choose(40)(1) + choose(0)(0) - 2; }
+    )"));
+    IR::IRContext ctx;
+    JIT::Engine jit(Translater::IRTranslate{}.translate(ctx, syntax, "cleanup"));
+    CHECK_EQ(jit.run(), 42);
+}
+
 TEST_CASE("Returned closures snapshot locals and survive copies and higher order calls") {
     auto parser = Sdf::eliteParser();
     auto syntax = AST::Program(parser.parse(R"(
