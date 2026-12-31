@@ -213,3 +213,33 @@ func measure(input: Text) -> Size {
 成功时取出值，失败时调用当前函数返回类型对应的 `errSize` 并提前返回，照常执行作用域清理。可通过重载 `errSize` 转换错误类型。问号只支持块内局部变量的完整初始化表达式。手动分支可用 `isOk()` 和 `isError()`。
 
 `import std.errors;` 提供 `Error(code, message)`。调用 `error.withContext("loading source")` 生成新错误，保留原错误码，并把上下文和原消息合并为多行文本。该操作不输出日志。
+
+## 分区分配器 Arena
+
+导入 [std.memory](../library/std/modules/memory.e)，用 [std.Arena(T)](../library/std/templates/Arena.e) 创建同类型节点池。[树节点示例](../examples/stdlib/arena.e)用 ArenaId 表示子节点，避免每个节点单独分配和释放。
+
+```elite
+import std.memory;
+specialize Numbers = std.Arena(Int);
+
+func main() -> Int {
+    let numbers = makeNumbers();
+    let id = numbers.create(42);
+    let value = numbers.getOr(id, 0);
+    numbers.reset();
+    if (numbers.contains(id)) { return 1; }
+    return value;
+}
+```
+
+| 操作 | 语义 |
+|---|---|
+| `create(value)` | 追加一个值，返回 ArenaId。达到 Int 索引容量时返回无效 ID。底层内存不足沿用 new 的失败行为 |
+| `size()` | 已分配的元素数 |
+| `contains(id)` | 检查当前代次和索引范围 |
+| `getOr(id, fallback)` | 按值读取，无效时返回备用值 |
+| `set(id, value)` | 原地更新，无效时返回 false |
+| `reset()` | 释放所有页，所有别名共用新的空池，旧 ID 全部失效 |
+| `invalidArenaId()` | 空引用，可表示叶节点没有子节点 |
+
+每页 256 个元素，页目录按倍数扩容。复制 Arena 共享状态，最后一个持有者退出作用域时释放全部页。无单元素释放。只支持无需生命周期钩子的元素，裸指针指向的资源仍由调用方管理。ID 仅供当前运行时实例内使用，不可持久化。代次检查在访问时执行，不提供编译期借用证明。请通过上述接口访问，避免直接改写底层状态。并发修改需要外部同步。

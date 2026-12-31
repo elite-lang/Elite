@@ -87,6 +87,7 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 | `std.map` | StringMap with String keys and Int values, linear lookup |
 | `std.fs` | Path operations, canonical root checks, file metadata, sorted directory snapshots and file operations |
 | `std.io` | Console output, stderr, whole files, lines, text chunks and bytes |
+| `std.memory` | ArenaId and generation checks for typed arenas |
 | `std.errors` | Error codes and messages with immutable context via `withContext` |
 | `std.process` | User arguments through `argCount()` and zero-based `argument(i)` |
 
@@ -101,6 +102,16 @@ Run [examples/stdlib/sources.e](../examples/stdlib/sources.e) from the checkout 
 ### Named standard library specializations
 
 Declare `specialize Tokens = std.Vector(Token);` at file scope and call `makeTokens()` to construct a vector. The source compiler expands the embedded Elite templates for Vector, Map, Set, Pair, Option and Result. Each declaration creates a distinct nominal type. Import its defining file to share that type. Maps and sets require a strict weak ordering via `<` and iterate by sorted index. Assignment shares a container. Use `clone()` for independent storage or `cloneWith(fn)` to copy nested vector elements or map values. See [the parser snapshot example](../examples/stdlib/snapshots.e) and [the API reference](standard-library.md).
+
+#### Typed arenas
+
+Import `std.memory` and declare `specialize Nodes = std.Arena(Node);`.
+Use `let nodes = makeNodes();` and `let id = nodes.create(value);`.
+Reads through `nodes.getOr(id, fallback)` copy a value. Updates through
+`nodes.set(id, value)` reject invalid IDs. Copies share pages of 256 elements.
+A reset invalidates all IDs for every alias. The last owner frees all pages.
+IDs are checked at runtime and are local to one runtime instance. Elements
+with lifecycle handlers are unsupported. See the [tree example](../examples/stdlib/arena.e).
 
 #### Propagating Result errors
 

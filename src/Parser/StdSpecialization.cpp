@@ -88,7 +88,7 @@ AST::NodeRef specializeStandard(const Grammar::Parser& parser, AST::NodeRef root
                 emit("Option", {r, site, name + "$Error", {{"T", args[1]}}});
             }
             emit(family, {r, site, name, {{"T", args[0]}, {"U", args[1]}}});
-        } else if (family == "Vector" || family == "Option") {
+        } else if (family == "Vector" || family == "Option" || family == "Arena") {
             emit(family, {r, site, name, {{"T", args[0]}}});
         } else {
             auto element = family == "Map" ? A::TypeExpr(A::NamedType(r, name + "$Entry")) : args[0];

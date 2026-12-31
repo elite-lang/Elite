@@ -82,3 +82,8 @@ reject("${result} func f() -> R { let x = okR(1)?; return okR(x); }" "unexpected
 reject("${tryResult} func f() -> Int { let x = okR(1)?; return x; }" "errInt")
 reject("${tryResult} func f() -> R { let x = 1?; return okR(x); }" "type mismatch")
 reject("${tryResult} specialize S = std.Result(Int, Bool); func f() -> S { let x = okR(1)?; return okS(x); }" "type mismatch")
+
+run("${SOURCE}/examples/stdlib/arena.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/arena.e" 42 "")
+reject("import std.memory; specialize Items = std.Vector(Int); specialize Nodes = std.Arena(Items);" "lifecycle handlers")
+reject("import std.memory; specialize Nodes = std.Arena(Int, Int);" "wrong type argument count")

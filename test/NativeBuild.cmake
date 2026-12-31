@@ -42,3 +42,10 @@ execute_process(COMMAND "${ELITE}" --build "${CMAKE_CURRENT_LIST_DIR}/fixtures/s
     -o "${app}" COMMAND_ERROR_IS_FATAL ANY)
 set(program "${app}")
 include("${CMAKE_CURRENT_LIST_DIR}/ProcessArgs.cmake")
+
+execute_process(COMMAND "${ELITE}" --build "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/arena.e"
+    -o "${app}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${app}" RESULT_VARIABLE status)
+if(NOT status EQUAL 42)
+    message(FATAL_ERROR "Arena executable returned ${status}")
+endif()

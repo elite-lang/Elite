@@ -4,6 +4,7 @@
 
 // The JIT and the native runtime must agree on the scalar C ABI.
 extern "C" {
+int64_t elite_arena_epoch() noexcept;
 void elite_set_args(int32_t, char**) noexcept;
 int32_t elite_arg_count() noexcept;
 const char* elite_arg(int32_t) noexcept;
