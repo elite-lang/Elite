@@ -48,8 +48,8 @@ elite(0 --lib "${root}/examples/syntax/transform" -o transform.elp)
 configure_file("${root}/examples/syntax/rewrite.e" "${work}/client/rewrite.e" COPYONLY)
 elite(0 --check client/rewrite.e)
 
-# The client sees only the two archives. Re-expand the stored declaration
-# requests before registering the generated module's exported types and functions.
+# Generated declarations should be published once, without also saving
+# the expansion requests as residual syntax.
 elite(0 --lib "${root}/examples/syntax/records" -o records.elp)
 file(MAKE_DIRECTORY "${work}/producer")
 file(WRITE "${work}/producer/api.e" [=[
@@ -58,13 +58,29 @@ record Answer(Int) via answer;
 record Nested(Answer) via nested;
 getter Nested.value as unwrap;
 ]=])
-elite(0 --lib producer -o generatedRecords.elp)
+elite(0 --lib producer/api.e -o generatedRecords.elp)
+elite(0 --inspect generatedRecords.elp)
+if(log MATCHES "ast/api.e" OR NOT log MATCHES "ir/api.e")
+    message(FATAL_ERROR "Expected generated records in typed IR only: ${log}")
+endif()
 file(WRITE "${work}/client/boxes.e" [=[
 import generatedRecords;
 func readBox(x: Nested) -> Int { return unwrap(x).value; }
 func main() -> Int { return readBox(nested(answer(42))); }
 ]=])
 elite(0 --check client/boxes.e)
+file(WRITE "${work}/producer/wrapped.e" [=[
+import records;
+record Wrapper(Int) via wrap;
+macro wrappedValue(x) { return wrap(x).value; }
+]=])
+elite(0 --lib producer/wrapped.e -o wrappers.elp)
+elite(0 --inspect wrappers.elp)
+if(NOT log MATCHES "ast/wrapped.e" OR NOT log MATCHES "ir/wrapped.e")
+    message(FATAL_ERROR "Expected a residual macro and generated IR: ${log}")
+endif()
+file(WRITE "${work}/client/useWrapper.e" "import wrappers; func main() -> Int { return @wrappedValue(42); }")
+elite(0 --check client/useWrapper.e)
 file(WRITE "${work}/client/duplicate.e" "import records; struct Answer {} record Answer(Int) via answer;")
 elite(1 --check client/duplicate.e)
 if(NOT log MATCHES "Duplicate.*Answer")
@@ -108,6 +124,7 @@ if(jit)
     elite(42 --run client/custom.e)
     elite(42 --run client/rewrite.e)
     elite(42 --run client/boxes.e)
+    elite(42 --run client/useWrapper.e)
     elite(42 --run client/generic.e)
 endif()
 if(native)

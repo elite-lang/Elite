@@ -1,4 +1,5 @@
 #include "SourcePackages.h"
+#include "SyntaxEditor.h"
 #include "StandardLibrary.h"
 #include "Parser/EliteGrammar.h"
 #include "ImportPaths.h"
@@ -199,7 +200,10 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         if (hasIR) output->addIR(name, std::move(bytes));
         if (!syntax.empty() || !hasIR) {
             AST::Fields fields(1);
-            for (auto& d : syntax) fields.front().emplace_back(d.node());
+            // Extension grammars and declaration generators can contribute
+            // fragments from different registries to one residual program.
+            SyntaxEditor edit{parser.astRegistry()};
+            for (auto& d : syntax) fields.front().emplace_back(edit.adopt(d.node()));
             output->addUnit(name, *parser.astRegistry().make("Elite.Program", std::move(fields)));
         }
     };

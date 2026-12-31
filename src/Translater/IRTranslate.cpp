@@ -39,6 +39,9 @@ struct Translation::Run {
     std::map<std::string, A::MacroDecl> macros;
     std::map<std::string, A::FunctionDecl> generators;
     std::set<std::string> syntaxExports;
+    // ELP must partition the declarations we actually lowered. Replaying
+    // expansion requests alongside restored IR would define symbols twice.
+    std::vector<A::Decl> expanded;
     std::map<std::string, Meta> globals;
     Imports fileImports;
     std::function<void(Imports&, const std::string&)> addImport;
@@ -1279,7 +1282,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
     auto& t = *this;
     // Dependencies have been translated. Expand before collecting any local
     // symbols so a generated type can occur even in an earlier signature.
-    std::vector<A::Decl> declarations;
+    auto& declarations = run.expanded;
     declarations.reserve(input.size());
     auto expand = [&](A::ExpansionDecl request, const A::Block* module) {
         located(request, [&] {
@@ -1711,7 +1714,7 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
                 }
             }
             modules.emplace(name, result);
-            if (io && io->publishing(name)) run.publish(name, *result, declarations, modules, *io);
+            if (io && io->publishing(name)) run.publish(name, *result, run.expanded, modules, *io);
         } catch (const std::invalid_argument& error) {
             throw std::invalid_argument(name + ": " + error.what());
         }

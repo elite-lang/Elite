@@ -26,7 +26,10 @@ A top-level import enables the package's grammar for that file.
 The [ELP v2 format](../src/ELP/README.md) stores resolved functions and types
 in `ir/` records. A mixed module can also contain `ast/` for macros, generators
 and other declarations that require source semantics. The loader still accepts
-v1 syntax packages. Inspecting records does not evaluate library code.
+v1 syntax packages. Publication uses the expanded declarations. This lets a
+consumer load a generated record from IR without replaying its generator,
+even when a macro from the same file remains in the syntax section.
+Inspecting records does not evaluate library code.
 Compile only trusted packages.
 
 ## Build a native executable
