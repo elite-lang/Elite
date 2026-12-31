@@ -1,4 +1,5 @@
 #pragma once
 namespace Elite::Sdf {
 inline constexpr char eliteSource[] = R"SDF(@ELITE_SOURCE@)SDF";
+inline constexpr char ownershipSource[] = R"SDF(@OWNERSHIP_SOURCE@)SDF";
 }

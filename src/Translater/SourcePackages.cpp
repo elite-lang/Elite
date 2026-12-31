@@ -37,6 +37,19 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         if (!input) throw std::runtime_error("Cannot open " + unit);
         std::string text(std::istreambuf_iterator<char>(input), {});
         try {
+            // The extended grammar is opt-in. Verify the parsed import before
+            // accepting any extended syntax, including for dependency files.
+            if (text.find("ownership") != std::string::npos) {
+                static const auto extended = Sdf::ownershipParser();
+                try {
+                    auto node = extended.parse(text);
+                    for (auto stmt : AST::Program(node).statements())
+                        if (stmt.is<AST::ImportDecl>() && stmt.as<AST::ImportDecl>().path() == "ownership")
+                            return node;
+                } catch (const Sdf::ParseError&) {
+                    // Let the caller's grammar handle unrelated source.
+                }
+            }
             return Sdf::parseSource(parser, std::move(text), root, root / unit);
         } catch (const std::exception& e) {
             throw std::invalid_argument(unit + ": " + e.what());

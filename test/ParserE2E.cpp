@@ -21,6 +21,57 @@ std::string source(const char* name)
 
 using fixtures::compile;
 
+TEST_CASE("Ownership: mutable argument addresses the caller's local")
+{
+    IR::IRContext ctx;
+    auto app = directory.parent_path().parent_path() / "packages/ownership_example";
+    auto modules = Translater::compileSource(ctx, app, compile());
+    const auto& members = modules.at("ownership_example/main.e")->members;
+    const auto& bump = dynamic_cast<const IR::FunctionDecl&>(*members.at(0));
+    const auto& main = dynamic_cast<const IR::FunctionDecl&>(*members.at(2));
+    const auto& statements = main.body->statements;
+    const auto& count = dynamic_cast<const IR::VariableDeclStmt&>(*statements.at(0));
+    const auto& invoke = dynamic_cast<const IR::ExprStmt&>(*statements.at(3));
+    const auto& call = dynamic_cast<const IR::DirectCallExpr&>(invoke.expression);
+    CHECK(&call.function == &bump.function);
+    const auto& address = dynamic_cast<const IR::BorrowExpr&>(*call.arguments.at(0));
+    CHECK(&dynamic_cast<const IR::LocalRefExpr&>(address.place).variable == &count.variable);
+
+    const auto& update = dynamic_cast<const IR::ExprStmt&>(*bump.body->statements.at(0));
+    const auto& store = dynamic_cast<const IR::AssignExpr&>(update.expression);
+    const auto& target = dynamic_cast<const IR::DereferenceExpr&>(store.target);
+    CHECK(target.writable);
+    const auto& pointer = dynamic_cast<const IR::LoadExpr&>(target.pointer);
+    CHECK(&dynamic_cast<const IR::ParameterRefExpr&>(pointer.place).variable == bump.parameters.at(0));
+}
+
+TEST_CASE("Ownership: plain caller and legacy callee use the same storage")
+{
+    IR::IRContext ctx;
+    auto app = directory.parent_path().parent_path() / "packages/ownership_interop/main.e";
+    auto modules = Translater::compileSource(ctx, app, compile());
+    auto first = [&](const char* path) -> const IR::FunctionDecl& {
+        return dynamic_cast<const IR::FunctionDecl&>(*modules.at(path)->members.at(0));
+    };
+    const auto& main = first("ownership_interop/main.e");
+    const auto& bump = first("ownership_interop/counters.e");
+    const auto& increment = first("ownership_interop/legacy.e");
+    const auto& count = dynamic_cast<const IR::VariableDeclStmt&>(*main.body->statements.at(0));
+    const auto& stmt = dynamic_cast<const IR::ExprStmt&>(*main.body->statements.at(1));
+    const auto& call = dynamic_cast<const IR::DirectCallExpr&>(stmt.expression);
+    CHECK(&call.function == &bump.function);
+    const auto& arg = dynamic_cast<const IR::BorrowExpr&>(*call.arguments.at(0));
+    CHECK(&dynamic_cast<const IR::LocalRefExpr&>(arg.place).variable == &count.variable);
+
+    const auto& ret = dynamic_cast<const IR::ReturnStmt&>(*bump.body->statements.at(0));
+    const auto& forward = dynamic_cast<const IR::DirectCallExpr&>(*ret.result);
+    CHECK(&forward.function == &increment.function);
+    const auto& address = dynamic_cast<const IR::BorrowExpr&>(*forward.arguments.at(0));
+    const auto& deref = dynamic_cast<const IR::DereferenceExpr&>(address.place);
+    const auto& load = dynamic_cast<const IR::LoadExpr&>(deref.pointer);
+    CHECK(&dynamic_cast<const IR::ParameterRefExpr&>(load.place).variable == bump.parameters.at(0));
+}
+
 TEST_CASE("Files to AST: statement lists, optional values and call arguments")
 {
     AST::Program program(compile().parse(source("program.e")));

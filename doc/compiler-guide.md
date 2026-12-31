@@ -168,6 +168,41 @@ invalidates every alias immediately, so omit it for normal scope cleanup.
 Rebuild the library together with the interface to get the new retain and
 release entry points.
 
+### Ownership checks
+
+Place the [ownership package](../packages/ownership) beside your application
+directory and add `import ownership;` in each checked file. The compiler embeds
+the package grammar at build time and evaluates the imported Elite rules during
+translation. Run these checks from the repository root.
+
+```sh
+build/bin/elite --check packages/ownership_example
+build/bin/elite --check packages/ownership_invalid/move.e  # expected conflict
+```
+
+Use `ref x` for shared access, `mut ref x` for exclusive access and
+`let y := x;` to consume a binding. Borrowed parameters use the same modifiers.
+The [example](../packages/ownership_example/main.e) uses a shared reference for
+the last time before mutating the owner. Fields and array elements share their
+root variable's state. Branches must agree at the join. Raw pointer aliases
+and automatic destruction are outside this check. Release allocations explicitly.
+
+### Mixing checked and ordinary source files
+
+Run `build/bin/elite --check packages/ownership_interop/main.e` to check the
+[three-file example](../packages/ownership_interop/main.e). An ordinary file
+calls `counters.bump(count)` directly. The `mut ref Int` signature requires
+writable storage. The compiler borrows it for the call and checks overlapping
+arguments using the callee's rules. A shared parameter can also take a temporary.
+The import does not propagate to the caller.
+
+A checked file can pass values normally. For an ordinary pointer parameter use
+`legacy.increment(mut ref count)` with `*Int`, or `legacy.load(ref count)` with
+`*const Int`. This conversion requires a visible body that only dereferences
+the pointer. Copying, returning, forwarding or deleting it prevents conversion.
+This applies to direct calls between source files. Raw pointer arguments retain
+their ordinary semantics.
+
 ### Compile-time evaluation
 
 Use `const` for an immutable scalar binding at file or block scope. Use
