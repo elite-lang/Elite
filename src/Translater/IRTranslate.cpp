@@ -1070,6 +1070,13 @@ IRTranslate::IRTranslate() {
     onExpr(A::CallExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         return t.call(e.as<A::CallExpr>());
     });
+    onExpr(A::PostfixExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        auto post = e.as<A::PostfixExpr>();
+        auto op = post.op();
+        if (op != "++" && op != "--") throw std::invalid_argument("Unknown postfix operator: " + op);
+        return t.context.create<I::PostfixExpr>(source(e), t.place(post.operand()),
+            op == "++" ? I::BinaryOp::Add : I::BinaryOp::Subtract);
+    });
     onExpr(A::AssignExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto a = e.as<A::AssignExpr>();
         if (a.op() != "=") throw std::invalid_argument("Unsupported assignment: " + a.op());
@@ -1163,13 +1170,20 @@ IRTranslate::IRTranslate() {
         const auto* no = other ? &t.branch(other.value()) : nullptr;
         return t.context.create<I::IfStmt>(t.builder.source(), condition, yes, no);
     });
-    onStmt(A::WhileStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
-        auto loop = s.as<A::WhileStmt>();
-        Translation scope(t.run, &t);
-        scope.loop = &t.context.create<I::LabelSymbol>(t.builder.source(), "while", t.localOwner);
-        const auto& cond = t.expression(loop.condition());
-        return t.context.create<I::WhileStmt>(t.builder.source(), *scope.loop, cond, scope.branch(loop.body()));
-    });
+    using Test = I::WhileStmt::Test;
+    auto registerLoop = [this]<typename Node>(Test mode) {
+        onStmt(Node::kindName(), [mode](Translation& t, A::Stmt s) -> const I::Stmt& {
+            auto loop = s.as<Node>();
+            Translation scope(t.run, &t);
+            scope.loop = &t.context.create<I::LabelSymbol>(t.builder.source(), "while", t.localOwner);
+            const auto& cond = t.expression(loop.condition());
+            return t.context.create<I::WhileStmt>(t.builder.source(), *scope.loop, cond,
+                                                  scope.branch(loop.body()), mode);
+        });
+    };
+    registerLoop.operator()<A::WhileStmt>(Test::While);
+    registerLoop.operator()<A::DoWhileStmt>(Test::DoWhile);
+    registerLoop.operator()<A::DoUntilStmt>(Test::DoUntil);
     onStmt(A::ForStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto loop = s.as<A::ForStmt>();
         Translation scope(t.run, &t);

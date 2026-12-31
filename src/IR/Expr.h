@@ -183,6 +183,19 @@ struct ClosureExpr final : AggregateExpr {
         : AggregateExpr(c, std::move(o), t, std::move(captures)), function(f) {}
 };
 
+// Resolve the place once, update it, and yield its previous value.
+struct PostfixExpr final : ValueExpr {
+    const PlaceExpr& target;
+    const BinaryOp operation;
+    PostfixExpr(IRContext& c, Origin o, const PlaceExpr& p, BinaryOp op)
+        : ValueExpr(c, std::move(o), p.type), target(p), operation(op) {
+        c.check(p);
+        if (!p.writable || (p.type.kind != TypeKind::Integer && p.type.kind != TypeKind::Float)
+            || (op != BinaryOp::Add && op != BinaryOp::Subtract))
+            throw std::invalid_argument("Expected writable numeric operand for ++ or --");
+    }
+};
+
 struct AssignExpr final : ValueExpr {
     const PlaceExpr& target;
     const ValueExpr& value;

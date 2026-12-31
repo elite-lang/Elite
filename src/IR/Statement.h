@@ -67,8 +67,11 @@ struct LoopStmt : Stmt {
 };
 struct WhileStmt : LoopStmt {
     const ValueExpr& condition;
-    WhileStmt(IRContext& c, Origin o, const LabelSymbol& l, const ValueExpr& cond, const Stmt& b)
-        : LoopStmt(c, std::move(o), l, b), condition(cond) {
+    enum class Test { While, DoWhile, DoUntil };
+    const Test test;
+    WhileStmt(IRContext& c, Origin o, const LabelSymbol& l, const ValueExpr& cond, const Stmt& b,
+              Test mode = Test::While)
+        : LoopStmt(c, std::move(o), l, b), condition(cond), test(mode) {
         c.check(cond);
         if (cond.type.kind != TypeKind::Bool) throw std::invalid_argument("Expected Bool");
     }

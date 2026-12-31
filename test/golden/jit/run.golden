@@ -68,3 +68,63 @@ Elite.Program(statements=[Elite.ReturnStmt(value=Elite.IntLiteral(value=42))])
 >>> --run
 exit 42
 #case end
+#case postfix evaluates indexed place once and returns old value
+<<< indexed
+let a = [4, 8];
+let i = 0;
+let old = a[i++]--;
+return old * 10 + a[0] + i;
+>>> --run
+exit 44
+#case end
+#case post tested loops execute once and continue tests the condition
+<<< loops
+let i = 0;
+do { i++; } while (false);
+do {
+    i++;
+    if (i < 5) { continue; }
+    return 99;
+} until (i == 3);
+return i;
+>>> --run
+exit 3
+#case end
+#case nested jumps run only the cleanups of exited scopes
+<<< nested
+let n = 0;
+for (let i = 0; i < 3; i++) {
+    defer n = n + 10;
+    if (i == 1) { continue; }
+    do {
+        defer n = n + 1;
+        break;
+    } while (true);
+}
+return n;
+>>> --run
+exit 32
+#case end
+#case short circuit skips updates and return captures value before cleanup
+<<< early
+func main() -> Int {
+    let x = 7;
+    do {
+        defer x = 99;
+        if (false && x++ == 7) { return 1; }
+        if (true || x++ == 7) { return x; }
+    } while (false);
+    return 2;
+}
+>>> --run
+exit 7
+#case end
+#case float postfix preserves the previous value
+<<< floating
+let x = 2.5;
+let old = x--;
+if (old == 2.5 && x == 1.5) { return 42; }
+return 0;
+>>> --run
+exit 42
+#case end

@@ -361,6 +361,20 @@ class Generator {
         }
         if (auto* x = dynamic_cast<const AddressOfExpr*>(&e)) return address(x->place);
         if (auto* x = dynamic_cast<const BorrowExpr*>(&e)) return address(x->place);
+        if (auto* x = dynamic_cast<const PostfixExpr*>(&e)) {
+            auto* ptr = address(x->target);
+            auto* ty = type(e.type);
+            auto* old = b.CreateLoad(ty, ptr);
+            bool inc = x->operation == BinaryOp::Add;
+            if (e.type.kind == TypeKind::Float) {
+                auto* one = llvm::ConstantFP::get(ty, 1.0);
+                b.CreateStore(inc ? b.CreateFAdd(old, one) : b.CreateFSub(old, one), ptr);
+            } else {
+                auto* one = llvm::ConstantInt::get(ty, 1);
+                b.CreateStore(inc ? b.CreateAdd(old, one) : b.CreateSub(old, one), ptr);
+            }
+            return old;
+        }
         if (auto* x = dynamic_cast<const AssignExpr*>(&e)) {
             auto* ptr = address(x->target);
             return b.CreateStore(value(x->value), ptr);
@@ -439,9 +453,12 @@ class Generator {
             auto* exit = block("loop.exit");
             auto* next = counted ? block("loop.step") : test;
             if (!loops.emplace(&x.label, Loop{exit, next}).second) fail(x, "duplicate label");
-            b.CreateBr(test);
+            using Test = WhileStmt::Test;
+            b.CreateBr(x.test == Test::While ? test : body);
             b.SetInsertPoint(test);
-            b.CreateCondBr(value(x.condition), body, exit);
+            auto* condition = value(x.condition);
+            if (x.test == Test::DoUntil) condition = b.CreateNot(condition);
+            b.CreateCondBr(condition, body, exit);
             b.SetInsertPoint(body);
             statement(x.body);
             if (!done()) b.CreateBr(next);

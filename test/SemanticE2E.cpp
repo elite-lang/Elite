@@ -429,4 +429,18 @@ TEST_CASE_FIXTURE(SemanticFile, "Semantic.DirectInitializationInLoopAndFunctionV
     )");
     CHECK(dynamic_cast<const IR::IndirectCallExpr*>(&returned(mod)) != nullptr);
 }
+
+TEST_CASE_FIXTURE(SemanticFile, "Semantic.PostTestAndPostfix") {
+    const auto& mod = translate(
+        "func f() -> Int { let i = 0; do { i++; } while (false); "
+        "do { continue; } until (true); return i--; }");
+    const auto& fn = dynamic_cast<const IR::FunctionDecl&>(*mod.members.at(0));
+    const auto& body = fn.body->statements;
+    using Loop = IR::WhileStmt;
+    CHECK(dynamic_cast<const Loop&>(*body.at(1)).test == Loop::Test::DoWhile);
+    CHECK(dynamic_cast<const Loop&>(*body.at(2)).test == Loop::Test::DoUntil);
+    CHECK(dynamic_cast<const IR::PostfixExpr&>(returned(mod)).operation == IR::BinaryOp::Subtract);
+    CHECK(diagnostic("func f() -> Void { let b = true; b++; }").find("writable numeric") != std::string::npos);
+    CHECK(diagnostic("func f() -> Void { do {} until (1); }").find("Expected Bool") != std::string::npos);
+}
 }

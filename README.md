@@ -93,7 +93,11 @@ The backend handles fixed signatures, void, Bool, signed and unsigned
 8/16/32/64-bit integers, float and double, opaque pointers and references.
 String literals use NUL-terminated storage. It supports local storage, direct
 and indirect calls, numeric conversions, short-circuit logic, branches,
-while/for loops, break and continue. Aggregate ABI lowering, variadic calls,
+`while`, `for`, `do … while`, `do … until`, `break` and `continue`.
+Both `do` loops execute the body before testing the condition, including on
+the first iteration. A `continue` jumps to the condition in either form.
+Postfix `++` and `--` evaluate a writable numeric place once and return its
+old value. Aggregate ABI lowering, variadic calls,
 exceptions and dynamic dispatch are outside this subset.
 
 On native Linux with LLVM 23 llc and a C compiler, the CInterop test compiles
