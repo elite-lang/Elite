@@ -40,6 +40,7 @@ if(ELITE_BUILD_CODEGEN)
         llvm_map_components_to_libnames(llvm_libs Core Support)
     endif()
     target_link_libraries(EliteCodeGen PUBLIC Elite ${llvm_libs})
+    add_subdirectory(src/JIT)
 endif()
 
 include(CTest)

@@ -73,3 +73,38 @@ On native Linux with LLVM 23 llc and a C compiler, the CInterop test compiles
 [generated IR](test/CInterop.cpp) to an object and links and runs a
 [C caller](test/CInterop.c). Narrow integer ABI attributes have been tested
 on Linux x86-64.
+
+## Running LLVM IR with ORC JIT
+
+The LLVM build above also builds `EliteJIT` and `elite-jit`. Run only trusted IR.
+The JIT executes native code in the current process and can resolve exported
+host symbols. LLVM verification checks IR structure and provides no isolation.
+
+```sh
+printf 'define i32 @main() { ret i32 42 }\n' > example.ll
+build/bin/elite-jit example.ll
+echo $?  # 42
+```
+
+The optional second argument selects an exported C entry with signature
+`i32 ()`. The CLI returns the entry result as its process exit status.
+Loading or lookup errors print a diagnostic and exit with status 1.
+
+Link C++ callers with `EliteJIT` and include `Elite/JIT/JIT.h`.
+
+```cpp
+Elite::JIT::Engine jit(R"(
+    define i32 @inc(i32 %x) {
+        %sum = add i32 %x, 1
+        ret i32 %sum
+    }
+)");
+auto answer = jit.run<std::int32_t>("inc", std::int32_t{41});
+```
+
+The engine also accepts an `Elite::IR::Module` directly via CodeGen. Reuse
+the engine for multiple calls. Each engine owns its compiled code and globals.
+Only use pointers to JIT storage while the engine is alive. The host entry
+API checks fixed C signatures for i32, i64, float, double, native pointers
+and void results. Callers must supply valid pointer arguments. See
+[test/JIT.cpp](test/JIT.cpp) for examples.

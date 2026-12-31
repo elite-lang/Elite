@@ -43,3 +43,9 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -DLLC=${ELITE_LLC} -DCC=${ELITE_CC} -P "${CMAKE_CURRENT_SOURCE_DIR}/CInterop.cmake")
     endif()
 endif()
+
+if(TARGET EliteJIT)
+    add_executable(jit_test JIT.cpp)
+    target_link_libraries(jit_test PRIVATE EliteJIT zeroerr)
+    add_test(NAME JIT COMMAND jit_test)
+endif()
