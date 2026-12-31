@@ -56,7 +56,7 @@ struct IndexExpr final : PlaceExpr {
     const PlaceExpr& object;
     const Values indices;
     IndexExpr(IRContext& c, Origin o, const Type& element, const PlaceExpr& base, Values coords)
-        : PlaceExpr(c, std::move(o), element, base.writable || base.type.kind == TypeKind::HeapArray), object(base), indices(std::move(coords)) {}
+        : PlaceExpr(c, std::move(o), element, (base.writable && base.type.kind != TypeKind::String) || base.type.kind == TypeKind::HeapArray), object(base), indices(std::move(coords)) {}
     IndexExpr(IRContext& c, Origin o, const Type& element, const PlaceExpr& base, const ValueExpr& i)
         : IndexExpr(c, std::move(o), element, base, Values{&i}) {}
 };
@@ -135,7 +135,7 @@ using BorrowExpr = AccessExpr<Access::Borrow>;
 using MoveExpr = AccessExpr<Access::Move>;
 using CopyExpr = AccessExpr<Access::Copy>;
 
-enum class UnaryOp { Negate, Not, Complement };
+enum class UnaryOp { Negate, Not, Complement, StringLength };
 enum class BinaryOp { Power, Add, Subtract, Multiply, Divide, Remainder, BitAnd, BitOr, BitXor,
                       ShiftLeft, ShiftRight };
 enum class CompareOp { Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual };

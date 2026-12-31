@@ -139,17 +139,18 @@ const FieldRefExpr& IRBuilder::field(const PlaceExpr& base, const std::string& n
     return ctx.create<FieldRefExpr>(origin, base, field);
 }
 
-static void checkIndex(const ValueExpr& index, std::uint64_t length) {
+static void checkIndex(const ValueExpr& index, std::uint64_t length,
+                       const char* error = "Array index out of bounds") {
     if (index.type.kind != TypeKind::Integer) throw std::invalid_argument("Expected integer index");
     if (auto unary = dynamic_cast<const UnaryExpr*>(&index); unary && unary->operation == UnaryOp::Negate) {
         auto literal = dynamic_cast<const IntegerConstant*>(&unary->operand);
-        if (literal && literal->value > 0) throw std::invalid_argument("Array index out of bounds");
+        if (literal && literal->value > 0) throw std::invalid_argument(error);
     }
     if (auto i = dynamic_cast<const UnsignedConstant*>(&index); i && i->value >= length)
-        throw std::invalid_argument("Array index out of bounds");
+        throw std::invalid_argument(error);
     if (auto i = dynamic_cast<const IntegerConstant*>(&index)) {
         if (i->value < 0 || static_cast<std::uint64_t>(i->value) >= length)
-            throw std::invalid_argument("Array index out of bounds");
+            throw std::invalid_argument(error);
     }
 }
 
@@ -158,6 +159,13 @@ const IndexExpr& IRBuilder::index(const PlaceExpr& base, const ValueExpr& index)
 }
 
 const IndexExpr& IRBuilder::index(const PlaceExpr& base, Values coords) {
+    if (base.type.kind == TypeKind::String) {
+        if (coords.size() != 1 || !coords.front()) throw std::invalid_argument("Expected one string index");
+        auto temp = dynamic_cast<const MaterializeExpr*>(&base);
+        auto text = temp ? dynamic_cast<const StringConstant*>(&temp->value) : nullptr;
+        checkIndex(*coords.front(), text ? text->value.size() : UINT64_MAX, "String index out of bounds");
+        return ctx.create<IndexExpr>(origin, types.integer(8, false), base, std::move(coords));
+    }
     auto heap = dynamic_cast<const HeapArrayType*>(&base.type);
     auto array = dynamic_cast<const ArrayType*>(&base.type);
     if (!array && !heap) throw std::invalid_argument("Indexing requires an array");

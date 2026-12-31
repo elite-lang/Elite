@@ -118,6 +118,8 @@ static bool numeric(const Type& type) {
 }
 
 const BinaryExpr& IRBuilder::binary(BinaryOp op, const ValueExpr& left, const ValueExpr& right) {
+    if (left.type.kind == TypeKind::String && &left.type == &right.type && op == BinaryOp::Add)
+        return ctx.create<BinaryExpr>(origin, left.type, op, left, right);
     if (&left.type != &right.type || !numeric(left.type))
         throw std::invalid_argument("Expected equal numeric types after conversion");
     if (left.type.kind == TypeKind::Float && op != BinaryOp::Add && op != BinaryOp::Subtract &&

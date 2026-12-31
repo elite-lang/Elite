@@ -99,3 +99,12 @@ Elite.Program(statements=[Elite.ReturnStmt(value=Elite.Identifier(name="a_b"))])
 %0 = name a_b
 ret %0
 #case end
+#case quoted string preserves whitespace and decodes escapes once
+<<< 1
+return "  \"x\" \\ \t\r\n;  ";
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.StringLiteral(value="  \"x\" \\ \t\r\n;  "))])
+>>> ir 1
+%0 = const "  \"x\" \\ \t\r\n;  "
+ret %0
+#case end

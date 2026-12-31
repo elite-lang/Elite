@@ -100,6 +100,7 @@ struct AstBinding {
     std::string overflowKind = {};
     // Turn expression operands into a call to this Elite function.
     std::string callee = {};
+    bool quotedString = false;
 };
 
 struct AstBindings {

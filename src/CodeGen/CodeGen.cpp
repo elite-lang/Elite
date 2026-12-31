@@ -295,6 +295,15 @@ class Generator {
         return ptr;
     }
 
+    Value* stringLength(Value* text) {
+        guard(b.CreateIsNotNull(text), "null.string");
+        auto* word = module.getDataLayout().getIntPtrType(b.getContext());
+        auto length = module.getOrInsertFunction("strlen", word, b.getPtrTy());
+        auto* n = b.CreateCall(length, {text});
+        guard(b.CreateICmpULE(n, llvm::ConstantInt::get(word, INT32_MAX)), "string.too.long");
+        return b.CreateZExtOrTrunc(n, b.getInt32Ty());
+    }
+
     Value* address(const PlaceExpr& p) {
         if (auto* field = dynamic_cast<const FieldRefExpr*>(&p)) {
             const auto& decl = definition(field->object.type);
@@ -311,6 +320,16 @@ class Generator {
             return slot;
         }
         if (auto* item = dynamic_cast<const IndexExpr*>(&p)) {
+            if (item->object.type.kind == TypeKind::String) {
+                if (item->indices.size() != 1 || item->indices.front()->type.kind != TypeKind::Integer)
+                    fail(p, "invalid string index");
+                auto* text = b.CreateLoad(b.getPtrTy(), address(item->object));
+                auto& i = *item->indices.front();
+                auto* index = b.CreateIntCast(value(i), b.getInt64Ty(), signedInt(i.type));
+                auto* size = b.CreateZExt(stringLength(text), b.getInt64Ty());
+                guard(b.CreateICmpULT(index, size), "string.bounds");
+                return b.CreateInBoundsGEP(b.getInt8Ty(), text, index);
+            }
             auto* array = dynamic_cast<const ArrayType*>(&item->object.type);
             const auto rank = item->indices.size();
             auto* heap = dynamic_cast<const HeapArrayType*>(&item->object.type);
@@ -398,6 +417,12 @@ class Generator {
             fail(x, "operand types differ");
         auto* a = value(x.left);
         auto* c = value(x.right);
+        if (x.type.kind == TypeKind::String) {
+            if (x.operation != BinaryOp::Add) fail(x, "invalid string operation");
+            guard(b.CreateAnd(b.CreateIsNotNull(a), b.CreateIsNotNull(c)), "null.string");
+            auto concat = module.getOrInsertFunction("elite_string_concat", b.getPtrTy(), b.getPtrTy(), b.getPtrTy());
+            return b.CreateCall(concat, {a, c});
+        }
         if (x.type.kind == TypeKind::Float) {
             switch (x.operation) {
             case BinaryOp::Add: return b.CreateFAdd(a, c);
@@ -465,6 +490,13 @@ class Generator {
         auto* c = value(x.right);
         using P = llvm::CmpInst;
         bool sign = signedInt(x.left.type);
+        if (x.left.type.kind == TypeKind::String) {
+            guard(b.CreateAnd(b.CreateIsNotNull(a), b.CreateIsNotNull(c)), "null.string");
+            auto cmp = module.getOrInsertFunction("strcmp", b.getInt32Ty(), b.getPtrTy(), b.getPtrTy());
+            a = b.CreateCall(cmp, {a, c});
+            c = b.getInt32(0);
+            sign = true;
+        }
         bool fp = a->getType()->isFloatingPointTy();
         if (!fp && !a->getType()->isIntOrPtrTy()) fail(x, "invalid comparison");
         switch (x.operation) {
@@ -890,6 +922,7 @@ class Generator {
         if (auto* x = dynamic_cast<const ConversionExpr*>(&e)) return convert(*x);
         if (auto* x = dynamic_cast<const UnaryExpr*>(&e)) {
             auto* v = value(x->operand);
+            if (x->operation == UnaryOp::StringLength) return stringLength(v);
             if (v->getType()->isFloatingPointTy() && x->operation == UnaryOp::Negate)
                 return b.CreateFNeg(v);
             if (!v->getType()->isIntegerTy()) fail(e, "invalid unary operand");
@@ -1053,6 +1086,7 @@ public:
     void declare(const FunctionDecl& d, const std::string& prefix) {
         const auto& f = d.function;
         const auto name = prefix + f.name;
+        if (name == "elite_string_concat") fail(f, "reserved string runtime symbol");
         if (name == "calloc" || name == "free") fail(f, "reserved allocator symbol " + name);
         if (f.name.empty() || name.starts_with("llvm.") || module.getNamedValue(name))
             fail(f, "invalid or duplicate function " + f.name);

@@ -230,3 +230,15 @@ so `[Int; 2, 3]`, `[Int; 3, 2]` and `[Int; 6]` are distinct. The existing
 nested array type `[[Int; 3]; 2]` still supports selecting a row with
 `a[1]` and an element with `a[1][2]`. Unannotated nested literals retain
 that nested array type.
+
+## Strings
+
+`string` and `String` name the same built-in primitive. String literals have this type without an import. Reflection returns the canonical name `String` for both spellings.
+
+[Run the greeting example](../examples/strings.e) with `build/bin/elite --run examples/strings.e`. It returns 69, the byte value of the first E in Elite.
+
+String literals preserve spaces and UTF-8 bytes. Use `\n`, `\r`, `\t`, `\"` and `\\` for escapes. Embedded NUL bytes are unsupported. Concatenation uses `+`. Comparisons use lexicographic byte order, without Unicode normalization.
+
+`len(s)` returns an `Int` byte count. `s[i]` reads a `Byte` at a zero-based offset. Indexing checks the bounds and excludes the terminator. For example, `len("猫")` is 3. Both length and indexing scan to the terminator. `const` and `eval` support these operations at compile time.
+
+The C ABI uses borrowed, non-null, NUL-terminated pointers. Keep input storage valid during use. Runtime concatenation interns results until process exit, so avoid building an unbounded series of distinct strings. The JIT provides the concatenation helper automatically. When linking emitted object files that call `elite_string_concat`, use a C++ linker and include `build/lib/libruntime.a` on Linux.

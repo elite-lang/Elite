@@ -2,8 +2,7 @@
 #include <stdexcept>
 
 namespace Elite::AST {
-namespace {
-void quote(std::string& out, const std::string& text)
+void appendQuoted(std::string& out, const std::string& text)
 {
     out += '"';
     for (unsigned char c : text) {
@@ -26,6 +25,7 @@ void quote(std::string& out, const std::string& text)
     out += '"';
 }
 
+namespace {
 void append(std::string& out, const Node& node)
 {
     out += node.schema().kind + "(";
@@ -46,7 +46,7 @@ void append(std::string& out, const Node& node)
                 out += ", ";
             const auto& value = slot[i];
             switch (value.type()) {
-            case Type::Text: quote(out, value.asText()); break;
+            case Type::Text: appendQuoted(out, value.asText()); break;
             case Type::Integer: out += std::to_string(value.asInteger()); break;
             case Type::Child: append(out, *value.asChild()); break;
             case Type::Reference:

@@ -108,6 +108,27 @@ AST::Value convert(const AST::Registry& registry, const Part& part, AST::Type ty
 
 AST::NodeRef construct(const AST::Registry& registry, const AstBinding& binding, const Slots& slots, AST::SourceRange source)
 {
+    if (binding.quotedString) {
+        auto token = slots.at(0).at(0).text;
+        if (token.size() < 2 || token.front() != '"' || token.back() != '"')
+            throw std::invalid_argument("Expected quoted string");
+        std::string value;
+        for (size_t i = 1; i < token.size() - 1; ++i) {
+            if (token[i] != '\\') {
+                value += token[i];
+                continue;
+            }
+            if (++i >= token.size() - 1) throw std::invalid_argument("Incomplete escape");
+            switch (token[i]) {
+            case 'n': value += '\n'; break;
+            case 't': value += '\t'; break;
+            case 'r': value += '\r'; break;
+            case '"': case '\\': value += token[i]; break;
+            default: throw std::invalid_argument("Unknown string escape");
+            }
+        }
+        return registry.make(binding.kind, {{AST::Value(std::move(value))}}, source);
+    }
     if (!binding.overflowKind.empty() && slots.size() == 1 && slots.front().size() == 1) {
         auto token = slots.front().front().text;
         std::uint64_t magnitude;

@@ -4,7 +4,7 @@ func host(x: Int) -> Int;
 func hidden() -> Int { return 2; } @private
 func score(x: Int) -> Int { return host(x) + hidden(); }
 func enabled() -> Bool { return true; }
-func notify(text: String, value: Float, count: Int64) -> Void;
+func notify(text: string, value: Float, count: Int64) -> Void;
 >>> --emit-c-header
 exit 0
 stdout:

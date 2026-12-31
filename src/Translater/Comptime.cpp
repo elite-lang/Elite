@@ -6,7 +6,7 @@
 namespace Elite::Translater {
 namespace {
 using namespace IR;
-using Scalar = std::variant<std::monostate, int64_t, double, bool>;
+using Scalar = std::variant<std::monostate, int64_t, double, bool, std::string>;
 
 [[noreturn]] void fail(const std::string& why) {
     throw std::invalid_argument("Compile-time evaluation: " + why);
@@ -98,7 +98,18 @@ struct Frame {
         if (auto x = dynamic_cast<const IntegerConstant*>(&e)) return narrow(x->value, e.type);
         if (auto x = dynamic_cast<const FloatConstant*>(&e)) return floating(x->value, e.type);
         if (auto x = dynamic_cast<const BoolConstant*>(&e)) return x->value;
+        if (auto x = dynamic_cast<const StringConstant*>(&e)) return x->value;
         if (auto x = dynamic_cast<const LoadExpr*>(&e)) {
+            if (auto item = dynamic_cast<const IndexExpr*>(&x->place);
+                item && item->object.type.kind == TypeKind::String) {
+                auto temp = dynamic_cast<const MaterializeExpr*>(&item->object);
+                auto text = temp ? eval(temp->value) : slot(item->object);
+                if (!std::holds_alternative<std::string>(text)) fail("uninitialized string");
+                auto index = std::get<int64_t>(eval(*item->indices.front()));
+                auto& bytes = std::get<std::string>(text);
+                if (index < 0 || uint64_t(index) >= bytes.size()) fail("String index out of bounds");
+                return int64_t(static_cast<unsigned char>(bytes[index]));
+            }
             auto value = slot(x->place);
             if (!value.index()) fail("uninitialized read");
             return value;
@@ -136,6 +147,8 @@ struct Frame {
         }
         if (auto x = dynamic_cast<const UnaryExpr*>(&e)) {
             auto v = eval(x->operand);
+            if (x->operation == UnaryOp::StringLength)
+                return int64_t(std::get<std::string>(v).size());
             if (x->operation == UnaryOp::Not) return !std::get<bool>(v);
             if (auto f = std::get_if<double>(&v)) return -*f;
             uint64_t i = std::get<int64_t>(v);
@@ -148,6 +161,14 @@ struct Frame {
         }
         if (auto x = dynamic_cast<const BinaryExpr*>(&e)) {
             auto a = eval(x->left);
+            if (e.type.kind == TypeKind::String) {
+                auto b = eval(x->right);
+                auto& left = std::get<std::string>(a);
+                auto& right = std::get<std::string>(b);
+                if (left.size() + right.size() > budget) fail("string evaluation limit");
+                budget -= left.size() + right.size();
+                return left + right;
+            }
             return arithmetic(x->operation, e.type, a, eval(x->right));
         }
         if (auto x = dynamic_cast<const CompareExpr*>(&e)) {
@@ -235,6 +256,7 @@ const IR::ConstantExpr& foldScalar(IR::IRContext& ctx, IR::Origin origin, const 
     if (auto i = std::get_if<int64_t>(&value)) return ctx.create<IR::IntegerConstant>(origin, expr.type, *i);
     if (auto b = std::get_if<bool>(&value)) return ctx.create<IR::BoolConstant>(origin, expr.type, *b);
     if (auto f = std::get_if<double>(&value)) return ctx.create<IR::FloatConstant>(origin, expr.type, *f);
+    if (auto s = std::get_if<std::string>(&value)) return ctx.create<IR::StringConstant>(origin, expr.type, *s);
     fail("expected a scalar result");
 }
 }

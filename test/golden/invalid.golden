@@ -60,7 +60,7 @@ unexpected end at byte 11
 <<< 6
 return "abc;
 >>> error 6
-unexpected input at byte 11
+unexpected input at byte 12
 <<< 7
 func f(a: ) -> Int {}
 >>> error 7

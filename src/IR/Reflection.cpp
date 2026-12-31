@@ -16,7 +16,7 @@ const Type* builtinType(TypeContext& types, const std::string& name) {
     if (name == "Float32") return &types.floating(32);
     if (name == "float" || name == "Float" || name == "Float64") return &types.floating();
     if (name == "Bool") return &types.primitive(TypeKind::Bool);
-    if (name == "String") return &types.primitive(TypeKind::String);
+    if (name == "String" || name == "string") return &types.primitive(TypeKind::String);
     if (name == "Void" || name == "void") return &types.primitive(TypeKind::Void);
     return nullptr;
 }

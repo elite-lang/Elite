@@ -7,6 +7,8 @@
 #include <llvm/Support/TargetSelect.h>
 #include <unordered_map>
 
+extern "C" const char* elite_string_concat(const char*, const char*) noexcept;
+
 namespace Elite::JIT {
 namespace {
 void check(llvm::Error error) {
@@ -77,6 +79,12 @@ struct Engine::Impl {
                 else sig.args.push_back(classify(arg.getType()));
             }
             entries.emplace(fn.getName().str(), std::move(sig));
+        }
+        if (auto* fn = module->getFunction("elite_string_concat"); fn && fn->isDeclaration()) {
+            llvm::orc::SymbolMap symbols;
+            symbols[jit->mangleAndIntern("elite_string_concat")] =
+                llvm::orc::ExecutorSymbolDef::fromPtr(&elite_string_concat);
+            check(jit->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols))));
         }
         check(jit->addIRModule(llvm::orc::ThreadSafeModule(std::move(module), std::move(ctx))));
         check(jit->initialize(jit->getMainJITDylib()));

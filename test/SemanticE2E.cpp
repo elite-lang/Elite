@@ -39,6 +39,25 @@ struct SemanticFile {
     }
 };
 
+TEST_CASE_FIXTURE(SemanticFile, "String constants, byte access and invalid operations") {
+    auto& result = returned(translate(R"(
+        func f() -> Int {
+            const s = " A" + "B ";
+            return eval(len(s) + Int(s[1]));
+        }
+    )"));
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(result).value, 69);
+    CHECK_THROWS(parse(R"(return "a\0b";)"));
+    CHECK_THROWS(parse(R"(return "bad\q";)"));
+    CHECK_THROWS(translate(R"(func f(s: String) -> Void { s[0] = 1; })"));
+    CHECK_THROWS(translate(R"(func f(s: String) -> String { return s + 1; })"));
+    CHECK_THROWS(translate(R"(func f(s: String) -> Byte { return s[-1]; })"));
+    CHECK_THROWS(translate(R"(func f(s: String) -> Byte { return s[true]; })"));
+    CHECK_THROWS(translate(R"(func f() -> Int { return len(1); })"));
+    CHECK(diagnostic(R"(func f() -> Byte { return "ab"[2]; })").find("String index out of bounds") != std::string::npos);
+    CHECK(diagnostic("func len(x: Int) -> Int { return x; } func f() -> Int { return len(1); }").empty());
+}
+
 TEST_CASE_FIXTURE(SemanticFile, "Semantic.LexicalBindings") {
     auto rejects = [&](std::string_view code, std::string_view message) {
         auto error = diagnostic(code);

@@ -903,6 +903,14 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     if (callee.is<A::Identifier>()) {
         auto name = identifier(callee);
         indirect = lookup(name) || run.globals.contains(name) || run.pending.contains(name);
+        if (name == "len" && !shadowsBuiltin(name)) {
+            auto args = syntax.arguments();
+            if (args.size() != 1) throw std::invalid_argument("Expected len(String)");
+            const auto& text = expression(args.front());
+            if (text.type.kind != I::TypeKind::String) throw std::invalid_argument("Expected len(String)");
+            return context.create<I::UnaryExpr>(source(syntax), builder.types.integer(32),
+                                                I::UnaryOp::StringLength, text);
+        }
         if ((name == "cast" || name == "eval") && !shadowsBuiltin(name)) {
             auto args = syntax.arguments();
             if (name == "eval") {
@@ -1068,6 +1076,11 @@ static bool isPlaceSyntax(A::Expr e) {
 }
 
 const I::PlaceExpr& Translation::projectionBase(A::Expr e) {
+    if (e.is<A::Identifier>()) {
+        auto name = identifier(e);
+        if (constant(name) || (!lookup(name) && run.pending.contains(name)))
+            return context.create<I::MaterializeExpr>(source(e), expression(e));
+    }
     if (isPlaceSyntax(e)) return place(e);
     return context.create<I::MaterializeExpr>(source(e), expression(e));
 }
@@ -1100,7 +1113,8 @@ const I::PlaceExpr& Translation::place(A::Expr e) {
             return dereference(builder.pointerArithmetic(I::BinaryOp::Add, ptr, expression(indices.front())));
         }
         if (auto array = dynamic_cast<const I::ArrayType*>(&base->type);
-            (array && array->shape.size() > 1) || base->type.kind == I::TypeKind::HeapArray) {
+            (array && array->shape.size() > 1) || base->type.kind == I::TypeKind::String ||
+            base->type.kind == I::TypeKind::HeapArray) {
             I::Values coordinates;
             for (auto index : subscript.indices()) coordinates.push_back(&expression(index));
             return builder.index(*base, std::move(coordinates));
@@ -1266,7 +1280,7 @@ const I::ValueExpr& Translation::binary(A::Expr e) {
         return context.create<I::CompareExpr>(builder.source(), boolean, cmp->second, left, right);
     }
     if (cmp != comparisons.end() && &left.type == &right.type &&
-        (left.type.kind == I::TypeKind::Integer || left.type.kind == I::TypeKind::Float ||
+        (left.type.kind == I::TypeKind::String || left.type.kind == I::TypeKind::Integer || left.type.kind == I::TypeKind::Float ||
          ((&left.type == &boolean || left.type.kind == I::TypeKind::Enum) && (op == "==" || op == "!="))))
         return context.create<I::CompareExpr>(builder.source(), boolean, cmp->second, left, right);
     throw std::invalid_argument("Unsupported binary operation or operand types: " + op);

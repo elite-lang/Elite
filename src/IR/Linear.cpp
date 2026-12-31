@@ -1,8 +1,7 @@
 #include "Linear.h"
 #include "AST/EliteNodes.h"
 #include <stdexcept>
-#include <iomanip>
-#include <sstream>
+#include "AST/Print.h"
 
 namespace Elite::IR {
 namespace {
@@ -30,9 +29,9 @@ struct Builder {
         if (expr.is<AST::NullLiteral>())
             return emit(Op::Literal, {}, "null");
         if (expr.is<AST::StringLiteral>()) {
-            std::ostringstream out;
-            out << std::quoted(expr.as<AST::StringLiteral>().value());
-            return emit(Op::Literal, {}, out.str());
+            std::string out;
+            AST::appendQuoted(out, expr.as<AST::StringLiteral>().value());
+            return emit(Op::Literal, {}, std::move(out));
         }
         if (expr.is<AST::UnaryExpr>()) {
             auto unary = expr.as<AST::UnaryExpr>();

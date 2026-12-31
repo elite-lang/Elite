@@ -197,3 +197,49 @@ func main() -> Int {
 >>> --run
 exit 9
 #case end
+#case concatenation survives return and compares by content
+<<< greeting
+>>> --run {root}/examples/strings.e
+exit 69
+#case end
+#case string operations agree at compile time and runtime
+<<< bytes
+func check(s: String) -> Int {
+    if (s < "z" && s != "" && s >= " " && len(s) == 6) {
+        return Int(s[1]);
+    }
+    return 0;
+}
+func main() -> Int {
+    const text = " *" + "\"\\\n ";
+    const n = check(text);
+    let s = " *\"\\\n ";
+    if (n == 42 && check(s) == n && len("") == 0) { return n; }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case utf8 byte offsets
+<<< utf8
+func main() -> Int {
+    let text = "猫";
+    if (len(text) == 3 && Int(text[0]) == 231 && Int(text[2]) == 171) { return 42; }
+    return 1;
+}
+>>> --run
+exit 42
+#case end
+#case string and String are the same primitive
+<<< primitive
+func pass(s: string) -> String { return s; }
+func main() -> Int {
+    let text: string = pass("Elite");
+    if (typeName(typeOf(text)) == "String" && typeName(string) == typeName(String)) {
+        return len(text);
+    }
+    return 0;
+}
+>>> --run
+exit 5
+#case end

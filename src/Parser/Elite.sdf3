@@ -33,7 +33,9 @@ lexical syntax
   PATH = ID "." PATH
   INT = [0-9]+
   FLOAT = [0-9]+ "." [0-9]+
-  TEXT = [a-zA-Z0-9_.,!\ \t]*
+  TEXTCHAR = [\t\x20-\x21\x23-\x5b\x5d-\x7e\x80-\xff]
+  TEXTCHAR = "\\" [\\\"nrt]
+  TEXT = "\"" TEXTCHAR* "\""
 lexical restrictions
   AndToken -/- [&]
   MultiplyToken -/- [*]
@@ -54,7 +56,7 @@ context-free syntax
   Expr = Name
   Expr.IntLiteral = INT
   Expr.FloatLiteral = FLOAT
-  Expr.StringLiteral = "\"" TEXT "\""
+  Expr.StringLiteral = TEXT
   Expr.True = "true"
   Expr.False = "false"
   Expr.NullLiteral = "null"

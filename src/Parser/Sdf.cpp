@@ -2,6 +2,7 @@
 #include "Imploder.h"
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -84,6 +85,16 @@ unsigned char readByte(const std::string& s, size_t& i)
     case 'n': return '\n';
     case 'r': return '\r';
     case 't': return '\t';
+    case 'x': {
+        unsigned char value;
+        if (i + 2 >= s.size()) throw std::invalid_argument("Incomplete hex escape");
+        auto end = s.data() + i + 2;
+        auto parsed = std::from_chars(s.data() + i, end, value, 16);
+        if (parsed.ec != std::errc{} || parsed.ptr != end)
+            throw std::invalid_argument("Invalid hex escape");
+        i += 2;
+        return value;
+    }
     default: return c;
     }
 }
