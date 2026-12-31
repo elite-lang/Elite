@@ -1,0 +1,101 @@
+#case integers
+<<< 1
+return 0;
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.IntLiteral(value=0))])
+>>> ir 1
+%0 = const 0
+ret %0
+<<< 2
+return 9223372036854775807;
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.IntLiteral(value=9223372036854775807))])
+>>> ir 2
+%0 = const 9223372036854775807
+ret %0
+<<< 3
+return 00042;
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.IntLiteral(value=42))])
+>>> ir 3
+%0 = const 42
+ret %0
+#case end
+#case floats
+<<< 1
+return 3.14159;
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.FloatLiteral(spelling="3.14159"))])
+>>> ir 1
+%0 = const 3.14159
+ret %0
+<<< 2
+return 0.00;
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.FloatLiteral(spelling="0.00"))])
+>>> ir 2
+%0 = const 0.00
+ret %0
+#case end
+#case text
+<<< 1
+return "Hello, Elite!";
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.StringLiteral(value="Hello, Elite!"))])
+>>> ir 1
+%0 = const "Hello, Elite!"
+ret %0
+<<< 2
+return "";
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.StringLiteral(value=""))])
+>>> ir 2
+%0 = const ""
+ret %0
+#case end
+#case booleans and null
+<<< 1
+return true;
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BoolLiteral(value=1))])
+>>> ir 1
+%0 = const true
+ret %0
+<<< 2
+return false;
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BoolLiteral(value=0))])
+>>> ir 2
+%0 = const false
+ret %0
+<<< 3
+return null;
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.NullLiteral())])
+>>> ir 3
+%0 = const null
+ret %0
+#case end
+#case identifier spellings
+<<< 1
+return _name2;
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.Identifier(name="_name2"))])
+>>> ir 1
+%0 = name _name2
+ret %0
+<<< 2
+return CamelCase;
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.Identifier(name="CamelCase"))])
+>>> ir 2
+%0 = name CamelCase
+ret %0
+<<< 3
+return a_b;
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.Identifier(name="a_b"))])
+>>> ir 3
+%0 = name a_b
+ret %0
+#case end

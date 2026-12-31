@@ -1,0 +1,17 @@
+#case power is local and right associative
+<<< base
+return 2 ** 3 ** 4;
+>>> error
+unexpected input at byte 10
+<<< extended Power
+return 2 ** 3 ** 4;
+>>> ast
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="**", left=Elite.IntLiteral(value=2), right=Elite.BinaryExpr(op="**", left=Elite.IntLiteral(value=3), right=Elite.IntLiteral(value=4))))])
+>>> ir
+%0 = const 2
+%1 = const 3
+%2 = const 4
+%3 = pow %1, %2
+%4 = pow %0, %3
+ret %4
+#case end

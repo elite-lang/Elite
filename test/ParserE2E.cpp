@@ -1,5 +1,5 @@
 #include "AST/EliteNodes.h"
-#include "Parser/Sdf.h"
+#include "FixtureGrammar.h"
 #include <zeroerr.h>
 #include <filesystem>
 #include <fstream>
@@ -8,29 +8,17 @@
 
 namespace {
 using namespace Elite;
-const std::filesystem::path fixtures(ELITE_FIXTURES);
+const std::filesystem::path directory(ELITE_FIXTURES);
 
 std::string source(const char* name)
 {
-    std::ifstream file(fixtures / name, std::ios::binary);
+    std::ifstream file(directory / name, std::ios::binary);
     if (!file)
         throw std::runtime_error(std::string("missing fixture: ") + name);
     return std::string(std::istreambuf_iterator<char>(file), {});
 }
 
-Sdf::Grammar::Parser compile(bool power = false)
-{
-    Sdf::Grammar grammar;
-    auto root = grammar.loadFile(fixtures / "Elite.sdf3");
-    Sdf::AstBindings bindings;
-    bindings.constructors["Elite.Expr.Add"] = {"Elite.BinaryExpr", {{"op", "+"}}};
-    bindings.constructors["Elite.Expr.Multiply"] = {"Elite.BinaryExpr", {{"op", "*"}}};
-    if (power) {
-        root = grammar.loadFile(fixtures / "Power.sdf3");
-        bindings.constructors["Elite.Expr.Pow"] = {"Elite.BinaryExpr", {{"op", "**"}}};
-    }
-    return grammar.compile(root, {}, bindings);
-}
+using fixtures::compile;
 
 TEST_CASE("Files to AST: statement lists, optional values and call arguments")
 {

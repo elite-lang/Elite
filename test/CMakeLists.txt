@@ -15,3 +15,13 @@ target_compile_definitions(parser_e2e PRIVATE ELITE_FIXTURES="${CMAKE_CURRENT_SO
 target_link_libraries(parser_e2e PRIVATE Elite zeroerr)
 add_test(NAME ParserE2E COMMAND parser_e2e)
 set_tests_properties(ParserE2E PROPERTIES LABELS "parser;integration" TIMEOUT 30)
+
+add_executable(golden_test Golden.cpp)
+target_compile_definitions(golden_test PRIVATE ELITE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+target_link_libraries(golden_test PRIVATE Elite)
+file(GLOB golden_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/golden/*.golden")
+foreach(path IN LISTS golden_files)
+    get_filename_component(name "${path}" NAME_WE)
+    add_test(NAME "Golden.${name}" COMMAND golden_test "${path}")
+    set_tests_properties("Golden.${name}" PROPERTIES LABELS "parser;golden" TIMEOUT 30)
+endforeach()

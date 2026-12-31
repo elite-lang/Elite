@@ -1,0 +1,68 @@
+#case broken expressions
+<<< 1
+return 1 + ;
+>>> error 1
+unexpected input at byte 11
+<<< 2
+return (1 + 2;
+>>> error 2
+unexpected input at byte 13
+<<< 3
+return f(,);
+>>> error 3
+unexpected input at byte 9
+<<< 4
+return a[];
+>>> error 4
+unexpected input at byte 9
+<<< 5
+return [1,];
+>>> error 5
+unexpected input at byte 10
+<<< 6
+return a.;
+>>> error 6
+unexpected input at byte 9
+<<< 7
+return x < y < z;
+>>> error 7
+unexpected input at byte 16
+<<< 8
+return 1 2;
+>>> error 8
+unexpected input at byte 9
+<<< 9
+return 42; ?
+>>> error 9
+unexpected input at byte 11
+#case end
+#case broken statements
+<<< 1
+let = 1;
+>>> error 1
+unexpected input at byte 4
+<<< 2
+let a: ;
+>>> error 2
+unexpected input at byte 7
+<<< 3
+if (x) {
+>>> error 3
+unexpected end at byte 9
+<<< 4
+while () {}
+>>> error 4
+unexpected input at byte 7
+<<< 5
+return 123
+>>> error 5
+unexpected end at byte 11
+<<< 6
+return "abc;
+>>> error 6
+unexpected input at byte 11
+<<< 7
+func f(a: ) -> Int {}
+>>> error 7
+unexpected input at byte 10
+#case end

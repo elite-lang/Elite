@@ -1,0 +1,52 @@
+#case empty program
+<<< 1
+>>> ast 1
+Elite.Program(statements=[])
+>>> ir 1
+<<< 2
+// just a comment
+>>> ast 2
+Elite.Program(statements=[])
+>>> ir 2
+#case end
+#case whitespace
+<<< 1
+  return   42  ;
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.IntLiteral(value=42))])
+>>> ir 1
+%0 = const 42
+ret %0
+<<< 2
+return
+  1 +
+  2;
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="+", left=Elite.IntLiteral(value=1), right=Elite.IntLiteral(value=2)))])
+>>> ir 2
+%0 = const 1
+%1 = const 2
+%2 = add %0, %1
+ret %2
+<<< 3
+// before
+return 3; // after
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.IntLiteral(value=3))])
+>>> ir 3
+%0 = const 3
+ret %0
+<<< 4
+return f(
+    a,
+    b
+);
+>>> ast 4
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.CallExpr(callee=Elite.Identifier(name="f"), arguments=[Elite.Identifier(name="a"), Elite.Identifier(name="b")]))])
+>>> ir 4
+%0 = name f
+%1 = name a
+%2 = name b
+%3 = call %0, %1, %2
+ret %3
+#case end

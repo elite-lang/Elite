@@ -98,6 +98,10 @@ context-free syntax
     CHECK(parser.recover("abc!", 1).recovered());
     b.constructors["Names.E.Name"] = {"Elite.NullLiteral", {}};
     CHECK_THROWS(g.compile(name, "E", b).parse("abc"));
+    b.constructors["Names.E.Name"] = {"Elite.Identifier", {}, {1}};
+    CHECK_THROWS(g.compile(name, "E", b));
+    b.constructors["Names.E.Name"] = {"Elite.Identifier", {}, {0, 0}};
+    CHECK_THROWS(g.compile(name, "E", b));
     b.constructors["Names.E.Name"] = {"Elite.Identifier", {{"wrong", "x"}}};
     CHECK_THROWS(g.compile(name, "E", b));
 }

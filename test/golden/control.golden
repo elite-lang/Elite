@@ -1,0 +1,64 @@
+#case blocks
+<<< 1
+{}
+>>> ast 1
+Elite.Program(statements=[Elite.Block(statements=[])])
+<<< 2
+{ {} }
+>>> ast 2
+Elite.Program(statements=[Elite.Block(statements=[Elite.Block(statements=[])])])
+<<< 3
+{ let x = 1; { return x; } }
+>>> ast 3
+Elite.Program(statements=[Elite.Block(statements=[Elite.VarDecl(name=Elite.Identifier(name="x"), type=none, initializer=Elite.IntLiteral(value=1)), Elite.Block(statements=[Elite.ReturnStmt(value=Elite.Identifier(name="x"))])])])
+#case end
+#case branches
+<<< 1
+if (ok) { return 1; }
+>>> ast 1
+Elite.Program(statements=[Elite.IfStmt(condition=Elite.Identifier(name="ok"), thenBranch=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.IntLiteral(value=1))]), elseBranch=none)])
+<<< 2
+if (x < y) { return x; } else { return y; }
+>>> ast 2
+Elite.Program(statements=[Elite.IfStmt(condition=Elite.BinaryExpr(op="<", left=Elite.Identifier(name="x"), right=Elite.Identifier(name="y")), thenBranch=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.Identifier(name="x"))]), elseBranch=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.Identifier(name="y"))]))])
+<<< 3
+if (a) {} else if (b) {} else {}
+>>> ast 3
+Elite.Program(statements=[Elite.IfStmt(condition=Elite.Identifier(name="a"), thenBranch=Elite.Block(statements=[]), elseBranch=Elite.IfStmt(condition=Elite.Identifier(name="b"), thenBranch=Elite.Block(statements=[]), elseBranch=Elite.Block(statements=[])))])
+#case end
+#case loops
+<<< 1
+while (ok) { break; }
+>>> ast 1
+Elite.Program(statements=[Elite.WhileStmt(condition=Elite.Identifier(name="ok"), body=Elite.Block(statements=[Elite.BreakStmt()]))])
+<<< 2
+while (i < n) { i++; continue; }
+>>> ast 2
+Elite.Program(statements=[Elite.WhileStmt(condition=Elite.BinaryExpr(op="<", left=Elite.Identifier(name="i"), right=Elite.Identifier(name="n")), body=Elite.Block(statements=[Elite.ExprStmt(expression=Elite.PostfixExpr(operand=Elite.Identifier(name="i"), op="++")), Elite.ContinueStmt()]))])
+<<< 3
+do { step(); } while (more);
+>>> ast 3
+Elite.Program(statements=[Elite.DoWhileStmt(body=Elite.Block(statements=[Elite.ExprStmt(expression=Elite.CallExpr(callee=Elite.Identifier(name="step"), arguments=[]))]), condition=Elite.Identifier(name="more"))])
+<<< 4
+do { step(); } until (done);
+>>> ast 4
+Elite.Program(statements=[Elite.DoUntilStmt(body=Elite.Block(statements=[Elite.ExprStmt(expression=Elite.CallExpr(callee=Elite.Identifier(name="step"), arguments=[]))]), condition=Elite.Identifier(name="done"))])
+<<< 5
+for (let i = 0; i < n; i++) { f(i); }
+>>> ast 5
+Elite.Program(statements=[Elite.ForStmt(init=Elite.VarDecl(name=Elite.Identifier(name="i"), type=none, initializer=Elite.IntLiteral(value=0)), condition=Elite.BinaryExpr(op="<", left=Elite.Identifier(name="i"), right=Elite.Identifier(name="n")), step=Elite.PostfixExpr(operand=Elite.Identifier(name="i"), op="++"), body=Elite.Block(statements=[Elite.ExprStmt(expression=Elite.CallExpr(callee=Elite.Identifier(name="f"), arguments=[Elite.Identifier(name="i")]))]))])
+#case end
+#case actions
+<<< 1
+defer close(file);
+>>> ast 1
+Elite.Program(statements=[Elite.DeferStmt(action=Elite.ExprStmt(expression=Elite.CallExpr(callee=Elite.Identifier(name="close"), arguments=[Elite.Identifier(name="file")])))])
+<<< 2
+delete p;
+>>> ast 2
+Elite.Program(statements=[Elite.DeleteStmt(target=Elite.Identifier(name="p"))])
+<<< 3
+delete[] items;
+>>> ast 3
+Elite.Program(statements=[Elite.DeleteArrayStmt(target=Elite.Identifier(name="items"))])
+#case end

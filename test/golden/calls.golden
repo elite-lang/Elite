@@ -1,0 +1,23 @@
+#case nested calls evaluate arguments in order
+<<< call
+{ return f(g(), x); }
+>>> ast
+Elite.Program(statements=[Elite.Block(statements=[Elite.ReturnStmt(value=Elite.CallExpr(callee=Elite.Identifier(name="f"), arguments=[Elite.CallExpr(callee=Elite.Identifier(name="g"), arguments=[]), Elite.Identifier(name="x")]))])])
+>>> ir
+block
+%0 = name f
+%1 = name g
+%2 = call %1
+%3 = name x
+%4 = call %0, %2, %3
+ret %4
+end
+#case end
+#case optional return
+<<<
+return;
+>>> ast
+Elite.Program(statements=[Elite.ReturnStmt(value=none)])
+>>> ir
+ret
+#case end

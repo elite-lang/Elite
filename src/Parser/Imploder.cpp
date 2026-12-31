@@ -49,8 +49,17 @@ Imploder::Imploder(std::span<const Production> productions, AstBindings bindings
         const auto& schema = registry.lookup(binding.kind);
         for (const auto& [name, value] : binding.constants) {
             auto field = std::ranges::find(schema.fields, name, &AST::Field::name);
-            if (field == schema.fields.end() || field->type != AST::Type::Text)
-                throw std::invalid_argument(key + ": expected a text field named " + name);
+            if (field == schema.fields.end() || (field->type != AST::Type::Text && field->type != AST::Type::Integer))
+                throw std::invalid_argument(key + ": expected a text or integer field named " + name);
+        }
+        if (!binding.slotOrder.empty()) {
+            auto indices = binding.slotOrder;
+            std::ranges::sort(indices);
+            if (indices.size() + binding.constants.size() != schema.fields.size())
+                throw std::invalid_argument(key + ": wrong slot count");
+            for (size_t j = 0; j < indices.size(); ++j)
+                if (indices[j] != j)
+                    throw std::invalid_argument(key + ": invalid slot permutation");
         }
     }
     for (const auto& [key, binding] : bindings.constructors)
@@ -95,12 +104,16 @@ AST::NodeRef construct(const AST::Registry& registry, const AstBinding& binding,
     for (const auto& field : registry.lookup(binding.kind).fields) {
         auto& values = fields.emplace_back();
         if (auto it = binding.constants.find(field.name); it != binding.constants.end()) {
-            values.emplace_back(it->second);
+            values.push_back(convert(registry, Part{{}, it->second, {}}, field.type));
             continue;
         }
         if (index == slots.size())
             throw std::invalid_argument("missing grammar slot for " + binding.kind + "." + field.name);
-        for (const auto& part : slots[index++])
+        auto slot = binding.slotOrder.empty() ? index : binding.slotOrder[index];
+        if (slot >= slots.size())
+            throw std::invalid_argument("missing grammar slot for " + binding.kind + "." + field.name);
+        ++index;
+        for (const auto& part : slots[slot])
             values.push_back(convert(registry, part, field.type));
     }
     if (index != slots.size())

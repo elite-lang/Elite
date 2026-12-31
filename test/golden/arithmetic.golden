@@ -1,0 +1,165 @@
+#case left associative subtraction and division
+<<< 1
+return 10 - 3 - 2;
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="-", left=Elite.BinaryExpr(op="-", left=Elite.IntLiteral(value=10), right=Elite.IntLiteral(value=3)), right=Elite.IntLiteral(value=2)))])
+>>> ir 1
+%0 = const 10
+%1 = const 3
+%2 = binary - %0, %1
+%3 = const 2
+%4 = binary - %2, %3
+ret %4
+<<< 2
+return 24 / 3 / 2;
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="/", left=Elite.BinaryExpr(op="/", left=Elite.IntLiteral(value=24), right=Elite.IntLiteral(value=3)), right=Elite.IntLiteral(value=2)))])
+>>> ir 2
+%0 = const 24
+%1 = const 3
+%2 = binary / %0, %1
+%3 = const 2
+%4 = binary / %2, %3
+ret %4
+<<< 3
+return 7 % 3;
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="%", left=Elite.IntLiteral(value=7), right=Elite.IntLiteral(value=3)))])
+>>> ir 3
+%0 = const 7
+%1 = const 3
+%2 = binary % %0, %1
+ret %2
+#case end
+#case mixed precedence
+<<< 1
+return a + b * c - d / e;
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="-", left=Elite.BinaryExpr(op="+", left=Elite.Identifier(name="a"), right=Elite.BinaryExpr(op="*", left=Elite.Identifier(name="b"), right=Elite.Identifier(name="c"))), right=Elite.BinaryExpr(op="/", left=Elite.Identifier(name="d"), right=Elite.Identifier(name="e"))))])
+>>> ir 1
+%0 = name a
+%1 = name b
+%2 = name c
+%3 = mul %1, %2
+%4 = add %0, %3
+%5 = name d
+%6 = name e
+%7 = binary / %5, %6
+%8 = binary - %4, %7
+ret %8
+<<< 2
+return a * (b + c);
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="*", left=Elite.Identifier(name="a"), right=Elite.BinaryExpr(op="+", left=Elite.Identifier(name="b"), right=Elite.Identifier(name="c"))))])
+>>> ir 2
+%0 = name a
+%1 = name b
+%2 = name c
+%3 = add %1, %2
+%4 = mul %0, %3
+ret %4
+<<< 3
+return ((42));
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.IntLiteral(value=42))])
+>>> ir 3
+%0 = const 42
+ret %0
+#case end
+#case prefix
+<<< 1
+return -a * b;
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="*", left=Elite.UnaryExpr(op="-", operand=Elite.Identifier(name="a")), right=Elite.Identifier(name="b")))])
+>>> ir 1
+%0 = name a
+%1 = unary - %0
+%2 = name b
+%3 = mul %1, %2
+ret %3
+<<< 2
+return +(a + b);
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.UnaryExpr(op="+", operand=Elite.BinaryExpr(op="+", left=Elite.Identifier(name="a"), right=Elite.Identifier(name="b"))))])
+>>> ir 2
+%0 = name a
+%1 = name b
+%2 = add %0, %1
+%3 = unary + %2
+ret %3
+<<< 3
+return !ready;
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.UnaryExpr(op="!", operand=Elite.Identifier(name="ready")))])
+>>> ir 3
+%0 = name ready
+%1 = unary ! %0
+ret %1
+<<< 4
+return ~bits;
+>>> ast 4
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.UnaryExpr(op="~", operand=Elite.Identifier(name="bits")))])
+>>> ir 4
+%0 = name bits
+%1 = unary ~ %0
+ret %1
+#case end
+#case postfix
+<<< 1
+i++;
+>>> ast 1
+Elite.Program(statements=[Elite.ExprStmt(expression=Elite.PostfixExpr(operand=Elite.Identifier(name="i"), op="++"))])
+>>> ir 1
+%0 = name i
+%1 = postfix ++ %0
+<<< 2
+j--;
+>>> ast 2
+Elite.Program(statements=[Elite.ExprStmt(expression=Elite.PostfixExpr(operand=Elite.Identifier(name="j"), op="--"))])
+>>> ir 2
+%0 = name j
+%1 = postfix -- %0
+<<< 3
+return a[i]++;
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.PostfixExpr(operand=Elite.IndexExpr(object=Elite.Identifier(name="a"), indices=[Elite.Identifier(name="i")]), op="++"))])
+>>> ir 3
+%0 = name a
+%1 = name i
+%2 = index %0, %1
+%3 = postfix ++ %2
+ret %3
+#case end
+#case power and parentheses
+<<< 1 Power
+return (2 ** 3) ** 4;
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="**", left=Elite.BinaryExpr(op="**", left=Elite.IntLiteral(value=2), right=Elite.IntLiteral(value=3)), right=Elite.IntLiteral(value=4)))])
+>>> ir 1
+%0 = const 2
+%1 = const 3
+%2 = pow %0, %1
+%3 = const 4
+%4 = pow %2, %3
+ret %4
+<<< 2 Power
+return -2 ** 3;
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.UnaryExpr(op="-", operand=Elite.BinaryExpr(op="**", left=Elite.IntLiteral(value=2), right=Elite.IntLiteral(value=3))))])
+>>> ir 2
+%0 = const 2
+%1 = const 3
+%2 = pow %0, %1
+%3 = unary - %2
+ret %3
+<<< 3 Power
+return 2 ** -3;
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="**", left=Elite.IntLiteral(value=2), right=Elite.UnaryExpr(op="-", operand=Elite.IntLiteral(value=3))))])
+>>> ir 3
+%0 = const 2
+%1 = const 3
+%2 = unary - %1
+%3 = pow %0, %2
+ret %3
+#case end

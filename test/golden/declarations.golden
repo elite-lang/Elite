@@ -1,0 +1,64 @@
+#case imports
+<<< 1
+import "math";
+>>> ast 1
+Elite.Program(statements=[Elite.ImportDecl(path="math")])
+<<< 2
+import "std.io";
+>>> ast 2
+Elite.Program(statements=[Elite.ImportDecl(path="std.io")])
+#case end
+#case functions
+<<< 1
+func foo() -> Int { return 0; }
+>>> ast 1
+Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="foo"), result=Elite.NamedType(name="Int"), parameters=[], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.IntLiteral(value=0))]), modifiers=[])])
+<<< 2
+func add(x: Int, y: Int) -> Int { return x + y; }
+>>> ast 2
+Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="add"), result=Elite.NamedType(name="Int"), parameters=[Elite.Parameter(name=Elite.Identifier(name="x"), type=Elite.NamedType(name="Int"), defaultValue=none), Elite.Parameter(name=Elite.Identifier(name="y"), type=Elite.NamedType(name="Int"), defaultValue=none)], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="+", left=Elite.Identifier(name="x"), right=Elite.Identifier(name="y")))]), modifiers=[])])
+<<< 3
+func scale(x: Float, factor: Float = 1.0) -> Float { return x * factor; }
+>>> ast 3
+Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="scale"), result=Elite.NamedType(name="Float"), parameters=[Elite.Parameter(name=Elite.Identifier(name="x"), type=Elite.NamedType(name="Float"), defaultValue=none), Elite.Parameter(name=Elite.Identifier(name="factor"), type=Elite.NamedType(name="Float"), defaultValue=Elite.FloatLiteral(spelling="1.0"))], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.BinaryExpr(op="*", left=Elite.Identifier(name="x"), right=Elite.Identifier(name="factor")))]), modifiers=[])])
+<<< 4
+func log(s: String) -> Void {}
+>>> ast 4
+Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="log"), result=Elite.NamedType(name="Void"), parameters=[Elite.Parameter(name=Elite.Identifier(name="s"), type=Elite.NamedType(name="String"), defaultValue=none)], body=Elite.Block(statements=[]), modifiers=[])])
+<<< 5
+func main() -> Int { return 0; } @public
+>>> ast 5
+Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="main"), result=Elite.NamedType(name="Int"), parameters=[], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.IntLiteral(value=0))]), modifiers=[Elite.Identifier(name="public")])])
+#case end
+#case structures
+<<< 1
+struct Empty {}
+>>> ast 1
+Elite.Program(statements=[Elite.StructDecl(name=Elite.Identifier(name="Empty"), body=Elite.Block(statements=[]))])
+<<< 2
+struct Point { let x: Int; let y: Int; }
+>>> ast 2
+Elite.Program(statements=[Elite.StructDecl(name=Elite.Identifier(name="Point"), body=Elite.Block(statements=[Elite.VarDecl(name=Elite.Identifier(name="x"), type=Elite.NamedType(name="Int"), initializer=none), Elite.VarDecl(name=Elite.Identifier(name="y"), type=Elite.NamedType(name="Int"), initializer=none)]))])
+<<< 3
+struct Pair { let left: Int; let right: Int; }
+>>> ast 3
+Elite.Program(statements=[Elite.StructDecl(name=Elite.Identifier(name="Pair"), body=Elite.Block(statements=[Elite.VarDecl(name=Elite.Identifier(name="left"), type=Elite.NamedType(name="Int"), initializer=none), Elite.VarDecl(name=Elite.Identifier(name="right"), type=Elite.NamedType(name="Int"), initializer=none)]))])
+#case end
+#case macros
+<<< 1
+macro id(x) { return x; }
+>>> ast 1
+Elite.Program(statements=[Elite.MacroDecl(name=Elite.Identifier(name="id"), parameters=[Elite.Identifier(name="x")], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.Identifier(name="x"))]))])
+<<< 2
+@trace(x);
+>>> ast 2
+Elite.Program(statements=[Elite.ExprStmt(expression=Elite.MacroCall(callee=Elite.Identifier(name="trace"), arguments=[Elite.Identifier(name="x")], body=none))])
+<<< 3
+@guard(x) { return; };
+>>> ast 3
+Elite.Program(statements=[Elite.ExprStmt(expression=Elite.MacroCall(callee=Elite.Identifier(name="guard"), arguments=[Elite.Identifier(name="x")], body=Elite.Block(statements=[Elite.ReturnStmt(value=none)])))])
+<<< 4
+return quote { $(x) + 1 };
+>>> ast 4
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.QuoteExpr(fragment=Elite.BinaryExpr(op="+", left=Elite.SpliceExpr(expression=Elite.Identifier(name="x")), right=Elite.IntLiteral(value=1))))])
+#case end

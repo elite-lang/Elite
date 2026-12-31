@@ -92,6 +92,8 @@ struct AstBinding {
     // Named constants supply literals omitted by the scannerless forest.
     // Remaining fields consume grammar slots in schema order.
     std::map<std::string, std::string> constants;
+    // Optional permutation of grammar slots in nonconstant schema field order.
+    std::vector<size_t> slotOrder = {};
 };
 
 struct AstBindings {

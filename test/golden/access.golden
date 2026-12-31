@@ -1,0 +1,171 @@
+#case calls
+<<< 1
+f();
+>>> ast 1
+Elite.Program(statements=[Elite.ExprStmt(expression=Elite.CallExpr(callee=Elite.Identifier(name="f"), arguments=[]))])
+>>> ir 1
+%0 = name f
+%1 = call %0
+<<< 2
+return f(1, 2, 3);
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.CallExpr(callee=Elite.Identifier(name="f"), arguments=[Elite.IntLiteral(value=1), Elite.IntLiteral(value=2), Elite.IntLiteral(value=3)]))])
+>>> ir 2
+%0 = name f
+%1 = const 1
+%2 = const 2
+%3 = const 3
+%4 = call %0, %1, %2, %3
+ret %4
+<<< 3
+return make()(x);
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.CallExpr(callee=Elite.CallExpr(callee=Elite.Identifier(name="make"), arguments=[]), arguments=[Elite.Identifier(name="x")]))])
+>>> ir 3
+%0 = name make
+%1 = call %0
+%2 = name x
+%3 = call %1, %2
+ret %3
+<<< 4
+return f(a: 1, b: 2);
+>>> ast 4
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.CallExpr(callee=Elite.Identifier(name="f"), arguments=[Elite.NamedArg(name="a", value=Elite.IntLiteral(value=1)), Elite.NamedArg(name="b", value=Elite.IntLiteral(value=2))]))])
+>>> ir 4
+%0 = name f
+%1 = const 1
+%2 = arg a %1
+%3 = const 2
+%4 = arg b %3
+%5 = call %0, %2, %4
+ret %5
+#case end
+#case member chains
+<<< 1
+return obj.field;
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.MemberExpr(object=Elite.Identifier(name="obj"), member=Elite.Identifier(name="field")))])
+>>> ir 1
+%0 = name obj
+%1 = member field %0
+ret %1
+<<< 2
+return a.b.c;
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.MemberExpr(object=Elite.MemberExpr(object=Elite.Identifier(name="a"), member=Elite.Identifier(name="b")), member=Elite.Identifier(name="c")))])
+>>> ir 2
+%0 = name a
+%1 = member b %0
+%2 = member c %1
+ret %2
+<<< 3
+return obj.run(x).value;
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.MemberExpr(object=Elite.CallExpr(callee=Elite.MemberExpr(object=Elite.Identifier(name="obj"), member=Elite.Identifier(name="run")), arguments=[Elite.Identifier(name="x")]), member=Elite.Identifier(name="value")))])
+>>> ir 3
+%0 = name obj
+%1 = member run %0
+%2 = name x
+%3 = call %1, %2
+%4 = member value %3
+ret %4
+#case end
+#case index chains
+<<< 1
+return a[0];
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.IndexExpr(object=Elite.Identifier(name="a"), indices=[Elite.IntLiteral(value=0)]))])
+>>> ir 1
+%0 = name a
+%1 = const 0
+%2 = index %0, %1
+ret %2
+<<< 2
+return grid[i, j];
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.IndexExpr(object=Elite.Identifier(name="grid"), indices=[Elite.Identifier(name="i"), Elite.Identifier(name="j")]))])
+>>> ir 2
+%0 = name grid
+%1 = name i
+%2 = name j
+%3 = index %0, %1, %2
+ret %3
+<<< 3
+return a[i][j];
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.IndexExpr(object=Elite.IndexExpr(object=Elite.Identifier(name="a"), indices=[Elite.Identifier(name="i")]), indices=[Elite.Identifier(name="j")]))])
+>>> ir 3
+%0 = name a
+%1 = name i
+%2 = index %0, %1
+%3 = name j
+%4 = index %2, %3
+ret %4
+<<< 4
+return table.rows[i].get(k);
+>>> ast 4
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.CallExpr(callee=Elite.MemberExpr(object=Elite.IndexExpr(object=Elite.MemberExpr(object=Elite.Identifier(name="table"), member=Elite.Identifier(name="rows")), indices=[Elite.Identifier(name="i")]), member=Elite.Identifier(name="get")), arguments=[Elite.Identifier(name="k")]))])
+>>> ir 4
+%0 = name table
+%1 = member rows %0
+%2 = name i
+%3 = index %1, %2
+%4 = member get %3
+%5 = name k
+%6 = call %4, %5
+ret %6
+#case end
+#case lists
+<<< 1
+return [];
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.ListNode(items=[]))])
+>>> ir 1
+%0 = list
+ret %0
+<<< 2
+return [1, 2, 3];
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.ListNode(items=[Elite.IntLiteral(value=1), Elite.IntLiteral(value=2), Elite.IntLiteral(value=3)]))])
+>>> ir 2
+%0 = const 1
+%1 = const 2
+%2 = const 3
+%3 = list %0, %1, %2
+ret %3
+<<< 3
+return [[1], [2, 3]];
+>>> ast 3
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.ListNode(items=[Elite.ListNode(items=[Elite.IntLiteral(value=1)]), Elite.ListNode(items=[Elite.IntLiteral(value=2), Elite.IntLiteral(value=3)])]))])
+>>> ir 3
+%0 = const 1
+%1 = list %0
+%2 = const 2
+%3 = const 3
+%4 = list %2, %3
+%5 = list %1, %4
+ret %5
+<<< 4
+return [a, f(), b + 1];
+>>> ast 4
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.ListNode(items=[Elite.Identifier(name="a"), Elite.CallExpr(callee=Elite.Identifier(name="f"), arguments=[]), Elite.BinaryExpr(op="+", left=Elite.Identifier(name="b"), right=Elite.IntLiteral(value=1))]))])
+>>> ir 4
+%0 = name a
+%1 = name f
+%2 = call %1
+%3 = name b
+%4 = const 1
+%5 = add %3, %4
+%6 = list %0, %2, %5
+ret %6
+#case end
+#case cast
+<<< 1
+return cast<Int>(x);
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.CastExpr(type=Elite.NamedType(name="Int"), value=Elite.Identifier(name="x")))])
+<<< 2
+return cast<Float>(x + 1);
+>>> ast 2
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.CastExpr(type=Elite.NamedType(name="Float"), value=Elite.BinaryExpr(op="+", left=Elite.Identifier(name="x"), right=Elite.IntLiteral(value=1))))])
+#case end
