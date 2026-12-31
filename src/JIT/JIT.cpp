@@ -2,6 +2,7 @@
 #include "Elite/CodeGen/CodeGen.h"
 #include <llvm/AsmParser/Parser.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
+#include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/TargetSelect.h>
@@ -40,9 +41,15 @@ struct Engine::Impl {
         return Kind::Unsupported;
     }
 
-    explicit Impl(const IR::Module& source, std::span<const IR::Module* const> dependencies) {
+    explicit Impl(const IR::Module& source, std::span<const IR::Module* const> dependencies,
+                  std::string_view library) {
         auto ctx = std::make_unique<llvm::LLVMContext>();
         auto module = CodeGen::lower(source, *ctx, jit->getDataLayout(), dependencies);
+        if (!library.empty()) {
+            auto generator = unwrap(llvm::orc::DynamicLibrarySearchGenerator::Load(
+                std::string(library).c_str(), jit->getDataLayout().getGlobalPrefix()));
+            jit->getMainJITDylib().addGenerator(std::move(generator));
+        }
         install(std::move(module), std::move(ctx));
     }
 
@@ -108,8 +115,9 @@ Engine::Engine(std::string_view assembly) {
     impl = std::make_unique<Impl>(std::move(module), std::move(context));
 }
 
-Engine::Engine(const IR::Module& source, std::span<const IR::Module* const> dependencies)
-    : impl(std::make_unique<Impl>(source, dependencies)) {}
+Engine::Engine(const IR::Module& source, std::span<const IR::Module* const> dependencies,
+               std::string_view library)
+    : impl(std::make_unique<Impl>(source, dependencies, library)) {}
 
 Engine::~Engine() = default;
 

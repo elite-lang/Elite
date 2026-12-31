@@ -1,6 +1,6 @@
 func adjustScore(x: Int) -> Int;
 
-func twice(x: Int) -> Int { return x * 2; } @private
+@private func twice(x: Int) -> Int { return x * 2; }
 
 func score(x: Int) -> Int {
     return adjustScore(twice(x));

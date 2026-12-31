@@ -943,9 +943,10 @@ class Generator {
         }
         if (auto* x = dynamic_cast<const BlockExpr*>(&e)) {
             auto saved = slots;
-            statements(x->body);
+            statements(x->body, false);
             if (done()) fail(e, "block expression terminated before result");
             auto* result = value(x->result);
+            cleanup(x->body.onFallthrough);
             slots = std::move(saved);
             return result;
         }
@@ -956,12 +957,12 @@ class Generator {
         for (auto* action : actions) statement(action->action);
     }
 
-    void statements(const BlockStmt& body) {
+    void statements(const BlockStmt& body, bool finish = true) {
         for (auto* s : body.statements) {
             if (done()) break;
             statement(*s);
         }
-        if (!done()) cleanup(body.onFallthrough);
+        if (finish && !done()) cleanup(body.onFallthrough);
     }
 
     void branch(const IfStmt& x) {

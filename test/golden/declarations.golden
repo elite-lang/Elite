@@ -35,7 +35,7 @@ func log(s: String) -> Void {}
 >>> ast 4
 Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="log"), result=Elite.NamedType(name="Void"), parameters=[Elite.Parameter(name=Elite.Identifier(name="s"), type=Elite.NamedType(name="String"), defaultValue=none)], body=Elite.Block(statements=[]), modifiers=[])])
 <<< 5
-func main() -> Int { return 0; } @public
+@public func main() -> Int { return 0; }
 >>> ast 5
 Elite.Program(statements=[Elite.FunctionDecl(name=Elite.Identifier(name="main"), result=Elite.NamedType(name="Int"), parameters=[], body=Elite.Block(statements=[Elite.ReturnStmt(value=Elite.IntLiteral(value=0))]), modifiers=[Elite.Identifier(name="public")])])
 #case end

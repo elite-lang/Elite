@@ -51,8 +51,8 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bindings.constructors["Elite.Stmt.ImportBare"] = {"Elite.ImportDecl", {}};
     bindings.constructors["Elite.Expr.True"] = {"Elite.BoolLiteral", {{"value", "1"}}};
     bindings.constructors["Elite.Expr.False"] = {"Elite.BoolLiteral", {{"value", "0"}}};
-    bindings.constructors["Elite.Stmt.ExternalFunction"] = {"Elite.FunctionDecl", {}, {0, 2, 1, 3}, {"body"}};
-    bindings.constructors["Elite.Stmt.FunctionDecl"] = {"Elite.FunctionDecl", {}, {0, 2, 1, 3, 4}};
+    bindings.constructors["Elite.Stmt.ExternalFunction"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 0}, {"body"}};
+    bindings.constructors["Elite.Stmt.FunctionDecl"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};
 }
 
 Grammar::Parser eliteParser()

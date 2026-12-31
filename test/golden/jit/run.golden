@@ -243,3 +243,109 @@ func main() -> Int {
 >>> --run
 exit 5
 #case end
+#case local receiver is the first argument of an ordinary function
+<<< receiver
+struct Point { let x: Int; }
+func offset(p: Point, dx: Int, dy: Int) -> Int { return p.x + dx - dy; }
+func main() -> Int {
+    let p = Point(40);
+    return p.offset(dy: 1, dx: 3);
+}
+>>> --run
+exit 42
+#case end
+#case user resource hooks share the defer stack and transfer on return
+<<< scope
+func putchar(code: Int) -> Int;
+lifecycle @drop = onScopeExit(exclusive, 0);
+struct Tag { let code: Int; }
+func trace(code: Int) -> Void { putchar(code); }
+@drop func closeTag(tag: Tag) -> Void { trace(tag.code); }
+func makeTag() -> Tag {
+    let result = Tag(65);
+    let other = Tag(66);
+    return result;
+}
+func borrow(tag: Tag) -> Int { return tag.code; }
+func main() -> Int {
+    defer trace(10);
+    let a = makeTag();
+    defer trace(67);
+    let same = borrow(a);
+    let temporary = borrow(Tag(68));
+    Tag(69);
+    return same + temporary - 91;
+}
+>>> --run
+exit 42
+stdout:
+BDECA
+#case end
+#case drop the outer record before fields and visit array elements in reverse
+<<< nested_cleanup
+func putchar(code: Int) -> Int;
+lifecycle @drop = onScopeExit(exclusive, 0);
+struct Tag { let code: Int; }
+struct Envelope { let tag: Tag; }
+@drop func finishTag(t: Tag) -> Void { putchar(t.code); }
+@drop func finishEnvelope(e: Envelope) -> Void { putchar(67); }
+func newline() -> Void { putchar(10); }
+func main() -> Int {
+    defer newline();
+    let items = [Envelope(Tag(65)), Envelope(Tag(66))];
+    return 42;
+}
+>>> --run
+exit 42
+stdout:
+CBCA
+#case end
+#case module defined annotations and priority order for all binding events
+<<< events
+func putchar(n: Int) -> Int;
+struct Tag { let id: Int; }
+lifecycle @open = onBindingCreated(compose, 5);
+lifecycle @share = onBindingCopied(exclusive, 0);
+lifecycle @send = onBindingMoved(compose, 1);
+lifecycle @late = onScopeExit(compose, 20);
+lifecycle @early = onScopeExit(compose, 10);
+@open func opened(t: Tag) -> Void { putchar(65); }
+@share func shared(t: Tag) -> Void { putchar(66); }
+@send func sent(t: Tag) -> Void { putchar(77); }
+@late func last(t: Tag) -> Void { putchar(89); }
+@early func first(t: Tag) -> Void { putchar(88); }
+func newline() -> Void { putchar(10); }
+func make() -> Tag { let x = Tag(42); return x; }
+func main() -> Int {
+    defer newline();
+    let a = make();
+    let b = a;
+    return b.id;
+}
+>>> --run
+exit 42
+stdout:
+AMABAXYXY
+#case end
+#case prefix annotations wrap returns and fallthrough
+<<< annotations
+func putchar(n: Int) -> Int;
+@private @start @outer @inner
+func work(stop: Bool) -> Void {
+    defer done();
+    if (stop) { return; }
+    putchar(66);
+}
+annotation @start = onEnter(beginWork);
+annotation @outer = onExit(endWork);
+annotation @inner = onExit(after);
+@private func beginWork() -> Void { putchar(65); }
+func done() -> Void { putchar(68); }
+func after() -> Void { putchar(73); }
+func endWork() -> Void { putchar(79); }
+func main() -> Int { work(true); work(false); putchar(10); return 42; }
+>>> --run
+exit 42
+stdout:
+ADIOABDIO
+#case end

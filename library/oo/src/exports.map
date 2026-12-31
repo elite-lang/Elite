@@ -1,0 +1,4 @@
+{
+    global: ooCreate; ooCounter; ooStepCounter; ooAlive; ooAdvance; ooTwice; ooValue; ooDrop; ooRetain; ooRelease;
+    local: *;
+};

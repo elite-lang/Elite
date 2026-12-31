@@ -1,1 +1,1 @@
-func add(x: Int, y: Int) -> Int { return x + y; } @public
+@public func add(x: Int, y: Int) -> Int { return x + y; }

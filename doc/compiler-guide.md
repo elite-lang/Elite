@@ -29,6 +29,145 @@ Use `--check` for front-end diagnostics and package declaration counts without
 execution. Checking is the default for both directories and individual files.
 Both check modes work without LLVM.
 
+### Load an object library
+
+With a native Linux build, LLVM 23 and its matching `llc`, run the following commands.
+
+```sh
+cmake --build build --target elite_oo
+build/bin/elite --run --load build/lib/libelite_oo.so examples/objects.e
+echo $?  # 42
+```
+
+The [client](../examples/objects.e) imports [library.oo](../library/oo/api.e)
+for the interface and supplies a shared library at launch. The JIT resolves
+external symbols from that file. Use trusted libraries only. Loading executes
+native code in the current process. The library stays loaded until process exit.
+The client needs the public interface and the binary with matching signatures.
+The loader does not check the ABI of native functions.
+
+[Elite methods](../library/oo/src/objects.e) implement two constructors,
+dispatch and the shared `twice` algorithm. The client adds a third implementation
+with `makeObject(state, config, update, inspect)`. Both callbacks take two
+`Int` values. The first returns the next state and the second returns the
+observed value. Two updates yield 2 for the counter, 8 for the step counter,
+and 32 for the client's doubling view of a state that grew from 1 to 16.
+
+For a local variable or parameter, `a.advance()` calls the visible function
+`advance(a)`. Explicit package qualifiers keep their existing meaning. This
+syntax also works with ordinary functions outside the OO package.
+
+The [native adapter](../library/oo/src/slots.cpp) stores state, configuration
+and a pointer to an Elite-owned method table in thread-local slots.
+The table keeps captured callback environments alive until drop. Copies share the same slot.
+Scope exit releases each owner automatically. Keep objects on the creating
+thread and release them before destroying the JIT engine. Invalid handles report
+`alive() == false`, return zero from `value()`, and ignore updates and drops.
+Handles are read-only integers in the wrapper and can be forged. Use them
+only within a trusted program. The prototype has one fixed interface and
+does not implement class declarations, inheritance or hot unloading.
+
+### Define function annotations
+
+Place annotations before `func`, including visibility on external prototypes.
+Move any trailing annotations to the front. A declaration gives a file-local
+name to an event and an Elite handler. Definitions may follow their uses.
+
+```elite
+annotation @trace = onEnter(beginTrace);
+annotation @finish = onExit(endTrace);
+
+func putchar(code: Int) -> Int;
+@private func beginTrace() -> Void { putchar(65); }
+@private func endTrace() -> Void { putchar(66); }
+
+@trace @finish
+func answer() -> Int { return 42; }
+```
+
+Calling `answer()` prints `AB` and returns 42. The compiler inserts calls to
+local zero-argument `Void` functions. Entry calls run in written order.
+Exit calls behave like defers registered before the body. They run in reverse
+order after body cleanups on return or fallthrough. No handler runs on an
+abrupt process exit. Handlers cannot themselves carry function event annotations.
+
+Function annotations require a body and preserve default public visibility.
+Use `@private` to hide a handler or target. Lifecycle handlers are private.
+Each annotation can appear once per function. Visibility, function events
+and lifecycle rules share one annotation namespace per file. Imports never
+bring annotation names into scope. Macro calls still use `@name(...)`.
+This version supports function hooks without arguments or AST rewriting.
+
+### Register lifetime hooks
+
+Declare an annotation in the source file that defines the record. The handler
+takes one borrowed record by value and returns `Void`. Its parameter selects
+the type. Imports carry the resolved handlers with the type, even through a
+diamond. Neither the annotation name nor the handler is exported. Two files
+can give the same annotation different meanings.
+
+```elite
+func putchar(code: Int) -> Int;
+struct Tag { let code: Int; }
+lifecycle @finish = onScopeExit(exclusive, 0);
+@finish func closeTag(t: Tag) -> Void { putchar(t.code); }
+
+func make() -> Tag {
+    let tag = Tag(65);
+    return tag;
+}
+
+func main() -> Int {
+    let a = make();
+    { let b = Tag(66); }
+    return 0;
+}
+```
+
+This prints `BA` on a host with `putchar`. The inner binding is released
+first. Returning `tag` transfers its cleanup to the caller. The other exit
+paths of `make` would still clean up any initialized locals they leave behind.
+
+Each declaration specifies an event, a policy and a nonnegative priority.
+For one type and event, `exclusive` permits only one handler. Multiple
+`compose` handlers run in ascending priority order. Ties and mixed policies
+are compile errors. The priority never changes the order of different objects.
+
+| Event | When it runs |
+|---|---|
+| `onBindingCreated` | A local receives its initial value, after any copy handler. |
+| `onBindingCopied` | A load supplies a new owner, including a copy of a borrowed parameter. |
+| `onBindingMoved` | A direct return of an owning local transfers its cleanup to the caller. |
+| `onScopeExit` | An owned value is released, including replaced values and temporaries. |
+
+- A local registers its action after initialization. Automatic actions and
+  explicit `defer` run together in reverse order on fallthrough, `return`,
+  `break` and `continue`. A loop initializer lives until the loop exits.
+- Ordinary arguments are borrowed. An owned temporary passed to a function
+  is released after the call. Discarded owned results are also released.
+- An exclusive exit handler requires an `onBindingCopied` handler for
+  copying. A composable exit observer alone leaves copying unrestricted. Replacing a local acquires the new value before releasing the old one.
+- Fields and fixed array elements participate recursively. The record's drop
+  hook runs before its fields are released in reverse order. Bind a managed
+  temporary to a local before projecting a field or element.
+- Managed locals require initialization. Managed assignment currently targets
+  whole locals only. Explicit move assignment, cycle collection and unwinding
+  after a trap are outside this protocol.
+
+The [OO interface](../library/oo/api.e) defines its own annotation names.
+
+```elite
+lifecycle @retain = onBindingCopied(exclusive, 0);
+lifecycle @drop = onScopeExit(exclusive, 0);
+```
+
+Its
+[Elite implementation](../library/oo/src/objects.e) counts owners and calls
+`ooDrop` when the last owner leaves scope. A manual `a.drop()` deliberately
+invalidates every alias immediately, so omit it for normal scope cleanup.
+Rebuild the library together with the interface to get the new retain and
+release entry points.
+
 ### Compile-time evaluation
 
 Use `const` for an immutable scalar binding at file or block scope. Use

@@ -10,10 +10,12 @@ using namespace Elite;
 namespace fs = std::filesystem;
 
 int main(int argc, char* argv[]) {
-    std::string mode = argc == 3 ? argv[1] : "--check";
-    if ((argc != 2 && argc != 3) ||
+    const bool load = argc == 5 && std::string_view(argv[1]) == "--run" &&
+                      std::string_view(argv[2]) == "--load";
+    std::string mode = argc == 3 || load ? argv[1] : "--check";
+    if ((argc != 2 && argc != 3 && !load) ||
         (mode != "--run" && mode != "--check" && mode != "--emit-llvm" && mode != "--emit-c-header")) {
-        std::cerr << "Usage: elite [--check|--run|--emit-llvm|--emit-c-header] <package-directory|file.e>\n";
+        std::cerr << "Usage: elite [--check|--run [--load library]|--emit-llvm|--emit-c-header] <package-directory|file.e>\n";
         return 2;
     }
 #ifndef ELITE_HAS_JIT
@@ -66,7 +68,8 @@ int main(int argc, char* argv[]) {
             std::cout << CodeGen::emitIR(*root, dependencies);
             return 0;
         }
-        JIT::Engine engine(*root, dependencies);
+        const auto library = load ? fs::canonical(argv[3]).string() : std::string{};
+        JIT::Engine engine(*root, dependencies, library);
         return engine.run();
 #endif
     } catch (const std::exception& e) {

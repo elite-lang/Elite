@@ -27,6 +27,8 @@ struct Translation::Run {
     const IRTranslate& pass;
     I::IRContext& context;
     const I::ModuleSymbol* module;
+    Lifecycle lifecycle;
+    std::map<std::string, A::AnnotationDecl> annotations;
     std::map<std::string, Callable> callables;
     std::map<std::string, const Callable*> exports;
     std::map<std::string, const I::Type*> namedTypes;
@@ -181,7 +183,7 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type& expec
         body.symbols.emplace(id, &param);
         parameters.push_back(&param);
     }
-    const auto& result = body.checkedExpression(expr.body(), signature->result);
+    const auto& result = body.own(body.checkedExpression(expr.body(), signature->result));
     const auto& ret = context.create<I::ReturnStmt>(origin, symbol, &result);
     const auto& block = context.create<I::BlockStmt>(origin, I::Statements{&ret});
     run.generated.push_back(&context.create<I::FunctionDecl>(origin, symbol, std::move(parameters), &block,
@@ -471,9 +473,21 @@ void Translation::prescan(A::Decl decl) {
     auto fn = decl.as<A::FunctionDecl>();
     auto name = fn.name().name();
     auto modifiers = fn.modifiers();
-    if (modifiers.size() > 1 || (!modifiers.empty() && modifiers.front().name() != "public"
-                               && modifiers.front().name() != "private"))
-        throw std::invalid_argument("Unsupported modifiers: " + name);
+    std::set<std::string> seen;
+    std::vector<std::string> hooks;
+    for (auto item : modifiers) {
+        auto tag = item.name();
+        if (!seen.insert(tag).second)
+            throw std::invalid_argument("Duplicate annotation: @" + tag);
+        if (tag == "public" || tag == "private") continue;
+        if (run.lifecycle.declared(tag)) hooks.push_back(tag);
+        else if (!run.annotations.contains(tag))
+            throw std::invalid_argument("Unsupported modifiers: @" + tag);
+        else if (!fn.body())
+            throw std::invalid_argument("Function annotation requires a body: @" + tag);
+    }
+    if (seen.contains("public") && (seen.contains("private") || !hooks.empty()))
+        throw std::invalid_argument("Conflicting visibility: " + name);
     I::Types params;
     auto [entry, inserted] = run.callables.try_emplace(name);
     if (!inserted || run.globals.contains(name)) throw std::invalid_argument("Duplicate function or constructor: " + name);
@@ -489,13 +503,20 @@ void Translation::prescan(A::Decl decl) {
         auto name = p.name().name();
         metadata.push_back({name, &t, defaultValue(p.defaultValue(), t, name)});
     }
-    const bool isPublic = modifiers.empty() || modifiers.front().name() == "public";
+    const bool isPublic = hooks.empty() && !seen.contains("private");
     const auto& result = type(fn.result());
     // Aggregate values retain the native Elite ABI. C callers use pointers.
     const bool scalar = !aggregate(&result) && !std::any_of(params.begin(), params.end(), aggregate);
     const auto cc = !fn.body() || (isPublic && scalar) ? I::Convention::C : I::Convention::Elite;
     const auto& sig = builder.types.function(std::move(params), result, cc);
     const auto& sym = context.create<I::FunctionSymbol>(source(fn), name, sig, run.module);
+    for (const auto& modifier : hooks) {
+        auto record = sig.parameters.size() == 1 ? dynamic_cast<const I::StructType*>(sig.parameters[0]) : nullptr;
+        if (!record || record->symbol.owner != run.module || !fn.body() ||
+            result.kind != I::TypeKind::Void || metadata.front().fallback)
+            throw std::invalid_argument("Expected @" + modifier + " on func(local record) -> Void");
+        run.lifecycle.bind(modifier, *record, sym);
+    }
     entry->second.function = &sym;
     if (isPublic)
         run.exports.emplace(name, &entry->second);
@@ -526,7 +547,22 @@ const I::FunctionDecl& Translation::define(A::FunctionDecl fn) {
     if (fn.body()) {
         auto block = fn.body().value();
         SourceScope scope(body.builder, block);
-        code = &body.block(block.statements());
+        I::Statements prefix;
+        for (auto item : fn.modifiers()) {
+            auto it = run.annotations.find(item.name());
+            if (it == run.annotations.end()) continue;
+            auto rule = it->second;
+            auto handler = run.callables.at(rule.handler().name()).function;
+            const auto& action = context.create<I::ExprStmt>(source(item), body.builder.call(*handler, {}));
+            if (rule.event().name() == "onEnter") {
+                prefix.push_back(&action);
+            } else {
+                const auto& exit = body.cleanup(action);
+                body.registered.push_back(&exit);
+                prefix.push_back(&exit);
+            }
+        }
+        code = &body.block(block.statements(), std::move(prefix));
     }
     entry->second = &context.create<I::FunctionDecl>(source(fn), *body.function, std::move(params), code,
                                                     run.exports.contains(body.function->name));
@@ -557,6 +593,31 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
     auto& t = *this;
     for (auto d : declarations)
         if (d.is<A::StructDecl>() || d.is<A::EnumDecl>()) located(d, [&] { t.declareType(d); });
+    // Resolve annotation definitions independently of declaration order.
+    for (auto d : declarations) {
+        if (d.is<A::AnnotationDecl>()) {
+            auto rule = d.as<A::AnnotationDecl>();
+            located(d, [&] {
+                auto tag = rule.name().name();
+                auto event = rule.event().name();
+                if (tag == "public" || tag == "private")
+                    throw std::invalid_argument("Reserved modifier: @" + tag);
+                if (event != "onEnter" && event != "onExit")
+                    throw std::invalid_argument("Unknown function event: " + event);
+                if (!run.annotations.emplace(tag, rule).second)
+                    throw std::invalid_argument("Duplicate annotation: @" + tag);
+            });
+            continue;
+        }
+        if (!d.is<A::LifecycleDecl>()) continue;
+        auto rule = d.as<A::LifecycleDecl>();
+        located(d, [&] {
+            run.lifecycle.declare(rule.name().name(), rule.event().name(),
+                                  rule.policy().name(), rule.priority());
+        });
+    }
+    for (auto& [tag, rule] : run.annotations)
+        if (run.lifecycle.declared(tag)) throw std::invalid_argument("Duplicate annotation: @" + tag);
     // Register generators before resolving any dependent signatures.
     for (auto d : declarations) {
         if (!d.is<A::FunctionDecl>()) continue;
@@ -579,7 +640,8 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
         }
     }
     for (auto d : declarations) {
-        if (d.is<A::ImportDecl>() || d.is<A::EnumDecl>() || d.is<A::ConstDecl>()) continue;
+        if (d.is<A::ImportDecl>() || d.is<A::EnumDecl>() || d.is<A::ConstDecl>() ||
+            d.is<A::LifecycleDecl>() || d.is<A::AnnotationDecl>()) continue;
         if (d.is<A::VarDecl>()) {
             located(d, [&] {
                 auto decl = d.as<A::VarDecl>();
@@ -608,6 +670,17 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
         }
     }
 
+    for (auto& [tag, rule] : run.annotations) {
+        located(rule, [&] {
+            auto it = run.callables.find(rule.handler().name());
+            auto fn = it == run.callables.end() ? nullptr : it->second.function;
+            if (!fn || !fn->signature.parameters.empty() || fn->signature.result.kind != I::TypeKind::Void)
+                throw std::invalid_argument("Expected local func() -> Void handler for @" + tag);
+            for (auto mod : run.sources.at(fn).modifiers())
+                if (run.annotations.contains(mod.name()))
+                    throw std::invalid_argument("Annotated handler for @" + tag);
+        });
+    }
     for (auto& [name, decl] : run.pending) {
         if (run.callables.contains(name)) throw std::invalid_argument("Duplicate constant: " + name);
         if (!run.globals.contains(name)) located(decl, [&] { t.read(decl.name()); });
@@ -696,6 +769,7 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
                 visit(unit);
                 targets.insert(unit);
                 scope.units.emplace(unit, &scopes.at(unit));
+                run.lifecycle.importBindings(scopes.at(unit).lifecycle);
             }
             if (targets.empty()) throw std::invalid_argument("Empty import: " + path);
         };
@@ -783,6 +857,80 @@ const I::Stmt& Translation::statement(A::Stmt s) {
     return dispatch(*this, run.pass.statements, s);
 }
 
+// The defining module supplies operations. Imported copies of a rule retain
+// the original type and function identities, including through a diamond.
+bool Translation::managed(const I::Type& type, std::optional<Event> event) const {
+    if (run.lifecycle.empty()) return false;
+    if (event ? !run.lifecycle.handlers(type, *event).empty() : run.lifecycle.contains(type)) return true;
+    if (auto array = dynamic_cast<const I::ArrayType*>(&type)) return managed(array->element, event);
+    if (auto record = dynamic_cast<const I::StructType*>(&type))
+        for (auto field : context.definition(record->symbol).fields)
+            if (managed(field->type, event)) return true;
+    return false;
+}
+
+const I::Stmt& Translation::lifetime(const I::PlaceExpr& place, Event event) {
+    auto origin = builder.source();
+    if (auto array = dynamic_cast<const I::ArrayType*>(&place.type)) {
+        // Iterate instead of expanding a potentially large array into IR.
+        if (array->length > INT64_MAX) throw std::invalid_argument("Managed array too large");
+        const auto& type = builder.types.integer(64);
+        const auto& index = context.create<I::LocalSymbol>(origin, "index", type, true, localOwner);
+        const auto& i = builder.local(index);
+        const auto& init = context.create<I::VariableDeclStmt>(origin, index, &builder.integer(type, 0));
+        const auto& cond = context.create<I::CompareExpr>(origin, builder.types.primitive(I::TypeKind::Bool),
+            I::CompareOp::Less, builder.load(i), builder.integer(type, array->length));
+        const auto& step = context.create<I::PostfixExpr>(origin, i, I::BinaryOp::Add);
+        const I::ValueExpr* offset = &builder.load(i);
+        if (event == Event::Exit) offset = &builder.binary(I::BinaryOp::Subtract,
+            builder.integer(type, static_cast<int64_t>(array->length) - 1), *offset);
+        const auto& body = lifetime(builder.index(place, *offset), event);
+        const auto& label = context.create<I::LabelSymbol>(origin, "lifetime", localOwner);
+        return context.create<I::ForStmt>(origin, label, init, cond, step, body);
+    }
+    const auto& record = dynamic_cast<const I::StructType&>(place.type);
+    I::Statements actions;
+    // Reverse the field order on exit, never the declared handler priorities.
+    auto fields = context.definition(record.symbol).fields;
+    if (event == Event::Exit) std::reverse(fields.begin(), fields.end());
+    auto appendFields = [&] {
+        for (auto field : fields)
+            if (managed(field->type, event))
+                actions.push_back(&lifetime(builder.field(place, field->name), event));
+    };
+    if (event != Event::Exit) appendFields();
+    for (auto& [priority, fn] : run.lifecycle.handlers(place.type, event)) {
+        const auto& call = builder.call(*fn, {&builder.load(place)});
+        actions.push_back(&context.create<I::ExprStmt>(origin, call));
+    }
+    if (event == Event::Exit) appendFields();
+    if (actions.size() == 1) return *actions.front();
+    return context.create<I::BlockStmt>(origin, std::move(actions));
+}
+
+const I::CleanupStmt& Translation::cleanup(const I::Stmt& action) {
+    if (!region) region = &context.create<I::LabelSymbol>(action.origin, "cleanup", localOwner);
+    return context.create<I::CleanupStmt>(action.origin, *region, action);
+}
+
+// Calls and constructors yield owned values. A load borrows storage. Retain
+// only when that borrow crosses into another owning binding or return value.
+const I::ValueExpr& Translation::own(const I::ValueExpr& value) {
+    if (!dynamic_cast<const I::LoadExpr*>(&value)) return value;
+    return notifyBinding(value, Event::Copied);
+}
+
+const I::ValueExpr& Translation::notifyBinding(const I::ValueExpr& value, Event event) {
+    if (!managed(value.type, event)) return value;
+    auto origin = value.origin;
+    const auto& tmp = context.create<I::LocalSymbol>(origin, "binding", value.type, false, localOwner);
+    const auto& place = builder.local(tmp);
+    const auto& action = lifetime(place, event);
+    const auto& body = context.create<I::BlockStmt>(origin, I::Statements{&action});
+    const auto& copy = context.create<I::BlockExpr>(origin, body, builder.load(place));
+    return builder.let(tmp, value, copy);
+}
+
 I::Cleanups Translation::cleanups(bool loopExit) const {
     I::Cleanups actions;
     for (auto scope = this; scope; scope = scope->parent) {
@@ -795,11 +943,12 @@ I::Cleanups Translation::cleanups(bool loopExit) const {
 const I::Stmt& Translation::branch(A::Stmt item) {
     Translation scope(run, this);
     if (item.is<A::DeferStmt>()) return scope.block({item});
-    return scope.statement(item);
+    const auto& stmt = scope.statement(item);
+    if (scope.registered.empty()) return stmt;
+    return context.create<I::BlockStmt>(source(item), I::Statements{&stmt}, scope.registered);
 }
 
-const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items) {
-    I::Statements stmts;
+const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items, I::Statements stmts) {
     for (auto item : items) {
         if (item.is<A::ImportDecl>()) {
             located(item, [&] {
@@ -873,6 +1022,36 @@ const Translation::Callable& Translation::lookupCallee(A::Expr callee) {
     return *visible.imported(name, &Run::exports, "function").exports.at(name);
 }
 
+const I::ValueExpr& Translation::bindArguments(I::Values values, const std::vector<size_t>& order,
+    const Callable* direct, const std::function<const I::ValueExpr&(I::Values)>& invoke) {
+    auto temporary = [&](const I::ValueExpr* v) {
+        return !(direct && direct->record) && !dynamic_cast<const I::LoadExpr*>(v) && managed(v->type, Event::Exit);
+    };
+    if (std::is_sorted(order.begin(), order.end()) && !std::ranges::any_of(values, temporary))
+        return invoke(std::move(values));
+    auto original = values;
+    std::vector<const I::LocalSymbol*> temps;
+    I::Cleanups drops;
+    for (auto i : order) {
+        const auto& temp = context.create<I::LocalSymbol>(values[i]->origin,
+                                                          direct ? direct->parameters[i].name : "argument",
+                                                          values[i]->type, false, localOwner);
+        temps.push_back(&temp);
+        const auto& place = builder.local(temp);
+        if (temporary(values[i])) drops.push_back(&cleanup(lifetime(place, Event::Exit)));
+        values[i] = &builder.load(place);
+    }
+    const I::ValueExpr* result = &invoke(std::move(values));
+    if (!drops.empty()) {
+        std::reverse(drops.begin(), drops.end());
+        const auto& block = context.create<I::BlockStmt>(builder.source(), I::Statements{}, std::move(drops));
+        result = &context.create<I::BlockExpr>(builder.source(), block, *result);
+    }
+    for (std::size_t i = order.size(); i-- > 0;)
+        result = &builder.let(*temps[i], *original[order[i]], *result);
+    return *result;
+}
+
 const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     auto callee = syntax.callee();
     auto convert = [&](const Meta& target, A::Expr operand) -> const I::ValueExpr& {
@@ -930,6 +1109,8 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
             throw std::invalid_argument("Compile-time result in runtime position: " + name);
         }
     }
+    // Bind in source order if signature order differs or a borrowed argument
+    // needs temporary storage. The result is evaluated before any drops.
     if (indirect) {
         const auto& target = generated ? *generated : expression(callee);
         auto signature = dynamic_cast<const I::FunctionType*>(&target.type);
@@ -939,12 +1120,33 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
         I::Values args;
         for (size_t i = 0; i < actual.size(); ++i)
             args.push_back(&checkedExpression(actual[i], *signature->parameters[i]));
-        return context.create<I::IndirectCallExpr>(source(syntax), target, std::move(args));
+        // Include the callee so side effects precede argument evaluation.
+        args.insert(args.begin(), &target);
+        std::vector<size_t> order;
+        for (size_t i = 0; i < args.size(); ++i) order.push_back(i);
+        return bindArguments(std::move(args), order, nullptr, [&](I::Values bound) -> const I::ValueExpr& {
+            const auto& fn = *bound.front();
+            bound.erase(bound.begin());
+            return context.create<I::IndirectCallExpr>(source(syntax), fn, std::move(bound));
+        });
     }
-    return apply(lookupCallee(syntax.callee()), syntax.arguments());
+    std::optional<A::Expr> receiver;
+    if (callee.is<A::MemberExpr>()) {
+        auto member = callee.as<A::MemberExpr>();
+        auto object = member.object();
+        if (object.is<A::Identifier>()) {
+            auto name = identifier(object);
+            if (!visible.qualifiers.contains(name) && lookup(name) && !constant(name)) {
+                receiver = object;
+                callee = member.member();
+            }
+        }
+    }
+    return apply(lookupCallee(callee), syntax.arguments(), receiver);
 }
 
-const I::ValueExpr& Translation::apply(const Callable& target, const std::vector<A::Expr>& arguments) {
+const I::ValueExpr& Translation::apply(const Callable& target, const std::vector<A::Expr>& arguments,
+                                       std::optional<A::Expr> receiver) {
     const auto& params = target.parameters;
     const auto& name = target.record ? target.record->symbol.name : target.function->name;
     auto invoke = [&](I::Values args) -> const I::ValueExpr& {
@@ -953,6 +1155,14 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
     };
     I::Values values(params.size());
     std::vector<std::size_t> order;
+    if (receiver) {
+        if (!target.function || params.empty())
+            throw std::invalid_argument("Expected a receiver parameter: " + name);
+        values[0] = &checkedExpression(*receiver, *params[0].type);
+        if (&values[0]->type != params[0].type)
+            throw std::invalid_argument("Receiver type mismatch: " + name);
+        order.push_back(0);
+    }
     bool named = false;
     for (auto arg : arguments) {
         std::size_t index = order.size();
@@ -979,21 +1189,9 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
         if (&values[i]->type != params[i].type)
             throw std::invalid_argument("Argument type mismatch: " + params[i].name);
     }
-    if (std::is_sorted(order.begin(), order.end())) return invoke(std::move(values));
-
-    // Bind explicit arguments in lexical order before placing them in signature order.
-    auto original = values;
-    std::vector<const I::LocalSymbol*> temps;
-    for (auto i : order) {
-        const auto& temp = context.create<I::LocalSymbol>(values[i]->origin, params[i].name,
-                                                          values[i]->type, false, localOwner);
-        temps.push_back(&temp);
-        values[i] = &builder.load(builder.local(temp));
-    }
-    const I::ValueExpr* result = &invoke(std::move(values));
-    for (std::size_t i = order.size(); i-- > 0;)
-        result = &builder.let(*temps[i], *original[order[i]], *result);
-    return *result;
+    if (target.record)
+        for (auto& value : values) value = &own(*value);
+    return bindArguments(std::move(values), order, &target, invoke);
 }
 
 const I::ValueExpr& Translation::expected(A::Expr e, const I::Type& target) {
@@ -1054,7 +1252,7 @@ const I::ValueExpr& Translation::expected(A::Expr e, const I::Type& target) {
                         const auto& element = checkedExpression(A::Expr(item.node()), array->element);
                         if (&element.type != &array->element)
                             throw std::invalid_argument("Array element type mismatch");
-                        elements.push_back(&element);
+                        elements.push_back(&own(element));
                     }
                 }
             };
@@ -1082,7 +1280,10 @@ const I::PlaceExpr& Translation::projectionBase(A::Expr e) {
             return context.create<I::MaterializeExpr>(source(e), expression(e));
     }
     if (isPlaceSyntax(e)) return place(e);
-    return context.create<I::MaterializeExpr>(source(e), expression(e));
+    const auto& value = expression(e);
+    if (managed(value.type))
+        throw std::invalid_argument("Bind a managed temporary before accessing its fields or elements");
+    return context.create<I::MaterializeExpr>(source(e), value);
 }
 
 const I::PlaceExpr& Translation::place(A::Expr e) {
@@ -1397,7 +1598,7 @@ IRTranslate::IRTranslate() {
     onExpr(A::MatchExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto match = e.as<A::MatchExpr>();
         return lowerMatch<I::MatchExpr>(t, match.subject(), match.arms(),
-            [&](const I::ValueExpr* p, A::MatchArm arm) { return I::MatchArm{p, t.expression(arm.result())}; });
+            [&](const I::ValueExpr* p, A::MatchArm arm) { return I::MatchArm{p, t.own(t.expression(arm.result()))}; });
     });
     onStmt(A::MatchStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto match = s.as<A::MatchStmt>();
@@ -1485,7 +1686,7 @@ IRTranslate::IRTranslate() {
     onExpr(A::ListNode::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         I::Values items;
         for (auto item : e.as<A::ListNode>().items())
-            items.push_back(&t.expression(A::Expr(item.node())));
+            items.push_back(&t.own(t.expression(A::Expr(item.node()))));
         return t.builder.array(std::move(items));
     });
     onExpr(A::IndexExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
@@ -1542,7 +1743,18 @@ IRTranslate::IRTranslate() {
             return t.context.create<I::PointerUpdateExpr>(source(e), t.builder.types.primitive(I::TypeKind::Void),
                                                            target, t.expression(a.value()), a.op() == "-=");
         if (a.op() != "=") throw std::invalid_argument("Unsupported assignment: " + a.op());
-        return t.builder.assign(target, t.checkedExpression(a.value(), target.type));
+        const auto& rhs = t.checkedExpression(a.value(), target.type);
+        if (!t.managed(target.type)) return t.builder.assign(target, rhs);
+        if (!t.function && t.localOwner)
+            throw std::invalid_argument("Cannot defer managed reassignment");
+        if (!dynamic_cast<const I::LocalRefExpr*>(&target))
+            throw std::invalid_argument("Managed reassignment requires a local variable");
+        // Acquire first so self-assignment cannot destroy the incoming value.
+        const auto& tmp = t.context.create<I::LocalSymbol>(source(e), "replacement", target.type, false, t.localOwner);
+        const auto& body = t.context.create<I::BlockStmt>(source(e), I::Statements{&t.lifetime(target, Translation::Event::Exit)});
+        const auto& store = t.builder.assign(target, t.builder.load(t.builder.local(tmp)));
+        if (&rhs.type != &target.type) throw std::invalid_argument("Invalid assignment");
+        return t.builder.let(tmp, t.own(rhs), t.context.create<I::BlockExpr>(source(e), body, store));
     });
     onExpr(A::CastExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto cast = e.as<A::CastExpr>();
@@ -1552,7 +1764,7 @@ IRTranslate::IRTranslate() {
         auto x = e.as<A::BlockExpr>();
         Translation scope(t.run, &t);
         const auto& body = scope.block(x.body().statements());
-        return t.context.create<I::BlockExpr>(t.builder.source(), body, scope.expression(x.result()));
+        return t.context.create<I::BlockExpr>(t.builder.source(), body, scope.own(scope.expression(x.result())));
     });
     onStmt(A::Block::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         Translation child(t.run, &t);
@@ -1560,7 +1772,13 @@ IRTranslate::IRTranslate() {
         return child.block(s.as<A::Block>().statements());
     });
     onStmt(A::ExprStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
-        return t.context.create<I::ExprStmt>(t.builder.source(), t.expression(s.as<A::ExprStmt>().expression()));
+        const auto& expr = t.expression(s.as<A::ExprStmt>().expression());
+        if (t.managed(expr.type, Translation::Event::Exit) && !dynamic_cast<const I::LoadExpr*>(&expr)) {
+            const auto& tmp = t.context.create<I::LocalSymbol>(source(s), "discard", expr.type, false, t.localOwner);
+            const auto& decl = t.context.create<I::VariableDeclStmt>(source(s), tmp, &expr);
+            return t.context.create<I::BlockStmt>(source(s), I::Statements{&decl, &t.lifetime(t.builder.local(tmp), Translation::Event::Exit)});
+        }
+        return t.context.create<I::ExprStmt>(t.builder.source(), expr);
     });
     auto declareLocal = [](Translation& t, A::Stmt s) -> const I::Stmt& {
         bool direct = s.is<A::DirectInit>();
@@ -1597,9 +1815,22 @@ IRTranslate::IRTranslate() {
         if (type.kind == I::TypeKind::Void) throw std::invalid_argument("Void variable: " + name);
         if (!value && type.kind == I::TypeKind::HeapArray)
             throw std::invalid_argument("Uninitialized heap array: " + name);
+        const bool managed = t.managed(type);
+        if (managed) {
+            if (!value) throw std::invalid_argument("Managed variable requires an initializer: " + name);
+            value = &t.notifyBinding(t.own(*value), Translation::Event::Created);
+        }
         const auto& v = t.context.create<I::LocalSymbol>(t.builder.source(), name, type, writable, t.localOwner);
         const auto& decl = t.context.create<I::VariableDeclStmt>(t.builder.source(), v, value);
         t.symbols.emplace(name, &v);
+        if (managed) {
+            const I::CleanupStmt* action = nullptr;
+            if (t.managed(type, Translation::Event::Exit)) {
+                action = &t.cleanup(t.lifetime(t.builder.local(v), Translation::Event::Exit));
+                t.registered.push_back(action);
+            }
+            t.owners.emplace(&v, action);
+        }
         return decl;
     };
     onStmt(A::VarDecl::kindName(), declareLocal);
@@ -1626,9 +1857,7 @@ IRTranslate::IRTranslate() {
         const auto& stmt = cleanup.statement(action);
         if (auto expr = dynamic_cast<const I::ExprStmt*>(&stmt); expr && expr->expression.type.kind != I::TypeKind::Void)
             throw std::invalid_argument("defer requires a Void action");
-        if (!t.region)
-            t.region = &t.context.create<I::LabelSymbol>(source(s), "cleanup", t.localOwner);
-        return t.context.create<I::CleanupStmt>(source(s), *t.region, stmt);
+        return t.cleanup(stmt);
     });
     onStmt(A::ReturnStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         if (!t.function) throw std::invalid_argument("Return outside function");
@@ -1639,7 +1868,22 @@ IRTranslate::IRTranslate() {
             if (dynamic_cast<const I::LocalRefExpr*>(&root) || dynamic_cast<const I::ParameterRefExpr*>(&root))
                 throw std::invalid_argument("Cannot return the address of local storage");
         }
-        return t.context.create<I::ReturnStmt>(t.builder.source(), *t.function, value, t.cleanups(false));
+        auto actions = t.cleanups(false);
+        // Transfer a directly returned local on this edge only. Other branches
+        // still own it. Returning a parameter or field needs an independent copy.
+        if (auto load = dynamic_cast<const I::LoadExpr*>(value); load && t.managed(load->type)) {
+            auto local = dynamic_cast<const I::LocalRefExpr*>(&load->place);
+            bool transfer = false;
+            for (auto scope = &t; local && scope; scope = scope->parent) {
+                auto it = scope->owners.find(&local->variable);
+                if (it == scope->owners.end()) continue;
+                if (it->second) std::erase(actions, it->second);
+                transfer = true;
+                break;
+            }
+            value = transfer ? &t.notifyBinding(*value, Translation::Event::Moved) : &t.own(*value);
+        }
+        return t.context.create<I::ReturnStmt>(t.builder.source(), *t.function, value, std::move(actions));
     });
     onStmt(A::IfStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto branch = s.as<A::IfStmt>();
@@ -1672,9 +1916,17 @@ IRTranslate::IRTranslate() {
         const auto& init = scope.statement(initSyntax);
         const auto& cond = scope.expression(loop.condition());
         const auto& step = scope.expression(loop.step());
-        scope.loop = &t.context.create<I::LabelSymbol>(t.builder.source(), "for", t.localOwner);
-        const auto& body = scope.branch(loop.body());
-        return t.context.create<I::ForStmt>(t.builder.source(), *scope.loop, init, cond, step, body);
+        if (scope.managed(step.type))
+            throw std::invalid_argument("Managed for step result must be consumed");
+        Translation iteration(t.run, &scope);
+        iteration.loop = &t.context.create<I::LabelSymbol>(t.builder.source(), "for", t.localOwner);
+        const auto& body = iteration.branch(loop.body());
+        if (scope.registered.empty())
+            return t.context.create<I::ForStmt>(t.builder.source(), *iteration.loop, init, cond, step, body);
+        // Keep initializer storage alive through the exit edge of the loop.
+        const auto& empty = t.context.create<I::BlockStmt>(source(s), I::Statements{});
+        const auto& counted = t.context.create<I::ForStmt>(source(s), *iteration.loop, empty, cond, step, body);
+        return t.context.create<I::BlockStmt>(source(s), I::Statements{&init, &counted}, scope.registered);
     });
     onStmt(A::BreakStmt::kindName(), [](Translation& t, A::Stmt) -> const I::Stmt& {
         if (!t.loop) throw std::invalid_argument("Break outside loop");

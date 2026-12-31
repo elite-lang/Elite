@@ -68,3 +68,10 @@ add_test(NAME PackageDirectory COMMAND elite_cli "${CMAKE_CURRENT_SOURCE_DIR}/fi
 set_tests_properties(PackageDirectory PROPERTIES PASS_REGULAR_EXPRESSION "std/math/api.e: 1 IR declarations")
 add_test(NAME SingleSourceFile COMMAND elite_cli "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/packages/app/main.e")
 set_tests_properties(SingleSourceFile PROPERTIES PASS_REGULAR_EXPRESSION "app/main.e: 1 IR declarations")
+
+if(TARGET elite_oo)
+    add_test(NAME DynamicObjects COMMAND ${CMAKE_COMMAND}
+        -DELITE=$<TARGET_FILE:elite_cli> -DLIB=$<TARGET_FILE:elite_oo>
+        -DSOURCE=${PROJECT_SOURCE_DIR} -P "${CMAKE_CURRENT_SOURCE_DIR}/Objects.cmake")
+    set_tests_properties(DynamicObjects PROPERTIES LABELS "integration;jit" TIMEOUT 60)
+endif()

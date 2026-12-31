@@ -81,6 +81,10 @@ func main() -> Int {
 
 返回 `60`。试着给 `Signal` 增加一个成员 `Wait`，再执行 `build/bin/elite --check demo.e`。编译器会指出缺少的分支，报出 `Non-exhaustive match, missing Wait`。
 
+### 动态加载对象库
+
+在带有 LLVM 23 和 `llc` 的 Linux 原生构建中，[对象示例](examples/objects.e)通过 `import library.oo;` 引入接口。运行 `build/bin/elite --run --load build/lib/libelite_oo.so examples/objects.e`，返回值为 42。对象离开作用域时由[生命周期钩子](doc/design/resources.md#lifetime-hooks)自动释放，普通调用无需手写 `defer`。详见[构建与生命周期说明](doc/compiler-guide.md#load-an-object-library)。
+
 ## 概念示例
 
 下面是[多阶段计算设计](doc/design/stages.md)中的伪代码，当前编译器还不能直接运行。

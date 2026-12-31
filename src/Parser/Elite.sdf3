@@ -88,9 +88,11 @@ context-free syntax
   Stmt.VarDecl = LetKeyword Name Annotation? Init? ";"
   Stmt.DirectInit = Type Name "(" {Expr ","}* ")" ";"
   Param.Parameter = Name ":" Type Init?
+  Stmt.AnnotationDecl = "annotation" "@" Name "=" Name "(" Name ")" ";"
+  Stmt.LifecycleDecl = "lifecycle" "@" Name "=" Name "(" Name "," INT ")" ";"
   Modifier = "@" Name
-  Stmt.FunctionDecl = "func" Name "(" {Param ","}* ")" "->" Type Body Modifier*
-  Stmt.ExternalFunction = "func" Name "(" {Param ","}* ")" "->" Type Modifier* ";"
+  Stmt.FunctionDecl = Modifier* "func" Name "(" {Param ","}* ")" "->" Type Body
+  Stmt.ExternalFunction = Modifier* "func" Name "(" {Param ","}* ")" "->" Type ";"
   Stmt.EnumDecl = "enum" Name "{" {Name ","}+ "}"
   Stmt.EnumDeclTrailing = "enum" Name "{" {Name ","}+ "," "}"
   Expr.MatchExpr = "match" Expr "{" {Arm ","}+ "}"

@@ -80,6 +80,10 @@ func main() -> Int {
 
 This returns `60`. Try adding `Wait` to `Signal`, then run `build/bin/elite --check demo.e`. The compiler identifies the missing case with `Non-exhaustive match, missing Wait`.
 
+### Load the OO library
+
+On native Linux with LLVM 23 and `llc`, the [object example](examples/objects.e) runs with `build/bin/elite --run --load build/lib/libelite_oo.so examples/objects.e` and returns 42. The library registers [lifetime hooks](doc/compiler-guide.md#register-lifetime-hooks) so objects are released automatically at scope exit. See the [build and lifetime notes](doc/compiler-guide.md#load-an-object-library).
+
 ## Design sketches
 
 These examples are pseudocode from the [design notes on staged computation](doc/design/stages.md). The current compiler cannot run them directly.

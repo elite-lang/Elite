@@ -746,4 +746,69 @@ TEST_CASE_FIXTURE(SemanticFile, "Pointers.InvalidOperands") {
     CHECK(diagnostic("func bad() -> *Int { let a = [1, 2]; return &a[0] + 1; }")
               .find("local storage") != std::string::npos);
 }
+
+TEST_CASE_FIXTURE(SemanticFile, "Annotation.Contracts") {
+    auto rejects = [&](std::string code, std::string reason) {
+        CHECK(diagnostic(code).find(reason) != std::string::npos);
+    };
+    const std::string rule = "annotation @a = onEnter(h); ";
+    const std::string valid = rule + "func h() -> Void {} ";
+    rejects(rule, "handler");
+    rejects(rule + "func h(x: Int) -> Void {}", "handler");
+    rejects(rule + "func h() -> Int { return 0; }", "handler");
+    rejects(rule + "@a func h() -> Void {}", "Annotated handler");
+    rejects(valid + "@a @a func f() -> Void {}", "Duplicate annotation");
+    rejects(valid + "@a func f() -> Void;", "requires a body");
+    rejects(valid + "lifecycle @a = onScopeExit(compose, 0);", "Duplicate annotation");
+    rejects("@private @public func f() -> Void {}", "Conflicting visibility");
+    rejects("annotation @public = onExit(h);", "Reserved modifier");
+    rejects("annotation @a = unknown(h);", "Unknown function event");
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Lifetime.HookContracts") {
+    auto rejects = [&](std::string_view code, std::string_view reason) {
+        CHECK(diagnostic(code).find(reason) != std::string::npos);
+    };
+    const std::string release = "lifecycle @finish = onScopeExit(exclusive, 0); ";
+    const std::string resource = release + "struct T {} @finish func f(x: T) -> Void {} ";
+    rejects("struct T {} @drop func f(x: T) -> Void {}", "Unsupported modifiers");
+    rejects(release + "@finish func f(x: Int) -> Void {}", "local record");
+    rejects(release + "struct T {} @finish func f(x: T) -> Int { return 0; }", "Void");
+    rejects(release + release, "Duplicate lifecycle annotation");
+    rejects("lifecycle @private = onScopeExit(exclusive, 0);", "Reserved modifier");
+    rejects("lifecycle @x = missing(exclusive, 0);", "Unknown lifecycle event");
+    rejects("lifecycle @x = onScopeExit(missing, 0);", "Unknown lifecycle policy");
+    rejects(resource + "@finish func g(x: T) -> Void {}", "Exclusive lifecycle conflict");
+    rejects(resource + "lifecycle @log = onScopeExit(compose, 1); @log func g(x: T) -> Void {}",
+            "Exclusive lifecycle conflict");
+    rejects("struct T {} lifecycle @log = onScopeExit(compose, 3); "
+            "@log func f(x: T) -> Void {} @log func g(x: T) -> Void {}", "Duplicate lifecycle priority");
+    rejects(resource + "func g() -> Void { let t: T; }", "initializer");
+    rejects(resource + "func g(t: T) -> T { return t; }", "requires onBindingCopied");
+    rejects(resource + "func g() -> Void { let t = T(); let u = t; }", "requires onBindingCopied");
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Lifetime.TransferOnlyOnReturningEdge") {
+    auto& mod = translate(R"(
+        func choose(flag: Bool) -> Token {
+            let a = Token(1);
+            let b = Token(2);
+            if (flag) { return a; }
+            return b;
+        }
+        struct Token { let n: Int; }
+        @drop func dispose(x: Token) -> Void {}
+        lifecycle @drop = onScopeExit(exclusive, 0);
+    )");
+    auto& body = *dynamic_cast<const IR::FunctionDecl&>(*mod.members.front()).body;
+    auto& branch = dynamic_cast<const IR::IfStmt&>(*body.statements.at(2));
+    auto& yes = dynamic_cast<const IR::BlockStmt&>(branch.thenBranch);
+    auto& first = dynamic_cast<const IR::ReturnStmt&>(*yes.statements.front());
+    auto& second = dynamic_cast<const IR::ReturnStmt&>(*body.statements.back());
+    CHECK_EQ(body.onFallthrough.size(), 2u);
+    CHECK_EQ(first.onExit.size(), 1u);
+    CHECK_EQ(second.onExit.size(), 1u);
+    CHECK_EQ(first.onExit.at(0), body.onFallthrough.at(0));
+    CHECK_EQ(second.onExit.at(0), body.onFallthrough.at(1));
+}
 }

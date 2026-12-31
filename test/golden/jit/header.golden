@@ -1,7 +1,7 @@
 #case public C exports and imports
 <<< api
 func host(x: Int) -> Int;
-func hidden() -> Int { return 2; } @private
+@private func hidden() -> Int { return 2; }
 func score(x: Int) -> Int { return host(x) + hidden(); }
 func enabled() -> Bool { return true; }
 func notify(text: string, value: Float, count: Int64) -> Void;

@@ -173,6 +173,17 @@ ELITE_NODE(DeleteArrayStmt, Stmt,
 ELITE_NODE(DeferStmt, Stmt,
     (action, Action, Stmt, One))
 
+ELITE_NODE(AnnotationDecl, Decl,
+    (name, Name, Identifier, One),
+    (event, Event, Identifier, One),
+    (handler, Handler, Identifier, One))
+
+ELITE_NODE(LifecycleDecl, Decl,
+    (name, Name, Identifier, One),
+    (event, Event, Identifier, One),
+    (policy, Policy, Identifier, One),
+    (priority, Priority, std::int64_t, One))
+
 ELITE_NODE(DirectInit, Decl,
     (type, Type, TypeExpr, One),
     (name, Name, Identifier, One),

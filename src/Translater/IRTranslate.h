@@ -1,6 +1,7 @@
 #pragma once
 #include "AST/EliteNodes.h"
 #include "IR/IRBuilder.h"
+#include "Lifecycle.h"
 #include <functional>
 #include <map>
 #include <set>
@@ -78,6 +79,13 @@ private:
     const IR::LabelSymbol* loop;
     const IR::LabelSymbol* region = nullptr;
     IR::Cleanups registered;
+    std::map<const IR::LocalSymbol*, const IR::CleanupStmt*> owners;
+    using Event = Lifecycle::Event;
+    bool managed(const IR::Type&, std::optional<Event> = {}) const;
+    const IR::Stmt& lifetime(const IR::PlaceExpr&, Event);
+    const IR::ValueExpr& notifyBinding(const IR::ValueExpr&, Event);
+    const IR::CleanupStmt& cleanup(const IR::Stmt&);
+    const IR::ValueExpr& own(const IR::ValueExpr&);
     IR::Cleanups cleanups(bool loopExit) const;
     const IR::Stmt& branch(AST::Stmt);
     // Syntax is lowered only when spliced, in its captured lexical environment.
@@ -115,7 +123,7 @@ private:
     Translation(const Translation&) = delete;
     const IR::ValueExpr& expand(AST::MacroCall);
     const IR::ValueExpr& read(AST::Identifier);
-    const IR::BlockStmt& block(const std::vector<AST::Stmt>&);
+    const IR::BlockStmt& block(const std::vector<AST::Stmt>&, IR::Statements = {});
     const IR::ValueExpr& call(AST::CallExpr);
     void declareType(AST::Decl);
     const IR::ValueExpr* enumValue(AST::MemberExpr);
@@ -124,7 +132,9 @@ private:
     void prescan(AST::Decl);
     const IR::FunctionDecl& define(AST::FunctionDecl);
     struct Callable;
-    const IR::ValueExpr& apply(const Callable&, const std::vector<AST::Expr>&);
+    const IR::ValueExpr& apply(const Callable&, const std::vector<AST::Expr>&, std::optional<AST::Expr> = {});
+    const IR::ValueExpr& bindArguments(IR::Values, const std::vector<size_t>&, const Callable*,
+                                       const std::function<const IR::ValueExpr&(IR::Values)>&);
     const Callable& lookupCallee(AST::Expr);
     const IR::ValueExpr* defaultValue(AST::OptionalChild<AST::Expr>, const IR::Type&,
                                        const std::string& name);

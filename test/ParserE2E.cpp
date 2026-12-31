@@ -141,7 +141,7 @@ TEST_CASE("Package imports restrict visibility and diagnose ambiguous names and 
         {"left", "func f() -> Int { return 1; }"},
         {"right", "func f() -> Int { return 2; }"},
         {"bridge", "import left; macro get() { return f(); }"},
-        {"hidden", "func secret() -> Int { return 4; } @private macro reveal() { return secret(); }"},
+        {"hidden", "@private func secret() -> Int { return 4; } macro reveal() { return secret(); }"},
         {"cycle", "import app;"}};
     auto translate = [&](std::string app) {
         files["app"] = std::move(app);
@@ -280,4 +280,50 @@ TEST_CASE("Source syntax rules apply only in the importing lexical region")
     CHECK_THROWS(parse("import syntax Missing; return 0;"));
     CHECK_THROWS(parse("import syntax Power return 1;"));
     CHECK_THROWS(parser.parse("return 2 ** 3;"));
+}
+
+TEST_CASE("Lifecycle annotations are local and resolved hooks follow types through a diamond")
+{
+    using namespace Elite;
+    auto parser = fixtures::compile();
+    Translater::IRTranslate pass;
+    IR::IRContext ctx;
+    std::map<std::string, std::string> files{
+        {"left", "struct Item {} lifecycle @tag = onScopeExit(exclusive, 0); "
+                 "@tag func action(x: Item) -> Void {}"},
+        {"right", "struct Item {} lifecycle @tag = onBindingCreated(compose, 0); "
+                  "@tag func action(x: Item) -> Void {}"},
+        {"bridge", "import left; func make() -> left.Item { return left.Item(); }"}};
+    auto compile = [&](std::string app) {
+        files["app"] = std::move(app);
+        return pass.translatePackage(ctx, "app", [&](const auto& path) {
+            return parser.parse(files.at(path));
+        });
+    };
+    files["audit"] = "annotation @log = onEnter(write); @private func write() -> Void {} "
+                     "@log func audited() -> Int { return 42; }";
+    CHECK_THROWS(compile("import audit; @log func f() -> Void {}"));
+    CHECK_EQ(compile("import audit; annotation @log = onExit(done); func done() -> Void {} "
+                     "@log func main() -> Int { return audited(); }").size(), 2u);
+    CHECK_THROWS(compile("func f() -> Void {} @private"));
+    CHECK_THROWS(compile("import left; struct T {} @tag func hijack(x: T) -> Void {}"));
+    CHECK_THROWS(compile("import left; lifecycle @tag = onScopeExit(compose, 1); "
+                         "@tag func hijack(x: left.Item) -> Void {}"));
+    for (auto imports : {"import left; import right; import bridge; ",
+                         "import bridge; import right; import left; "}) {
+        auto modules = compile(std::string(imports) +
+            "func main() -> Int { let a = make(); let b = right.Item(); return 0; }");
+        const auto& fn = dynamic_cast<const IR::FunctionDecl&>(*modules.at("app")->members.front());
+        const auto& decl = dynamic_cast<const IR::VariableDeclStmt&>(*fn.body->statements.at(1));
+        const auto& init = dynamic_cast<const IR::LetExpr&>(*decl.initializer);
+        const auto& created = dynamic_cast<const IR::BlockExpr&>(init.body);
+        auto callee = [](const IR::Stmt& stmt) {
+            auto& call = dynamic_cast<const IR::ExprStmt&>(stmt);
+            return &dynamic_cast<const IR::DirectCallExpr&>(call.expression).function;
+        };
+        CHECK(callee(*created.body.statements.at(0)) == &modules.at("right")->members.back()->symbol);
+        const auto& exit = dynamic_cast<const IR::ReturnStmt&>(*fn.body->statements.back());
+        REQUIRE_EQ(exit.onExit.size(), 1u);
+        CHECK(callee(exit.onExit.back()->action) == &modules.at("left")->members.back()->symbol);
+    }
 }
