@@ -304,7 +304,7 @@ class Generator {
         return b.CreateZExtOrTrunc(n, b.getInt32Ty());
     }
 
-    Value* address(const PlaceExpr& p) {
+    Value* address(const PlaceExpr& p, Value** temporarySlice = nullptr) {
         if (auto* field = dynamic_cast<const FieldRefExpr*>(&p)) {
             const auto& decl = definition(field->object.type);
             auto it = std::find(decl.fields.begin(), decl.fields.end(), &field->field);
@@ -340,6 +340,9 @@ class Generator {
             if (heap) {
                 base = b.CreateLoad(b.getPtrTy(), base);
                 guard(b.CreateIsNotNull(base), "null.array");
+                if (auto* temp = dynamic_cast<const MaterializeExpr*>(&item->object);
+                    temporarySlice && temp && dynamic_cast<const SliceExpr*>(&temp->value))
+                    *temporarySlice = base;
             }
             Value* index = b.getInt64(0);
             for (size_t axis = 0; axis < rank; ++axis) {
@@ -841,7 +844,81 @@ class Generator {
         return result;
     }
 
+    Value* extent(const Type& source, Value* base) {
+        if (source.kind == TypeKind::String)
+            return b.CreateZExt(stringLength(base), b.getInt64Ty());
+        if (auto* fixed = dynamic_cast<const ArrayType*>(&source))
+            return b.getInt64(fixed->length);
+        guard(b.CreateIsNotNull(base), "null.array");
+        return b.CreateLoad(b.getInt64Ty(), base);
+    }
+
+    void destroyAllocation(const Type& target, Value* ptr) {
+        auto release = module.getOrInsertFunction("free", b.getVoidTy(), b.getPtrTy());
+        auto* array = dynamic_cast<const HeapArrayType*>(&target);
+        auto* pointer = dynamic_cast<const PointerType*>(&target);
+        if (!array && !pointer) fail(target, "expected pointer or heap array");
+        auto* element = type(array ? array->element : pointer->element);
+        if (managed(element)) {
+            auto* drop = block("delete.elements");
+            auto* end = block("delete.end");
+            b.CreateCondBr(b.CreateIsNull(ptr), end, drop);
+            b.SetInsertPoint(drop);
+            if (array) {
+                auto* offset = b.getInt64(headerSize(element, array->rank));
+                auto* data = b.CreateInBoundsGEP(b.getInt8Ty(), ptr, offset);
+                manageRange(element, data, b.CreateLoad(b.getInt64Ty(), ptr), false);
+            } else manageAt(element, ptr, false);
+            b.CreateBr(end);
+            b.SetInsertPoint(end);
+        }
+        b.CreateCall(release, {ptr});
+    }
+
+    // Named buffers are owned by the caller. Release anonymous slice buffers
+    // after the consuming operation has copied or retained its result.
+    void dropIntermediate(const Expr& source, Value* base) {
+        if (source.type.kind == TypeKind::HeapArray && dynamic_cast<const SliceExpr*>(&source))
+            destroyAllocation(source.type, base);
+    }
+
+    Value* slice(const SliceExpr& x) {
+        auto* base = value(x.object);
+        auto* size = extent(x.object.type, base);
+        auto bound = [&](const ValueExpr* expr, Value* fallback) -> Value* {
+            if (!expr) return fallback;
+            return b.CreateIntCast(value(*expr), b.getInt64Ty(), signedInt(expr->type));
+        };
+        auto* first = bound(x.lower, b.getInt64(0));
+        auto* last = bound(x.upper, size);
+        guard(b.CreateAnd(b.CreateICmpULE(first, last), b.CreateICmpULE(last, size)), "slice.bounds");
+        auto* count = b.CreateSub(last, first);
+        if (x.type.kind == TypeKind::String) {
+            auto fn = module.getOrInsertFunction("elite_string_slice", b.getPtrTy(), b.getPtrTy(), b.getInt32Ty());
+            auto* start = b.CreateInBoundsGEP(b.getInt8Ty(), base, first);
+            return b.CreateCall(fn, {start, b.CreateTrunc(count, b.getInt32Ty())});
+        }
+        auto* element = type(dynamic_cast<const HeapArrayType&>(x.type).element);
+        Value* data;
+        if (auto* heap = dynamic_cast<const HeapArrayType*>(&x.object.type)) {
+            data = b.CreateInBoundsGEP(b.getInt8Ty(), base, b.getInt64(headerSize(element, heap->rank)));
+        } else {
+            data = scratch(base->getType(), "slice.source");
+            b.CreateStore(base, data);
+        }
+        auto* result = buffer(element, {count});
+        auto* dest = b.CreateInBoundsGEP(b.getInt8Ty(), result, b.getInt64(headerSize(element, 1)));
+        auto* start = b.CreateInBoundsGEP(element, data, first);
+        auto stride = module.getDataLayout().getTypeAllocSize(element).getFixedValue();
+        b.CreateMemCpy(dest, llvm::MaybeAlign(), start, llvm::MaybeAlign(), b.CreateMul(count, b.getInt64(stride)));
+        if (managed(element)) manageRange(element, dest, count, true);
+        release(base);
+        dropIntermediate(x.object, base);
+        return result;
+    }
+
     Value* emit(const Expr& e) {
+        if (auto* x = dynamic_cast<const SliceExpr*>(&e)) return slice(*x);
         if (auto* x = dynamic_cast<const AllocateExpr*>(&e)) return allocate(*x);
         if (auto* closure = dynamic_cast<const ClosureExpr*>(&e)) return pack(*closure);
         if (auto* aggregate = dynamic_cast<const AggregateExpr*>(&e)) {
@@ -882,9 +959,12 @@ class Generator {
         if (auto* x = dynamic_cast<const CallExpr*>(&e)) return call(*x);
         if (auto* x = dynamic_cast<const LoadExpr*>(&e)) {
             if (&x->place.type != &e.type || e.type.kind == TypeKind::Void) fail(e, "invalid load");
-            auto* ptr = address(x->place);
+            Value* temporary = nullptr;
+            auto* ptr = address(x->place, &temporary);
             manageAt(type(e.type), ptr, true);
-            return b.CreateLoad(type(e.type), ptr);
+            auto* result = b.CreateLoad(type(e.type), ptr);
+            if (temporary) destroyAllocation(static_cast<const IndexExpr&>(x->place).object.type, temporary);
+            return result;
         }
         if (auto* x = dynamic_cast<const AddressOfExpr*>(&e)) return address(x->place);
         if (auto* x = dynamic_cast<const BorrowExpr*>(&e)) return address(x->place);
@@ -922,7 +1002,13 @@ class Generator {
         if (auto* x = dynamic_cast<const ConversionExpr*>(&e)) return convert(*x);
         if (auto* x = dynamic_cast<const UnaryExpr*>(&e)) {
             auto* v = value(x->operand);
-            if (x->operation == UnaryOp::StringLength) return stringLength(v);
+            if (x->operation == UnaryOp::Length) {
+                auto* size = extent(x->operand.type, v);
+                guard(b.CreateICmpULE(size, b.getInt64(INT32_MAX)), "length.overflow");
+                release(v);
+                dropIntermediate(x->operand, v);
+                return b.CreateTrunc(size, b.getInt32Ty());
+            }
             if (v->getType()->isFloatingPointTy() && x->operation == UnaryOp::Negate)
                 return b.CreateFNeg(v);
             if (!v->getType()->isIntegerTy()) fail(e, "invalid unary operand");
@@ -1030,28 +1116,11 @@ class Generator {
             else
                 bind(x->variable, x->initializer ? value(*x->initializer) : nullptr);
         } else if (auto* x = dynamic_cast<const FreeStmt*>(&s)) {
-            auto release = module.getOrInsertFunction("free", b.getVoidTy(), b.getPtrTy());
-            auto* ptr = value(x->target);
-            auto* array = dynamic_cast<const HeapArrayType*>(&x->target.type);
-            auto* pointer = dynamic_cast<const PointerType*>(&x->target.type);
-            if (!array && !pointer) fail(s, "expected pointer or heap array");
-            auto* element = type(array ? array->element : pointer->element);
-            if (managed(element)) {
-                auto* drop = block("delete.elements");
-                auto* end = block("delete.end");
-                b.CreateCondBr(b.CreateIsNull(ptr), end, drop);
-                b.SetInsertPoint(drop);
-                if (array) {
-                    auto* offset = b.getInt64(headerSize(element, array->rank));
-                    auto* data = b.CreateInBoundsGEP(b.getInt8Ty(), ptr, offset);
-                    manageRange(element, data, b.CreateLoad(b.getInt64Ty(), ptr), false);
-                } else manageAt(element, ptr, false);
-                b.CreateBr(end);
-                b.SetInsertPoint(end);
-            }
-            b.CreateCall(release, {ptr});
+            destroyAllocation(x->target.type, value(x->target));
         } else if (auto* x = dynamic_cast<const ExprStmt*>(&s)) {
-            release(value(x->expression));
+            auto* result = value(x->expression);
+            release(result);
+            dropIntermediate(x->expression, result);
         } else if (auto* x = dynamic_cast<const MatchStmt*>(&s)) {
             emitMatch(*x);
         } else if (auto* x = dynamic_cast<const IfStmt*>(&s)) {
@@ -1087,7 +1156,7 @@ public:
     void declare(const FunctionDecl& d, const std::string& prefix) {
         const auto& f = d.function;
         const auto name = prefix + f.name;
-        if (name == "elite_string_concat") fail(f, "reserved string runtime symbol");
+        if (name == "elite_string_concat" || name == "elite_string_slice") fail(f, "reserved string runtime symbol");
         if (name == "calloc" || name == "free") fail(f, "reserved allocator symbol " + name);
         if (f.name.empty() || name.starts_with("llvm.") || module.getNamedValue(name))
             fail(f, "invalid or duplicate function " + f.name);

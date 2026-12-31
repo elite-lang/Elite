@@ -98,6 +98,16 @@ struct Frame {
         if (auto x = dynamic_cast<const IntegerConstant*>(&e)) return narrow(x->value, e.type);
         if (auto x = dynamic_cast<const FloatConstant*>(&e)) return floating(x->value, e.type);
         if (auto x = dynamic_cast<const BoolConstant*>(&e)) return x->value;
+        if (auto x = dynamic_cast<const SliceExpr*>(&e)) {
+            if (e.type.kind != TypeKind::String) fail("array slices require runtime storage");
+            auto text = std::get<std::string>(eval(x->object));
+            auto first = x->lower ? uint64_t(std::get<int64_t>(eval(*x->lower))) : 0;
+            auto last = x->upper ? uint64_t(std::get<int64_t>(eval(*x->upper))) : text.size();
+            if (first > last || last > text.size()) fail("invalid slice bounds");
+            if (last - first > budget) fail("string evaluation limit");
+            budget -= last - first;
+            return text.substr(first, last - first);
+        }
         if (auto x = dynamic_cast<const StringConstant*>(&e)) return x->value;
         if (auto x = dynamic_cast<const LoadExpr*>(&e)) {
             if (auto item = dynamic_cast<const IndexExpr*>(&x->place);
@@ -147,7 +157,7 @@ struct Frame {
         }
         if (auto x = dynamic_cast<const UnaryExpr*>(&e)) {
             auto v = eval(x->operand);
-            if (x->operation == UnaryOp::StringLength)
+            if (x->operation == UnaryOp::Length)
                 return int64_t(std::get<std::string>(v).size());
             if (x->operation == UnaryOp::Not) return !std::get<bool>(v);
             if (auto f = std::get_if<double>(&v)) return -*f;

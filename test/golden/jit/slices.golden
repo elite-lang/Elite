@@ -1,0 +1,71 @@
+#case example
+<<< example
+>>> --run {root}/examples/slices.e
+exit 42
+#case end
+#case UTF8 byte ranges and omitted endpoints
+<<< text
+func tail(s: string, i: Int) -> string { return s[i:]; }
+func main() -> Int {
+    const prefix = "a猫!"[:4];
+    let s = "a猫!";
+    if (prefix == "a猫" && tail(s, 1)[:3] == "猫" && s[:] == s &&
+        s[5:] == "" && s[2:2] == "" && len(s[:0]) == 0) { return 42; }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case independent heap result survives stack frame
+<<< copy
+func part(i: Int) -> [Int;] {
+    let a = [3, 4, 5, 6];
+    let b = a[i:];
+    b[0] = 37;
+    if (a[i] != 4) { b[0] = 0; }
+    return b;
+}
+func main() -> Int {
+    let b = part(1);
+    defer delete[] b;
+    return b[0] + b[1];
+}
+>>> --run
+exit 42
+#case end
+#case rectangular storage and chained slice copies
+<<< matrix
+func main() -> Int {
+    let m = new Int[2, 3];
+    m[1, 0] = 40;
+    let part = m[:][2:5][1:];
+    defer delete[] part;
+    delete[] m;
+    if (len(part[:0]) == 0 && len(part[2:]) == 0) { return part[0] + len(part); }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case evaluate each bound once in source order
+<<< bounds
+func main() -> Int {
+    let i = 1;
+    let a = [1, 39, 3];
+    let b = a[i++:i++];
+    defer delete[] b;
+    if (len(b) == 1 && len(a) == 3) { return b[0] + i; }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case directly index an anonymous slice
+<<< indexed
+func main() -> Int {
+    let a = [3, 42, 5];
+    return a[1:][0];
+}
+>>> --run
+exit 42
+#case end

@@ -39,6 +39,26 @@ struct SemanticFile {
     }
 };
 
+TEST_CASE_FIXTURE(SemanticFile, "Slices check endpoints and produce strings or one-dimensional heap arrays") {
+    auto& text = returned(translate(R"(func f() -> string { return eval("Elite"[1:4]); })"));
+    CHECK_EQ(dynamic_cast<const IR::StringConstant&>(text).value, "lit");
+    auto& array = returned(translate("func f(a: [Int; 4], i: Int) -> [Int;] { return a[i:]; }"));
+    auto& slice = dynamic_cast<const IR::SliceExpr&>(array);
+    CHECK_EQ(dynamic_cast<const IR::HeapArrayType&>(slice.type).rank, 1u);
+    CHECK(slice.lower != nullptr);
+    CHECK(slice.upper == nullptr);
+    auto rejects = [&](std::string expr, std::string error) {
+        auto message = diagnostic("func f() -> Void { let a = [1, 2]; let s = " + expr + "; }");
+        CHECK(message.find(error) != std::string::npos);
+    };
+    rejects("a[2:1]", "Reversed slice bounds");
+    rejects("a[-1:]", "Negative slice bound");
+    rejects("a[:3]", "Slice bound out of range");
+    rejects("a[true:]", "integer slice bound");
+    rejects(R"("ab"[3:])", "Slice bound out of range");
+    rejects("1[:]", "Slicing requires");
+}
+
 TEST_CASE_FIXTURE(SemanticFile, "String constants, byte access and invalid operations") {
     auto& result = returned(translate(R"(
         func f() -> Int {

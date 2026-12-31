@@ -416,3 +416,28 @@ String literals preserve spaces and UTF-8 bytes. Use `\n`, `\r`, `\t`, `\"` and 
 `len(s)` returns an `Int` byte count. `s[i]` reads a `Byte` at a zero-based offset. Indexing checks the bounds and excludes the terminator. For example, `len("猫")` is 3. Both length and indexing scan to the terminator. `const` and `eval` support these operations at compile time.
 
 The C ABI uses borrowed, non-null, NUL-terminated pointers. Keep input storage valid during use. Runtime concatenation interns results until process exit, so avoid building an unbounded series of distinct strings. The JIT provides the concatenation helper automatically. When linking emitted object files that call `elite_string_concat`, use a C++ linker and include `build/lib/libruntime.a` on Linux.
+
+## String and array slices
+
+[Run the slice example](../examples/slices.e) with `build/bin/elite --run examples/slices.e`. It returns 42.
+
+| Expression | Range |
+| --- | --- |
+| `a[i:j]` | From i up to, excluding, j |
+| `a[:j]` | First j bytes or elements |
+| `a[i:]` | From i to the end |
+| `a[:]` | Entire sequence |
+
+The source, lower bound and upper bound are evaluated once in that order. Bounds must satisfy `0 <= i <= j <= len(a)`. Equal endpoints give an empty result. Invalid constant bounds produce diagnostics when known. Dynamic violations trap.
+
+String slices return immutable strings. Offsets count bytes, so slicing through a UTF-8 character can produce invalid UTF-8. Choose code point boundaries for text. String slices work in `const` and `eval`. Runtime results use the same pool as concatenation. Link the runtime library when emitted code calls `elite_string_slice`.
+
+Fixed and heap arrays produce a new one-dimensional heap array `[T;]`. Rectangular arrays use row-major linear offsets. The result owns a copy of the selected elements. Pointers inside elements still refer to the original targets. Elements with custom lifecycle handlers are unsupported. As with `new T[n]`, release the buffer once with `delete[]`. Bind a slice to a local before passing it to a borrowing function so that you can free it afterwards.
+
+```elite
+let a = [10, 20, 30];
+let b = a[1:];
+defer delete[] b;
+b[0] = 99;
+return a[1];  // 20
+```

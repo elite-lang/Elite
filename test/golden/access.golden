@@ -169,3 +169,16 @@ return Float(x + 1);
 >>> ast 2
 Elite.Program(statements=[Elite.ReturnStmt(value=Elite.CallExpr(callee=Elite.Identifier(name="Float"), arguments=[Elite.BinaryExpr(op="+", left=Elite.Identifier(name="x"), right=Elite.IntLiteral(value=1))]))])
 #case end
+#case slice with omitted endpoints
+<<< 1
+return a[:2][1:];
+>>> ast 1
+Elite.Program(statements=[Elite.ReturnStmt(value=Elite.SliceExpr(object=Elite.SliceExpr(object=Elite.Identifier(name="a"), lower=none, upper=Elite.IntLiteral(value=2)), lower=Elite.IntLiteral(value=1), upper=none))])
+>>> ir 1
+%0 = name a
+%1 = const 2
+%2 = slice :end %0, %1
+%3 = const 1
+%4 = slice start: %2, %3
+ret %4
+#case end

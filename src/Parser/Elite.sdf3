@@ -64,6 +64,7 @@ context-free syntax
   Expr.ListNode = "[" {Expr ","}+ "]"
   Expr.EmptyList = "[" "]" {group EmptyList}
   Expr.MemberExpr = Expr "." Name {group Call}
+  Expr.SliceExpr = Expr "[" Expr? ":" Expr? "]" {group Call}
   Expr.IndexExpr = Expr "[" {Expr ","}+ "]" {group Call}
   NewKeyword = "new"
   AllocType.NamedType = PATH

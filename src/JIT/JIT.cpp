@@ -8,6 +8,7 @@
 #include <llvm/Support/TargetSelect.h>
 #include <unordered_map>
 
+extern "C" const char* elite_string_slice(const char*, int32_t) noexcept;
 extern "C" const char* elite_string_concat(const char*, const char*) noexcept;
 
 namespace Elite::JIT {
@@ -87,12 +88,15 @@ struct Engine::Impl {
             }
             entries.emplace(fn.getName().str(), std::move(sig));
         }
-        if (auto* fn = module->getFunction("elite_string_concat"); fn && fn->isDeclaration()) {
-            llvm::orc::SymbolMap symbols;
-            symbols[jit->mangleAndIntern("elite_string_concat")] =
-                llvm::orc::ExecutorSymbolDef::fromPtr(&elite_string_concat);
+        llvm::orc::SymbolMap symbols;
+        auto runtime = [&](const char* name, auto fn) {
+            if (auto* decl = module->getFunction(name); decl && decl->isDeclaration())
+                symbols[jit->mangleAndIntern(name)] = llvm::orc::ExecutorSymbolDef::fromPtr(fn);
+        };
+        runtime("elite_string_concat", &elite_string_concat);
+        runtime("elite_string_slice", &elite_string_slice);
+        if (!symbols.empty())
             check(jit->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols))));
-        }
         check(jit->addIRModule(llvm::orc::ThreadSafeModule(std::move(module), std::move(ctx))));
         check(jit->initialize(jit->getMainJITDylib()));
     }

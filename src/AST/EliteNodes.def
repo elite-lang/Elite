@@ -86,6 +86,11 @@ ELITE_NODE(CallExpr, Expr,
     (callee, Callee, Expr, One),
     (arguments, Arguments, Expr, Many))
 
+ELITE_NODE(SliceExpr, Expr,
+    (object, Object, Expr, One),
+    (lower, Lower, Expr, Optional),
+    (upper, Upper, Expr, Optional))
+
 ELITE_NODE(IndexExpr, Expr,
     (object, Object, Expr, One),
     (indices, Indices, Expr, OneOrMore))

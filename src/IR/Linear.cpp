@@ -65,6 +65,15 @@ struct Builder {
             for (auto arg : array ? a.dimensions() : a.arguments()) args.push_back(expression(arg));
             return emit(Op::Allocate, std::move(args), (array ? "array " : "") + a.type().as<AST::NamedType>().name());
         }
+        if (expr.is<AST::SliceExpr>()) {
+            auto slice = expr.as<AST::SliceExpr>();
+            std::vector<size_t> args{expression(slice.object())};
+            if (slice.lower()) args.push_back(expression(slice.lower().value()));
+            if (slice.upper()) args.push_back(expression(slice.upper().value()));
+            std::string range = slice.lower() ? "start:" : ":";
+            if (slice.upper()) range += "end";
+            return emit(Op::Slice, std::move(args), range);
+        }
         if (expr.is<AST::IndexExpr>()) {
             auto index = expr.as<AST::IndexExpr>();
             std::vector<size_t> args{expression(index.object())};
@@ -152,6 +161,7 @@ std::string print(const Program& program)
         case Op::NamedArg: text += "arg " + inst.literal; break;
         case Op::Allocate: text += "new " + inst.literal; break;
         case Op::Free: text += "delete" + inst.literal; break;
+        case Op::Slice: text += "slice " + inst.literal; break;
         case Op::Index: text += "index"; break;
         case Op::List: text += "list"; break;
         case Op::Literal:

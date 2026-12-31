@@ -61,6 +61,20 @@ struct IndexExpr final : PlaceExpr {
         : IndexExpr(c, std::move(o), element, base, Values{&i}) {}
 };
 
+// Bounds are optional and the upper bound is exclusive.
+struct SliceExpr final : ValueExpr {
+    const ValueExpr& object;
+    const ValueExpr* lower;
+    const ValueExpr* upper;
+    SliceExpr(IRContext& c, Origin o, const Type& result, const ValueExpr& base,
+              const ValueExpr* first, const ValueExpr* last)
+        : ValueExpr(c, std::move(o), result), object(base), lower(first), upper(last) {
+        c.check(base);
+        if (first) c.check(*first);
+        if (last) c.check(*last);
+    }
+};
+
 struct AllocateExpr final : ValueExpr {
     const Type& element;
     const ValueExpr* initial;
@@ -135,7 +149,7 @@ using BorrowExpr = AccessExpr<Access::Borrow>;
 using MoveExpr = AccessExpr<Access::Move>;
 using CopyExpr = AccessExpr<Access::Copy>;
 
-enum class UnaryOp { Negate, Not, Complement, StringLength };
+enum class UnaryOp { Negate, Not, Complement, Length };
 enum class BinaryOp { Power, Add, Subtract, Multiply, Divide, Remainder, BitAnd, BitOr, BitXor,
                       ShiftLeft, ShiftRight };
 enum class CompareOp { Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual };

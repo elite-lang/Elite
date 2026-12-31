@@ -4,7 +4,7 @@
 
 namespace Elite::IR {
 // Front-end IR before name resolution. Operand indices refer to earlier values.
-enum class Op { Integer, Name, Add, Multiply, Power, Literal, Unary, Postfix, Binary, Assign, Member, Index, Allocate, Free, List, NamedArg, Call, BeginBlock, EndBlock, Return };
+enum class Op { Integer, Name, Add, Multiply, Power, Literal, Unary, Postfix, Binary, Assign, Member, Index, Slice, Allocate, Free, List, NamedArg, Call, BeginBlock, EndBlock, Return };
 struct Instruction {
     Op op;
     std::optional<size_t> result;

@@ -1304,11 +1304,13 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
         indirect = lookup(name) || run.globals.contains(name) || run.pending.contains(name);
         if (name == "len" && !shadowsBuiltin(name)) {
             auto args = syntax.arguments();
-            if (args.size() != 1) throw std::invalid_argument("Expected len(String)");
-            const auto& text = expression(args.front());
-            if (text.type.kind != I::TypeKind::String) throw std::invalid_argument("Expected len(String)");
+            if (args.size() != 1) throw std::invalid_argument("Expected one argument to len");
+            const auto& object = expression(args.front());
+            auto kind = object.type.kind;
+            if (kind != I::TypeKind::String && kind != I::TypeKind::Array && kind != I::TypeKind::HeapArray)
+                throw std::invalid_argument("Expected string or array in len");
             return context.create<I::UnaryExpr>(source(syntax), builder.types.integer(32),
-                                                I::UnaryOp::StringLength, text);
+                                                I::UnaryOp::Length, object);
         }
         if ((name == "cast" || name == "eval") && !shadowsBuiltin(name)) {
             auto args = syntax.arguments();
@@ -1991,6 +1993,49 @@ IRTranslate::IRTranslate() {
         for (auto item : e.as<A::ListNode>().items())
             items.push_back(&t.own(t.expression(A::Expr(item.node()))));
         return t.builder.array(std::move(items));
+    });
+    onExpr(A::SliceExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        auto slice = e.as<A::SliceExpr>();
+        const auto& object = t.expression(slice.object());
+        const I::Type* result = &object.type;
+        const I::Type* element = nullptr;
+        std::optional<uint64_t> length;
+        if (auto array = dynamic_cast<const I::ArrayType*>(&object.type)) {
+            element = &array->element;
+            length = array->length;
+        } else if (auto heap = dynamic_cast<const I::HeapArrayType*>(&object.type)) {
+            element = &heap->element;
+        } else if (auto text = dynamic_cast<const I::StringConstant*>(&object)) {
+            length = text->value.size();
+        } else if (object.type.kind != I::TypeKind::String) {
+            throw std::invalid_argument("Slicing requires a string or array");
+        }
+        if (element) {
+            if (t.managed(*element)) throw std::invalid_argument("Cannot slice elements with lifecycle handlers");
+            result = &t.builder.types.heapArray(*element, 1);
+        }
+        auto bound = [&](auto syntax, std::optional<uint64_t>& known) -> const I::ValueExpr* {
+            if (!syntax) return nullptr;
+            const auto& v = t.expression(syntax.value());
+            if (v.type.kind != I::TypeKind::Integer) throw std::invalid_argument("Expected integer slice bound");
+            known.reset();
+            if (auto n = dynamic_cast<const I::IntegerConstant*>(&v)) {
+                if (n->value < 0) throw std::invalid_argument("Negative slice bound");
+                known = n->value;
+            } else if (auto n = dynamic_cast<const I::UnsignedConstant*>(&v)) {
+                known = n->value;
+            } else if (auto neg = dynamic_cast<const I::UnaryExpr*>(&v); neg && neg->operation == I::UnaryOp::Negate) {
+                auto n = dynamic_cast<const I::IntegerConstant*>(&neg->operand);
+                if (n && n->value > 0) throw std::invalid_argument("Negative slice bound");
+            }
+            if (known && length && *known > *length) throw std::invalid_argument("Slice bound out of range");
+            return &v;
+        };
+        std::optional<uint64_t> start = 0, end = length;
+        auto first = bound(slice.lower(), start);
+        auto last = bound(slice.upper(), end);
+        if (start && end && *start > *end) throw std::invalid_argument("Reversed slice bounds");
+        return t.context.create<I::SliceExpr>(source(e), *result, object, first, last);
     });
     onExpr(A::IndexExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         return t.builder.load(t.place(e));
