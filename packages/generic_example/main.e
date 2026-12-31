@@ -9,5 +9,19 @@ func main() -> Int {
     let box = first(Box(2), true);
     if (pick(true) != 1 || pick(y) != 2 || pick(a) != 3) { return 0; }
     if (add(1.5, 2.0) != 3.5 || down(3) != 0) { return 0; }
+    let left = keep(20);
+    let right = keep(22);
+    if (left(0) + right(0) != 42) { return 0; }
+    let offset = 2;
+    let composed = compose((x: Int) => x + offset, (y: Int) => y == 42);
+    if (!composed(40)) { return 0; }
+    if (!applyTo((x: _) => x == 42, 42)) { return 0; }
+    let factory = (n: Int) => keep(n);
+    if (invokeFactory(factory, 42) != 42) { return 0; }
+    let pair: [Int; 2] = [42, 0];
+    if (head(pair) != 42) { return 0; }
+    if (readPtr(&pair[0]) != 42 || usePair((xs: _) => xs[1], 42) != 42) { return 0; }
+    let wide = (n: Int64) => n;
+    if (applyTo(wide, x) != -2) { return 0; }
     return a + b + box.value;
 }

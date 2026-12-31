@@ -41,6 +41,25 @@ check_case(conflicting "${use} func f(T: Type, x: T, y: T) -> T { return x; }
 check_case(not_selected "${use} func f(T: Type, x: T) -> T { return missing(); }
     func f(x: Int) -> Int { return x; } func test() -> Int { return f(1); }" ok)
 check_case(fold_generic "${use} ${generic} func test() -> Int { return eval(id(42)); }" ok)
+set(callback "func invoke(T: Type, f: Fn(T, T), x: T) -> T { return f(x); }")
+check_case(nested_duplicate "${use} ${callback}
+    func invoke(U: Type, g: Fn(U, U), y: U) -> U { return g(y); }" "Duplicate generic signature")
+check_case(callback_conflict "${use} ${callback}
+    func test() -> Bool { return invoke((n: Int) => true, 1); }" "No matching overload")
+check_case(callback_narrow "${use} ${callback}
+    func test(x: Int64) -> Int { return invoke((n: Int) => n, x); }" "No matching overload")
+check_case(callback_constraint "${use} func run(T: Type(Integer), f: Fn(T)) -> T { return f(); }
+    func test(f: Fn(Bool)) -> Bool { return run(f); }" "No matching overload")
+check_case(array_shape "${use} func head(T: Type, a: [T; 2]) -> T { return a[0]; }
+    func test(a: [Int; 3]) -> Int { return head(a); }" "No matching overload")
+check_case(pointer_access "${use} func read(T: Type, p: *T) -> T { return *p; }
+    func test(p: *const Int) -> Int { return read(p); }" "No matching overload")
+check_case(closure_chain "${use}
+    func chain(T: Type, U: Type, V: Type, g: Fn(U, V), f: Fn(T, U), x: T) -> V { return g(f(x)); }
+    func test() -> Bool { return chain((y: _) => !y, (x: _) => x == 0, 1); }" ok)
+check_case(nested_only "${use}
+    func call(T: Type, U: Type, f: Fn(Fn(T, U)), x: T) -> U { let g = f(); return g(x); }
+    func test(f: Fn(Fn(Int, Bool))) -> Bool { return call(f, 42); }" ok)
 set(picks "func pick(x: Int) -> Int { return 1; } func pick(x: Int64) -> Int { return 2; }")
 check_case(plain_overloads "${picks}" ok)
 check_case(staged_overload "${use} @comptime func twice(x: Int) -> Int { return x + x; }

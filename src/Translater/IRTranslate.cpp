@@ -44,6 +44,7 @@ struct Translation::Run {
     }
     std::map<std::pair<A::NodeRef, std::vector<uint64_t>>, const I::FunctionSymbol*> instances;
     std::set<A::NodeRef> templates;
+    I::Types placeholders;
     std::map<std::tuple<uint64_t, uint64_t, std::string>, bool> constraintResults;
     unsigned steps = 100000;
     std::map<const I::FunctionSymbol*, A::FunctionDecl> sources;
@@ -207,7 +208,7 @@ static bool aggregate(const I::Type* t) {
            t->kind == I::TypeKind::Function;
 }
 
-const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expected) {
+const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expected, const I::Types& hints) {
     auto signature = dynamic_cast<const I::FunctionType*>(expected);
     auto params = expr.parameters();
     if (expected && (!signature || signature->parameters.size() != params.size()))
@@ -229,9 +230,10 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expec
         auto annotation = p.type();
         bool hole = inference() && annotation.is<A::NamedType>() &&
                     annotation.as<A::NamedType>().name() == "_";
-        if (hole && !signature)
+        auto hint = signature ? signature->parameters[i] : i < hints.size() ? hints[i] : nullptr;
+        if (hole && !hint)
             throw std::invalid_argument("Cannot infer lambda parameter without a target Fn: " + id);
-        const auto& t = hole ? *signature->parameters[i] : type(annotation);
+        const auto& t = hole ? *hint : type(annotation);
         if (p.defaultValue() || (signature && &t != signature->parameters[i]) || body.symbols.contains(id))
             throw std::invalid_argument("Invalid lambda parameter: " + id);
         const auto& param = context.create<I::ParameterSymbol>(source(p), id, t, false, body.localOwner);
@@ -789,8 +791,7 @@ void Translation::prescan(A::Decl decl) {
             for (size_t i = 0; i < other.variables.size(); ++i)
                 if (other.variables[i].second != candidate.variables[i].second) return false;
             for (size_t i = 0; i < other.parameters.size(); ++i)
-                if (other.parameters[i].variable != candidate.parameters[i].variable ||
-                    other.parameters[i].type != candidate.parameters[i].type) return false;
+                if (other.parameters[i].type != candidate.parameters[i].type) return false;
             return true;
         };
         if (std::ranges::any_of(set, duplicate))
@@ -858,6 +859,15 @@ void Translation::prescan(A::Decl decl) {
     if (isPublic) run.exports[name].push_back(&stored);
 }
 
+// Share placeholders by position so alpha-equivalent signatures compare equal.
+const I::Type& Translation::placeholder(size_t index) {
+    if (index == run.placeholders.size()) {
+        auto& symbol = context.create<I::TypeParameterSymbol>({}, "$T" + std::to_string(index), run.module);
+        run.placeholders.push_back(&context.create<I::TypeParameter>({}, symbol));
+    }
+    return *run.placeholders.at(index);
+}
+
 const I::FunctionSymbol& Translation::specialize(const Callable& candidate, const I::Types& bindings) {
     auto& unit = *candidate.definingUnit;
     auto fn = *candidate.generic;
@@ -870,8 +880,9 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
     for (size_t i = 0; i < bindings.size(); ++i)
         body.symbols.emplace(candidate.variables[i].first, Meta{bindings[i]});
     I::Types inputs;
-    for (auto& param : candidate.parameters)
-        inputs.push_back(param.type ? param.type : bindings.at(param.variable));
+    auto formals = fn.parameters();
+    for (size_t i = bindings.size(); i < formals.size(); ++i)
+        inputs.push_back(&body.type(formals[i].type()));
     const auto& result = body.type(fn.result());
     const auto& signature = builder.types.function(std::move(inputs), result, I::Convention::Elite);
     auto name = fn.name().name() + "$generic" + std::to_string(unit.serial++);
@@ -1130,7 +1141,12 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& declaratio
                     throw std::invalid_argument("Unsupported parameter annotation: @" + tag.name());
             if (tags.size() > 1) throw std::invalid_argument("Duplicate parameter annotation: @comptime");
         }
-        bool generatesFunction = fn.result().is<A::ApplyType>() &&
+        // A type-only factory is evaluated at compile time. A generic with
+        // value parameters can create a different closure on every call.
+        bool runtimeGeneric = inference() && std::ranges::any_of(fn.parameters(), [](auto p) {
+            return !metaType(p.type(), false) && !metaType(p.type(), true) && p.modifiers().empty();
+        });
+        bool generatesFunction = !runtimeGeneric && fn.result().is<A::ApplyType>() &&
             fn.result().as<A::ApplyType>().name() == "Fn" &&
             std::ranges::any_of(fn.parameters(), [](auto p) { return metaType(p.type(), false); });
         bool syntax = syntaxFunction(fn);

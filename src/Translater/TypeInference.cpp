@@ -25,6 +25,34 @@ bool lossless(const Type& from, const Type& to) {
     auto real = dynamic_cast<const FloatType*>(&from);
     return real && real->bits <= fp->bits;
 }
+
+// Match invariant components before ranking scalar conversions. The final
+// substituted signature also checks the ABI, which can depend on T.
+bool matchComponents(const Type& pattern, const Type& actual,
+                     const std::function<bool(const Type&, const Type&)>& bind) {
+    if (pattern.kind == TypeKind::Parameter) return bind(pattern, actual);
+    if (pattern.kind != actual.kind) return false;
+    if (auto fn = dynamic_cast<const FunctionType*>(&pattern)) {
+        auto& value = static_cast<const FunctionType&>(actual);
+        if (fn->parameters.size() != value.parameters.size()) return false;
+        for (size_t i = 0; i < fn->parameters.size(); ++i)
+            if (!matchComponents(*fn->parameters[i], *value.parameters[i], bind)) return false;
+        return matchComponents(fn->result, value.result, bind);
+    }
+    if (auto array = dynamic_cast<const ArrayType*>(&pattern)) {
+        auto& value = static_cast<const ArrayType&>(actual);
+        return array->shape == value.shape && matchComponents(array->element, value.element, bind);
+    }
+    if (auto heap = dynamic_cast<const HeapArrayType*>(&pattern)) {
+        auto& value = static_cast<const HeapArrayType&>(actual);
+        return heap->rank == value.rank && matchComponents(heap->element, value.element, bind);
+    }
+    if (auto ptr = dynamic_cast<const PointerType*>(&pattern)) {
+        auto& value = static_cast<const PointerType&>(actual);
+        return ptr->writable == value.writable && matchComponents(ptr->element, value.element, bind);
+    }
+    return &pattern == &actual;
+}
 }
 
 int Translation::implicitCost(const IR::Type& from, const IR::Type& to) {
@@ -43,14 +71,19 @@ const IR::ValueExpr& Translation::coerce(const IR::ValueExpr& value, const IR::T
 }
 
 bool Translation::declareGeneric(Callable& candidate, AST::FunctionDecl fn) {
-    std::map<std::string, int> indices;
+    auto params = fn.parameters();
+    if (params.empty()) return false;
+    auto first = params.front().type();
+    if (!(first.is<AST::NamedType>() && first.as<AST::NamedType>().name() == "Type") &&
+        !(first.is<AST::ApplyType>() && first.as<AST::ApplyType>().name() == "Type")) return false;
+    Translation pattern(run, this);
+    std::set<const IR::Type*> used;
     std::set<std::string> names;
-    for (auto p : fn.parameters()) {
+    for (auto p : params) {
         auto annotation = p.type();
         auto name = p.name().name();
         bool plain = annotation.is<AST::NamedType>() && annotation.as<AST::NamedType>().name() == "Type";
         bool constrained = annotation.is<AST::ApplyType>() && annotation.as<AST::ApplyType>().name() == "Type";
-        if (!plain && !constrained && indices.empty()) return false;
         if (!names.insert(name).second || p.defaultValue())
             throw std::invalid_argument("Duplicate or defaulted generic parameter: " + name);
         if (plain || constrained) {
@@ -62,19 +95,23 @@ bool Translation::declareGeneric(Callable& candidate, AST::FunctionDecl fn) {
                     throw std::invalid_argument("Expected Type(Constraint)");
                 constraint = args.front().as<AST::NamedType>().name();
             }
-            indices.emplace(name, candidate.variables.size());
+            auto* token = &placeholder(candidate.variables.size());
+            candidate.placeholders.push_back(token);
+            pattern.symbols.emplace(name, Meta{token});
             candidate.variables.emplace_back(name, constraint);
             continue;
         }
         if (annotation.is<AST::RefType>()) throw std::invalid_argument("Generic reference parameters are unsupported");
-        auto it = annotation.is<AST::NamedType>() ? indices.find(annotation.as<AST::NamedType>().name()) : indices.end();
-        if (it == indices.end()) candidate.parameters.push_back({name, &type(annotation), nullptr, {}});
-        else candidate.parameters.push_back({name, nullptr, nullptr, {}, it->second});
+        auto& formal = pattern.type(annotation);
+        matchComponents(formal, formal, [&](auto& token, auto&) {
+            used.insert(&token);
+            return true;
+        });
+        candidate.parameters.push_back({name, &formal, nullptr, {}});
     }
-    if (indices.empty()) return false;
-    for (auto& [name, index] : indices)
-        if (!std::ranges::any_of(candidate.parameters, [&](auto& p) { return p.variable == index; }))
-            throw std::invalid_argument("Cannot infer unused type parameter: " + name);
+    for (size_t i = 0; i < candidate.variables.size(); ++i)
+        if (!used.contains(candidate.placeholders[i]))
+            throw std::invalid_argument("Cannot infer unused type parameter: " + candidate.variables[i].first);
     if (fn.result().is<AST::RefType>()) throw std::invalid_argument("Cannot return a borrowed reference");
     candidate.generic = fn;
     return true;
@@ -104,7 +141,12 @@ const IR::ValueExpr& Translation::resolveOverload(const std::vector<const Callab
             arg = pair.value();
             named = true;
         } else if (named) throw std::invalid_argument("Positional argument after named argument");
-        actual.push_back({key, arg.is<AST::NullLiteral>() ? nullptr : &expression(arg), arg});
+        bool deferred = choices.size() == 1 && arg.is<AST::LambdaExpr>() &&
+            std::ranges::any_of(arg.as<AST::LambdaExpr>().parameters(), [](auto p) {
+                auto t = p.type();
+                return t.template is<AST::NamedType>() && t.template as<AST::NamedType>().name() == "_";
+            });
+        actual.push_back({key, deferred || arg.is<AST::NullLiteral>() ? nullptr : &expression(arg), arg});
     }
 
     const Callable* best = nullptr;
@@ -120,6 +162,25 @@ const IR::ValueExpr& Translation::resolveOverload(const std::vector<const Callab
         int64_t cost = 0;
         int conversions = 0;
         std::vector<IR::Types> bounds(candidate.variables.size());
+        IR::Types fixed(bounds.size());
+        auto slot = [&](const IR::Type& token) -> size_t {
+            return std::ranges::find(candidate.placeholders, &token) - candidate.placeholders.begin();
+        };
+        auto collect = [&](const IR::Type& pattern, const IR::Type& value) {
+            if (pattern.kind == IR::TypeKind::Parameter) {
+                auto& set = bounds.at(slot(pattern));
+                if (std::ranges::find(set, &value) == set.end()) set.push_back(&value);
+                return true;
+            }
+            if (candidate.generic && !numeric(pattern))
+                return matchComponents(pattern, value, [&](auto& token, auto& t) {
+                    auto& exact = fixed.at(slot(token));
+                    if (exact && exact != &t) return false;
+                    exact = &t;
+                    return true;
+                });
+            return true;
+        };
         for (const auto& arg : actual) {
             size_t i = indices.size();
             if (!arg.keyword.empty()) {
@@ -130,21 +191,59 @@ const IR::ValueExpr& Translation::resolveOverload(const std::vector<const Callab
             if (used[i]) return;
             used[i] = true;
             indices.push_back(i);
-            if (params[i].variable >= 0 && arg.value) {
-                auto& set = bounds[params[i].variable];
-                if (std::ranges::find(set, &arg.value->type) == set.end()) set.push_back(&arg.value->type);
-            }
+            if (arg.value && !collect(*params[i].type, arg.value->type)) return;
         }
+        auto solve = [&](size_t i) {
+            if (fixed[i])
+                return solveBounds({fixed[i]}, candidate.variables[i].second, false, candidate.definingUnit);
+            return solveBounds(bounds[i], candidate.variables[i].second, false, candidate.definingUnit);
+        };
+        auto instantiate = [&](size_t index, const IR::Types& bindings) -> const IR::Type& {
+            if (!candidate.generic) return *params[index].type;
+            Translation env(*candidate.definingUnit);
+            for (size_t i = 0; i < bindings.size(); ++i)
+                env.symbols.emplace(candidate.variables[i].first, Meta{bindings[i]});
+            return env.type(candidate.generic->parameters()[bindings.size() + index].type());
+        };
+        // A single generic candidate provides context for lambda holes. Infer
+        // the result from the body once, after gathering the other arguments.
+        bool progress;
+        do {
+            progress = false;
+            for (size_t j = 0; j < actual.size(); ++j) {
+                auto& arg = actual[j];
+                if (arg.value || !arg.syntax.is<AST::LambdaExpr>()) continue;
+                auto partial = candidate.placeholders;
+                for (size_t i = 0; i < partial.size(); ++i)
+                    if (auto t = solve(i)) partial[i] = t;
+                auto fn = dynamic_cast<const IR::FunctionType*>(&instantiate(indices[j], partial));
+                if (!fn) return;
+                auto expr = arg.syntax.as<AST::LambdaExpr>();
+                auto inputs = expr.parameters();
+                if (fn->parameters.size() != inputs.size()) return;
+                bool ready = true;
+                for (size_t i = 0; i < inputs.size(); ++i) {
+                    auto t = inputs[i].type();
+                    if (!t.is<AST::NamedType>() || t.as<AST::NamedType>().name() != "_") continue;
+                    auto& hint = *fn->parameters[i];
+                    if (!matchComponents(hint, hint, [](auto&, auto&) { return false; })) ready = false;
+                }
+                if (!ready) continue;
+                arg.value = &lambda(expr, nullptr, fn->parameters);
+                if (!collect(*params[indices[j]].type, arg.value->type)) return;
+                progress = true;
+            }
+        } while (progress);
         IR::Types solution;
         for (size_t i = 0; i < bounds.size(); ++i) {
-            auto* t = solveBounds(bounds[i], candidate.variables[i].second, false, candidate.definingUnit);
+            auto* t = solve(i);
             if (!t) return;
             solution.push_back(t);
         }
         for (size_t j = 0; j < actual.size(); ++j) {
             const auto& arg = actual[j];
-            const auto& formal = params[indices[j]];
-            const auto& target = formal.type ? *formal.type : *solution[formal.variable];
+            const auto& target = instantiate(indices[j], solution);
+            if (!arg.value && arg.syntax.is<AST::LambdaExpr>()) return;
             if (!arg.value) {
                 if (target.kind != IR::TypeKind::Pointer) return;
                 continue;

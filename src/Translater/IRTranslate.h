@@ -122,7 +122,7 @@ private:
     bool lambdaFrame = false;
     IR::Parameters captures;
     IR::Values snapshots;
-    const IR::ValueExpr& lambda(AST::LambdaExpr, const IR::Type*);
+    const IR::ValueExpr& lambda(AST::LambdaExpr, const IR::Type*, const IR::Types& hints = {});
     bool inference() const;
     int conversionCost(const IR::Type&, const IR::Type&);
     const IR::ValueExpr& coerce(const IR::ValueExpr&, const IR::Type&);
@@ -167,7 +167,6 @@ private:
             const IR::Type* type;
             const IR::ValueExpr* fallback;
             std::string mode;
-            int variable = -1;
         };
         const IR::FunctionSymbol* function = nullptr;
         const IR::StructType* record = nullptr;
@@ -179,7 +178,9 @@ private:
         std::vector<size_t> staticParameters;
         std::optional<AST::FunctionDecl> generic;
         std::vector<std::pair<std::string, std::string>> variables;
+        IR::Types placeholders;
     };
+    const IR::Type& placeholder(size_t index);
     bool declareGeneric(Callable&, AST::FunctionDecl);
     bool satisfies(const IR::Type&, const std::string&);
     const IR::Type* solveBounds(const IR::Types&, const std::string&, bool diagnose, Run* definition = nullptr);
