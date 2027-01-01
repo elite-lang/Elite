@@ -7,7 +7,7 @@ function(check status out err)
     endif()
 endfunction()
 
-set(usage "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --run [--load library] <input> [-- args...] | --typed-ir <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...\n")
+set(usage "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | [--diagnostics=plain|pretty] --check <entry> | --emit-c-header <entry> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --run [--load library] <input> [-- args...] | --typed-ir <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...\n")
 check(0 "${usage}" "" --help)
 check(0 "Elite bootstrap driver B0\n" "" --version)
 check(2 "" "${usage}")
@@ -99,3 +99,23 @@ check(1 "" "${grammar}:6:1 (Test): duplicate AST constructor binding Test:Test.S
 
 check(2 "" "${usage}" --check)
 check(2 "" "${usage}" --check "${input}" --bogus)
+
+file(WRITE "${program}" "func main() -> Int { return unknown; }")
+check(1 "" "${program}: 1:29: Unbound variable: unknown\n" --diagnostics=plain --check "${program}")
+check(1 "" "${program}:1:29: error: Unbound variable: unknown\n1 | func main() -> Int { return unknown; }\n  |                             ^~~~~~~\n" --diagnostics=pretty --check "${program}")
+check(2 "" "${usage}" --diagnostics=invalid --check "${program}")
+file(WRITE "${program}" [=[
+func main() -> Int {
+    let n: Int;
+    let i = 0;
+    do {
+        i = i + 1;
+        if (i < 2) { continue; }
+        n = 40;
+        break;
+    } while (true);
+    do { n = n + 1; } until (n == 42);
+    return n;
+}
+]=])
+check(42 "" "" --run "${program}")

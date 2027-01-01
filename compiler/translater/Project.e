@@ -26,10 +26,15 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
     return formatLocation(file, locate(file, node.span.begin));
 }
 
-@private func loadAst(a: Analysis, grammar: LR, bindings: Bindings, file: SourceFile, fileId: Int) -> AstResult {
+@private func loadAst(a: Analysis, grammar: LR, bindings: Bindings, file: SourceFile, fileId: Int, style: String) -> AstResult {
     let parsed = parseBytes(grammar, file.text, 0);
     if (parsed.roots.size() == 0) {
-        return AstResult(0, formatLocation(file, locate(file, parsed.offset)) + ": unexpected input");
+        let message = "unexpected input";
+        if (style != "") {
+            if (parsed.offset == file.byteLength) { message = "unexpected end"; }
+            message = message + " at byte " + toString(parsed.offset);
+        }
+        return AstResult(0, formatDiagnostic(file, parsed.offset, parsed.offset, message, style));
     }
     let result = implode(a.tree, parsed, file.text, fileId, bindings);
     if (result.error != "") { return AstResult(0, file.path + ": " + result.error); }
@@ -41,7 +46,7 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
 
 // Directly imported source packages may extend the grammar for this file.
 // Build a fresh table and bindings so sibling files do not inherit extensions.
-@private func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFile, fileId: Int) -> AstResult {
+@private func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFile, fileId: Int, style: String) -> AstResult {
     let scope = makeScope();
     let core = readSdf(base);
     let error = registerSdf(scope, core);
@@ -61,12 +66,12 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
     if (error == "") { error = compileSdf(scope, root, core.name + ".Program", table); }
     if (error == "") { error = extensionBindings(bindings, scope, root, table); }
     if (error != "") { return AstResult(0, error); }
-    return loadAst(a, buildLR(table, bitSet(0)), bindings, file, fileId);
+    return loadAst(a, buildLR(table, bitSet(0)), bindings, file, fileId, style);
 }
 
 // Signatures are collected before bodies. Imports expose only direct
 // dependencies; loading a dependency does not re-export its own imports.
-func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis, files: SourceFiles, base: SourceFile) -> Int {
+func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis, files: SourceFiles, base: SourceFile, style: String = "") -> Int {
     let graph = makePackageGraph();
     let order = makeSourceNames();
     let error = loadPackage(entry, files, graph, order, true);
@@ -113,8 +118,8 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             }
         }
         let result = AstResult(0, "");
-        if (paths.size() == 0) { result = loadAst(a, grammar, bindings, file, unit.fileId); }
-        else { result = loadExtended(a, base, paths, file, unit.fileId); }
+        if (paths.size() == 0) { result = loadAst(a, grammar, bindings, file, unit.fileId, style); }
+        else { result = loadExtended(a, base, paths, file, unit.fileId, style); }
         if (result.error != "") { eprintln(result.error); return 1; }
         result = expandSyntax(a, result.id, files);
         if (result.error != "") { eprintln(result.error); return 1; }
@@ -149,7 +154,19 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
     if (a.issues.size() == 0) { checkInstances(a); }
     if (a.issues.size() > 0) {
         let issue = a.issues.getOr(0, Issue(0, ""));
-        eprintln(locationOf(a, files, issue.node) + ": " + issue.message);
+        let span = astNode(a.tree, issue.node).span;
+        let file = snapshot(files, span.file);
+        eprintln(formatDiagnostic(file, span.begin, span.end, issue.message, style));
+        if (style == "pretty") {
+            for (let i = 1; i < a.issues.size(); i++) {
+                let note = a.issues.getOr(i, Issue(0, ""));
+                if (note.node == 0) { eprintln("note: " + note.message); }
+                else {
+                    let site = astNode(a.tree, note.node).span;
+                    eprintln(formatDiagnostic(snapshot(files, site.file), site.begin, site.end, note.message, style, "note"));
+                }
+            }
+        }
         return 1;
     }
     return 0;
@@ -165,10 +182,10 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
     return a.names.files.getOr(node.span.file, file.path) + ":" + toString(pos.line) + ":" + toString(pos.column);
 }
 
-func analyzeEntry(grammar: LR, bindings: Bindings, entry: String, dump: Bool, base: SourceFile) -> Int {
+func analyzeEntry(grammar: LR, bindings: Bindings, entry: String, dump: Bool, base: SourceFile, style: String = "") -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
-    if (analyzeProject(grammar, bindings, entry, a, files, base) != 0) { return 1; }
+    if (analyzeProject(grammar, bindings, entry, a, files, base, style) != 0) { return 1; }
     if (!dump) { println("checked"); return 0; }
     for (let i = 0; i < a.types.size(); i++) {
         let id = a.types.keyOr(i, 0);

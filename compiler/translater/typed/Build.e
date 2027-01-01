@@ -597,7 +597,7 @@ import compiler.ast.Tree;
     if (kind == "BreakStmt" || kind == "ContinueStmt") {
         return emit(b, id, kind, resolveType(b.m, b.a, id, "Void"), 0, args);
     }
-    if (kind == "IfStmt" || kind == "WhileStmt" || kind == "ForStmt") {
+    if (kind == "IfStmt" || kind == "WhileStmt" || kind == "ForStmt" || kind == "DoWhileStmt" || kind == "DoUntilStmt") {
         if (kind == "ForStmt") { args.push(statement(b, fn, childOf(t, id, "init"))); }
         args.push(expression(b, childOf(t, id, "condition")));
         if (kind == "IfStmt") {

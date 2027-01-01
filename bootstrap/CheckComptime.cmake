@@ -72,3 +72,38 @@ execute_process(COMMAND "${DRIVER}" --emit-llvm "${grammar}" "${path}"
 if(NOT ir MATCHES "ret i32 45" OR ir MATCHES "call i32 @f[0-9]+\\(i32")
     message(FATAL_ERROR "Expected a folded recursive result: ${ir}")
 endif()
+
+# A generated record uses the extent from its own iteration.
+file(WRITE "${path}" [=[
+func Row(T: Type) -> Type {
+    let R = T;
+    let n = 0;
+    do {
+        n++;
+        struct Data { let values: [T; n]; }
+        R = Data;
+    } until (n == 2);
+    return R;
+}
+let Pair = Row(Int);
+func main() -> Int { let p = Pair([1, 42]); return p.values[1]; }
+]=])
+run("${path}" 42)
+
+# A file-level constant can receive a type from an array parameter.
+file(WRITE "${path}" [=[
+func last(types: [Type; 2]) -> Type { return types[types.length - 1]; }
+const Answer = last([Bool, Int]);
+func main() -> Int { let n: Answer = 42; return n; }
+]=])
+run("${path}" 42)
+
+# Reflection-only records should never demand a runtime layout for Field.
+file(WRITE "${path}" [=[
+struct Packet { let value: Int; }
+struct Descriptor { let f: Field; }
+func describe(f: Field) -> Descriptor { return Descriptor(f); }
+const Payload: Type = describe(fields(Packet)[0]).f.type;
+func main() -> Int { let value: Payload = 42; return value; }
+]=])
+run("${path}" 42)

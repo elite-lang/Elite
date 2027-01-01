@@ -41,8 +41,12 @@ func resolveType(m: TypedModule, a: Analysis, site: Int, name: String) -> Int {
     }
     let unit = fileOf(a.tree, site);
     let visible = a.imports.getOr(unit, makeAssigned());
-    let scope = Scope(a, unit, visible, makeSymbols(), makeAssigned(), "", false, true, 0, makeTypeArgs(), makeNodeTypes());
+    let scope = Scope(a, unit, visible, makeSymbols(), makeAssigned(), "", false, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
     let decl = recordFor(scope, ty);
+    if (a.names.metadata.contains(decl)) {
+        report(a, site, "Compile-time record used at runtime: " + ty);
+        return 0;
+    }
     if (decl != 0) { return m.symbols.getOr(decl, 0); }
     report(a, site, "Unsupported Typed IR type: " + ty);
     return 0;
@@ -70,7 +74,7 @@ func declareTypes(m: TypedModule, a: Analysis) -> Bool {
     // Reserve nominal identities before resolving forward and recursive references.
     for (let i = 0; i < a.records.size(); i++) {
         let decl = a.records.getOr(i, 0);
-        if (kindOf(t, decl) == "GenericStructDecl") { continue; }
+        if (kindOf(t, decl) == "GenericStructDecl" || a.names.metadata.contains(decl)) { continue; }
         let kind = "record";
         if (kindOf(t, decl) == "UnionDecl") { kind = "union"; }
         if (kindOf(t, decl) == "EnumDecl") { kind = "enum"; }
@@ -81,7 +85,7 @@ func declareTypes(m: TypedModule, a: Analysis) -> Bool {
     }
     for (let i = 0; i < a.records.size(); i++) {
         let decl = a.records.getOr(i, 0);
-        if (kindOf(t, decl) == "GenericStructDecl") { continue; }
+        if (kindOf(t, decl) == "GenericStructDecl" || a.names.metadata.contains(decl)) { continue; }
         let info = typeAt(m, m.symbols.getOr(decl, 0));
         let layout = recordLayout(a, decl);
         let body = layout.body;

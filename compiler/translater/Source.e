@@ -1116,6 +1116,15 @@ struct ArrayPlace {
         emit(p, id, "else");
         if (args.size() > 2) { statement(p, args.getOr(2, 0), loop, loopBase); }
         emit(p, id, "end");
+    } else if (kind == "DoWhileStmt" || kind == "DoUntilStmt") {
+        let op = "DoWhile";
+        if (kind == "DoUntilStmt") { op = "DoUntil"; }
+        emit(p, id, op, id);
+        emit(p, id, "body");
+        statement(p, args.getOr(1, 0), id, p.actions.size());
+        emit(p, id, "step");
+        expression(p, first);
+        emit(p, id, "back", id);
     } else if (kind == "WhileStmt" || kind == "ForStmt") {
         let start = 0;
         if (kind == "ForStmt") { statement(p, first, loop, loopBase); start = 1; }

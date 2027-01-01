@@ -175,7 +175,7 @@ func bindRequirements(a: Analysis, root: Int, unit: PackageUnit, graph: PackageG
 // Stage 0 treats a bare Type parameter as a generic only outside a
 // metadata function. Classify records in the declaring module, before
 // checking calls (including forward references).
-@private func metadataType(s: Scope, ty: String, seen: Assigned) -> Bool {
+func metadataType(s: Scope, ty: String, seen: Assigned) -> Bool {
     if (ty == "Type" || ty == "Field" || ty == "Fields") { return true; }
     let element = arrayElement(ty);
     if (element != "") { return metadataType(s, element, seen); }

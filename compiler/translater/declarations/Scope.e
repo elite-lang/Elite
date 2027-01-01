@@ -250,6 +250,18 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
     }
 }
 
+// Branches share only the jumps of their innermost enclosing loop.
+specialize JumpStates = std.Vector(Assigned);
+struct LoopPaths {
+    let active: Bool;
+    let exits: JumpStates;
+    let repeats: JumpStates;
+}
+
+func loopPaths(active: Bool) -> LoopPaths {
+    return LoopPaths(active, makeJumpStates(), makeJumpStates());
+}
+
 struct Scope {
     let analysis: Analysis;
     let unit: Int;
@@ -259,7 +271,7 @@ struct Scope {
     let result: String;
     let inference: Bool;
     let checking: Bool;
-    let loops: Int;
+    let loops: LoopPaths;
     let arguments: TypeArgs;
     let hints: NodeTypes;
 }
@@ -392,7 +404,13 @@ func localId(s: Scope, name: String, start: Int) -> Int {
 func declareLocal(s: Scope, start: Int, id: Int, typeName: String, ready: Bool) -> Void {
     let a = s.analysis;
     let name = declName(a.tree, id);
-    if (localId(s, name, start) != 0) { reject(s, childOf(a.tree, id, "name"), "Duplicate variable: " + name); }
+    let previous = localId(s, name, start);
+    if (previous != 0 && s.checking && a.issues.size() == 0) {
+        if (kindOf(a.tree, id) == "Parameter") {
+            reject(s, childOf(a.tree, id, "name"), "Duplicate parameter: " + name);
+            a.issues.push(Issue(childOf(a.tree, previous, "name"), "first declared here"));
+        } else { reject(s, childOf(a.tree, id, "name"), "Duplicate variable: " + name); }
+    }
     s.locals.push(id);
     if (typeName != "") { a.types.put(id, typeName); }
     if (ready) { s.assigned.add(id); }
@@ -416,6 +434,16 @@ func argumentCost(s: Scope, id: Int, src: String, dst: String) -> Int {
     return conversion(src, dst, s.inference);
 }
 
+// The first issue is the error. Further entries are notes, with node 0
+// denoting context that has no separate source location.
+func typeMismatch(s: Scope, id: Int, message: String, dst: String, src: String) -> String {
+    if (s.checking && s.analysis.issues.size() == 0) {
+        reject(s, id, message);
+        s.analysis.issues.push(Issue(0, "expected " + dst + ", found " + src));
+    }
+    return "";
+}
+
 func requireType(s: Scope, id: Int, src: String, dst: String, message: String) -> Void {
     if (!s.checking || src == "" || dst == "") { return; }
     if (argumentCost(s, id, src, dst) < 0) {
@@ -423,7 +451,7 @@ func requireType(s: Scope, id: Int, src: String, dst: String, message: String) -
             reject(s, id, "Integer literal out of range");
         } else if (s.inference && numericWidth(src) > 0 && numericWidth(dst) > 0) {
             reject(s, id, "No implicit conversion from " + src + " to " + dst);
-        } else { reject(s, id, message + ": expected " + dst + ", got " + src); }
+        } else { typeMismatch(s, id, message, dst, src); }
     }
 }
 

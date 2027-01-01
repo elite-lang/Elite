@@ -262,6 +262,21 @@ struct RuleFrame {
     return offset;
 }
 
+@private func arithmetic(f: RuleFrame, id: Int, op: String, x: RuleValue, y: RuleValue) -> RuleValue {
+    if ((op == "/" || op == "%") && y.number == 0) {
+        return invalid(f, id, "Compile-time evaluation: division by zero");
+    }
+    if (op == "+") { return RuleValue("Int", "", x.number + y.number); }
+    if (op == "-") { return RuleValue("Int", "", x.number - y.number); }
+    if (op == "*") { return RuleValue("Int", "", x.number * y.number); }
+    if (op == "/" || op == "%") {
+        if (x.number == -2147483647 - 1 && y.number == -1) { return invalid(f, id, "Integer division overflow"); }
+        if (op == "/") { return RuleValue("Int", "", x.number / y.number); }
+        return RuleValue("Int", "", x.number % y.number);
+    }
+    return invalid(f, id, "Unsupported compile-time operator: " + op);
+}
+
 @private func expression(f: RuleFrame, id: Int) -> RuleValue {
     let t = f.scope.analysis.tree;
     let kind = kindOf(t, id);
@@ -345,9 +360,11 @@ struct RuleFrame {
         if (old.kind != value.kind) { return invalid(f, id, "Compile-time assignment mismatch"); }
         if (op != "=") {
             if (old.kind != "Int") { return invalid(f, id, "Expected Int"); }
-            if (op == "++" || op == "+=") { value = RuleValue("Int", "", old.number + value.number); }
-            else if (op == "--" || op == "-=") { value = RuleValue("Int", "", old.number - value.number); }
+            if (op == "++") { value = arithmetic(f, id, "+", old, value); }
+            else if (op == "--") { value = arithmetic(f, id, "-", old, value); }
+            else if (endsWith(op, "=")) { value = arithmetic(f, id, op[0:view(op).size()-1], old, value); }
             else { return invalid(f, id, "Unsupported compile-time assignment"); }
+            if (value.kind == "error") { return value; }
         }
         // Immutable aggregate snapshots preserve value semantics on copies.
         let updated = value;
@@ -383,17 +400,7 @@ struct RuleFrame {
             if (op == ">") { return truth(x.number > y.number); }
             if (op == "<=") { return truth(x.number <= y.number); }
             if (op == ">=") { return truth(x.number >= y.number); }
-            if ((op == "/" || op == "%") && y.number == 0) {
-                return invalid(f, id, "Compile-time evaluation: division by zero");
-            }
-            if (op == "+") { return RuleValue("Int", "", x.number + y.number); }
-            if (op == "-") { return RuleValue("Int", "", x.number - y.number); }
-            if (op == "*") { return RuleValue("Int", "", x.number * y.number); }
-            if (op == "/" || op == "%") {
-                if (x.number == -2147483647 - 1 && y.number == -1) { return invalid(f, id, "Integer division overflow"); }
-                if (op == "/") { return RuleValue("Int", "", x.number / y.number); }
-                return RuleValue("Int", "", x.number % y.number);
-            }
+            if (op != "==" && op != "!=") { return arithmetic(f, id, op, x, y); }
         }
         if (x.kind == y.kind && (op == "==" || op == "!=")) {
             return truth((x.text == y.text && x.number == y.number) == (op == "=="));
@@ -421,6 +428,10 @@ struct RuleFrame {
                 let field = values.keyOr(i, 0);
                 if (declName(t, field) == key) { return values.getOr(field, RuleValue("", "", 0)); }
             }
+        }
+        if (base.text == "array" && key == "length") {
+            let n = parseInt(axes(arrayShape(base.kind)).getOr(0, ""));
+            if (n.ok) { return RuleValue("Int", "", n.value); }
         }
         if (base.kind == "Fields" && key == "length") {
             return RuleValue("Int", "", a.meta.lists.getOr(base.number, makeMetaFields()).size());
@@ -450,13 +461,53 @@ struct RuleFrame {
     let shadowed = makeTypeArgs();
     for (let i = 0; i < block.count; i++) {
         let stmt = astAt(t, body, i).child;
-        if (kindOf(t, stmt) == "VarDecl") { shadowed.put(declName(t, stmt), ""); }
+        let kind = kindOf(t, stmt);
+        if (kind == "VarDecl" || kind == "ConstDecl" || kind == "StructDecl") {
+            shadowed.put(declName(t, stmt), "");
+        }
     }
     for (let i = 0; i < f.locals.size(); i++) {
         let key = f.locals.keyOr(i, "");
         if (!shadowed.contains(key)) { f.locals.put(key, inner.locals.getOr(key, RuleValue("", "", 0))); }
     }
     return result;
+}
+
+// Resolve inside the current call and iteration. Never cache dependent
+// annotations on the shared source nodes of a generator.
+@private func localFieldType(f: RuleFrame, id: Int) -> String {
+    let t = f.scope.analysis.tree;
+    if (kindOf(t, id) == "ArrayType") {
+        let element = localFieldType(f, childOf(t, id, "element"));
+        let count = expression(f, childOf(t, id, "size"));
+        if (element == "" || count.kind != "Int" || count.number < 0) { return ""; }
+        return "[" + element + ";" + toString(count.number) + "]";
+    }
+    let name = typeSyntax(t, id);
+    if (f.locals.contains(name)) {
+        let value = f.locals.getOr(name, RuleValue("", "", 0));
+        if (value.kind == "Type") { return value.text; }
+        return "";
+    }
+    if (knownType(f.scope, name)) { return name; }
+    return "";
+}
+
+@private func localRecord(f: RuleFrame, id: Int) -> RuleValue {
+    let t = f.scope.analysis.tree;
+    let body = childOf(t, id, "body");
+    let fields = makeMetaFields();
+    let block = astNode(t, body);
+    for (let i = 0; i < block.count; i++) {
+        let member = astAt(t, body, i).child;
+        if (kindOf(t, member) != "VarDecl" || childOf(t, member, "initializer") != 0) {
+            return invalid(f, member, "Expected a plain generated record field");
+        }
+        let ty = localFieldType(f, childOf(t, member, "type"));
+        if (ty == "") { return invalid(f, member, "Invalid generated field type"); }
+        fields.push(MetaField(declName(t, member), ty, true));
+    }
+    return generatedType(f.scope, id, fields, id);
 }
 
 @private func execute(f: RuleFrame, body: Int) -> RuleValue {
@@ -471,7 +522,11 @@ struct RuleFrame {
         if (kind == "ExprStmt") {
             let v = expression(f, childOf(t, id, "expression"));
             if (v.kind == "error") { return v; }
-        } else if (kind == "ForStmt" || kind == "WhileStmt") {
+        } else if (kind == "StructDecl") {
+            let value = localRecord(f, id);
+            if (value.kind == "error") { return value; }
+            f.locals.put(declName(t, id), value);
+        } else if (kind == "ForStmt" || kind == "WhileStmt" || kind == "DoWhileStmt" || kind == "DoUntilStmt") {
             let init = childOf(t, id, "init");
             let name = declName(t, init);
             let saved = f.locals.getOr(name, RuleValue("", "", 0));
@@ -480,10 +535,14 @@ struct RuleFrame {
                 if (v.kind == "error") { return v; }
                 f.locals.put(name, v);
             }
+            let skipTest = kind == "DoWhileStmt" || kind == "DoUntilStmt";
             while (true) {
-                let test = expression(f, childOf(t, id, "condition"));
-                if (test.kind != "Bool") { return invalid(f, id, "Expected Bool"); }
-                if (test.number == 0) { break; }
+                if (!skipTest) {
+                    let test = expression(f, childOf(t, id, "condition"));
+                    if (test.kind != "Bool") { return invalid(f, id, "Expected Bool"); }
+                    if ((test.number == 0) != (kind == "DoUntilStmt")) { break; }
+                }
+                skipTest = false;
                 let value = scopedBlock(f, childOf(t, id, "body"));
                 if (value.kind == "BreakStmt") { break; }
                 if (value.kind != "" && value.kind != "ContinueStmt") { return value; }
@@ -632,7 +691,7 @@ func resolveAnnotations(s: Scope, root: Int) -> Void {
             break;
         }
     }
-    if (kind == "ArrayType" && a.meta.folded.size() > 0) {
+    if (kind == "ArrayType" && !a.meta.deferred.contains(id) && a.meta.folded.size() > 0) {
         let size = childOf(t, id, "size");
         if (kindOf(t, size) != "IntLiteral" && size != 0) {
             let n = evaluateConstant(s, size);
