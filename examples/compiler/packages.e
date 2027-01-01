@@ -9,13 +9,16 @@ func checkedPlan(project: Syntax) -> Syntax {
 }
 
 func main() -> Int {
-    let project = quote {
-        { "app"; import left; import right; import left; }
-        { "left"; import shared.core; }
-        { "right"; import shared.core; }
-        { "shared.core"; }
-        { "unused"; }
+    let manifest = quote {
+        func packages() -> Void {
+            { "app"; import left; import right; import left; }
+            { "left"; import shared.core; }
+            { "right"; import shared.core; }
+            { "shared.core"; }
+            { "unused"; }
+        }
     };
+    let project = bodyOf(describeFunction(manifest[0]));
     let plan = checkedPlan(project);
     return plan.childCount;
 }

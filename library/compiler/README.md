@@ -59,10 +59,13 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 `packageOrder(project, root)` 接受一个引用的清单块和入口包名，返回由可达包组成的语句块。每个子块的第一条语句是非空的包名字符串，后面只允许普通导入。用 `packageName(plan[i])` 读取名称，用 `directImports(plan[i])` 查看原始导入位置。
 
 ```elite
-let project = quote {
-    { "app"; import util.math; }
-    { "util.math"; }
+let manifest = quote {
+    func packages() -> Void {
+        { "app"; import util.math; }
+        { "util.math"; }
+    }
 };
+let project = bodyOf(describeFunction(manifest[0]));
 let plan = packageOrder(project, "app");
 ```
 

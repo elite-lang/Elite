@@ -523,7 +523,8 @@ endif()
 function(reject_manifest entries reason)
     file(WRITE "${work}/client/bad_manifest.e"
         "import compiler.model; func main() -> Int {
-            let plan = packageOrder(quote { ${entries} }, \"app\");
+            let manifest = quote { func packages() -> Void { ${entries} } };
+            let plan = packageOrder(bodyOf(describeFunction(manifest[0])), \"app\");
             return plan.childCount;
         }")
     elite(1 --check client/bad_manifest.e)
