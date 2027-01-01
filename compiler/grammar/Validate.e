@@ -99,7 +99,7 @@ func decodeByte(text: StringView, i: Int) -> SdfByte {
     return "";
 }
 
-// Cross-module name resolution and lowering to parse-table rules come later.
+// Validate individual declarations before resolving names in the linker.
 func validateSdf(file: SourceFile, m: SdfModule) -> String {
     if (m.error != "") { return m.error; }
     let lines = m.lines;

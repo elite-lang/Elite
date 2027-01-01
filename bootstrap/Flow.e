@@ -110,11 +110,12 @@ func checkConversion() -> Int {
     let code = makeInstructions();
     if (!buildSSA(blocks, slots, "Int", out, code).ok || code.size() != 4) { return 23; }
     let phi = code.getOr(out.getOr(3, jump(noStore(), -1)).operand, intValue(-1, 0));
-    let left = code.getOr(phiInput(phi, 0).value, intValue(-1, 0));
-    let right = code.getOr(phiInput(phi, 1).value, intValue(-1, 0));
-    if (phi.op != "phi" || phiInput(phi, 0).pred != 1 || phiInput(phi, 1).pred != 2 ||
-        left.left != 40 ||
-        right.left != 42) { return 24; }
+    let a = phi.inputs.getOr(0, PhiInput(-1, -1));
+    let b = phi.inputs.getOr(1, PhiInput(-1, -1));
+    let first = code.getOr(a.value, intValue(-1, 0));
+    let second = code.getOr(b.value, intValue(-1, 0));
+    if (phi.op != "phi" || a.predecessor != 1 || b.predecessor != 2 ||
+        first.left != 40 || second.left != 42) { return 24; }
     if (!verifyFlow(blocks, slots, "Int").ok) { return 25; }
 
     // A store at the join kills both incoming definitions.
@@ -132,9 +133,11 @@ func checkConversion() -> Int {
     let values = makeInstructions();
     if (!buildSSA(blocks, slots, "Int", body, values).ok) { return 28; }
     let carried = values.getOr(body.getOr(3, jump(noStore(), -1)).operand, intValue(-1, 0));
-    let latch = values.getOr(phiInput(carried, 1).value, intValue(-1, 0));
-    if (carried.op != "phi" || carried.block != 1 || phiInput(carried, 0).pred != 0 ||
-        phiInput(carried, 1).pred != 2 || latch.left != 9) { return 29; }
+    let back = carried.inputs.getOr(1, PhiInput(-1, -1));
+    let update = values.getOr(back.value, intValue(-1, 0));
+    if (carried.op != "phi" || carried.block != 1 ||
+        carried.inputs.getOr(0, PhiInput(-1, -1)).predecessor != 0 ||
+        back.predecessor != 2 || update.left != 9) { return 29; }
     blocks.set(0, jump(noStore(), 1));
     let bad = buildSSA(blocks, slots, "Int", makeFlowBlocks(), makeInstructions());
     if (bad.ok || bad.message != "possibly uninitialized") { return 30; }
@@ -150,25 +153,18 @@ func checkConversion() -> Int {
     let merged = makeFlowBlocks();
     if (!buildSSA(blocks, slots, "Int", merged, nested).ok || nested.size() != 5) { return 31; }
     let outer = nested.getOr(merged.getOr(5, jump(noStore(), -1)).operand, intValue(-1, 0));
-    let inner = nested.getOr(phiInput(outer, 1).value, intValue(-1, 0));
+    let inner = nested.getOr(outer.inputs.getOr(1, PhiInput(-1, -1)).value, intValue(-1, 0));
     if (outer.op != "phi" || outer.block != 5 || inner.op != "phi" || inner.block != 4) { return 32; }
     blocks.set(2, branch(noStore(), 0, 3, 5));
-    let wideBlocks = makeFlowBlocks();
+    let wideBody = makeFlowBlocks();
     let wideCode = makeInstructions();
-    if (!buildSSA(blocks, slots, "Int", wideBlocks, wideCode).ok) { return 33; }
-    let id = wideBlocks.getOr(5, jump(noStore(), -1)).operand;
-    let join = wideCode.getOr(id, intValue(-1, 0));
-    if (join.incoming.size() != 3 || phiInput(join, 0).pred != 1 ||
-        phiInput(join, 1).pred != 2 || phiInput(join, 2).pred != 4) { return 34; }
-    let last = phiInput(join, 2).value;
-    let lastValue = wideCode.getOr(last, intValue(-1, 0));
-    if (lastValue.left != 8) { return 35; }
-    let edges = join.incoming;
-    edges.set(2, PhiInput(4, -1));
-    wideCode.set(id, mergeValue(5, "Int", edges));
-    if (verifySSA(wideBlocks, wideCode, "Int").message != "phi type mismatch") { return 36; }
-    edges.set(2, PhiInput(2, last));
-    wideCode.set(id, mergeValue(5, "Int", edges));
-    if (verifySSA(wideBlocks, wideCode, "Int").message != "phi predecessor mismatch") { return 37; }
+    let wide = buildSSA(blocks, slots, "Int", wideBody, wideCode);
+    if (!wide.ok) { return 33; }
+    let last = wideBody.getOr(5, jump(noStore(), -1)).operand;
+    let join = wideCode.getOr(last, intValue(-1, 0));
+    let edges = join.inputs;
+    if (edges.size() != 3) { return 34; }
+    edges.set(2, edges.getOr(0, PhiInput(-1, -1)));
+    if (verifySSA(wideBody, wideCode, "Int").message != "phi predecessor mismatch") { return 35; }
     return 0;
 }

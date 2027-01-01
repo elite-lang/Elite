@@ -1,41 +1,38 @@
-import std.fs;
+import compiler.grammar.Operators;
+import compiler.parser.Recovery;
+import compiler.grammar.Priority;
+import compiler.grammar.Link;
 import compiler.grammar.Reader;
 import compiler.grammar.Validate;
 import compiler.source;
+import std.fs;
 import compiler.parser.Sglr;
 import std.strings;
 import std.bitset;
 
-struct Production {
-    let lhs: Int; let symbol: Int; let first: Int; let limit: Int;
-    let group: String; let assoc: String; let layout: Int;
-    let left: Bool; let right: Bool;
-}
-specialize Productions = std.Vector(Production);
-struct Priority { let high: String; let low: String; }
-specialize Priorities = std.Vector(Priority);
+specialize SortNames = std.Vector(String);
+specialize Constructors = std.Map(Int, String);
+specialize EliteRules = std.Set(Int);
 struct Grammar {
-    let names: SymbolNames; let rules: Rules; let filters: LexicalFilters;
-    let entries: Productions; let priorities: Priorities; let words: SdfWords;
+    let names: SortNames;
+    let rules: Rules;
+    let constructors: Constructors;
+    let operators: BoundOperators;
+    let eliteRules: EliteRules;
+    let absent: EliteRules;
+    let lexical: SdfNames;
+    let guards: ParseGuards;
+    let priority: Priorities;
+    let recovering: Bool;
+    let repairs: RepairRules;
 }
 
 @private func sortId(g: Grammar, name: String) -> Int {
-    for (let i = 0; name != "" && i < g.names.size(); i++) {
-        if (g.names.getOr(i, "") == name) { return 256 + i; }
+    for (let i = 0; i < g.names.size(); i++) {
+        if (name != "" && g.names.getOr(i, "") == name) { return 256 + i; }
     }
     g.names.push(name);
     return 255 + g.names.size();
-}
-
-@private func letter(c: Int) -> Bool {
-    return c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-}
-
-@private func nameEnd(s: StringView, start: Int) -> Int {
-    if (!letter(s.byteAt(start))) { return start; }
-    let i = start + 1;
-    while (letter(s.byteAt(i)) || (s.byteAt(i) >= 48 && s.byteAt(i) <= 57)) { i++; }
-    return i;
 }
 
 @private func pair(g: Grammar, a: Int, b: Int) -> Int {
@@ -69,277 +66,295 @@ struct Grammar {
     return id;
 }
 
-@private func byteClass(token: String) -> BitSet {
-    let bytes = bitSet(256);
-    let s = view(token);
-    let pos = 1;
-    while (pos < s.size() - 1) {
-        let low = decodeByte(s, pos);
-        pos = low.next;
-        let high = low.value;
-        if (pos + 2 < s.size() && s.byteAt(pos) == 45) {
-            let last = decodeByte(s, pos + 1);
-            high = last.value;
-            pos = last.next;
-        }
-        for (let c = low.value; c <= high; c++) { bytes.add(c); }
-    }
-    return bytes;
-}
-
-@private func literal(token: String) -> String {
-    let out = stringBuilder();
-    let s = view(token);
-    let pos = 1;
-    while (pos < s.size() - 1) {
-        let b = decodeByte(s, pos);
-        if (!out.appendByte(b.value)) { return ""; }
-        pos = b.next;
-    }
-    return out.toString();
-}
-
 @private func terminal(g: Grammar, token: String) -> Int {
-    if (startsWith(token, "[")) {
-        let set = byteClass(token);
-        let sym = sortId(g, "");
-        for (let i = 0; i < 256; i++) {
-            if (set.contains(i)) { g.rules.push(Rule(sym, i, -1)); }
+    let text = view(token);
+    let range = text.byteAt(0) == 91;
+    let sym = -1;
+    if (range) { sym = sortId(g, ""); }
+    let seen = bitSet(256);
+    let i = 1;
+    while (i < text.size() - 1) {
+        let first = decodeByte(text, i);
+        i = first.next;
+        if (!range) { sym = pair(g, sym, first.value); continue; }
+        let high = first.value;
+        if (i + 2 < text.size() && text.byteAt(i) == 45) {
+            let last = decodeByte(text, i + 1);
+            high = last.value;
+            i = last.next;
         }
-        return sym;
-    }
-    if (startsWith(token, "\"")) {
-        let s = view(token);
-        let pos = 1;
-        let sym = -1;
-        while (pos < s.size() - 1) {
-            let b = decodeByte(s, pos);
-            sym = pair(g, sym, b.value);
-            pos = b.next;
+        for (let k = first.value; k <= high; k++) {
+            if (seen.add(k)) { g.rules.push(Rule(sym, k, -1)); }
         }
-        if (sym < 0) { sym = sortId(g, ""); g.rules.push(Rule(sym, -1, -1)); }
-        return sym;
     }
-    if (token == "" || nameEnd(view(token), 0) != len(token)) { return -1; }
-    return sortId(g, token);
+    if (sym < 0) { sym = sortId(g, ""); g.rules.push(Rule(sym, -1, -1)); }
+    return sym;
 }
 
-@private func tighter(g: Grammar, high: String, low: String) -> Bool {
-    for (let i = 0; i < g.priorities.size(); i++) {
-        let edge = g.priorities.getOr(i, Priority("", ""));
-        if (edge.high == high && edge.low == low) { return true; }
-    }
-    return false;
-}
-
-@private func priorities(g: Grammar) -> Bool {
-    for (let i = 0; i < g.priorities.size(); i++) {
-        let a = g.priorities.getOr(i, Priority("", ""));
-        if (a.high == a.low) { return false; }
-        for (let j = 0; j < i; j++) {
-            let b = g.priorities.getOr(j, Priority("", ""));
-            if (a.low == b.high && !tighter(g, a.high, b.low)) {
-                g.priorities.push(Priority(a.high, b.low));
-            }
-            if (b.low == a.high && !tighter(g, b.high, a.low)) {
-                g.priorities.push(Priority(b.high, a.low));
-            }
+// Only punctuation marked insertable by Stage 0 may be synthesized.
+@private func punctuation(g: Grammar, sym: Int) -> Int {
+    if (!g.recovering || sym < 0 || sym >= 256) { return sym; }
+    let allowed = view(",;:)]}");
+    for (let i = 0; i < allowed.size(); i++) {
+        if (allowed.byteAt(i) == sym) {
+            let id = sortId(g, "");
+            g.rules.push(Rule(id, sym, -1));
+            g.repairs.put(g.rules.size(), allowed.subview(i, i + 1).toString());
+            g.rules.push(Rule(id, -1, -1));
+            return id;
         }
     }
-    return true;
+    return sym;
 }
 
-@private func registerLine(g: Grammar, line: SdfLine, spacing: Int) -> Bool {
-    let layout = spacing;
-    let words = g.words;
-    let key = words.getOr(line.first, "");
-    let end = line.limit;
-    if (line.section == "priorities") {
-        let previous = "";
-        for (let i = line.first; i < end; i += 2) {
-            let current = words.getOr(i, "");
-            if (current == "{") { current = words.getOr(i + 1, ""); i += 2; }
-            if (previous != "") { g.priorities.push(Priority(previous, current)); }
-            previous = current;
-        }
-        return true;
-    }
+@private func lowerLine(g: Grammar, m: SdfModule, scope: SdfNames, line: SdfLine, groups: SdfNames, bindings: OperatorBindings) -> String {
+    let words = m.words;
+    let head = words.getOr(line.first, "");
+    if (line.section == "priorities") { return addPriority(g.priority, words, line, scope); }
     if (line.section == "restrictions") {
-        let bytes = byteClass(words.getOr(line.first + 2, ""));
-        return g.filters.push(LexicalFilter(sortId(g, key), bytes, ""));
+        let target = resolveSort(scope, head);
+        if (target == "") { return "unknown or ambiguous sort " + head; }
+        let id = sortId(g, target);
+        let bits = g.guards.follow.getOr(id, bitSet(256));
+        let text = view(words.getOr(line.first + 2, ""));
+        let pos = 1;
+        while (pos < text.size() - 1) {
+            let first = decodeByte(text, pos);
+            pos = first.next;
+            let high = first.value;
+            if (pos + 2 < text.size() && text.byteAt(pos) == 45) {
+                let last = decodeByte(text, pos + 1);
+                pos = last.next;
+                high = last.value;
+            }
+            for (let k = first.value; k <= high; k++) { bits.add(k); }
+        }
+        g.guards.follow.put(id, bits);
+        return "";
     }
-    let name = key;
-    let dot = find(view(key), ".");
+    let name = head;
+    let ctor = "";
+    if (line.section == "syntax") {
+        name = sortOwner(head);
+        if (name != head) { ctor = view(head).subview(len(name) + 1, len(head)).toString(); }
+    } else if (line.section != "lex") { return "unsupported section " + line.section; }
+    let lhs = resolveSort(scope, name);
+    if (name == "LAYOUT") { lhs = m.name + ".#space"; }
+    if (lhs == "") { return "unknown or ambiguous sort " + name; }
+    let layout = -1;
+    if (line.section == "syntax") { layout = sortId(g, sortOwner(lhs) + ".#layout"); }
+    else { g.lexical.add(lhs); }
+    if (line.limit - line.first == 6 && words.getOr(line.first + 4, "") == "reject"
+        && words.getOr(line.first + 3, "") == "{") {
+        let literal = view(words.getOr(line.first + 2, ""));
+        let spelling = stringBuilder();
+        let pos = 1;
+        while (pos < literal.size() - 1) {
+            let part = decodeByte(literal, pos);
+            if (!spelling.appendByte(part.value)) { return "invalid rejected literal"; }
+            pos = part.next;
+        }
+        g.guards.rejected.add(toString(sortId(g, lhs)) + ":" + spelling.toString());
+        return "";
+    }
+    let limit = line.limit;
     let group = "";
-    if (dot >= 0) {
-        name = key[0:dot];
-        group = key;
-    }
-    let lhs = sortId(g, name);
-    let first = line.first + 2;
+    if (ctor != "") { group = lhs + "." + ctor; }
     let assoc = "";
     let bracket = false;
-    if (words.getOr(end - 1, "") == "}") {
-        end--;
-        while (end > first && words.getOr(end, "") != "{") { end--; }
-        for (let j = end + 1; j < line.limit - 1; j++) {
+    let repair = false;
+    if (words.getOr(limit - 1, "") == "}") {
+        limit -= 2;
+        while (words.getOr(limit, "") != "{") { limit--; }
+        for (let j = limit + 1; j < line.limit - 1; j++) {
             let attr = words.getOr(j, "");
-            if (attr == "reject") {
-                let token = words.getOr(first, "");
-                let value = literal(token);
-                if (value == "" && len(token) > 2) { return false; }
-                return g.filters.push(LexicalFilter(lhs, bitSet(0), value));
-            }
-            if (attr == "recover") { return true; }
-            if (attr == "bracket") { bracket = true; }
             if (attr == "group") { j++; group = words.getOr(j, ""); }
-            if (attr == "left" || attr == "right" || attr == "non-assoc") { assoc = attr; }
+            else if (attr == "bracket") { bracket = true; }
+            else if (attr == "recover") { repair = true; }
+            else if (attr != ",") { assoc = attr; }
         }
     }
-    if (line.section == "lex") { layout = -1; }
-    let recursive = !bracket && layout >= 0 && first < end;
-    let left = recursive && words.getOr(first, "") == name;
-    let right = recursive && words.getOr(end - 1, "") == name;
-    let symbol = lhs;
-    if (layout >= 0) {
-        symbol = sortId(g, "");
-        if (dot >= 0 && !bracket) { g.names.set(symbol - 256, key); }
-        g.rules.push(Rule(lhs, symbol, -1));
-    }
-    return g.entries.push(Production(lhs, symbol, first, end, group, assoc, layout, left, right));
-}
-
-@private func entryAt(g: Grammar, i: Int) -> Production {
-    return g.entries.getOr(i, Production(-1, -1, 0, 0, "", "", -1, false, false));
-}
-
-// Compile direct recursive operands into restricted alternatives. Parentheses
-// and other closed operands stop the precedence constraint.
-@private func operand(g: Grammar, p: Production, left: Bool, conflict: Bool) -> Int {
-    if (p.group == "" && p.assoc == "") { return p.lhs; }
-    let id = sortId(g, "");
-    for (let j = 0; j < g.entries.size(); j++) {
-        let q = entryAt(g, j);
-        if (q.lhs != p.lhs) { continue; }
-        let exposed = (!q.left && !q.right) || (left && q.right) || (!left && q.left);
-        if (conflict) {
-            if (exposed && p.group == q.group) { g.rules.push(Rule(id, q.symbol, -1)); }
-            continue;
-        }
-        if (exposed && tighter(g, p.group, q.group)) { continue; }
-        if (exposed && p.group == q.group && (p.assoc == "non-assoc" ||
-            (left && p.assoc == "right") || (!left && p.assoc == "left"))) { continue; }
-        g.rules.push(Rule(id, q.symbol, -1));
-    }
-    return id;
-}
-
-@private func production(g: Grammar, p: Production, conflict: Bool) -> Bool {
-    let words = g.words;
+    if (repair && !g.recovering) { return ""; }
+    let openLeft = false;
+    let openRight = false;
     let rhs = -1;
-    for (let i = p.first; i < p.limit; i++) {
+    let conflict = -1;
+    let afterEmbed = false;
+    let i = line.first + 2;
+    while (i < limit) {
+        let first = i == line.first + 2;
         let token = words.getOr(i, "");
-        let sym = -1;
         let separator = -1;
         if (token == "{") {
-            sym = terminal(g, words.getOr(i + 1, ""));
+            if (i + 4 >= limit || words.getOr(i + 3, "") != "}") { return "unsupported attribute"; }
             separator = terminal(g, words.getOr(i + 2, ""));
+            if (layout >= 0 && separator == 44) { separator = punctuation(g, separator); }
+            token = words.getOr(i + 1, "");
             i += 3;
-        } else if (i == p.first && p.left) { sym = operand(g, p, true, conflict); }
-        else if (i == p.limit - 1 && p.right) { sym = operand(g, p, false, false); }
-        else { sym = terminal(g, token); }
-        if (sym < 0) { return false; }
-        if (i + 1 < p.limit) {
-            let op = words.getOr(i + 1, "");
+        }
+        let sym = -1;
+        let embedded = token == "embed" && i + 3 < limit && words.getOr(i + 1, "") == "("
+            && words.getOr(i + 3, "") == ")";
+        if (embedded) {
+            let target = resolveSort(scope, words.getOr(i + 2, ""));
+            if (target == "") { return "unknown or ambiguous embedded sort"; }
+            let inner = sortId(g, sortOwner(target) + ".#layout");
+            sym = pair(g, pair(g, inner, sortId(g, target)), inner);
+            i += 3;
+        } else if (startsWith(token, "[") || view(token).byteAt(0) == 34) {
+            sym = terminal(g, token);
+            if (layout >= 0) { sym = punctuation(g, sym); }
+        } else {
+            let resolved = resolveSort(scope, token);
+            if (resolved == "") { return "unknown or ambiguous sort " + token; }
+            sym = sortId(g, resolved);
+        }
+        i++;
+        if (i < limit) {
+            let op = words.getOr(i, "");
             if (op == "+" || op == "*" || op == "?") {
-                sym = repeatSymbol(g, sym, view(op).byteAt(0), p.layout, separator);
+                // An absent optional sort still occupies its AST slot.
+                if (op == "?" && layout >= 0 && view(token).byteAt(0) != 34) {
+                    g.absent.add(g.rules.size());
+                }
+                sym = repeatSymbol(g, sym, view(op).byteAt(0), layout, separator);
                 i++;
             }
         }
-        // Keep empty optionals and lists as distinct constructor slots.
-        if (p.layout >= 0 && g.names.getOr(p.symbol - 256, "") != "" &&
-            !startsWith(token, "\"") && !startsWith(token, "[") &&
-            !endsWith(token, "Keyword") && !endsWith(token, "Token")) {
-            let slot = sortId(g, "");
-            g.names.set(slot - 256, "$slot");
-            g.rules.push(Rule(slot, sym, -1));
-            sym = slot;
+        if (!bracket && layout >= 0 && sym == sortId(g, lhs) && (first || i == limit)) {
+            if (first) { openLeft = true; }
+            if (i == limit) { openRight = true; }
+            if (group != "") {
+                let equal = assoc == "non-assoc" || (first && assoc == "right") || (!first && assoc == "left");
+                sym = operandSort(g, sym, group, first, equal);
+            }
         }
-        if (p.layout >= 0 && rhs >= 0) { rhs = pair(g, rhs, p.layout); }
+        // Stage 0 reports a non-associative chain after reading its right
+        // operand. A diagnostic path ends in a sort without productions,
+        // so it cannot contribute any successful derivation.
+        if (layout >= 0 && rhs >= 0 && !afterEmbed && !embedded) {
+            rhs = pair(g, rhs, layout);
+            if (conflict >= 0) { conflict = pair(g, conflict, layout); }
+        }
+        if (first && openLeft && assoc == "non-assoc" && group != "") {
+            conflict = operandSort(g, sortId(g, lhs), group, true, false);
+        } else if (conflict >= 0) { conflict = pair(g, conflict, sym); }
         rhs = pair(g, rhs, sym);
+        afterEmbed = embedded;
     }
-    // Stage 0 checks non-associativity at reduction time. Keep the
-    // conflicting path alive through the final operand for error offsets,
-    // but never allow it to produce a parent in the accepted forest.
-    if (conflict) { return g.rules.push(Rule(p.symbol, rhs, -2)); }
-    return g.rules.push(Rule(p.symbol, rhs, -1));
+    if (conflict >= 0 && openRight) {
+        g.rules.push(Rule(sortId(g, lhs), conflict, sortId(g, "")));
+    }
+    if (ctor != "") {
+        let key = lhs + "." + ctor;
+        if (!groups.add(key)) { return "duplicate constructor " + key; }
+        g.constructors.put(g.rules.size(), ctor);
+        let binding = m.name + ":" + ctor;
+        if (lhs == "Elite.Expr" && bindings.contains(binding)) {
+            g.operators.put(g.rules.size(), bindings.getOr(binding, OperatorBinding("", "")));
+        }
+        if (startsWith(lhs, "Elite.")) { g.eliteRules.add(g.rules.size()); }
+    }
+    if (repair) {
+        let expected = "";
+        if (rhs < 0) { expected = lhs; }
+        g.repairs.put(g.rules.size(), expected);
+    } else if (layout >= 0) { g.priority.bindings.push(Binding(g.rules.size(), group, openLeft, openRight)); }
+    g.rules.push(Rule(sortId(g, lhs), rhs, -1));
+    return "";
 }
 
-// Link sibling modules in dependency order. Keep the root start symbol
-// and rebase each declaration onto the shared token pool exactly once.
-@private func registerModule(g: Grammar, m: SdfModule, directory: String, layout: Int,
-                             active: SdfNames, done: SdfNames) -> Bool {
-    if (!active.add(m.name)) { return false; }
-    for (let i = 0; i < m.imports.size(); i++) {
-        let name = m.imports.getOr(i, "");
-        if (done.contains(name)) { continue; }
-        if (directory == "" || name == "" || nameEnd(view(name), 0) != len(name)) { return false; }
-        let resolved = resolveWithin(directory, name + ".sdf3");
-        if (!resolved.ok || !isFile(resolved.path)) { return false; }
-        let file = loadSource(resolved.path);
-        if (!file.ok) { return false; }
-        let dep = readSdf(file);
-        if (validateSdf(file, dep) != "" || dep.name != name ||
-            !registerModule(g, dep, directory, layout, active, done)) { return false; }
+// Restrict direct recursive operands by specializing their sort. Reuse
+// the original binary RHS so filtering one parent cannot mutate its peers.
+@private func operandSort(g: Grammar, sort: Int, group: String, left: Bool, equal: Bool) -> Int {
+    let slots = g.priority.operands;
+    for (let i = 0; i < slots.size(); i++) {
+        let slot = slots.getOr(i, Operand(0, 0, "", false, false));
+        if (slot.sort == sort && slot.group == group && slot.left == left
+            && slot.excludeEqual == equal) { return slot.symbol; }
     }
-    let base = g.words.size();
-    for (let i = 0; i < m.words.size(); i++) {
-        if (!g.words.push(m.words.getOr(i, ""))) { return false; }
-    }
-    for (let i = 0; i < m.lines.size(); i++) {
-        let line = m.lines.getOr(i, SdfLine("", 0, 0, 0, 0));
-        let rebased = SdfLine(line.section, line.start, line.end, base + line.first, base + line.limit);
-        if (!registerLine(g, rebased, layout)) { return false; }
-    }
-    active.erase(m.name);
-    return done.add(m.name);
+    let id = sortId(g, "");
+    slots.push(Operand(id, sort, group, left, equal));
+    return id;
 }
 
-func readGrammar(text: String) -> ParseTable { return compileGrammar(indexSource("", text)); }
-
-func compileGrammar(file: SourceFile) -> ParseTable {
-    let bad = ParseTable(makeRules(), makeLexicalFilters(), makeSymbolNames(), -1);
-    let m = readSdf(file);
-    if (validateSdf(file, m) != "" || m.starts.size() != 1) { return bad; }
-    let directory = "";
-    if (file.path != "") { directory = parentPath(absolutePath(file.path).path); }
-    let g = Grammar(makeSymbolNames(), makeRules(), makeLexicalFilters(), makeProductions(), makePriorities(), makeSdfWords());
-    sortId(g, "");
-    let space = sortId(g, "LAYOUT");
-    let layout = sortId(g, "");
-    g.rules.push(Rule(256, -1, -1));
-    g.rules.push(Rule(layout, -1, -1));
-    let root = sortId(g, m.starts.getOr(0, ""));
-    if (!registerModule(g, m, directory, layout, makeSdfNames(), makeSdfNames())) { return bad; }
-    if (!priorities(g)) { return bad; }
-    for (let i = 0; i < g.entries.size(); i++) {
-        let p = entryAt(g, i);
-        if (!production(g, p, false)) { return bad; }
-        if (p.left && p.right && p.assoc == "non-assoc" && !production(g, p, true)) { return bad; }
-    }
-    let defined = bitSet(g.names.size());
-    for (let i = 0; i < g.rules.size(); i++) { defined.add(ruleAt(g.rules, i).lhs - 256); }
-    for (let i = 1; i < g.names.size(); i++) {
-        if (!defined.contains(i) && i + 256 != space) { return bad; }
-    }
-    if (defined.contains(space - 256)) {
-        g.rules.push(Rule(layout, layout, space));
-    } else {
-        for (let j = 0; j < g.rules.size(); j++) {
-            let r = ruleAt(g.rules, j);
-            if (r.first == space || r.second == space || root == space) { return bad; }
+@private func specializeOperands(g: Grammar) -> Void {
+    let p = g.priority;
+    for (let i = 0; i < p.operands.size(); i++) {
+        let slot = p.operands.getOr(i, Operand(0, 0, "", false, false));
+        let lower = p.lower.getOr(slot.group, makeSdfNames());
+        for (let j = 0; j < p.bindings.size(); j++) {
+            let child = p.bindings.getOr(j, Binding(0, "", false, false));
+            let rule = ruleAt(g.rules, child.rule);
+            if (rule.lhs != slot.sort) { continue; }
+            let exposed = (slot.left && child.right) || (!slot.left && child.left)
+                || (!child.left && !child.right);
+            if (exposed && (lower.contains(child.group)
+                || (slot.excludeEqual && child.group == slot.group))) { continue; }
+            if (g.constructors.contains(child.rule)) {
+                g.constructors.put(g.rules.size(), g.constructors.getOr(child.rule, ""));
+                if (g.operators.contains(child.rule)) {
+                    g.operators.put(g.rules.size(), g.operators.getOr(child.rule, OperatorBinding("", "")));
+                }
+                if (g.eliteRules.contains(child.rule)) { g.eliteRules.add(g.rules.size()); }
+            }
+            g.rules.push(Rule(slot.symbol, rule.first, rule.second));
         }
     }
-    g.rules.set(0, Rule(256, pair(g, pair(g, layout, root), layout), -1));
-    return ParseTable(g.rules, g.filters, g.names, layout);
+}
+
+func newGrammar(recovering: Bool = false) -> Grammar {
+    return Grammar(makeSortNames(), makeRules(), makeConstructors(), makeBoundOperators(), makeEliteRules(), makeEliteRules(), makeSdfNames(), parseGuards(), priorities(), recovering, makeRepairRules());
+}
+
+func linkGrammar(g: Grammar, file: SourceFile) -> String {
+    let graph = sdfGraph();
+    let m = readSdf(file);
+    let error = loadSdfGraph(graph, file, m, parentPath(absolutePath(file.path).path));
+    if (error != "") { return error; }
+    if (m.starts.size() != 1) { return "specify a single start symbol"; }
+    let entry = resolveSort(graph.scopes.getOr(m.name, makeSdfNames()), m.starts.getOr(0, ""));
+    if (entry == "") { return "unknown or ambiguous start symbol"; }
+    sortId(g, "");
+    g.rules.push(Rule(256, -1, -1));
+    let groups = makeSdfNames();
+    for (let i = 0; i < graph.modules.size(); i++) {
+        let part = graph.modules.getOr(i, m);
+        let scope = graph.scopes.getOr(part.name, makeSdfNames());
+        let space = sortId(g, part.name + ".#layout");
+        g.rules.push(Rule(space, -1, -1));
+        for (let j = 0; j < part.lines.size(); j++) {
+            let line = part.lines.getOr(j, SdfLine("", 0, 0, 0, 0));
+            let problem = lowerLine(g, part, scope, line, groups, graph.operators);
+            if (problem != "") { return problem; }
+        }
+        if (g.recovering) {
+            // Deletions consume exactly one byte at a layout boundary.
+            let water = sortId(g, "");
+            for (let b = 0; b < 256; b++) {
+                g.repairs.put(g.rules.size(), "");
+                g.rules.push(Rule(water, b, -1));
+            }
+            g.rules.push(Rule(space, space, water));
+        }
+        if (g.lexical.contains(part.name + ".#space")) {
+            g.rules.push(Rule(space, space, sortId(g, part.name + ".#space")));
+        }
+    }
+    let problem = closePriorities(g.priority, groups);
+    if (problem != "") { return problem; }
+    specializeOperands(g);
+    let layout = sortId(g, sortOwner(entry) + ".#layout");
+    let root = pair(g, pair(g, layout, sortId(g, entry)), layout);
+    g.rules.set(0, Rule(256, root, -1));
+    return "";
+}
+
+func readGrammar(text: String) -> Rules {
+    let g = newGrammar();
+    let file = indexSource("input.sdf3", text);
+    let m = readSdf(file);
+    if (m.imports.size() != 0 || linkGrammar(g, file) != ""
+        || g.guards.follow.size() != 0 || g.guards.rejected.size() != 0) { return makeRules(); }
+    return g.rules;
 }

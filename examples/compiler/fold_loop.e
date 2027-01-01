@@ -20,6 +20,6 @@ func compute() -> Int { return sum(6); }
 
 func main() -> Int {
     let fn = irFunction(irOf(compute));
-    let result = foldIRInt(irReturnValue(irBody(fn)[0]));
+    let result = foldIRInt(irReturnValue(irStatement(irBody(fn), 0)));
     return result.value;
 }

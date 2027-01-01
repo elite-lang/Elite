@@ -2,9 +2,10 @@
 #include "IR/Traversal.h"
 #include "Translater/IRTranslate.h"
 #include "IR/Reflection.h"
-#include <llvm/IR/IRBuilder.h>
-#include <llvm/IR/Verifier.h>
-#include <llvm/Support/raw_ostream.h>
+#include "CBuilder.h"
+#include <llvm-c/Target.h>
+#include "LLVMMessage.h"
+#include <memory>
 #include <unordered_map>
 #include <algorithm>
 #include <limits>
@@ -49,9 +50,18 @@ bool callOnly(const IRNode& node, const LocalSymbol& local) {
 
 class Generator {
     llvm::Module& module;
-    llvm::IRBuilder<> b;
+    CBuilder b;
+    // Borrow the module's layout. Index widths still require DataLayout in LLVM 23.
+    LLVMTargetDataRef target = LLVMGetModuleDataLayout(llvm::wrap(&module));
+    uint64_t sizeOf(llvm::Type* t) const { return LLVMABISizeOfType(target, llvm::wrap(t)); }
+    llvm::Align alignmentOf(llvm::Type* t) const { return llvm::Align(LLVMABIAlignmentOfType(target, llvm::wrap(t))); }
+    uint64_t offsetOf(llvm::StructType* t, unsigned i) const { return LLVMOffsetOfElement(target, llvm::wrap(t), i); }
+    llvm::Type* wordType() const {
+        return llvm::unwrap(LLVMIntPtrTypeInContext(llvm::wrap(&module.getContext()), target));
+    }
+
     std::unordered_map<const FunctionSymbol*, llvm::Function*> functions;
-    std::unordered_map<const Type*, llvm::GlobalVariable*> descriptors;
+    std::unordered_map<const Type*, Value*> descriptors;
     std::unordered_map<const VariableSymbol*, Value*> slots;
     std::unordered_map<const FunctionSymbol*, const FunctionDecl*> closures;
     std::unordered_map<const FunctionSymbol*, llvm::Function*> adapters;
@@ -79,24 +89,23 @@ class Generator {
             if (it->second->isOpaque()) fail(decl, "recursive struct layout");
             return it->second;
         }
-        auto* result = llvm::StructType::create(b.getContext(), decl.record.name);
+        auto* result = b.namedStruct(decl.record.name);
         records.emplace(&decl.record, result);
         std::vector<llvm::Type*> fields;
-        const auto& dl = module.getDataLayout();
         std::uint64_t bytes = 0;
         for (auto* field : decl.fields) {
             auto* element = type(field->type);
             if (!llvm::StructType::isValidElementType(element) || !element->isSized())
                 fail(*field, "unsized struct field");
             if (decl.isUnion) {
-                bytes = std::max(bytes, dl.getTypeAllocSize(element).getFixedValue());
-                if (fields.empty() || dl.getABITypeAlign(element) > dl.getABITypeAlign(fields.front()))
+                bytes = std::max(bytes, sizeOf(element));
+                if (fields.empty() || alignmentOf(element) > alignmentOf(fields.front()))
                     fields = {element};
                 continue;
             }
             // Bound the running size before LLVM computes offsets and bit sizes.
-            bytes = llvm::alignTo(bytes, dl.getABITypeAlign(element));
-            auto size = dl.getTypeAllocSize(element).getFixedValue();
+            bytes = llvm::alignTo(bytes, alignmentOf(element));
+            auto size = sizeOf(element);
             if (bytes > maxBytes() || size > maxBytes() - bytes)
                 fail(*field, "struct layout overflow");
             bytes += size;
@@ -106,10 +115,10 @@ class Generator {
             // A zero-length array supplies alignment without creating padding
             // inside the payload. Aggregate copies preserve every storage byte.
             if (fields.empty() || bytes > maxBytes()) fail(decl, "invalid union layout");
-            fields = {llvm::ArrayType::get(fields.front(), 0), llvm::ArrayType::get(b.getInt8Ty(), bytes)};
+            fields = {b.array(fields.front(), 0), b.array(b.getInt8Ty(), bytes)};
         }
-        result->setBody(fields, false);
-        if (dl.getTypeAllocSize(result).getFixedValue() > maxBytes())
+        b.setBody(result, fields);
+        if (sizeOf(result) > maxBytes())
             fail(decl, "struct layout overflow");
         return result;
     }
@@ -131,8 +140,8 @@ class Generator {
                     fail(t, "invalid tuple element");
                 fields.push_back(field);
             }
-            auto result = llvm::StructType::get(b.getContext(), fields);
-            if (module.getDataLayout().getTypeAllocSize(result).getFixedValue() > maxBytes())
+            auto result = b.structure(fields);
+            if (sizeOf(result) > maxBytes())
                 fail(t, "tuple layout overflow");
             return result;
         }
@@ -142,10 +151,10 @@ class Generator {
             auto* element = type(array->element);
             if (!llvm::ArrayType::isValidElementType(element) || !element->isSized())
                 fail(t, "unsized array element");
-            const auto stride = module.getDataLayout().getTypeAllocSize(element).getFixedValue();
+            const auto stride = sizeOf(element);
             if (stride && array->length > maxBytes() / stride)
                 fail(t, "array layout overflow");
-            return llvm::ArrayType::get(element, array->length);
+            return b.array(element, array->length);
         }
         case TypeKind::Void: return b.getVoidTy();
         case TypeKind::Enum: return type(static_cast<const EnumType&>(t).underlying);
@@ -153,7 +162,7 @@ class Generator {
         case TypeKind::Function:
             if (static_cast<const FunctionType&>(t).convention == Convention::CPointer) return b.getPtrTy();
             return fnType();
-        case TypeKind::Slice: return llvm::StructType::get(b.getPtrTy(), b.getInt64Ty());
+        case TypeKind::Slice: return b.structure({b.getPtrTy(), b.getInt64Ty()});
         case TypeKind::String:
         case TypeKind::HeapArray:
         case TypeKind::Pointer:
@@ -193,9 +202,9 @@ class Generator {
         if (t.kind == TypeKind::Struct) {
             auto& d = definition(t);
             if (d.isUnion || d.fields.empty()) fail(t, "Expected nonempty C struct");
-            auto* layout = module.getDataLayout().getStructLayout(record(d));
+            auto* ty = record(d);
             for (unsigned i = 0; i < d.fields.size(); ++i)
-                classify(d.fields[i]->type, offset + layout->getElementOffset(i), integer);
+                classify(d.fields[i]->type, offset + offsetOf(ty, i), integer);
         } else {
             if (type(t)->isAggregateType() || t.kind == TypeKind::HeapArray)
                 fail(t, "Unsupported C ABI field");
@@ -224,11 +233,10 @@ class Generator {
 #if !defined(__linux__) || !defined(__x86_64__)
             fail(t, "C records require x86-64 Linux");
 #endif
-            const auto& dl = module.getDataLayout();
-            if (dl.getPointerSize() != 8 || !dl.isLittleEndian()) fail(t, "Unsupported C data layout");
+            if (LLVMPointerSize(target) != 8 || LLVMByteOrder(target) != LLVMLittleEndian) fail(t, "Unsupported C data layout");
             bool integer[2]{};
             classify(t, 0, integer);
-            auto size = dl.getTypeAllocSize(ty).getFixedValue();
+            auto size = sizeOf(ty);
             unsigned ng = 0, nf = 0;
             for (unsigned off = 0; size <= 16 && off < size; off += 8) {
                 unsigned bytes = std::min<uint64_t>(8, size - off);
@@ -248,7 +256,7 @@ class Generator {
                 if (result) ++gp;
                 ty = b.getVoidTy();
             } else if (result) {
-                ty = a.parts.size() == 1 ? a.parts.front() : llvm::StructType::get(b.getContext(), a.parts);
+                ty = a.parts.size() == 1 ? a.parts.front() : b.structure(a.parts);
             } else {
                 gp += ng;
                 fp += nf;
@@ -268,7 +276,7 @@ class Generator {
             ret = b.getVoidTy();
         }
         if (environment) args.push_back(b.getPtrTy());
-        plan.signature = llvm::FunctionType::get(ret, args, sig.convention == Convention::CVariadic);
+        plan.signature = b.signature(ret, args, sig.convention == Convention::CVariadic);
         return plan;
     }
 
@@ -277,7 +285,7 @@ class Generator {
     }
 
     Value* partAddress(Value* ptr, unsigned i) {
-        return b.CreateConstGEP1_64(b.getInt8Ty(), ptr, i * 8);
+        return b.CreateGEP(b.getInt8Ty(), ptr, b.getInt64(i * 8));
     }
 
     void explode(Value* v, const ABIArg& a, std::vector<Value*>& out) {
@@ -286,7 +294,7 @@ class Generator {
         b.CreateStore(v, ptr);
         if (a.memory) return out.push_back(ptr);
         for (unsigned i = 0; i < a.parts.size(); ++i)
-            out.push_back(b.CreateAlignedLoad(a.parts[i], partAddress(ptr, i), llvm::Align(1)));
+            out.push_back(b.CreateLoad(a.parts[i], partAddress(ptr, i), 1));
     }
 
     template<class Get>
@@ -295,32 +303,43 @@ class Generator {
         if (a.parts.empty()) return get(0);
         auto* ptr = scratch(type(t), "c.record");
         for (unsigned i = 0; i < a.parts.size(); ++i)
-            b.CreateAlignedStore(get(i), partAddress(ptr, i), llvm::Align(1));
+            b.CreateStore(get(i), partAddress(ptr, i), 1);
         return b.CreateLoad(type(t), ptr);
     }
 
     // Narrow scalar ABI attributes belong on both declarations and call sites.
     template<class F>
     void convention(F& fn, const FunctionType& sig) {
-        fn.setCallingConv(llvm::CallingConv::C);
+        auto ref = llvm::wrap(&fn);
+        constexpr bool call = std::is_same_v<F, llvm::CallInst>;
+        if constexpr (call) LLVMSetInstructionCallConv(ref, LLVMCCallConv);
+        else LLVMSetFunctionCallConv(ref, LLVMCCallConv);
         if (sig.convention == Convention::Elite) return;
+        auto ctx = llvm::wrap(&b.getContext());
+        auto add = [&](unsigned index, std::string_view name, llvm::Type* ty = nullptr, uint64_t value = 0) {
+            auto kind = LLVMGetEnumAttributeKindForName(name.data(), name.size());
+            if (!kind) throw std::logic_error("Unknown LLVM attribute: " + std::string(name));
+            auto attr = ty ? LLVMCreateTypeAttribute(ctx, kind, llvm::wrap(ty))
+                           : LLVMCreateEnumAttribute(ctx, kind, value);
+            if constexpr (call) LLVMAddCallSiteAttribute(ref, index, attr);
+            else LLVMAddAttributeAtIndex(ref, index, attr);
+        };
         auto plan = abi(sig);
-        if (plan.result.memory)
-            fn.addParamAttr(0, llvm::Attribute::getWithStructRetType(b.getContext(), plan.result.memory));
+        // LLVM C attribute indices use 0 for the result and 1 for the first argument.
+        if (plan.result.memory) add(1, "sret", plan.result.memory);
         auto extend = [&](const Type& t, unsigned index) {
             auto* ty = type(t);
             if (ty->isIntegerTy() && ty->getIntegerBitWidth() < 32)
-                fn.addAttributeAtIndex(index, llvm::Attribute::get(b.getContext(), signedInt(t) ? llvm::Attribute::SExt
-                                                          : llvm::Attribute::ZExt));
+                add(index, signedInt(t) ? "signext" : "zeroext");
         };
-        extend(sig.result, llvm::AttributeList::ReturnIndex);
+        extend(sig.result, LLVMAttributeReturnIndex);
         for (unsigned i = 0; i < sig.parameters.size(); ++i) {
             auto& a = plan.params[i];
             if (a.memory) {
-                fn.addParamAttr(a.first, llvm::Attribute::getWithByValType(b.getContext(), a.memory));
-                fn.addParamAttr(a.first, llvm::Attribute::getWithAlignment(b.getContext(), llvm::Align(8)));
+                add(1 + a.first, "byval", a.memory);
+                add(1 + a.first, "align", nullptr, 8);
             }
-            extend(*sig.parameters[i], llvm::AttributeList::FirstArgIndex + a.first);
+            extend(*sig.parameters[i], 1 + a.first);
         }
     }
 
@@ -331,7 +350,7 @@ class Generator {
     }
 
     Block* block(const char* name) {
-        return Block::Create(b.getContext(), name, function(*current));
+        return b.appendBlock(name, function(*current));
     }
     bool done() { return b.GetInsertBlock()->hasTerminator(); }
 
@@ -340,7 +359,7 @@ class Generator {
             fail(v, "invalid variable " + v.name);
         // Allocate once even when a declaration executes inside a loop.
         auto& entry = function(*current)->getEntryBlock();
-        llvm::IRBuilder<> alloc(&entry, entry.begin());
+        CBuilder alloc(&entry, entry.begin());
         auto* slot = alloc.CreateAlloca(type(v.type), nullptr, v.name + ".addr");
         slots.emplace(&v, slot);
         if (dynamic_cast<const ParameterSymbol*>(&v)) b.CreateStore(init, slot); // borrowed
@@ -353,7 +372,7 @@ class Generator {
         auto* trap = block(reason);
         b.CreateCondBr(valid, ok, trap);
         b.SetInsertPoint(trap);
-        b.CreateIntrinsic(llvm::Intrinsic::trap, {});
+        b.trap();
         b.CreateUnreachable();
         b.SetInsertPoint(ok);
     }
@@ -362,25 +381,24 @@ class Generator {
     // length followed by each extent, then padding for the element ABI.
     uint64_t headerSize(llvm::Type* element, size_t rank) {
         if (!rank) return 0;
-        return llvm::alignTo(8 * (rank + 1), module.getDataLayout().getABITypeAlign(element));
+        return llvm::alignTo(8 * (rank + 1), alignmentOf(element));
     }
 
     Value* buffer(llvm::Type* element, llvm::ArrayRef<Value*> shape) {
-        const auto& layout = module.getDataLayout();
-        auto stride = std::max<uint64_t>(1, layout.getTypeAllocSize(element).getFixedValue());
+        auto stride = std::max<uint64_t>(1, sizeOf(element));
         auto header = headerSize(element, shape.size());
         auto* limit = b.getInt64((maxBytes() - header) / stride);
         Value* total = b.getInt64(1);
         for (auto* n : shape) {
-            guard(b.CreateICmpULE(n, limit), "invalid.length");
+            guard(b.CreateICmp(LLVMIntULE, n, limit), "invalid.length");
             auto* divisor = b.CreateSelect(b.CreateIsNull(n), b.getInt64(1), n);
-            guard(b.CreateICmpULE(total, b.CreateUDiv(limit, divisor)), "array.overflow");
+            guard(b.CreateICmp(LLVMIntULE, total, b.CreateUDiv(limit, divisor)), "array.overflow");
             total = b.CreateMul(total, n);
         }
         auto* bytes = b.CreateAdd(b.getInt64(header), b.CreateMul(total, b.getInt64(stride)));
-        auto* word = layout.getIntPtrType(b.getContext());
+        auto* word = wordType();
         auto callocFn = module.getOrInsertFunction("calloc", b.getPtrTy(), word, word);
-        auto* ptr = b.CreateCall(callocFn, {llvm::ConstantInt::get(word, 1), b.CreateZExtOrTrunc(bytes, word)});
+        auto* ptr = b.CreateCall(callocFn, {b.integer(word, 1), b.CreateIntCast(bytes, word, false)});
         guard(b.CreateIsNotNull(ptr), "allocation.failed");
         if (header) {
             b.CreateStore(total, ptr);
@@ -404,8 +422,8 @@ class Generator {
 
         // Both dimensions are evaluated once, even when there are no rows.
         auto* cell = type(row->element);
-        auto stride = std::max<uint64_t>(1, module.getDataLayout().getTypeAllocSize(cell).getFixedValue());
-        guard(b.CreateICmpULE(shape.at(1), b.getInt64((maxBytes() - headerSize(cell, 1)) / stride)),
+        auto stride = std::max<uint64_t>(1, sizeOf(cell));
+        guard(b.CreateICmp(LLVMIntULE, shape.at(1), b.getInt64((maxBytes() - headerSize(cell, 1)) / stride)),
               "invalid.columns");
         auto* ptr = buffer(element, {shape[0]});
         auto* data = b.CreateInBoundsGEP(b.getInt8Ty(), ptr, b.getInt64(headerSize(element, 1)));
@@ -415,13 +433,13 @@ class Generator {
         auto* end = block("rows.done");
         b.CreateBr(test);
         b.SetInsertPoint(test);
-        auto* i = b.CreatePHI(b.getInt64Ty(), 2);
-        i->addIncoming(b.getInt64(0), start);
-        b.CreateCondBr(b.CreateICmpULT(i, shape[0]), body, end);
+        auto* i = b.CreatePHI(b.getInt64Ty());
+        b.incoming(i, b.getInt64(0), start);
+        b.CreateCondBr(b.CreateICmp(LLVMIntULT, i, shape[0]), body, end);
         b.SetInsertPoint(body);
         auto* cells = buffer(cell, {shape[1]});
         b.CreateStore(cells, b.CreateInBoundsGEP(element, data, i));
-        i->addIncoming(b.CreateAdd(i, b.getInt64(1)), b.GetInsertBlock());
+        b.incoming(i, b.CreateAdd(i, b.getInt64(1)), b.GetInsertBlock());
         b.CreateBr(test);
         b.SetInsertPoint(end);
         return ptr;
@@ -429,11 +447,11 @@ class Generator {
 
     Value* stringLength(Value* text) {
         guard(b.CreateIsNotNull(text), "null.string");
-        auto* word = module.getDataLayout().getIntPtrType(b.getContext());
+        auto* word = wordType();
         auto length = module.getOrInsertFunction("strlen", word, b.getPtrTy());
         auto* n = b.CreateCall(length, {text});
-        guard(b.CreateICmpULE(n, llvm::ConstantInt::get(word, INT32_MAX)), "string.too.long");
-        return b.CreateZExtOrTrunc(n, b.getInt32Ty());
+        guard(b.CreateICmp(LLVMIntULE, n, b.integer(word, INT32_MAX)), "string.too.long");
+        return b.CreateIntCast(n, b.getInt32Ty(), false);
     }
 
     Value* address(const PlaceExpr& p) {
@@ -447,7 +465,7 @@ class Generator {
         }
         if (auto* tmp = dynamic_cast<const MaterializeExpr*>(&p)) {
             auto& entry = function(*current)->getEntryBlock();
-            llvm::IRBuilder<> alloc(&entry, entry.begin());
+            CBuilder alloc(&entry, entry.begin());
             auto* slot = alloc.CreateAlloca(type(tmp->type), nullptr, "temporary");
             initialize(slot, value(tmp->value));
             return slot;
@@ -460,15 +478,15 @@ class Generator {
                 auto& i = *item->indices.front();
                 auto* index = b.CreateIntCast(value(i), b.getInt64Ty(), signedInt(i.type));
                 auto* size = b.CreateZExt(stringLength(text), b.getInt64Ty());
-                guard(b.CreateICmpULT(index, size), "string.bounds");
+                guard(b.CreateICmp(LLVMIntULT, index, size), "string.bounds");
                 return b.CreateInBoundsGEP(b.getInt8Ty(), text, index);
             }
             if (item->object.type.kind == TypeKind::Slice) {
                 auto* view = b.CreateLoad(type(item->object.type), address(item->object));
                 auto& i = *item->indices.at(0);
                 auto* index = b.CreateIntCast(value(i), b.getInt64Ty(), signedInt(i.type));
-                guard(b.CreateICmpULT(index, b.CreateExtractValue(view, {1})), "index.out.of.bounds");
-                return b.CreateInBoundsGEP(type(p.type), b.CreateExtractValue(view, {0}), index);
+                guard(b.CreateICmp(LLVMIntULT, index, b.CreateExtractValue(view, 1)), "index.out.of.bounds");
+                return b.CreateInBoundsGEP(type(p.type), b.CreateExtractValue(view, 0), index);
             }
             auto* array = dynamic_cast<const ArrayType*>(&item->object.type);
             const auto rank = item->indices.size();
@@ -494,7 +512,7 @@ class Generator {
                 }
                 auto* part = b.CreateIntCast(value(*coord), b.getInt64Ty(), signedInt(coord->type));
                 // Unsigned comparison also rejects sign-extended negative indices.
-                guard(b.CreateICmpULT(part, extent), "index.out.of.bounds");
+                guard(b.CreateICmp(LLVMIntULT, part, extent), "index.out.of.bounds");
                 index = b.CreateAdd(b.CreateMul(index, extent), part);
             }
             if (heap) {
@@ -518,14 +536,14 @@ class Generator {
     }
 
     Value* power(Value* base, Value* exponent, bool sign) {
-        auto* zero = llvm::ConstantInt::get(base->getType(), 0);
-        auto* one = llvm::ConstantInt::get(base->getType(), 1);
+        auto* zero = b.integer(base->getType(), 0);
+        auto* one = b.integer(base->getType(), 1);
         if (sign) {
             auto* invalid = block("power.negative");
             auto* ok = block("power.start");
-            b.CreateCondBr(b.CreateICmpSLT(exponent, zero), invalid, ok);
+            b.CreateCondBr(b.CreateICmp(LLVMIntSLT, exponent, zero), invalid, ok);
             b.SetInsertPoint(invalid);
-            b.CreateIntrinsic(llvm::Intrinsic::trap, {});
+            b.trap();
             b.CreateUnreachable();
             b.SetInsertPoint(ok);
         }
@@ -535,18 +553,18 @@ class Generator {
         auto* end = block("power.end");
         b.CreateBr(test);
         b.SetInsertPoint(test);
-        auto* factor = b.CreatePHI(base->getType(), 2);
-        auto* n = b.CreatePHI(base->getType(), 2);
-        auto* result = b.CreatePHI(base->getType(), 2);
-        factor->addIncoming(base, start);
-        n->addIncoming(exponent, start);
-        result->addIncoming(one, start);
-        b.CreateCondBr(b.CreateICmpEQ(n, zero), end, step);
+        auto* factor = b.CreatePHI(base->getType());
+        auto* n = b.CreatePHI(base->getType());
+        auto* result = b.CreatePHI(base->getType());
+        b.incoming(factor, base, start);
+        b.incoming(n, exponent, start);
+        b.incoming(result, one, start);
+        b.CreateCondBr(b.CreateICmp(LLVMIntEQ, n, zero), end, step);
         b.SetInsertPoint(step);
-        auto* odd = b.CreateICmpNE(b.CreateAnd(n, one), zero);
-        result->addIncoming(b.CreateSelect(odd, b.CreateMul(result, factor), result), step);
-        factor->addIncoming(b.CreateMul(factor, factor), step);
-        n->addIncoming(b.CreateLShr(n, one), step);
+        auto* odd = b.CreateICmp(LLVMIntNE, b.CreateAnd(n, one), zero);
+        b.incoming(result, b.CreateSelect(odd, b.CreateMul(result, factor), result), step);
+        b.incoming(factor, b.CreateMul(factor, factor), step);
+        b.incoming(n, b.CreateLShr(n, one), step);
         b.CreateBr(test);
         b.SetInsertPoint(end);
         return result;
@@ -594,7 +612,7 @@ class Generator {
         auto* ptr = dynamic_cast<const PointerType*>(&t);
         if (!ptr || ptr->element.kind == TypeKind::Void) fail(t, "expected typed pointer");
         auto* element = type(ptr->element);
-        if (!element->isSized() || !module.getDataLayout().getTypeAllocSize(element).getFixedValue())
+        if (!element->isSized() || !sizeOf(element))
             fail(t, "pointer arithmetic requires nonzero element size");
         return element;
     }
@@ -613,7 +631,7 @@ class Generator {
         if (x.operation == PointerOp::Difference) {
             guard(b.CreateAnd(b.CreateIsNotNull(left), b.CreateIsNotNull(right)), "null.pointer");
             auto* count = b.CreatePtrDiff(pointee(x.left.type), left, right);
-            return b.CreateSExtOrTrunc(count, b.getInt64Ty());
+            return b.CreateIntCast(count, b.getInt64Ty(), true);
         }
         if (x.left.type.kind == TypeKind::Pointer)
             return advance(x.type, left, right, signedInt(x.right.type), x.operation == PointerOp::Subtract);
@@ -628,7 +646,6 @@ class Generator {
         }
         auto* a = value(x.left);
         auto* c = value(x.right);
-        using P = llvm::CmpInst;
         bool sign = signedInt(x.left.type);
         if (x.left.type.kind == TypeKind::String) {
             guard(b.CreateAnd(b.CreateIsNotNull(a), b.CreateIsNotNull(c)), "null.string");
@@ -640,12 +657,12 @@ class Generator {
         bool fp = a->getType()->isFloatingPointTy();
         if (!fp && !a->getType()->isIntOrPtrTy()) fail(x, "invalid comparison");
         switch (x.operation) {
-        case CompareOp::Equal: return fp ? b.CreateFCmpOEQ(a,c) : b.CreateICmpEQ(a,c);
-        case CompareOp::NotEqual: return fp ? b.CreateFCmpUNE(a,c) : b.CreateICmpNE(a,c);
-        case CompareOp::Less: return fp ? b.CreateFCmpOLT(a,c) : b.CreateICmp(sign ? P::ICMP_SLT : P::ICMP_ULT,a,c);
-        case CompareOp::LessEqual: return fp ? b.CreateFCmpOLE(a,c) : b.CreateICmp(sign ? P::ICMP_SLE : P::ICMP_ULE,a,c);
-        case CompareOp::Greater: return fp ? b.CreateFCmpOGT(a,c) : b.CreateICmp(sign ? P::ICMP_SGT : P::ICMP_UGT,a,c);
-        case CompareOp::GreaterEqual: return fp ? b.CreateFCmpOGE(a,c) : b.CreateICmp(sign ? P::ICMP_SGE : P::ICMP_UGE,a,c);
+        case CompareOp::Equal: return fp ? b.CreateFCmp(LLVMRealOEQ, a,c) : b.CreateICmp(LLVMIntEQ, a,c);
+        case CompareOp::NotEqual: return fp ? b.CreateFCmp(LLVMRealUNE, a,c) : b.CreateICmp(LLVMIntNE, a,c);
+        case CompareOp::Less: return fp ? b.CreateFCmp(LLVMRealOLT, a,c) : b.CreateICmp(sign ? LLVMIntSLT : LLVMIntULT,a,c);
+        case CompareOp::LessEqual: return fp ? b.CreateFCmp(LLVMRealOLE, a,c) : b.CreateICmp(sign ? LLVMIntSLE : LLVMIntULE,a,c);
+        case CompareOp::Greater: return fp ? b.CreateFCmp(LLVMRealOGT, a,c) : b.CreateICmp(sign ? LLVMIntSGT : LLVMIntUGT,a,c);
+        case CompareOp::GreaterEqual: return fp ? b.CreateFCmp(LLVMRealOGE, a,c) : b.CreateICmp(sign ? LLVMIntSGE : LLVMIntUGE,a,c);
         }
         fail(x, "invalid comparison");
     }
@@ -677,10 +694,10 @@ class Generator {
         auto* fallback = block("match.default");
         auto* join = block("match.end");
         auto* dispatch = b.CreateSwitch(subject, fallback, x.cases.size());
-        llvm::PHINode* result = nullptr;
+        Value* result = nullptr;
         if constexpr (std::is_same_v<Match, MatchExpr>) {
             b.SetInsertPoint(join);
-            result = b.CreatePHI(type(x.type), x.cases.size());
+            result = b.CreatePHI(type(x.type));
         }
         auto saved = slots;
         for (const auto& arm : x.cases) {
@@ -690,12 +707,12 @@ class Generator {
                 auto* key = llvm::dyn_cast<llvm::ConstantInt>(value(*arm.pattern));
                 if (!key || key->getType() != subject->getType() || dispatch->findCaseValue(key) != dispatch->case_default())
                     fail(x, "invalid match pattern");
-                dispatch->addCase(key, target);
+                LLVMAddCase(llvm::wrap(dispatch), llvm::wrap(key), llvm::wrap(target));
             }
             b.SetInsertPoint(target);
             if constexpr (std::is_same_v<Match, MatchExpr>) {
                 auto* v = value(arm.body);
-                result->addIncoming(v, b.GetInsertBlock());
+                b.incoming(result, v, b.GetInsertBlock());
             } else {
                 statement(arm.body);
             }
@@ -730,30 +747,31 @@ class Generator {
         if (yes && no && yes->type.kind == TypeKind::Void) return nullptr;
         if (a->getType() != c->getType())
             fail(cond, "invalid conditional result");
-        auto* phi = b.CreatePHI(a->getType(), 2);
-        phi->addIncoming(a, left);
-        phi->addIncoming(c, right);
+        auto* phi = b.CreatePHI(a->getType());
+        b.incoming(phi, a, left);
+        b.incoming(phi, c, right);
         return phi;
     }
 
     llvm::ArrayType* environmentType() {
-        return llvm::ArrayType::get(b.getInt8Ty(), sizeof(FunctionStorage::environment));
+        return b.array(b.getInt8Ty(), sizeof(FunctionStorage::environment));
     }
 
     llvm::StructType* captureLayout(const FunctionDecl& d) {
         std::vector<llvm::Type*> fields;
         for (auto* p : d.captures) fields.push_back(type(p->type));
-        return llvm::StructType::get(b.getContext(), fields);
+        return b.structure(fields);
     }
 
     llvm::StructType* headerType() {
-        return llvm::StructType::get(b.getInt64Ty(), b.getPtrTy());
+        return b.structure({b.getInt64Ty(), b.getPtrTy()});
     }
 
     llvm::StructType* fnType() {
-        if (!callable)
-            callable = llvm::StructType::create(b.getContext(), {b.getPtrTy(), b.getPtrTy(), environmentType()},
-                                                "elite.fn");
+        if (!callable) {
+            callable = b.namedStruct("elite.fn");
+            b.setBody(callable, {b.getPtrTy(), b.getPtrTy(), environmentType()});
+        }
         return callable;
     }
 
@@ -764,11 +782,11 @@ class Generator {
     llvm::Function* refOperation(bool retain) {
         auto*& op = retain ? retainFn : releaseFn;
         if (op) return op;
-        llvm::IRBuilderBase::InsertPointGuard restore(b);
-        auto* sig = llvm::FunctionType::get(b.getVoidTy(), {b.getPtrTy()}, false);
-        op = llvm::Function::Create(sig, llvm::Function::InternalLinkage,
+        CBuilder::InsertPointGuard restore(b);
+        auto* sig = b.signature(b.getVoidTy(), {b.getPtrTy()}, false);
+        op = b.addFunction(sig, LLVMInternalLinkage,
                                     retain ? "closure.retain" : "closure.release", module);
-        auto next = [&](const char* name) { return Block::Create(b.getContext(), name, op); };
+        auto next = [&](const char* name) { return b.appendBlock(name, op); };
         b.SetInsertPoint(next("entry"));
         auto* check = next("check");
         auto* update = next("update");
@@ -804,19 +822,19 @@ class Generator {
 
     void manageRange(llvm::Type* ty, Value* data, Value* length, bool retain) {
         auto* start = b.GetInsertBlock();
-        auto next = [&](const char* name) { return Block::Create(b.getContext(), name, start->getParent()); };
+        auto next = [&](const char* name) { return b.appendBlock(name, start->getParent()); };
         auto* test = next("refs.test");
         auto* body = next("refs.body");
         auto* exit = next("refs.end");
         b.CreateBr(test);
         b.SetInsertPoint(test);
-        auto* i = b.CreatePHI(b.getInt64Ty(), 2);
-        i->addIncoming(b.getInt64(0), start);
-        b.CreateCondBr(b.CreateICmpULT(i, length), body, exit);
+        auto* i = b.CreatePHI(b.getInt64Ty());
+        b.incoming(i, b.getInt64(0), start);
+        b.CreateCondBr(b.CreateICmp(LLVMIntULT, i, length), body, exit);
         b.SetInsertPoint(body);
         manageAt(ty, b.CreateInBoundsGEP(ty, data, i), retain);
         auto* step = b.CreateAdd(i, b.getInt64(1));
-        i->addIncoming(step, b.GetInsertBlock());
+        b.incoming(i, step, b.GetInsertBlock());
         b.CreateBr(test);
         b.SetInsertPoint(exit);
     }
@@ -838,7 +856,7 @@ class Generator {
 
     Value* scratch(llvm::Type* ty, const char* name) {
         auto& entry = function(*current)->getEntryBlock();
-        llvm::IRBuilder<> alloc(&entry, entry.begin());
+        CBuilder alloc(&entry, entry.begin());
         return alloc.CreateAlloca(ty, nullptr, name);
     }
 
@@ -858,11 +876,11 @@ class Generator {
     void initialize(llvm::AllocaInst* slot, Value* init) {
         auto* ty = slot->getAllocatedType();
         if (managed(ty)) {
-            llvm::IRBuilder<> zero(slot->getParent(), std::next(slot->getIterator()));
-            zero.CreateStore(llvm::Constant::getNullValue(ty), slot);
+            CBuilder zero(slot->getParent(), std::next(slot->getIterator()));
+            zero.CreateStore(b.nullValue(ty), slot);
             owned.push_back(slot);
             manageAt(ty, slot, false);
-            if (!init) init = llvm::Constant::getNullValue(ty);
+            if (!init) init = b.nullValue(ty);
         }
         if (init) b.CreateStore(init, slot);
     }
@@ -870,10 +888,10 @@ class Generator {
     llvm::Function* destructor(llvm::StructType* layout) {
         auto*& drop = destructors[layout];
         if (drop) return drop;
-        llvm::IRBuilderBase::InsertPointGuard restore(b);
-        auto* sig = llvm::FunctionType::get(b.getVoidTy(), {b.getPtrTy()}, false);
-        drop = llvm::Function::Create(sig, llvm::Function::InternalLinkage, "closure.destroy", module);
-        b.SetInsertPoint(Block::Create(b.getContext(), "entry", drop));
+        CBuilder::InsertPointGuard restore(b);
+        auto* sig = b.signature(b.getVoidTy(), {b.getPtrTy()}, false);
+        drop = b.addFunction(sig, LLVMInternalLinkage, "closure.destroy", module);
+        b.SetInsertPoint(b.appendBlock("entry", drop));
         auto* ptr = drop->getArg(0);
         manageAt(layout, b.CreateInBoundsGEP(headerType(), ptr, b.getInt32(1)), false);
         auto freeFn = module.getOrInsertFunction("free", b.getVoidTy(), b.getPtrTy());
@@ -888,10 +906,10 @@ class Generator {
         if (closures.contains(&f)) fail(f, "missing closure environment");
         auto& thunk = adapters[&f];
         if (thunk) return thunk;
-        thunk = llvm::Function::Create(signature(f.signature, true), llvm::Function::InternalLinkage,
+        thunk = b.addFunction(signature(f.signature, true), LLVMInternalLinkage,
                                        f.name + ".adapter", module);
         convention(*thunk, f.signature);
-        llvm::IRBuilder<> ir(Block::Create(b.getContext(), "entry", thunk));
+        CBuilder ir(b.appendBlock("entry", thunk));
         std::vector<Value*> args;
         for (unsigned i = 0; i + 1 < thunk->arg_size(); ++i) args.push_back(thunk->getArg(i));
         auto* result = ir.CreateCall(function(f), args);
@@ -904,7 +922,7 @@ class Generator {
     enum class Storage { Inline, Stack, Heap };
 
     Storage storageFor(llvm::StructType* layout, const LocalSymbol* local) {
-        const auto bytes = module.getDataLayout().getTypeAllocSize(layout).getFixedValue();
+        const auto bytes = sizeOf(layout);
         // Cap stack use per site. A captured Fn needs a destructor even if
         // the outer closure never leaves the frame.
         constexpr uint64_t stackBudget = 4096;
@@ -921,18 +939,18 @@ class Generator {
             fail(x, "closure binding count mismatch");
         auto& d = *it->second;
         auto* layout = captureLayout(d);
-        auto* pair = b.CreateInsertValue(llvm::Constant::getNullValue(fnType()), function(x.function), 0);
+        auto* pair = b.CreateInsertValue(b.nullValue(fnType()), function(x.function), 0);
         const auto strategy = storageFor(layout, local);
         Value* env;
         if (strategy == Storage::Inline) {
             env = scratch(environmentType(), "env.inline");
-            b.CreateStore(llvm::Constant::getNullValue(environmentType()), env);
+            b.CreateStore(b.nullValue(environmentType()), env);
         } else {
-            auto* storage = llvm::StructType::get(headerType(), layout);
+            auto* storage = b.structure({headerType(), layout});
             const bool stack = strategy == Storage::Stack;
             Value* owner = stack ? scratch(storage, "env.stack") : buffer(storage, {});
             b.CreateStore(b.getInt64(1), owner);
-            Value* destroy = stack ? static_cast<Value*>(llvm::ConstantPointerNull::get(b.getPtrTy()))
+            Value* destroy = stack ? b.nullValue(b.getPtrTy())
                                    : destructor(layout);
             b.CreateStore(destroy, b.CreateStructGEP(headerType(), owner, 1));
             env = b.CreateStructGEP(storage, owner, 1);
@@ -941,7 +959,7 @@ class Generator {
         for (unsigned i = 0; i < x.elements.size(); ++i) {
             if (&d.captures[i]->type != &x.elements[i]->type) fail(x, "closure binding type mismatch");
             auto* field = b.CreateStructGEP(layout, env, i);
-            b.CreateAlignedStore(value(*x.elements[i]), field, llvm::Align(1));
+            b.CreateStore(value(*x.elements[i]), field, 1);
         }
         if (strategy == Storage::Inline)
             return b.CreateInsertValue(pair, b.CreateLoad(environmentType(), env), 2);
@@ -953,14 +971,13 @@ class Generator {
     Value* descriptor(const Type& t) {
         auto& global = descriptors[&t];
         if (!global) {
-            auto size = module.getDataLayout().getTypeAllocSize(type(t)).getFixedValue();
+            auto size = sizeOf(type(t));
             // Independently compiled units must agree on built-in identities.
             // User-defined types currently have identity within one import graph.
             bool builtin = t.kind == TypeKind::Integer || t.kind == TypeKind::Float ||
                            t.kind == TypeKind::String || t.kind == TypeKind::Bool;
-            global = new llvm::GlobalVariable(module, b.getInt64Ty(), true,
-                builtin ? llvm::GlobalValue::WeakODRLinkage : llvm::GlobalValue::PrivateLinkage,
-                b.getInt64(size), builtin ? "__elite.type." + typeName(t) : "elite.type");
+            global = b.constantGlobal(module, builtin ? "__elite.type." + typeName(t) : "elite.type",
+                                      builtin ? LLVMWeakODRLinkage : LLVMPrivateLinkage, b.getInt64(size));
         }
         return global;
     }
@@ -979,10 +996,10 @@ class Generator {
         // per call site per frame, even if this expression occurs in a loop.
         auto* fn = function(*current);
         auto& entry = fn->getEntryBlock();
-        llvm::IRBuilder<> alloc(&entry, entry.begin());
+        CBuilder alloc(&entry, entry.begin());
         auto* bytes = alloc.CreateLoad(b.getInt64Ty(), fn->getArg(0));
         auto* slot = alloc.CreateAlloca(b.getInt8Ty(), bytes, "generic.result");
-        slot->setAlignment(llvm::Align(16));
+        LLVMSetAlignment(llvm::wrap(slot), 16);
         return slot;
     }
 
@@ -1010,17 +1027,17 @@ class Generator {
     // It never needs a per-signature adapter or a heap environment.
     Value* bindGeneric(const BoundGenericExpr& x) {
         auto* env = scratch(environmentType(), "generic.env");
-        b.CreateStore(llvm::Constant::getNullValue(environmentType()), env);
-        b.CreateAlignedStore(function(x.function), env, llvm::Align(1));
+        b.CreateStore(b.nullValue(environmentType()), env);
+        b.CreateStore(function(x.function), env, 1);
         auto* tag = b.CreateGEP(b.getPtrTy(), env, b.getInt32(1));
-        b.CreateAlignedStore(value(x.descriptor), tag, llvm::Align(1));
-        return b.CreateInsertValue(llvm::Constant::getNullValue(fnType()), b.CreateLoad(environmentType(), env), 2);
+        b.CreateStore(value(x.descriptor), tag, 1);
+        return b.CreateInsertValue(b.nullValue(fnType()), b.CreateLoad(environmentType(), env), 2);
     }
 
     Value* boundCall(const Type& result, Value* env, const std::vector<Value*>& values) {
-        auto* code = b.CreateAlignedLoad(b.getPtrTy(), env, llvm::Align(1));
+        auto* code = b.CreateLoad(b.getPtrTy(), env, 1);
         auto* tag = b.CreateGEP(b.getPtrTy(), env, b.getInt32(1));
-        std::vector<Value*> args{b.CreateAlignedLoad(b.getPtrTy(), tag, llvm::Align(1))};
+        std::vector<Value*> args{b.CreateLoad(b.getPtrTy(), tag, 1)};
         for (auto* v : values) {
             if (result.kind == TypeKind::Parameter) args.push_back(v);
             else {
@@ -1031,7 +1048,7 @@ class Generator {
         }
         auto* output = resultStorage(result);
         args.push_back(output);
-        auto* sig = llvm::FunctionType::get(b.getVoidTy(), std::vector<llvm::Type*>(args.size(), b.getPtrTy()), false);
+        auto* sig = b.signature(b.getVoidTy(), std::vector<llvm::Type*>(args.size(), b.getPtrTy()), false);
         b.CreateCall(sig, code, args);
         return result.kind == TypeKind::Parameter ? output : b.CreateLoad(type(result), output);
     }
@@ -1103,9 +1120,9 @@ class Generator {
             auto* c = ordinary();
             b.CreateBr(merge);
             b.SetInsertPoint(merge);
-            auto* phi = b.CreatePHI(type(x.type), 2);
-            phi->addIncoming(a, shared);
-            phi->addIncoming(c, normal);
+            auto* phi = b.CreatePHI(type(x.type));
+            b.incoming(phi, a, shared);
+            b.incoming(phi, c, normal);
             result = phi;
         } else result = ordinary();
         for (auto* v : originals) release(v);
@@ -1125,7 +1142,7 @@ class Generator {
     }
 
     Value* extent(const Type& source, Value* base) {
-        if (source.kind == TypeKind::Slice) return b.CreateExtractValue(base, {1});
+        if (source.kind == TypeKind::Slice) return b.CreateExtractValue(base, 1);
         if (source.kind == TypeKind::String)
             return b.CreateZExt(stringLength(base), b.getInt64Ty());
         if (auto* fixed = dynamic_cast<const ArrayType*>(&source))
@@ -1166,7 +1183,7 @@ class Generator {
         };
         auto* first = bound(x.lower, b.getInt64(0));
         auto* last = bound(x.upper, size);
-        guard(b.CreateAnd(b.CreateICmpULE(first, last), b.CreateICmpULE(last, size)), "slice.bounds");
+        guard(b.CreateAnd(b.CreateICmp(LLVMIntULE, first, last), b.CreateICmp(LLVMIntULE, last, size)), "slice.bounds");
         auto* count = b.CreateSub(last, first);
         if (x.type.kind == TypeKind::String) {
             auto fn = module.getOrInsertFunction("elite_string_slice", b.getPtrTy(), b.getPtrTy(), b.getInt32Ty());
@@ -1178,17 +1195,17 @@ class Generator {
         if (auto* heap = dynamic_cast<const HeapArrayType*>(&x.object.type))
             data = b.CreateInBoundsGEP(b.getInt8Ty(), base, b.getInt64(headerSize(element, heap->rank)));
         else if (x.object.type.kind == TypeKind::Slice)
-            data = b.CreateExtractValue(base, {0});
+            data = b.CreateExtractValue(base, 0);
         auto* start = b.CreateInBoundsGEP(element, data, first);
-        auto* view = b.CreateInsertValue(llvm::UndefValue::get(type(x.type)), start, {0});
-        return b.CreateInsertValue(view, count, {1});
+        auto* view = b.CreateInsertValue(b.undef(type(x.type)), start, 0);
+        return b.CreateInsertValue(view, count, 1);
     }
 
     Value* emit(const Expr& e) {
         if (auto* x = dynamic_cast<const TypeValueExpr*>(&e)) return descriptor(x->represented);
         if (auto* x = dynamic_cast<const TypeViewExpr*>(&e)) {
             if (x->type.kind == TypeKind::Parameter) return erased(x->operand);
-            return b.CreateAlignedLoad(type(x->type), value(x->operand), llvm::Align(1));
+            return b.CreateLoad(type(x->type), value(x->operand), 1);
         }
         if (auto* x = dynamic_cast<const GenericCallExpr*>(&e)) return genericCall(*x);
         if (auto* x = dynamic_cast<const BoundGenericExpr*>(&e)) return bindGeneric(*x);
@@ -1205,38 +1222,38 @@ class Generator {
             const auto count = decl ? decl->fields.size() : tuple ? tuple->elements.size() : array->length;
             if (count != aggregate->elements.size() || count > std::numeric_limits<unsigned>::max())
                 fail(e, "invalid aggregate length");
-            Value* result = llvm::Constant::getNullValue(type(e.type));
+            Value* result = b.nullValue(type(e.type));
             for (unsigned i = 0; i < count; ++i) {
                 auto* element = aggregate->elements[i];
                 auto* expected = decl ? &decl->fields[i]->type : tuple ? tuple->elements[i] : &array->element;
                 if (!element || &element->type != expected) fail(e, "invalid aggregate element");
-                result = b.CreateInsertValue(result, value(*element), {i});
+                result = b.CreateInsertValue(result, value(*element), i);
             }
             return result;
         }
         if (auto* x = dynamic_cast<const EnumConstant*>(&e)) {
             const auto& enumeration = static_cast<const EnumType&>(x->type);
-            return llvm::ConstantInt::get(type(x->type), enumeration.values.at(x->tag));
+            return b.integer(type(x->type), enumeration.values.at(x->tag));
         }
         if (auto* x = dynamic_cast<const MatchExpr*>(&e)) return emitMatch(*x);
         if (auto* x = dynamic_cast<const UnsignedConstant*>(&e))
-            return llvm::ConstantInt::get(type(e.type), x->value);
+            return b.integer(type(e.type), x->value);
         if (auto* x = dynamic_cast<const IntegerConstant*>(&e)) {
             if (e.type.kind != TypeKind::Integer) fail(e, "expected integer");
-            return llvm::ConstantInt::get(type(e.type), x->value);
+            return b.integer(type(e.type), x->value);
         }
         if (auto* x = dynamic_cast<const FloatConstant*>(&e)) {
             if (e.type.kind != TypeKind::Float) fail(e, "expected float");
-            return llvm::ConstantFP::get(type(e.type), x->value);
+            return b.floating(type(e.type), x->value);
         }
         if (auto* x = dynamic_cast<const BoolConstant*>(&e)) return b.getInt1(x->value);
         if (auto* x = dynamic_cast<const StringConstant*>(&e)) return b.CreateGlobalString(x->value);
-        if (dynamic_cast<const NullConstant*>(&e)) return llvm::ConstantPointerNull::get(b.getPtrTy());
+        if (dynamic_cast<const NullConstant*>(&e)) return b.nullValue(b.getPtrTy());
         if (auto* x = dynamic_cast<const FunctionRefExpr*>(&e)) {
             if (type(e.type)->isPointerTy()) return function(x->function);
             if (x->function.signature.convention == Convention::CVariadic)
                 fail(e, "Variadic functions require a direct call");
-            return b.CreateInsertValue(llvm::Constant::getNullValue(type(e.type)), adapter(x->function), 0);
+            return b.CreateInsertValue(b.nullValue(type(e.type)), adapter(x->function), 0);
         }
         if (auto* x = dynamic_cast<const CallExpr*>(&e)) return call(*x);
         if (auto* x = dynamic_cast<const LoadExpr*>(&e)) {
@@ -1265,10 +1282,10 @@ class Generator {
             if (e.type.kind == TypeKind::Pointer) {
                 b.CreateStore(advance(e.type, old, b.getInt32(1), false, !inc), ptr);
             } else if (e.type.kind == TypeKind::Float) {
-                auto* one = llvm::ConstantFP::get(ty, 1.0);
+                auto* one = b.floating(ty, 1.0);
                 b.CreateStore(inc ? b.CreateFAdd(old, one) : b.CreateFSub(old, one), ptr);
             } else {
-                auto* one = llvm::ConstantInt::get(ty, 1);
+                auto* one = b.integer(ty, 1);
                 b.CreateStore(inc ? b.CreateAdd(old, one) : b.CreateSub(old, one), ptr);
             }
             return old;
@@ -1289,7 +1306,7 @@ class Generator {
             auto* v = value(x->operand);
             if (x->operation == UnaryOp::Length) {
                 auto* size = extent(x->operand.type, v);
-                guard(b.CreateICmpULE(size, b.getInt64(INT32_MAX)), "length.overflow");
+                guard(b.CreateICmp(LLVMIntULE, size, b.getInt64(INT32_MAX)), "length.overflow");
                 release(v);
                 return b.CreateTrunc(size, b.getInt32Ty());
             }
@@ -1409,7 +1426,7 @@ class Generator {
             if (current->signature.result.kind == TypeKind::Parameter) {
                 auto* fn = function(*current);
                 auto* bytes = b.CreateLoad(b.getInt64Ty(), fn->getArg(0));
-                b.CreateMemCpy(fn->getArg(fn->arg_size() - 1), llvm::MaybeAlign(), result, llvm::MaybeAlign(), bytes);
+                b.CreateMemCpy(fn->getArg(fn->arg_size() - 1), result, bytes);
                 result = nullptr;
             }
             cleanup(x->onExit);
@@ -1422,7 +1439,7 @@ class Generator {
                 explode(result, plan.result, parts);
                 Value* packed = parts.front();
                 if (parts.size() > 1) {
-                    packed = llvm::PoisonValue::get(plan.signature->getReturnType());
+                    packed = b.poison(plan.signature->getReturnType());
                     for (unsigned i = 0; i < parts.size(); ++i)
                         packed = b.CreateInsertValue(packed, parts[i], i);
                 }
@@ -1433,7 +1450,7 @@ class Generator {
             if (auto* closure = dynamic_cast<const ClosureExpr*>(x->initializer))
                 bind(x->variable, pack(*closure, &x->variable));
             else if (!x->initializer && x->variable.type.kind == TypeKind::Struct && definition(x->variable.type).isUnion)
-                bind(x->variable, llvm::Constant::getNullValue(type(x->variable.type)));
+                bind(x->variable, b.nullValue(type(x->variable.type)));
             else
                 bind(x->variable, x->initializer ? value(*x->initializer) : nullptr);
         } else if (auto* x = dynamic_cast<const FreeStmt*>(&s)) {
@@ -1465,11 +1482,9 @@ public:
 
     StructLayout layout(const StructDecl& decl) {
         auto* ty = record(decl);
-        const auto& dl = module.getDataLayout();
-        const auto* info = dl.getStructLayout(ty);
-        StructLayout result{dl.getTypeAllocSize(ty).getFixedValue(), dl.getABITypeAlign(ty).value(), {}};
+        StructLayout result{sizeOf(ty), alignmentOf(ty).value(), {}};
         for (unsigned i = 0; i < ty->getNumElements(); ++i)
-            result.offsets.push_back(info->getElementOffset(i).getFixedValue());
+            result.offsets.push_back(offsetOf(ty, i));
         return result;
     }
 
@@ -1480,20 +1495,25 @@ public:
         if (name == "calloc" || name == "free") fail(f, "reserved allocator symbol " + name);
         if (f.name.empty() || name.starts_with("llvm.") || module.getNamedValue(name))
             fail(f, "invalid or duplicate function " + f.name);
-        auto linkage = d.body && !d.isPublic ? llvm::Function::InternalLinkage
-                                             : llvm::Function::ExternalLinkage;
+        auto linkage = d.body && !d.isPublic ? LLVMInternalLinkage
+                                             : LLVMExternalLinkage;
         if (!d.captures.empty()) closures.emplace(&f, &d);
-        auto* fn = llvm::Function::Create(signature(f.signature, !d.captures.empty()), linkage, name, module);
+        auto* fn = b.addFunction(signature(f.signature, !d.captures.empty()), linkage, name, module);
         convention(*fn, f.signature);
         if (!f.signature.parameters.empty() && f.signature.parameters.front()->kind == TypeKind::RuntimeType) {
-            fn->addFnAttr(llvm::Attribute::NoInline);
-            fn->addFnAttr(llvm::Attribute::NoIPA);
-            fn->addFnAttr(llvm::Attribute::NoDuplicate);
+            for (std::string_view attr : {"noinline", "noipa", "noduplicate"}) {
+                auto kind = LLVMGetEnumAttributeKindForName(attr.data(), attr.size());
+                if (!kind) throw std::logic_error("Unknown LLVM attribute: " + std::string(attr));
+                LLVMAddAttributeAtIndex(llvm::wrap(fn), LLVMAttributeFunctionIndex,
+                    LLVMCreateEnumAttribute(llvm::wrap(&b.getContext()), kind, 0));
+            }
         }
         functions.emplace(&f, fn);
         auto plan = abi(f.signature);
-        for (unsigned i = 0; i < d.parameters.size(); ++i)
-            fn->getArg(plan.params[i].first)->setName(d.parameters[i]->name);
+        for (unsigned i = 0; i < d.parameters.size(); ++i) {
+            auto& param = d.parameters[i]->name;
+            LLVMSetValueName2(LLVMGetParam(llvm::wrap(fn), plan.params[i].first), param.data(), param.size());
+        }
     }
 
     void define(const FunctionDecl& d) {
@@ -1515,7 +1535,7 @@ public:
             auto* env = function(*current)->getArg(d.parameters.size());
             for (unsigned i = 0; i < d.captures.size(); ++i) {
                 auto* field = b.CreateStructGEP(layout, env, i);
-                bind(*d.captures[i], b.CreateAlignedLoad(layout->getElementType(i), field, llvm::Align(1)));
+                bind(*d.captures[i], b.CreateLoad(layout->getElementType(i), field, 1));
             }
         }
         statements(*d.body);
@@ -1588,19 +1608,16 @@ std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext&
         declareAll(*dep, "__elite." + dep->symbol.name + ".");
     }
     for (auto* fn : functions) gen.define(*fn);
-    std::string error;
-    llvm::raw_string_ostream diagnostics(error);
-    if (llvm::verifyModule(*module, &diagnostics))
-        throw std::logic_error("Invalid LLVM IR: " + error);
+    verifyModule<std::logic_error>(llvm::wrap(module.get()), "Invalid LLVM IR: ");
     return module;
 }
 
 std::string emitIR(const IR::Module& source, std::span<const IR::Module* const> dependencies) {
     llvm::LLVMContext context;
-    std::string result;
-    llvm::raw_string_ostream stream(result);
-    lower(source, context, dependencies)->print(stream, nullptr);
-    return result;
+    auto module = lower(source, context, dependencies);
+    LLVMMessage result(LLVMPrintModuleToString(llvm::wrap(module.get())), LLVMDisposeMessage);
+    if (!result) throw std::runtime_error("LLVM failed to print module");
+    return result.get();
 }
 
 std::string emitIR(const AST::Module& module) {

@@ -1,112 +1,34 @@
-import compiler.ast.Tree;
+import compiler.grammar.Operators;
+import compiler.ast.Bindings;
+import compiler.grammar.Projection;
+import compiler.grammar.Reader;
 import compiler.ast.Schema;
+import compiler.ast.Tree;
+import compiler.grammar.Grammar;
 import compiler.parser.Sglr;
 import std.strings;
 
-// Bind special Elite constructors following src/Parser/EliteGrammar.cpp.
-struct Action { let kind: String; let op: String; }
-@private func action(name: String) -> Action {
-    if (name == "Pow") { return Action("BinaryExpr", "**"); }
-    if (name == "Address") { return Action("UnaryExpr", "&"); }
-    if (name == "Deref") { return Action("UnaryExpr", "*"); }
-    if (name == "PreIncrement") { return Action("UnaryExpr", "++"); }
-    if (name == "PreDecrement") { return Action("UnaryExpr", "--"); }
-    if (name == "Increment") { return Action("PostfixExpr", "++"); }
-    if (name == "Decrement") { return Action("PostfixExpr", "--"); }
-    if (name == "Negate") { return Action("UnaryExpr", "-"); }
-    if (name == "Positive") { return Action("UnaryExpr", "+"); }
-    if (name == "Not") { return Action("UnaryExpr", "!"); }
-    if (name == "Complement") { return Action("UnaryExpr", "~"); }
-    if (name == "Multiply") { return Action("BinaryExpr", "*"); }
-    if (name == "Divide") { return Action("BinaryExpr", "/"); }
-    if (name == "Remainder") { return Action("BinaryExpr", "%"); }
-    if (name == "Add") { return Action("BinaryExpr", "+"); }
-    if (name == "Subtract") { return Action("BinaryExpr", "-"); }
-    if (name == "ShiftLeft") { return Action("BinaryExpr", "<<"); }
-    if (name == "ShiftRight") { return Action("BinaryExpr", ">>"); }
-    if (name == "Less") { return Action("BinaryExpr", "<"); }
-    if (name == "LessEqual") { return Action("BinaryExpr", "<="); }
-    if (name == "Greater") { return Action("BinaryExpr", ">"); }
-    if (name == "GreaterEqual") { return Action("BinaryExpr", ">="); }
-    if (name == "Equal") { return Action("BinaryExpr", "=="); }
-    if (name == "Different") { return Action("BinaryExpr", "!="); }
-    if (name == "BitAnd") { return Action("BinaryExpr", "&"); }
-    if (name == "BitXor") { return Action("BinaryExpr", "^"); }
-    if (name == "BitOr") { return Action("BinaryExpr", "|"); }
-    if (name == "And") { return Action("BinaryExpr", "&&"); }
-    if (name == "Or") { return Action("BinaryExpr", "||"); }
-    if (name == "Assign") { return Action("AssignExpr", "="); }
-    if (name == "AddAssign") { return Action("AssignExpr", "+="); }
-    if (name == "SubAssign") { return Action("AssignExpr", "-="); }
-    if (name == "MulAssign") { return Action("AssignExpr", "*="); }
-    if (name == "DivAssign") { return Action("AssignExpr", "/="); }
-    if (name == "AndAssign") { return Action("AssignExpr", "&="); }
-    if (name == "OrAssign") { return Action("AssignExpr", "|="); }
-    if (name == "XorAssign") { return Action("AssignExpr", "^="); }
-    if (name == "ShiftLeftAssign") { return Action("AssignExpr", "<<="); }
-    if (name == "ShiftRightAssign") { return Action("AssignExpr", ">>="); }
-    if (name == "ModAssign") { return Action("AssignExpr", "%="); }
-    if (name == "ImportBare") { return Action("ImportDecl", ""); }
-    if (name == "OperatorMember") { return Action("MemberExpr", ""); }
-    if (name == "OperatorDecl" || name == "ExternalFunction" || name == "VariadicFunction") {
-        return Action("FunctionDecl", "");
-    }
-    if (name == "True" || name == "False") { return Action("BoolLiteral", ""); }
-    if (name == "EmptyList") { return Action("ListNode", ""); }
-    if (name == "NewArray") { return Action("NewExpr", ""); }
-    if (name == "ConstraintList") { return Action("NamedType", ""); }
-    if (endsWith(name, "Trailing")) { return Action(name[0:len(name) - 8], ""); }
-    return Action(name, "");
-}
-
-struct Forest {
-    let fileId: Int;
-    let tree: AstTree;
-    let table: ParseTable;
+struct Implosion {
+    let grammar: Grammar;
     let graph: StackGraph;
-    let source: StringView;
-}
-struct Slots { let starts: AstIds; let parts: AstValues; }
-
-@private func unquote(token: String) -> String {
-    let out = stringBuilder();
-    for (let i = 1; i < len(token) - 1; i++) {
-        let c = Int(token[i]);
-        if (c == 92) {
-            i++;
-            c = Int(token[i]);
-            if (c == 110) { c = 10; }
-            if (c == 116) { c = 9; }
-            if (c == 114) { c = 13; }
-        }
-        out.appendByte(c);
-    }
-    return out.toString();
+    let source: String;
+    let tree: AstTree;
+    let typed: Bool;
+    let fileId: Int;
 }
 
-@private func slotFor(kind: String, field: String, index: Int) -> Int {
-    if (kind == "FunctionDecl") {
-        if (field == "name") { return 1; }
-        if (field == "parameters") { return 2; }
-        if (field == "result") { return 3; }
-        if (field == "body") { return 4; }
-        return 0;
-    }
-    return index;
-}
-
-// Type-only records retain their inference parameters. Value parameters
-// lower to an ordinary type factory, just as in the Stage 0 imploder.
-@private func recordDeclaration(tree: AstTree, span: AstSpan, slots: Slots) -> AstResult {
-    if (slots.starts.size() != 3) { return AstResult(0, "expected record name, parameters and body"); }
+// Anonymous productions (including list spines) forward their children.
+// Consume lexical values and completed nodes in schema order.
+@private func recordDeclaration(tree: AstTree, span: AstSpan, args: AstValues) -> AstResult {
+    if (args.size() < 3) { return AstResult(0, "expected record name, parameters and body"); }
     let fields = makeAstValues();
-    let name = slots.parts.getOr(0, astChild("", 0)).child;
+    let name = args.getOr(0, astChild("", 0)).child;
     fields.push(astChild("name", name));
-    let end = slots.starts.getOr(2, -1);
-    let body = slots.parts.getOr(end, astChild("", 0)).child;
+    let end = args.size() - 1;
+    let body = args.getOr(end, astChild("", 0)).child;
     let factory = false;
     for (let i = 1; i < end; i++) {
-        let id = slots.parts.getOr(i, astChild("", 0)).child;
+        let id = args.getOr(i, astChild("", 0)).child;
         let t = astGet(tree, id, "type").child;
         if (astGet(tree, id, "modifiers").child != 0 || astGet(tree, id, "defaultValue").child != 0 ||
             astNode(tree, t).kind != "NamedType") { return AstResult(0, "Expected a Type or scalar record parameter"); }
@@ -120,7 +42,7 @@ struct Slots { let starts: AstIds; let parts: AstValues; }
     }
     if (!factory) {
         for (let i = 1; i < end; i++) {
-            let id = slots.parts.getOr(i, astChild("", 0)).child;
+            let id = args.getOr(i, astChild("", 0)).child;
             fields.push(astChild("parameters", astGet(tree, id, "name").child));
         }
         fields.push(astChild("body", body));
@@ -130,7 +52,7 @@ struct Slots { let starts: AstIds; let parts: AstValues; }
     result.push(astText("name", "Type"));
     fields.push(astChild("result", astMake(tree, "NamedType", span, result).id));
     for (let i = 1; i < end; i++) {
-        fields.push(astChild("parameters", slots.parts.getOr(i, astChild("", 0)).child));
+        fields.push(astChild("parameters", args.getOr(i, astChild("", 0)).child));
     }
     let data = makeAstValues();
     data.push(astText("name", "$data"));
@@ -146,107 +68,125 @@ struct Slots { let starts: AstIds; let parts: AstValues; }
     fields.push(astChild("body", astMake(tree, "Block", span, block).id));
     return astMake(tree, "FunctionDecl", span, fields);
 }
-
-@private func construct(tree: AstTree, key: String, span: AstSpan, slots: Slots) -> AstResult {
-    let name = key[find(view(key), ".") + 1:len(key)];
-    if (name == "GenericStructDecl") { return recordDeclaration(tree, span, slots); }
-    let binding = action(name);
-    let kind = binding.kind;
-    let fields = makeAstValues();
+@private func construct(tree: AstTree, kind: String, span: AstSpan, args: AstValues) -> AstResult {
+    if (kind == "GenericStructDecl") { return recordDeclaration(tree, span, args); }
+    if (kind == "IntLiteral" && args.size() == 1) {
+        let token = args.getOr(0, astText("", ""));
+        let digits = view(token.text);
+        let magnitude = UInt64(0);
+        for (let k = 0; k < digits.size(); k++) {
+            let digit = digits.byteAt(k) - 48;
+            if (digit < 0 || digit > 9 || magnitude > (UInt64(18446744073709551615) - UInt64(digit)) / UInt64(10)) {
+                return AstResult(0, "invalid integer " + token.text);
+            }
+            magnitude = magnitude * UInt64(10) + UInt64(digit);
+        }
+        let values = makeAstValues();
+        if (magnitude > UInt64(18446744073709551615) / UInt64(2)) {
+            values.push(astText("spelling", token.text));
+            return astMake(tree, "WideIntLiteral", span, values);
+        }
+        values.push(astInteger("value", Int64(magnitude)));
+        return astMake(tree, kind, span, values);
+    }
     let schema = view(astSchema(kind));
+    if (schema.size() == 0) { return AstResult(0, "unknown AST constructor " + kind); }
     let pos = schema.find("|") + 1;
-    let next = 0;
+    let fields = makeAstValues();
+    let i = 0;
     while (pos < schema.size()) {
         let spec = astRule(schema, pos);
         pos = spec.next;
-        let field = spec.field;
-        if (field == "op" && binding.op != "") { fields.push(astText(field, binding.op)); continue; }
-        if (kind == "BoolLiteral") {
-            let bit = 0;
-            if (name == "True") { bit = 1; }
-            fields.push(astInteger(field, Int64(bit)));
-            continue;
-        }
-        if (name == "ConstraintList") { fields.push(astText(field, "Constraint[]")); continue; }
-        if ((name == "NewExpr" && field == "dimensions") || (name == "NewArray" && field == "arguments")
-            || name == "EmptyList" || (key == "UnionFieldBare.VarDecl" && field == "initializer")
-            || ((name == "ExternalFunction" || name == "VariadicFunction") && field == "body")) { continue; }
-        let slot = slotFor(kind, field, next);
-        next++;
-        let start = slots.starts.getOr(slot, -1);
-        if (start < 0) { return AstResult(0, key + ": missing slot for " + field); }
-        let stop = slots.starts.getOr(slot + 1, slots.parts.size());
-        for (let j = start; j < stop; j++) {
-            let part = slots.parts.getOr(j, astText("", ""));
-            if (part.child > 0) { fields.push(astChild(field, part.child)); }
-            else if (spec.target == "Integer") {
-                let value = UInt64(0);
-                for (let k = 0; k < len(part.text); k++) {
-                    let digit = UInt64(Int(part.text[k]) - 48);
-                    if (value > (~UInt64(0) - digit) / UInt64(10)) { return AstResult(0, "integer overflow"); }
-                    value = value * UInt64(10) + digit;
+        while (i < args.size()) {
+            let arg = args.getOr(i, astText("", ""));
+            if (arg.tag == "Absent" && spec.count == "?") { i++; break; }
+            if (arg.tag == "Text" && spec.target == "Text") {
+                fields.push(astText(spec.field, arg.text));
+            } else if (arg.tag == "Text" && spec.target == "Integer") {
+                let n = parseInt(arg.text);
+                if (!n.ok) { return AstResult(0, "invalid integer " + arg.text); }
+                fields.push(astInteger(spec.field, Int64(n.value)));
+            } else if (arg.tag == "Child" && spec.target != "Text" && spec.target != "Integer") {
+                let child = astNode(tree, arg.child);
+                if (kind == "Parameter" && spec.field == "modifiers") {
+                    let next = args.getOr(i + 1, astText("", ""));
+                    let following = astNode(tree, next.child);
+                    if (following.kind != "Identifier") { break; }
                 }
-                if (kind == "IntLiteral" && Int64(value) < Int64(0)) {
-                    fields.push(astText("spelling", part.text));
-                    return astMake(tree, "WideIntLiteral", span, fields);
-                }
-                fields.push(astInteger(field, Int64(value)));
-            } else if (kind == "StringLiteral") { fields.push(astText(field, unquote(part.text))); }
-            else { fields.push(astText(field, part.text)); }
-        }
-        if (name == "VariadicFunction" && field == "modifiers") {
-            let tag = makeAstValues();
-            tag.push(astText("name", "$variadic"));
-            let id = astMake(tree, "Identifier", span, tag);
-            if (id.id == 0) { return id; }
-            fields.push(astChild(field, id.id));
+                if (spec.target != "Syntax" && spec.target != child.kind && spec.target != child.category
+                    && !(spec.target == "Stmt" && child.category == "Decl")) { break; }
+                fields.push(astChild(spec.field, arg.child));
+            } else { break; }
+            i++;
+            if (spec.count != "+" && spec.count != "*") { break; }
         }
     }
-    if (next != slots.starts.size()) { return AstResult(0, key + ": unexpected slot count"); }
+    if (i != args.size()) { return AstResult(0, "unexpected argument to " + kind); }
     return astMake(tree, kind, span, fields);
 }
 
-// Transparent productions pass their children through. Each constructor
-// owns a fresh set of slots and contributes one validated node to its parent.
-@private func collect(f: Forest, root: Int, slots: Slots, depth: Int) -> String {
-    if (depth > 512) { return "AST nesting limit exceeded"; }
-    let stack = makeAstIds();
-    stack.push(root);
-    while (stack.size() > 0) {
-        let top = stack.size() - 1;
-        let id = stack.getOr(top, -1);
-        stack.removeAt(top);
-        let edge = linkAt(f.graph, id);
-        if (edge.symbol < 256 || edge.symbol == f.table.layout) { continue; }
-        let label = f.table.names.getOr(edge.symbol - 256, "");
-        let a = choiceAt(f.graph, edge.choices);
-        if (label == "$slot") { slots.starts.push(slots.parts.size()); }
-        if (label == "ID" || label == "PATH" || label == "OP" || label == "INT" ||
-            label == "FLOAT" || label == "TEXT") {
-            slots.parts.push(astText("", toString(f.source.subview(edge.begin, edge.end))));
-        } else if (find(view(label), ".") >= 0) {
-            let children = Slots(makeAstIds(), makeAstValues());
-            let error = collect(f, a.left, children, depth + 1);
-            if (error != "") { return error; }
-            let result = construct(f.tree, label, AstSpan(f.fileId, edge.begin, edge.end), children);
-            if (result.id == 0) { return result.error; }
-            slots.parts.push(astChild("", result.id));
-        } else {
-            if (a.right >= 0) { stack.push(a.right); }
-            if (a.left >= 0) { stack.push(a.left); }
+@private func collect(ctx: Implosion, id: Int, args: AstValues, depth: Int) -> String {
+    if (id < 0) { return ""; }
+    if (depth > 512) { return "parse tree too deep"; }
+    let edge = linkAt(ctx.graph, id);
+    if (edge.symbol < 256) { return ""; }
+    let name = ctx.grammar.names.getOr(edge.symbol - 256, "");
+    if (endsWith(name, ".#layout")) { return ""; }
+    if (ctx.grammar.lexical.contains(name)) {
+        args.push(astText("", view(ctx.source).subview(edge.begin, edge.end).toString()));
+        return "";
+    }
+    let choice = choiceAt(ctx.graph, edge.choices);
+    if (ctx.typed && ctx.grammar.absent.contains(choice.rule)) {
+        args.push(AstValue("", "Absent", "", 0, 0, 0));
+        return "";
+    }
+    let kind = ctx.grammar.constructors.getOr(choice.rule, "");
+    let children = args;
+    if (kind != "") { children = makeAstValues(); }
+    let error = collect(ctx, choice.left, children, depth + 1);
+    if (error != "") { return error; }
+    error = collect(ctx, choice.right, children, depth + 1);
+    if (error != "" || kind == "") { return error; }
+    if (ctx.typed) {
+        if (ctx.grammar.operators.contains(choice.rule)) {
+            let binding = ctx.grammar.operators.getOr(choice.rule, OperatorBinding("", ""));
+            children.insert(0, astText("", binding.op));
+            kind = binding.kind;
+        } else if (ctx.grammar.eliteRules.contains(choice.rule)) { kind = bindElite(kind, children); }
+        if (kind == "NewArray") {
+            let fields = makeAstValues();
+            for (let i = 0; i < children.size(); i++) {
+                let child = children.getOr(i, astText("", ""));
+                let field = "dimensions";
+                if (i == 0) { field = "type"; }
+                fields.push(astChild(field, child.child));
+            }
+            let created = astMake(ctx.tree, "NewExpr", AstSpan(ctx.fileId, edge.begin, edge.end), fields);
+            if (created.error != "") { return created.error; }
+            args.push(astChild("", created.id));
+            return "";
         }
+        if (kind == "FunctionDecl") { children = functionFields(ctx.tree, children); }
+        let node = construct(ctx.tree, kind, AstSpan(ctx.fileId, edge.begin, edge.end), children);
+        if (node.error != "") { return node.error; }
+        args.push(astChild("", node.id));
+    } else {
+        args.push(astText("", kind + "(" + treeText(children) + ")"));
     }
     return "";
 }
 
-func implodeElite(tree: AstTree, table: ParseTable, parsed: ParseResult, text: String, fileId: Int) -> AstResult {
-    if (!parsed.accepted || ambiguityOffset(parsed) >= 0) { return AstResult(0, "expected a unique parse"); }
-    let output = Slots(makeAstIds(), makeAstValues());
-    let error = collect(Forest(fileId, tree, table, parsed.graph, view(text)), parsed.root, output, 0);
-    if (error != "") { return AstResult(0, error); }
-    let root = output.parts.getOr(0, astChild("", 0)).child;
-    if (output.parts.size() != 1 || astNode(tree, root).kind != "Program") {
-        return AstResult(0, "expected Elite.Program");
+func treeText(args: AstValues) -> String {
+    let out = stringBuilder();
+    for (let i = 0; i < args.size(); i++) {
+        if (i > 0) { out.append(", "); }
+        out.append(args.getOr(i, astText("", "")).text);
     }
-    return AstResult(root, "");
+    return out.toString();
+}
+
+func implodeUnique(ctx: Implosion, parsed: ParseResult, args: AstValues) -> String {
+    if (!parsed.accepted || grammarConflict(ctx.grammar, parsed) >= 0) { return "expected a unique parse"; }
+    return collect(ctx, parsed.root, args, 0);
 }

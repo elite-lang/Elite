@@ -1,4 +1,7 @@
-struct PhiInput { let pred: Int; let value: Int; }
+struct PhiInput {
+    let predecessor: Int;
+    let value: Int;
+}
 specialize PhiInputs = std.Vector(PhiInput);
 
 // Each instruction defines one value. Its index is the value ID.
@@ -9,7 +12,7 @@ struct Instruction {
     let kind: String;
     let left: Int;
     let right: Int;
-    let incoming: PhiInputs;
+    let inputs: PhiInputs;
 }
 
 specialize Instructions = std.Vector(Instruction);
@@ -17,25 +20,23 @@ specialize Instructions = std.Vector(Instruction);
 func intValue(block: Int, literal: Int) -> Instruction {
     return Instruction(block, "int", "Int", literal, -1, makePhiInputs());
 }
+func binaryValue(block: Int, op: String, kind: String, a: Int, b: Int) -> Instruction {
+    return Instruction(block, op, kind, a, b, makePhiInputs());
+}
 func addValue(block: Int, a: Int, b: Int) -> Instruction {
-    return Instruction(block, "add", "Int", a, b, makePhiInputs());
+    return binaryValue(block, "Add", "Int", a, b);
 }
 func lessValue(block: Int, a: Int, b: Int) -> Instruction {
-    return Instruction(block, "less", "Bool", a, b, makePhiInputs());
+    return binaryValue(block, "Less", "Bool", a, b);
+}
+func phiInputsValue(block: Int, kind: String, inputs: PhiInputs) -> Instruction {
+    return Instruction(block, "phi", kind, -1, -1, inputs);
 }
 func phiValue(block: Int, kind: String, fromA: Int, a: Int, fromB: Int, b: Int) -> Instruction {
     let inputs = makePhiInputs();
     inputs.push(PhiInput(fromA, a));
     inputs.push(PhiInput(fromB, b));
-    return mergeValue(block, kind, inputs);
-}
-
-func mergeValue(block: Int, kind: String, inputs: PhiInputs) -> Instruction {
-    return Instruction(block, "phi", kind, -1, -1, inputs);
-}
-
-func phiInput(inst: Instruction, index: Int) -> PhiInput {
-    return inst.incoming.getOr(index, PhiInput(-1, -1));
+    return phiInputsValue(block, kind, inputs);
 }
 
 func boolValue(block: Int, literal: Bool) -> Instruction {

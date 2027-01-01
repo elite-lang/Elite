@@ -19,17 +19,25 @@ import std.strings;
     return formatLocation(file, locate(file, node.span.begin));
 }
 
-@private func loadAst(a: Analysis, grammar: ParseTable, file: SourceFile, fileId: Int) -> AstResult {
-    let parsed = parseBytes(grammar, file.text);
+@private func loadAst(a: Analysis, grammar: Grammar, file: SourceFile, fileId: Int) -> AstResult {
+    let parsed = parseGuarded(grammar.rules, file.text, grammar.guards);
     if (!parsed.accepted) {
         return AstResult(0, formatLocation(file, locate(file, parsed.offset)) + ": unexpected input");
     }
-    return implodeElite(a.tree, grammar, parsed, file.text, fileId);
+    let ctx = Implosion(grammar, parsed.graph, file.text, a.tree, true, fileId);
+    let args = makeAstValues();
+    let problem = implodeUnique(ctx, parsed, args);
+    if (problem != "") { return AstResult(0, file.path + ": " + problem); }
+    let root = args.getOr(0, astText("", ""));
+    if (args.size() != 1 || kindOf(a.tree, root.child) != "Program") {
+        return AstResult(0, file.path + ": expected a Program AST");
+    }
+    return AstResult(root.child, "");
 }
 
 // Signatures are collected before bodies. Imports expose only direct
 // dependencies; loading a dependency does not re-export its own imports.
-func analyzeEntry(grammar: ParseTable, grammarPath: String, entry: String, dump: Bool) -> Int {
+func analyzeEntry(grammar: Grammar, grammarPath: String, entry: String, dump: Bool) -> Int {
     let graph = makePackageGraph();
     let files = makeSourceFiles();
     let order = makeSourceNames();
