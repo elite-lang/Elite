@@ -121,6 +121,20 @@ import std.strings;
     if (kind == "Block") { return block(s, id, s.locals.size()); }
     if (kind == "VarDecl" || kind == "ConstDecl") { local(s, id, start); return false; }
     if (kind == "ExprStmt") { inferExpr(s, childOf(t, id, "expression")); return false; }
+    if (kind == "DeferStmt") {
+        let action = childOf(t, id, "action");
+        if (kindOf(t, action) != "ExprStmt") {
+            reject(s, action, "defer requires an expression statement");
+            return false;
+        }
+        // Registration checks names now but doesn't initialize any local.
+        let expr = childOf(t, action, "expression");
+        let ty = inferExpr(conditionalScope(s), expr);
+        if (kindOf(t, expr) != "AssignExpr" && ty != "Void") {
+            reject(s, expr, "defer requires a Void action");
+        }
+        return false;
+    }
     if (kind == "ReturnStmt") {
         let value = childOf(t, id, "value");
         if (value == 0) {
@@ -251,9 +265,88 @@ import std.strings;
     report(a, fn, "Type inference did not converge");
 }
 
+@private func familyFor(s: Scope, id: Int, qualifiers: Qualifiers) -> Int {
+    let a = s.analysis;
+    let t = a.tree;
+    let path = textOf(t, childOf(t, id, "family"), "name");
+    let split = len(path) - 1;
+    while (split >= 0 && path[split] != UInt8(46)) { split--; }
+    let name = path[split + 1:len(path)];
+    let visible = s.visible;
+    if (split >= 0) { visible = qualifiers.getOr(path[0:split], makeAssigned()); }
+    let found = resolveFamily(s, name, visible, split < 0);
+    if (found < 0) { report(a, id, "Ambiguous record template: " + name); return 0; }
+    if (found == 0) { report(a, id, "Unknown record template: " + path); }
+    return found;
+}
+
+func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Qualifiers) -> Void {
+    let t = a.tree;
+    let s = Scope(a, fileOf(t, root), visible, makeSymbols(), makeAssigned(), "", false, true, 0, makeTypeArgs(), makeNodeTypes());
+    for (let i = 0; i < a.records.size(); i++) {
+        let id = a.records.getOr(i, 0);
+        if (fileOf(t, id) != s.unit) { continue; }
+        if (kindOf(t, id) == "GenericStructDecl") {
+            let params = parameters(t, id);
+            let seen = makeTypeArgs();
+            for (let j = 0; j < params.size(); j++) {
+                let name = textOf(t, params.getOr(j, 0), "name");
+                if (seen.contains(name)) { report(a, id, "Duplicate type parameter: " + name); return; }
+                seen.put(name, name);
+            }
+            let body = childOf(t, id, "body");
+            let fields = astNode(t, body);
+            for (let j = 0; j < fields.count; j++) {
+                let item = astAt(t, body, j);
+                if (kindOf(t, item.child) != "VarDecl" || childOf(t, item.child, "type") == 0) {
+                    report(a, id, "Expected explicitly typed field in " + declName(t, id));
+                    return;
+                }
+            }
+        }
+        if (kindOf(t, id) != "RecordSpecialization") { continue; }
+        let family = familyFor(s, id, qualifiers);
+        if (family == 0) { return; }
+        let params = parameters(t, family);
+        let args = makeTypeArgs();
+        let spec = astNode(t, id);
+        let n = 0;
+        for (let j = 0; j < spec.count; j++) {
+            let item = astAt(t, id, j);
+            if (item.field != "arguments") { continue; }
+            let ty = typeSyntax(t, item.child);
+            if (!knownType(s, ty)) { report(a, item.child, "Unknown type: " + ty); return; }
+            if (n < params.size()) { args.put(textOf(t, params.getOr(n, 0), "name"), ty); }
+            n++;
+        }
+        if (n != params.size()) { report(a, id, "Wrong type argument count: " + declName(t, family)); return; }
+        a.layouts.put(id, RecordLayout(childOf(t, family, "body"), args));
+    }
+}
+
+// Only by-value edges contribute to a layout cycle. Pointers break the chain.
+@private func recursiveLayout(s: Scope, id: Int, active: Assigned, done: Assigned) -> Bool {
+    if (id == 0 || done.contains(id)) { return false; }
+    if (!active.add(id)) { return true; }
+    let t = s.analysis.tree;
+    let layout = recordLayout(s.analysis, id);
+    let node = astNode(t, layout.body);
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, layout.body, i);
+        let ty = recordField(t, layout, item.child);
+        while (arrayElement(ty) != "") { ty = arrayElement(ty); }
+        let next = recordFor(s, ty);
+        if (next != 0 && fileOf(t, next) == s.unit && recursiveLayout(s, next, active, done)) { return true; }
+    }
+    active.erase(id);
+    done.add(id);
+    return false;
+}
+
 @private func checkRecord(s: Scope, id: Int) -> Void {
     let t = s.analysis.tree;
-    let body = childOf(t, id, "body");
+    let layout = recordLayout(s.analysis, id);
+    let body = layout.body;
     let node = astNode(t, body);
     let params = parameters(t, id);
     let placeholders = makeTypeArgs();
@@ -277,12 +370,13 @@ import std.strings;
                 return;
             }
         }
-        let ty = annotation(t, field, "type");
-        if (ty == "Void" || !knownPattern(s, ty, placeholders)) {
+        let ty = recordField(t, layout, field);
+        if (ty == "Void") { reject(s, id, "Void field: " + name); return; }
+        if (!knownPattern(s, ty, placeholders)) {
             reject(s, field, "Unknown type: " + ty);
             return;
         }
-        s.analysis.types.put(field, ty);
+        if (!s.analysis.layouts.contains(id)) { s.analysis.types.put(field, ty); }
     }
 }
 
@@ -293,6 +387,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
     let inference = inherited;
     let globals = makeSymbols();
     let ready = makeAssigned();
+    let done = makeAssigned();
     // Check file-level data before any function uses it.
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
@@ -301,7 +396,11 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
         let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
         if (kind == "ImportDecl" && textOf(t, id, "path") == "inference") { inference = true; }
         if (kind == "ConstDecl") { local(s, id, 0); }
-        if (kind == "StructDecl" || kind == "GenericStructDecl") { checkRecord(s, id); }
+        if (kind == "GenericStructDecl") { checkRecord(s, id); }
+        if (kind == "StructDecl" || kind == "RecordSpecialization") {
+            checkRecord(s, id);
+            if (recursiveLayout(s, id, makeAssigned(), done)) { report(a, id, "Recursive value field in " + declName(t, id)); }
+        }
         if (a.issues.size() > 0) { return; }
     }
     inference = inherited;
@@ -313,7 +412,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
             if (textOf(t, id, "path") == "inference") { inference = true; }
         } else if (kind == "FunctionDecl") { checkFunction(a, id, visible, inference, makeTypeArgs()); }
         else if (kind == "NamespaceDecl") { checkUnit(a, childOf(t, id, "body"), visible, inference); }
-        else if (kind != "StructDecl" && kind != "GenericStructDecl" && kind != "ConstDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
+        else if (kind != "StructDecl" && kind != "GenericStructDecl" && kind != "RecordSpecialization" && kind != "ConstDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
         if (a.issues.size() > 0) { return; }
     }
 }
@@ -330,8 +429,8 @@ func checkInstances(a: Analysis) -> Void {
             let id = a.constants.getOr(j, 0);
             local.types.put(id, a.types.getOr(id, ""));
         }
-        let isolated = Analysis(a.names, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
-                                a.functions, a.records, a.constants, a.issues);
+        let isolated = Analysis(local.captures, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
+                                a.functions, a.records, a.layouts, a.constants, a.issues);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }
     }

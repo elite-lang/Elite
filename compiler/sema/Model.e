@@ -17,8 +17,14 @@ struct Instance { let fn: Int; let actual: TypeArgs; }
 specialize Instances = std.Vector(Instance);
 specialize ImportsByFile = std.Map(Int, Assigned);
 
+// Specializations share the template AST but never share substitutions.
+struct RecordLayout { let body: Int; let args: TypeArgs; }
+specialize RecordLayouts = std.Map(Int, RecordLayout);
+specialize Qualifiers = std.Map(String, Assigned);
 struct ReflectedRule { let kind: String; let field: String; let expected: String; let fn: Int; }
 specialize ReflectedRules = std.Map(Int, ReflectedRule);
+
+specialize CaptureLayouts = std.Map(Int, Symbols);
 
 // Shared by overload probes and generic instances. A package qualifier
 // is valid only for a direct import in the file containing the use.
@@ -29,6 +35,7 @@ struct Names {
 }
 
 struct Analysis {
+    let captures: CaptureLayouts;
     let names: Names;
     let rules: ReflectedRules;
     let instances: Instances;
@@ -39,12 +46,13 @@ struct Analysis {
     let bindings: NodeRefs;
     let functions: Symbols;
     let records: Symbols;
+    let layouts: RecordLayouts;
     let constants: Symbols;
     let issues: Issues;
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
+    return Analysis(makeCaptureLayouts(), Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {
@@ -161,7 +169,7 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
             registerUnit(a, childOf(t, id, "body"), prefix + space);
             continue;
         }
-        if (kind == "StructDecl" || kind == "GenericStructDecl") {
+        if (kind == "StructDecl" || kind == "GenericStructDecl" || kind == "RecordSpecialization") {
             for (let j = 0; j < a.records.size(); j++) {
                 let other = a.records.getOr(j, 0);
                 if (fileOf(t, id) == fileOf(t, other) && declName(t, id) == declName(t, other)) {
@@ -253,9 +261,30 @@ func recordFor(s: Scope, name: String) -> Int {
     let a = s.analysis;
     for (let i = 0; i < a.records.size(); i++) {
         let id = a.records.getOr(i, 0);
+        if (kindOf(a.tree, id) == "GenericStructDecl") { continue; }
         if (declName(a.tree, id) == name && visibleDecl(s, id)) { return id; }
     }
     return 0;
+}
+
+// An unqualified local family shadows imports. Never pick an arbitrary
+// declaration if two directly imported modules provide the same name.
+func genericRecord(s: Scope, name: String) -> Int {
+    return resolveFamily(s, name, s.visible, true);
+}
+
+func resolveFamily(s: Scope, name: String, visible: Assigned, local: Bool) -> Int {
+    let a = s.analysis;
+    let found = 0;
+    for (let i = 0; i < a.records.size(); i++) {
+        let id = a.records.getOr(i, 0);
+        if (kindOf(a.tree, id) != "GenericStructDecl" || declName(a.tree, id) != name) { continue; }
+        let unit = fileOf(a.tree, id);
+        if (local && unit == s.unit) { return id; }
+        if (!visible.contains(unit)) { continue; }
+        if (found == 0) { found = id; } else { found = -1; }
+    }
+    return found;
 }
 
 func knownType(s: Scope, name: String) -> Bool {
@@ -271,7 +300,7 @@ func knownPattern(s: Scope, name: String, variables: TypeArgs) -> Bool {
     let family = familyName(name);
     let parts = typeParts(name);
     if (family != "" && family != "Fn") {
-        let record = recordFor(s, family);
+        let record = genericRecord(s, family);
         if (kindOf(s.analysis.tree, record) != "GenericStructDecl") { return false; }
         let params = parameters(s.analysis.tree, record);
         if (parts.size() != params.size()) { return false; }
@@ -283,7 +312,7 @@ func knownPattern(s: Scope, name: String, variables: TypeArgs) -> Bool {
         }
         return true;
     }
-    return name != "" && (scalarType(name) || kindOf(s.analysis.tree, recordFor(s, name)) == "StructDecl");
+    return name != "" && (scalarType(name) || recordFor(s, name) != 0);
 }
 
 func reject(s: Scope, id: Int, message: String) -> String {
@@ -335,4 +364,12 @@ func requireType(s: Scope, id: Int, src: String, dst: String, message: String) -
             reject(s, id, "No implicit conversion from " + src + " to " + dst);
         } else { reject(s, id, message + ": expected " + dst + ", got " + src); }
     }
+}
+
+func recordLayout(a: Analysis, id: Int) -> RecordLayout {
+    return a.layouts.getOr(id, RecordLayout(childOf(a.tree, id, "body"), makeTypeArgs()));
+}
+
+func recordField(t: AstTree, layout: RecordLayout, field: Int) -> String {
+    return applyTypes(layout.args, annotation(t, field, "type"));
 }

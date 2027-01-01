@@ -46,18 +46,33 @@ function(compare source expected)
     if(NOT status STREQUAL "0" OR NOT ir MATCHES "main -> Int")
         message(FATAL_ERROR "Cannot lower ${source}: ${error} ${ir}")
     endif()
-    foreach(pattern IN LISTS ARGN)
+    set(patterns ${ARGN})
+    list(REMOVE_ITEM patterns SSA_ONLY)
+    foreach(pattern IN LISTS patterns)
         if(NOT ir MATCHES "${pattern}")
             message(FATAL_ERROR "Missing ${pattern} in ${ir}")
         endif()
     endforeach()
-    check_llvm("${path}" "${expected}")
+    if(NOT "SSA_ONLY" IN_LIST ARGN)
+        check_llvm("${path}" "${expected}")
+    endif()
     execute_process(COMMAND "${ELITE}" --run "${path}" RESULT_VARIABLE reference)
     execute_process(COMMAND "${runner}" "${grammar}" "${path}" RESULT_VARIABLE actual)
     if(NOT reference STREQUAL expected OR NOT actual STREQUAL expected)
         message(FATAL_ERROR "${source}: expected ${expected}, Stage 0 ${reference}, SSA ${actual}")
     endif()
 endfunction()
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func snapshot(p: *Pair) -> Pair { return *p; }
+func main() -> Int {
+    let pair = Pair(12, 20);
+    let copy = snapshot(&pair);
+    pair.x += 10;
+    return copy.x + copy.y + pair.x - 12;
+}
+]=] 42 "Pack" "Extract" "Load")
 
 compare([=[
 struct Point { let x: Int; let y: Int; }
@@ -101,6 +116,60 @@ func main() -> Int {
     return n;
 }
 ]=] 3 "Tuple:B = Pack" "Tuple:B = DirectCall" "Extract")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func update(p: *Pair) -> Int {
+    p.x += 10;
+    return p.x + p.y;
+}
+func main() -> Int {
+    let pair = Pair(12, 20);
+    return update(&pair);
+}
+]=] 42 "Alloca" "FieldGEP" "Load" "Store" "DirectCall")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+struct Box { let active: Bool; let pair: Pair; }
+func change(b: *Box, alias: *Int) -> Int {
+    b.active = true;
+    b.pair.y += 2;
+    *alias = *alias + 5;
+    return b.pair.y;
+}
+func main() -> Int {
+    let box = Box(false, Pair(1, 15));
+    let copy = box;
+    let n = change(&box, &box.pair.y);
+    if (box.active && !copy.active && copy.pair.y == 15) { return n + box.pair.y - 2; }
+    return 0;
+}
+]=] 42 "FieldGEP" "Bool = Load")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func main() -> Int {
+    let pair = Pair(20, 21);
+    let p = &pair;
+    let end = 1 + p;
+    let back = end - 1;
+    return back.x + back.y + Int(end - p);
+}
+]=] 42 "GEP" "BackGEP" "Distance")
+
+compare([=[
+func add(p: *Int, n: Int) -> Int {
+    if (n == 0) { return *p; }
+    *p += 2;
+    return add(p, n - 1);
+}
+func main() -> Int {
+    let x = 32;
+    add(&x, 5);
+    return x;
+}
+]=] 42 "Store" "Load")
 
 compare([=[
 struct Pair { let x: Int; let y: Int; }
@@ -196,7 +265,7 @@ func main() -> Int {
     if (same(false, false)) { n = -n; } else { n = 0; }
     return 9 - n;
 }
-]=] 14 "Bool = Equal" "Bool = NotEqual" "phi")
+]=] 14 "Bool = Not %" "Int = Negate %" "Bool = NotEqual" "phi")
 
 compare([=[
 func main() -> Int {
@@ -235,13 +304,74 @@ function(reject source expected)
         message(FATAL_ERROR "Expected ${expected} with no partial output, got ${status} ${ir} ${error}")
     endif()
 endfunction()
+reject("func escape() -> *Int { let x = 1; return &x; }" "Pointer results may escape local storage")
+reject("struct P { let x: Int; } func f(p: *const P) -> Int { p.x = 1; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; return p.x; }" "Field assignment type mismatch")
 reject("struct P { let x: Float; } func main() -> Int { let p = P(1.0); return 1; }" "Expected Int, Int64, Bool, String or nonempty plain record")
-compare("func main() -> Int { if (2147483648 > 2147483647) { return 1; } return 0; }" 1 "Int64 = int64" "Extend")
+compare("func main() -> Int { if (2147483648 > Int64(2147483647)) { return 17; } return 0; }" 17 "Int64 = int64" "Extend")
 reject("func main() -> Int { return true; }" "Return type mismatch")
-reject("func main() -> Int { return 12 / 2; }" "Unsupported scalar operator")
+compare([=[
+func main() -> Int {
+    let x = 5;
+    let mix = ((~x & 15) | (1 << 4)) ^ (12 >> 2);
+    let n = -13;
+    return mix + (n / 3) - (n % 3);
+}
+]=] 22 "Complement %" "BitAnd" "BitOr" "BitXor" "ShiftLeft" "ShiftRight" "Divide" "Remainder")
 reject("func main() -> Int { let x: Int; x = 7; return x; }" "Scalar locals require")
+
+compare([=[
+func makeAdder(x: Int) -> Fn(Int, Int) { return (n: Int) => x + n; }
+func apply(f: Fn(Int, Int), n: Int) -> Int { return f(n); }
+func inc(n: Int) -> Int { return n + 1; }
+func main() -> Int {
+    let a = makeAdder(10);
+    let b = makeAdder(20);
+    let f: Fn(Int, Int) = inc;
+    if (a(1) == 11) { f = b; }
+    return apply(f, a(12));
+}
+]=] 42 SSA_ONLY "Closure" "IndirectCall" "phi")
+
+compare([=[
+func main() -> Int {
+    let x = 10;
+    let outer: Fn(Int, Fn(Int, Int)) = (n: Int) => (m: Int) => x + x + n + m;
+    x = 0;
+    let inner = outer(12);
+    let twice: Fn(Int, Int) = (n: Int) => inner(n);
+    return twice(10);
+}
+]=] 42 SSA_ONLY "lambda" "IndirectCall")
+
+compare([=[
+func main() -> Int {
+    let x = 0;
+    for (let i = 0; i < 4; i++) {
+        defer x = x * 2;
+        defer x += 1;
+        if (i == 0) { continue; }
+        if (i == 2) { break; }
+    }
+    defer x = 0;
+    return x;
+}
+]=] 14 "Multiply" "phi")
+
+compare([=[
+func choose(x: Int) -> Fn(Int, Int) {
+    let g: Fn(Int, Int) = (n: Int) => n + x;
+    let h: Fn(Int, Int) = (x: Int) => x + 100;
+    defer g = h;
+    return g;
+}
+func main() -> Int {
+    let add = choose(2);
+    let other = choose(7);
+    return add(other(33));
+}
+]=] 42 SSA_ONLY "Closure" "IndirectCall")
 
 # The entry package owns main. Imported functions retain distinct bindings.
 file(WRITE "${work}/lib/other.e" "func main() -> Int { return 99; }")
@@ -256,10 +386,27 @@ endfunction()
 reject_llvm("missing func main")
 file(WRITE "${path}" "func main(x: Int) -> Int { return x; }")
 reject_llvm("expected one func main")
-file(WRITE "${path}" "func main() -> Int { return 12 / 2; }")
-reject_llvm("Unsupported scalar operator")
+file(WRITE "${path}" "func main() -> Int { let x: Int; x = 7; return x; }")
+reject_llvm("Scalar locals require")
 file(WRITE "${path}" "import lib.other; func main() -> Int { return 42; }")
 check_llvm("${work}/app" 42)
+file(WRITE "${path}" "func main() -> Int { let f: Fn(Int, Int) = (x: Int) => x; return f(42); }")
+reject_llvm("cannot emit LLVM IR")
+# Even an unused function parameter must not silently become i32.
+file(WRITE "${path}" "func ignore(f: Fn(Int, Int)) -> Int { return 1; } func main() -> Int { return 0; }")
+reject_llvm("cannot emit LLVM IR")
+
+# A tuple result and an escaping closure have independent snapshot lifetimes.
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func pair(n: Int) -> Pair { return Pair(n, 2); }
+func add(n: Int) -> Fn(Int, Int) { return (x: Int) => x + n; }
+func main() -> Int {
+    let f = add(10);
+    let p = pair(30);
+    return f(p.x) + p.y;
+}
+]=] 42 SSA_ONLY "Tuple:II = Pack" "Extract" "Closure" "IndirectCall")
 
 compare([=[
 struct Word { let s: String; }
@@ -311,3 +458,4 @@ func main() -> Int {
 }
 ]=] 5 "Tuple:SI" "Extract")
 reject([=[func main() -> Int { return len("x"[true:]); }]=] "Expected Int slice bounds")
+reject([=[func main() -> Int { let a = ["a", "b"]; a[0] = "c"; return 0; }]=] "Unsupported array element update")

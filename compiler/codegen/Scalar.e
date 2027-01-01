@@ -5,6 +5,7 @@ import compiler.ir.lowering;
 import std.strings;
 
 @private func llvmType(kind: String) -> String {
+    if (startsWith(kind, "*")) { return "ptr"; }
     if (kind == "Int64") { return "i64"; }
     let count = stringCount(kind);
     if (count > 0) { return "<" + toString(count) + " x ptr>"; }
@@ -44,6 +45,13 @@ import std.strings;
     if (op == "Add") { return "add"; }
     if (op == "Subtract") { return "sub"; }
     if (op == "Multiply") { return "mul"; }
+    if (op == "Divide") { return "sdiv"; }
+    if (op == "Remainder") { return "srem"; }
+    if (op == "BitAnd") { return "and"; }
+    if (op == "BitOr") { return "or"; }
+    if (op == "BitXor") { return "xor"; }
+    if (op == "ShiftLeft") { return "shl"; }
+    if (op == "ShiftRight") { return "ashr"; }
     if (op == "Equal") { return "icmp eq"; }
     if (op == "NotEqual") { return "icmp ne"; }
     if (op == "Less") { return "icmp slt"; }
@@ -56,6 +64,33 @@ import std.strings;
 @private func instruction(out: StringBuilder, f: ScalarFlow, id: Int, entry: Int) -> Bool {
     let inst = f.code.getOr(id, intValue(-1, 0));
     if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool" || inst.op == "string" || inst.op == "int64") { return true; }
+    let result = "%v" + toString(id);
+    if (inst.op == "Alloca") { return true; }
+    if (inst.op == "Store") {
+        return out.append("  store " + typed(f, inst.right) + ", ptr " + value(f, inst.left) + "\n");
+    }
+    if (inst.op == "Load") {
+        return out.append("  " + result + " = load " + llvmType(inst.kind) + ", ptr " + value(f, inst.left) + "\n");
+    }
+    if (inst.op == "FieldGEP") {
+        return out.append("  " + result + " = getelementptr i32, ptr " + value(f, inst.left) +
+            ", i64 " + toString(inst.right) + "\n");
+    }
+    if (inst.op == "GEP" || inst.op == "BackGEP") {
+        let stride = len(inst.kind) - 1;
+        if (inst.op == "BackGEP") { stride = 0 - stride; }
+        return out.append("  " + result + ".index = sext i32 " + value(f, inst.right) + " to i64\n" +
+            "  " + result + ".cells = mul i64 " + result + ".index, " + toString(stride) + "\n" +
+            "  " + result + " = getelementptr i32, ptr " + value(f, inst.left) + ", i64 " + result + ".cells\n");
+    }
+    if (inst.op == "Distance") {
+        let base = f.code.getOr(inst.left, intValue(-1, 0));
+        return out.append("  " + result + ".lhs = ptrtoint ptr " + value(f, inst.left) + " to i64\n" +
+            "  " + result + ".rhs = ptrtoint ptr " + value(f, inst.right) + " to i64\n" +
+            "  " + result + ".bytes = sub i64 " + result + ".lhs, " + result + ".rhs\n" +
+            "  " + result + ".count = sdiv i64 " + result + ".bytes, " + toString(4 * (len(base.kind) - 1)) + "\n" +
+            "  " + result + " = trunc i64 " + result + ".count to i32\n");
+    }
     let dest = "  %v" + toString(id) + " = ";
     let tmp = "%tmp" + toString(id);
     if (inst.op == "Extend") { return out.append(dest + "sext " + typed(f, inst.left) + " to i64\n"); }
@@ -118,6 +153,10 @@ import std.strings;
         }
         return out.append(")\n");
     }
+    if (inst.op == "Negate") { return out.append("sub i32 0, " + value(f, inst.left) + "\n"); }
+    if (inst.op == "Complement" || inst.op == "Not") {
+        return out.append("xor " + typed(f, inst.left) + ", -1\n");
+    }
     let op = opcode(inst.op);
     return op != "" && out.append(op + " " + typed(f, inst.left) + ", " + value(f, inst.right) + "\n");
 }
@@ -132,12 +171,15 @@ import std.strings;
 specialize BlockValues = std.Vector(FlowQueue);
 
 @private func functionIR(out: StringBuilder, f: ScalarFlow, sig: ScalarSignature, entry: Int) -> Bool {
+    if (startsWith(sig.result, "Fn(")) { return false; }
     let linkage = "internal ";
     if (sig.binding == entry) { linkage = ""; }
     if (!out.append("define " + linkage + llvmType(sig.result) + " " + symbol(sig.binding, entry) + "(")) { return false; }
     for (let i = 0; i < sig.parameters.size(); i++) {
+        let kind = sig.parameters.getOr(i, "");
+        if (startsWith(kind, "Fn(")) { return false; }
         if (i > 0 && !out.append(", ")) { return false; }
-        if (!out.append(llvmType(sig.parameters.getOr(i, "")) + " %v" + toString(i))) { return false; }
+        if (!out.append(llvmType(kind) + " %v" + toString(i))) { return false; }
     }
     if (!out.append(") {\n")) { return false; }
 
@@ -154,6 +196,14 @@ specialize BlockValues = std.Vector(FlowQueue);
     }
     for (let i = 0; i < f.blocks.size(); i++) {
         if (!out.append("b" + toString(i) + ":\n")) { return false; }
+        // One slot per address-taken local per invocation, including loops.
+        if (i == 0) {
+            for (let j = 0; j < f.code.size(); j++) {
+                let local = f.code.getOr(j, intValue(-1, 0));
+                if (local.op == "Alloca" && !out.append("  %v" + toString(j) +
+                    " = alloca i32, i32 " + toString(len(local.kind) - 1) + "\n")) { return false; }
+            }
+        }
         let group = groups.getOr(i, makeFlowQueue());
         for (let j = 0; j < group.size(); j++) {
             if (!instruction(out, f, group.getOr(j, -1), entry)) { return false; }
