@@ -788,7 +788,7 @@ func main() -> Int {
 ]=])
 elite(0 --emit-ir client/fold_parity.e)
 foreach(entry host main)
-    if(NOT log MATCHES "ReturnStmt [^ ]*::@${entry}#[0-9]+ (%[0-9]+) ")
+    if(NOT log MATCHES "ReturnStmt [^\r\n]*::@${entry}#[0-9]+ (%[0-9]+) ")
         message(FATAL_ERROR "Missing ${entry} return: ${log}")
     endif()
     set(value "${CMAKE_MATCH_1}")
