@@ -75,6 +75,10 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
                 "-DCC=${ELITE_CC}" "-DOPT=${ELITE_OPT}"
                 -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckCFunction.cmake")
             set_tests_properties(BootstrapCFunction PROPERTIES LABELS "bootstrap;integration" TIMEOUT 90)
+            add_test(NAME BootstrapCHeader COMMAND ${CMAKE_COMMAND}
+                -DELITE=$<TARGET_FILE:elite_cli> -DDRIVER=$<TARGET_FILE:elite_bootstrap>
+                -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckCHeader.cmake")
+            set_tests_properties(BootstrapCHeader PROPERTIES LABELS "bootstrap;integration" TIMEOUT 90)
             function(add_elite_unit_suite suite expected)
                 foreach(driver IN ITEMS elite_cli elite_bootstrap)
                     set(name "LibraryTest.${driver}.${suite}")

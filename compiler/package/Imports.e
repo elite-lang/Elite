@@ -1,7 +1,7 @@
 import std.strings;
 
 // A lexical pass for source dependencies before the full parser is available.
-struct SourceImport { let name: String; let start: Int; }
+struct SourceImport { let name: String; let start: Int; let local: Bool; }
 specialize SourceImports = std.Vector(SourceImport);
 struct SyntaxSite { let name: String; let start: Int; let next: Int; let end: Int; let depth: Int; }
 specialize SyntaxSites = std.Vector(SyntaxSite);
@@ -35,7 +35,7 @@ specialize SyntaxSites = std.Vector(SyntaxSite);
 
 // Both scans must agree on the distinction between ordinary and syntax imports.
 // Return the first malformed import offset, or -1 on success.
-func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites) -> Int {
+func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites, localPackages: Bool = false) -> Int {
     let depth = 0;
     let i = 0;
     let boundary = true;
@@ -79,7 +79,7 @@ func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites) -> 
             let path = layoutEnd(s, i + 6);
             if (initial(s.byteAt(path))) { extension = true; i = path; }
         }
-        if (depth != 0 && !extension) {
+        if (depth != 0 && !extension && !localPackages) {
             if (quoted) { i--; }
             continue;
         }
@@ -106,7 +106,10 @@ func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites) -> 
             if (s.byteAt(i) != 59) { return token; }
             i++;
         }
-        if (!packages.push(SourceImport(name, begin))) { return token; }
+        // Local inference is enabled by the statement checker and does not
+        // need to be loaded as a module-wide policy.
+        if (depth != 0 && name == "inference") { continue; }
+        if (!packages.push(SourceImport(name, begin, depth != 0))) { return token; }
         boundary = quoted;
     }
     return -1;

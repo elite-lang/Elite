@@ -78,12 +78,13 @@ func describeFields(s: Scope, id: Int, ty: String) -> RuleValue {
 
 // Intern by ordered shape within the invoking module. Synthetic declarations
 // use the normal record path so field binding and typed IR agree on identity.
-func generatedType(s: Scope, id: Int, fields: MetaFields) -> RuleValue {
+func generatedType(s: Scope, id: Int, fields: MetaFields, declaration: Int = 0, specialization: String = "") -> RuleValue {
     let a = s.analysis;
     let t = a.tree;
     let bad = RuleValue("error", "", 0);
     if (fields.size() == 0) { reject(s, id, "recordOf expects nonempty Fields"); return bad; }
-    let key = toString(s.unit);
+    // Local declarations remain distinct even when their field shapes coincide.
+    let key = toString(s.unit) + ":" + toString(declaration) + specialization;
     let seen = makeTypeArgs();
     for (let i = 0; i < fields.size(); i++) {
         let field = fields.getOr(i, MetaField("", "", false));
@@ -109,6 +110,11 @@ func generatedType(s: Scope, id: Int, fields: MetaFields) -> RuleValue {
         let data = makeAstValues();
         data.push(astChild("name", makeNameNode(t, span, "Identifier", field.name)));
         data.push(astChild("type", makeNameNode(t, span, "NamedType", field.ty)));
+        if (declaration != 0) {
+            let source = astAt(t, childOf(t, declaration, "body"), i).child;
+            let init = childOf(t, source, "initializer");
+            if (init != 0) { data.push(astChild("initializer", init)); }
+        }
         let decl = astMake(t, "VarDecl", span, data);
         if (decl.id == 0) { reject(s, id, decl.error); return bad; }
         a.types.put(decl.id, field.ty);

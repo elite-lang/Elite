@@ -1,3 +1,4 @@
+import compiler.driver.CHeader;
 import compiler.codegen.llvm.Native;
 import compiler.elp.AstCodec;
 import compiler.package;
@@ -21,7 +22,7 @@ import std.strings;
 }
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --run [--load library] <input> [-- args...] | --typed-ir <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
+    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | [--diagnostics=plain|pretty] --check <entry> | --emit-c-header <entry> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --run [--load library] <input> [-- args...] | --typed-ir <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
 }
 
 @private func sources(root: String) -> Int {
@@ -101,6 +102,14 @@ func runDriver() -> Int {
     let build = count == 5 && cmd == "--build" && argument(3).text == "-o" && argument(4).text != "";
     let run = cmd == "--run";
     let input = 1;
+    let style = "";
+    if (cmd == "--diagnostics=pretty" || cmd == "--diagnostics=plain") {
+        if (count != 3 || argument(1).text != "--check") { eprintln(usage()); return 2; }
+        style = "plain";
+        if (cmd == "--diagnostics=pretty") { style = "pretty"; }
+        cmd = "--check";
+        input = 2;
+    }
     let library = "";
     if (run) {
         if (argument(1).text == "--load") {
@@ -112,7 +121,7 @@ func runDriver() -> Int {
             return 2;
         }
     }
-    let implicit = run || (cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types")));
+    let implicit = run || style != "" || (cmd == "--emit-c-header" && count == 2) || (cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types")));
     if (build || implicit || (count == 3 && (cmd == "--typed-ir" || cmd == "--ssa" || cmd == "--emit-llvm" || cmd == "--types"
         || (cmd == "--check" && !startsWith(argument(2).text, "--"))))) {
         let grammar = indexSource("Elite.sdf3", "");
@@ -135,7 +144,10 @@ func runDriver() -> Int {
             if (build) { output = argument(4).text; }
             return processSSA(lr, bindings, entry, ScalarOptions(cmd, output, library, first), grammar);
         }
-        return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3), grammar);
+        if (cmd == "--emit-c-header") { return emitCHeader(lr, bindings, entry, grammar); }
+        let dump = cmd == "--types" || (implicit && input == 1 && count == 3);
+        if (style == "" && implicit && !dump) { style = "plain"; }
+        return analyzeEntry(lr, bindings, entry, dump, grammar, style);
     }
     if (count == 1 && cmd == "--help") {
         if (!println(usage())) { return 1; }

@@ -195,9 +195,13 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                 if (lo < 0 || lo > hi || hi > len(src)) { return -1008; }
                 v = program.literals.size();
                 program.literals.push(src[lo:hi]);
-            } else if ((op == "Equal" || op == "NotEqual") && lhs.kind == "String") {
-                let same = program.literals.getOr(x, "") == program.literals.getOr(y, "");
-                if (same == (op == "Equal")) { v = 1; }
+            } else if (lhs.kind == "String" && (op == "Equal" || op == "NotEqual" ||
+                        op == "Less" || op == "LessEqual" || op == "Greater" || op == "GreaterEqual")) {
+                let l = program.literals.getOr(x, "");
+                let r = program.literals.getOr(y, "");
+                if ((op == "Equal" && l == r) || (op == "NotEqual" && l != r) ||
+                    (op == "Less" && l < r) || (op == "LessEqual" && l <= r) ||
+                    (op == "Greater" && l > r) || (op == "GreaterEqual" && l >= r)) { v = 1; }
             }
             else if (op == "int64" || op == "Extend") {
                 v = wide.size();

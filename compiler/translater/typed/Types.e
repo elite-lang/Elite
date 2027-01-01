@@ -41,9 +41,33 @@ func resolveType(m: TypedModule, a: Analysis, site: Int, name: String) -> Int {
     }
     let unit = fileOf(a.tree, site);
     let visible = a.imports.getOr(unit, makeAssigned());
-    let scope = Scope(a, unit, visible, makeSymbols(), makeAssigned(), "", false, true, 0, makeTypeArgs(), makeNodeTypes());
+    let scope = Scope(a, unit, visible, makeSymbols(), makeAssigned(), "", false, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
     let decl = recordFor(scope, ty);
+    if (a.names.metadata.contains(decl)) {
+        report(a, site, "Compile-time record used at runtime: " + ty);
+        return 0;
+    }
     if (decl != 0) { return m.symbols.getOr(decl, 0); }
+    // A generic declaration may feed several layouts. Intern the concrete
+    // application, never overwrite the shared field declaration's type.
+    let family = familyName(ty);
+    if (family != "") {
+        let template = genericRecord(scope, family);
+        if (template > 0) {
+            let key = "application:" + toString(template) + ":" + ty;
+            if (m.keys.contains(key)) { return m.keys.getOr(key, 0); }
+            let layout = layoutForType(scope, site, ty);
+            let fields = makeIRFields();
+            let result = intern(m, key, TypeInfo("record", ty, template, 0, 0, fields));
+            let body = astNode(a.tree, layout.body);
+            for (let i = 0; i < body.count; i++) {
+                let item = astAt(a.tree, layout.body, i);
+                let fieldType = resolveType(m, a, site, recordField(a.tree, layout, item.child));
+                if (fieldType == 0 || !fields.push(IRField(item.child, declName(a.tree, item.child), fieldType))) { return 0; }
+            }
+            return result;
+        }
+    }
     report(a, site, "Unsupported Typed IR type: " + ty);
     return 0;
 }
@@ -70,7 +94,7 @@ func declareTypes(m: TypedModule, a: Analysis) -> Bool {
     // Reserve nominal identities before resolving forward and recursive references.
     for (let i = 0; i < a.records.size(); i++) {
         let decl = a.records.getOr(i, 0);
-        if (kindOf(t, decl) == "GenericStructDecl") { continue; }
+        if (kindOf(t, decl) == "GenericStructDecl" || a.names.metadata.contains(decl)) { continue; }
         let kind = "record";
         if (kindOf(t, decl) == "UnionDecl") { kind = "union"; }
         if (kindOf(t, decl) == "EnumDecl") { kind = "enum"; }
@@ -81,7 +105,7 @@ func declareTypes(m: TypedModule, a: Analysis) -> Bool {
     }
     for (let i = 0; i < a.records.size(); i++) {
         let decl = a.records.getOr(i, 0);
-        if (kindOf(t, decl) == "GenericStructDecl") { continue; }
+        if (kindOf(t, decl) == "GenericStructDecl" || a.names.metadata.contains(decl)) { continue; }
         let info = typeAt(m, m.symbols.getOr(decl, 0));
         let layout = recordLayout(a, decl);
         let body = layout.body;
