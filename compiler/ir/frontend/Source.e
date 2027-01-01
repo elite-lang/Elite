@@ -15,6 +15,7 @@ struct Projection {
     let events: Events;
     let actions: Symbols;
     let fields: FieldSlots;
+    let memory: FieldSlots;
     let layout: StringBuilder;
 }
 
@@ -71,11 +72,73 @@ struct Projection {
     return found;
 }
 
+// Memory is private to the bootstrap program. A layout describes the
+// consecutive four-byte cells of a record in declaration order.
+@private func layout(a: Analysis, id: Int, ty: String, depth: Int = 0) -> String {
+    if (ty == "Int") { return "I"; }
+    if (ty == "Bool") { return "B"; }
+    if (depth >= 64 || depth >= a.records.size() || pointerBase(ty) != "") {
+        report(a, id, "Unsupported addressable type " + ty);
+        return "";
+    }
+    let body = recordBody(a, id, ty);
+    let result = "";
+    for (let i = 0; i < astNode(a.tree, body).count && a.issues.size() == 0; i++) {
+        let field = astAt(a.tree, body, i).child;
+        result = result + layout(a, id, a.types.getOr(field, ""), depth + 1);
+        if (len(result) > 1024) { report(a, id, "Record exceeds 1024 scalar fields"); }
+    }
+    return result;
+}
+
+@private func markAddresses(p: Projection, id: Int) -> Void {
+    let a = p.model;
+    let t = a.tree;
+    if (kindOf(t, id) == "UnaryExpr" && textOf(t, id, "op") == "&") {
+        let base = childOf(t, id, "operand");
+        while (kindOf(t, base) == "MemberExpr") { base = childOf(t, base, "object"); }
+        if (pointerBase(a.types.getOr(base, "")) == "") {
+            let decl = a.bindings.getOr(base, 0);
+            if (kindOf(t, decl) != "VarDecl" && kindOf(t, decl) != "ConstDecl") {
+                report(a, id, "Expected addressable local");
+                return;
+            }
+            p.memory.put(toString(decl), 1);
+        }
+    }
+    for (let i = 0; i < astNode(t, id).count; i++) {
+        let child = astAt(t, id, i).child;
+        if (child > 0) { markAddresses(p, child); }
+    }
+}
+
+@private func memoryTransfer(p: Projection, id: Int, slot: Int, ty: String, op: String) -> Int {
+    let shape = layout(p.model, id, ty);
+    for (let i = 0; i < len(shape); i++) {
+        let index = i;
+        if (op == "write") { index = len(shape) - 1 - i; }
+        emit(p, id, "read", slot);
+        if (len(shape) > 1) { emit(p, id, "field*" + shape[index:index + 1], index); }
+        if (op == "read") { emit(p, id, "Load"); }
+        else { emit(p, id, "Store"); }
+    }
+    return len(shape);
+}
+
 // Constructors leave all leaves on the stack in declaration order. Store
 // in reverse order so that the entire RHS is evaluated before any mutation.
 @private func transfer(p: Projection, id: Int, slot: Int, ty: String, op: String, depth: Int = 0) -> Int {
     let a = p.model;
     if (a.issues.size() != 0) { return 0; }
+    if ((op == "read" || op == "write") && p.memory.contains(toString(slot))) {
+        return memoryTransfer(p, id, slot, ty, op);
+    }
+    if (pointerBase(ty) != "") {
+        if (depth != 0) { report(a, id, "Pointer fields cannot escape into records"); return 0; }
+        if (op == "param") { emit(p, id, "param*" + layout(a, id, pointerBase(ty)), slot); }
+        else if (op != "width") { emit(p, id, op, slot); }
+        return 1;
+    }
     if (flowValueType(ty)) {
         if (depth > 0 && ty != "Int" && ty != "Bool") { report(a, id, "Unsupported function field"); return 0; }
         if (op == "param") { emit(p, id, "param" + ty, slot); }
@@ -119,10 +182,34 @@ struct Projection {
     let t = a.tree;
     let kind = kindOf(t, id);
     if (kind == "Identifier") { return a.bindings.getOr(id, 0); }
+    if (kind == "UnaryExpr" && textOf(t, id, "op") == "*") {
+        expression(p, childOf(t, id, "operand"));
+        emit(p, id, "write", id);
+        p.memory.put(toString(id), 1);
+        return id;
+    }
     if (kind == "MemberExpr") {
-        let parent = place(p, childOf(t, id, "object"));
+        let object = childOf(t, id, "object");
+        let owner = a.types.getOr(object, "");
+        let parent = 0;
+        if (pointerBase(owner) != "") { expression(p, object); owner = pointerBase(owner); }
+        else { parent = place(p, object); }
         let field = a.bindings.getOr(childOf(t, id, "member"), 0);
         if (field == 0) { report(a, id, "Missing record field binding"); return 0; }
+        if (parent == 0 || p.memory.contains(toString(parent))) {
+            if (parent != 0) { emit(p, id, "read", parent); }
+            let body = recordBody(a, id, owner);
+            let offset = 0;
+            for (let i = 0; i < astNode(t, body).count; i++) {
+                let item = astAt(t, body, i).child;
+                if (item == field) { break; }
+                offset += len(layout(a, id, a.types.getOr(item, "")));
+            }
+            emit(p, id, "field*" + layout(a, id, a.types.getOr(field, "")), offset);
+            emit(p, id, "write", id);
+            p.memory.put(toString(id), 1);
+            return id;
+        }
         return fieldSlot(p, parent, field);
     }
     // Projecting a temporary must still evaluate all its arguments once.
@@ -138,7 +225,26 @@ struct Projection {
     let node = astNode(t, id);
     let kind = node.kind;
     let ty = a.types.getOr(id, "");
-    if (!flowValueType(ty)) {
+    if (kind == "UnaryExpr" && textOf(t, id, "op") == "&") {
+        let slot = place(p, childOf(t, id, "operand"));
+        if (!p.memory.contains(toString(slot))) { report(a, id, "Expected addressable local"); return; }
+        emit(p, id, "read", slot);
+        return;
+    }
+    if (kind == "UnaryExpr" && textOf(t, id, "op") == "*") {
+        transfer(p, id, place(p, id), ty, "read");
+        return;
+    }
+    if (kind == "BinaryExpr" && pointerBase(ty) != "") {
+        let lhs = childOf(t, id, "left");
+        expression(p, lhs);
+        expression(p, childOf(t, id, "right"));
+        if (textOf(t, id, "op") == "-") { emit(p, id, "Retreat"); }
+        else if (a.types.getOr(lhs, "") == "Int") { emit(p, id, "OffsetFirst"); }
+        else { emit(p, id, "Advance"); }
+        return;
+    }
+    if (!flowValueType(ty) && pointerBase(ty) == "") {
         if (recordBody(a, id, ty) == 0) { return; }
     }
     if (kind == "IntLiteral" || kind == "BoolLiteral") {
@@ -157,7 +263,10 @@ struct Projection {
     }
     if (kind == "LambdaExpr") {
         let slots = a.captures.getOr(id, makeSymbols());
-        for (let i = 0; i < slots.size(); i++) { emit(p, id, "read", slots.getOr(i, 0)); }
+        for (let i = 0; i < slots.size(); i++) {
+            let captured = slots.getOr(i, 0);
+            transfer(p, id, captured, a.types.getOr(captured, ""), "read");
+        }
         emit(p, id, "arity", slots.size());
         emit(p, id, "closure" + ty, id);
         return;
@@ -179,6 +288,21 @@ struct Projection {
     if (kind == "CallExpr") {
         let callee = childOf(t, id, "callee");
         let fn = a.bindings.getOr(callee, 0);
+        if (textOf(t, callee, "name") == "Int") {
+            for (let i = 0; i < node.count; i++) {
+                let item = astAt(t, id, i);
+                if (item.field != "arguments") { continue; }
+                let diff = item.child;
+                let left = childOf(t, diff, "left");
+                if (kindOf(t, diff) == "BinaryExpr" && textOf(t, diff, "op") == "-" &&
+                    pointerBase(a.types.getOr(left, "")) != "") {
+                    expression(p, left);
+                    expression(p, childOf(t, diff, "right"));
+                    emit(p, id, "Distance");
+                    return;
+                }
+            }
+        }
         let constructor = kindOf(t, fn) == "StructDecl";
         let direct = fn != 0 && kindOf(t, fn) == "FunctionDecl";
         if (!direct && !constructor) { expression(p, callee); }
@@ -235,8 +359,8 @@ struct Projection {
         let slot = place(p, target);
         if (slot == 0 || (op != "=" && code == "")) { report(a, id, "Unsupported scalar update"); return; }
         // A postfix expression leaves the old value underneath the update.
-        if (kind == "PostfixExpr") { emit(p, id, "read", slot); }
-        if (op != "=") { emit(p, id, "read", slot); }
+        if (kind == "PostfixExpr") { transfer(p, id, slot, ty, "read"); }
+        if (op != "=") { transfer(p, id, slot, ty, "read"); }
         if (kind == "PostfixExpr") { emit(p, id, "int", 1); }
         else { expression(p, childOf(t, id, "value")); }
         if (op != "=") { emit(p, id, code); }
@@ -283,6 +407,10 @@ struct Projection {
     } else if (kind == "VarDecl" || kind == "ConstDecl") {
         let init = childOf(t, id, "initializer");
         if (init == 0) { report(a, id, "Scalar locals require an initializer"); return; }
+        if (p.memory.contains(toString(id))) {
+            emit(p, id, "alloc*" + layout(a, id, a.types.getOr(id, "")));
+            emit(p, id, "write", id);
+        }
         expression(p, init);
         transfer(p, id, id, a.types.getOr(id, ""), "write");
     } else if (kind == "ExprStmt") {
@@ -328,12 +456,16 @@ func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> Flo
     for (let i = 0; i < named + a.captures.size() && a.issues.size() == 0; i++) {
         let fn = sourceFunction(a, i);
         let file = files.getOr(fileOf(t, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
-        let p = Projection(a, file, makeEvents(), makeSymbols(), makeFieldSlots(), stringBuilder());
+        let p = Projection(a, file, makeEvents(), makeSymbols(), makeFieldSlots(), makeFieldSlots(), stringBuilder());
         let result = annotation(t, fn, "result");
         let body = childOf(t, fn, "body");
         if (i >= named) {
             let parts = fnParts(a.types.getOr(fn, ""));
             result = parts.getOr(parts.size() - 1, "");
+        }
+        if (pointerBase(result) != "") {
+            report(a, fn, "Pointer results may escape local storage");
+            break;
         }
         if (body == 0) {
             report(a, fn, "Expected a scalar function definition");
@@ -352,6 +484,7 @@ func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> Flo
             let param = params.getOr(j, 0);
             transfer(p, param, param, a.types.getOr(param, ""), "param");
         }
+        markAddresses(p, body);
         if (i < named) { statement(p, body, 0, 0); }
         else {
             expression(p, body);

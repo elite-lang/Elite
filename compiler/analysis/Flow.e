@@ -1,4 +1,5 @@
 import compiler.sema.Shapes;
+import std.strings;
 import compiler.ir.flow;
 import std.bitset;
 
@@ -147,6 +148,14 @@ func flowValueType(kind: String) -> Bool {
     return true;
 }
 
+@private func addressType(ty: String) -> Bool {
+    if (!startsWith(ty, "*") || len(ty) < 2 || len(ty) > 1025) { return false; }
+    for (let i = 1; i < len(ty); i++) {
+        if (ty[i:i + 1] != "I" && ty[i:i + 1] != "B") { return false; }
+    }
+    return true;
+}
+
 @private func checkInstruction(blocks: FlowBlocks, code: Instructions, types: SlotTypes,
                                id: Int, inst: Instruction, signatures: Signatures) -> String {
     if (inst.op == "Pack") {
@@ -215,6 +224,36 @@ func flowValueType(kind: String) -> Bool {
         return "";
     }
     if (inst.inputs.size() != 0) { return "unexpected predecessor"; }
+    if (inst.op == "Alloca") {
+        if (!addressType(inst.kind) || inst.left != -1 || inst.right != 0) { return "invalid allocation"; }
+        return "";
+    }
+    if (inst.op == "FieldGEP" || inst.op == "Load" || inst.op == "Store" ||
+        inst.op == "GEP" || inst.op == "BackGEP" || inst.op == "Distance") {
+        let ptr = types.getOr(inst.left, "");
+        if (!addressType(ptr) || !available(blocks, code, inst.left, inst.block, id)) { return "invalid address"; }
+        if (inst.op == "FieldGEP") {
+            if (!addressType(inst.kind) || inst.right < 0 || inst.right > len(ptr) - len(inst.kind) ||
+                ptr[inst.right + 1:inst.right + len(inst.kind)] != inst.kind[1:len(inst.kind)]) {
+                return "invalid field offset";
+            }
+            return "";
+        }
+        let leaf = "Int";
+        if (ptr == "*B") { leaf = "Bool"; }
+        if (inst.op == "Load") {
+            if (len(ptr) != 2 || inst.right != -1 || inst.kind != leaf) { return "invalid load"; }
+            return "";
+        }
+        if (!available(blocks, code, inst.right, inst.block, id)) { return "unavailable memory operand"; }
+        let rhs = types.getOr(inst.right, "");
+        if (inst.op == "Store") {
+            if (len(ptr) != 2 || inst.kind != "Void" || rhs != leaf) { return "invalid store"; }
+        } else if (inst.op == "Distance") {
+            if (rhs != ptr || inst.kind != "Int") { return "invalid pointer difference"; }
+        } else if (rhs != "Int" || inst.kind != ptr) { return "invalid pointer offset"; }
+        return "";
+    }
     if (inst.op == "parameter") {
         if (inst.block != 0 || inst.left != id || inst.right != -1) { return "invalid parameter"; }
         return "";
@@ -242,7 +281,7 @@ func flowValueType(kind: String) -> Bool {
         inst.op == "NotEqual" || inst.op == "Greater" || inst.op == "GreaterEqual";
     if (!arithmetic && !comparison) { return "unknown instruction"; }
     let operand = types.getOr(inst.left, "");
-    let boolEquality = operand == "Bool" && (inst.op == "Equal" || inst.op == "NotEqual");
+    let boolEquality = (operand == "Bool" || addressType(operand)) && (inst.op == "Equal" || inst.op == "NotEqual");
     if ((arithmetic && inst.kind != "Int") || (comparison && inst.kind != "Bool") ||
         (operand != "Int" && !boolEquality) || types.getOr(inst.right, "") != operand) {
         return "invalid binary types";
@@ -278,7 +317,8 @@ func verifyLinkedSSA(blocks: FlowBlocks, code: Instructions, result: String, sig
             if (started.contains(inst.block)) { return invalidFlow(inst.block, i, "late phi"); }
         } else { started.add(inst.block); }
         let aggregate = (inst.op == "Pack" || inst.op == "DirectCall") && tupleWidth(inst.kind) > 0;
-        if ((!flowValueType(inst.kind) && !aggregate) || !types.push(inst.kind)) {
+        if ((!flowValueType(inst.kind) && !aggregate && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
+            !types.push(inst.kind)) {
             return invalidFlow(inst.block, i, "invalid value type");
         }
     }

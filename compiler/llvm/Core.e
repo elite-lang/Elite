@@ -58,6 +58,7 @@ func LLVMPointerTypeInContext(ctx: *Void, space: Int) -> *Void;
 func LLVMVoidTypeInContext(ctx: *Void) -> *Void;
 func LLVMStructTypeInContext(ctx: *Void, fields: **Void, count: Int, packed: Int) -> *Void;
 func LLVMBuildExtractValue(b: *Void, value: *Void, index: Int, name: String) -> *Void;
+func LLVMArrayType2(element: *Void, count: Int64) -> *Void;
 func LLVMBuildGEP2(b: *Void, ty: *Void, base: *Void, indices: **Void, count: Int, name: String) -> *Void;
 func LLVMBuildRetVoid(b: *Void) -> *Void;
 func LLVMCreateTypeAttribute(ctx: *Void, kind: Int, ty: *Void) -> *Void;

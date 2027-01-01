@@ -5,6 +5,7 @@ import compiler.ir.lowering;
 import std.strings;
 
 @private func llvmType(kind: String) -> String {
+    if (startsWith(kind, "*")) { return "ptr"; }
     if (kind == "Bool") { return "i1"; }
     let width = tupleWidth(kind);
     if (width == 0) { return "i32"; }
@@ -58,6 +59,33 @@ import std.strings;
 @private func instruction(out: StringBuilder, f: ScalarFlow, id: Int, entry: Int) -> Bool {
     let inst = f.code.getOr(id, intValue(-1, 0));
     if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool") { return true; }
+    let result = "%v" + toString(id);
+    if (inst.op == "Alloca") { return true; }
+    if (inst.op == "Store") {
+        return out.append("  store " + typed(f, inst.right) + ", ptr " + value(f, inst.left) + "\n");
+    }
+    if (inst.op == "Load") {
+        return out.append("  " + result + " = load " + llvmType(inst.kind) + ", ptr " + value(f, inst.left) + "\n");
+    }
+    if (inst.op == "FieldGEP") {
+        return out.append("  " + result + " = getelementptr i32, ptr " + value(f, inst.left) +
+            ", i64 " + toString(inst.right) + "\n");
+    }
+    if (inst.op == "GEP" || inst.op == "BackGEP") {
+        let stride = len(inst.kind) - 1;
+        if (inst.op == "BackGEP") { stride = 0 - stride; }
+        return out.append("  " + result + ".index = sext i32 " + value(f, inst.right) + " to i64\n" +
+            "  " + result + ".cells = mul i64 " + result + ".index, " + toString(stride) + "\n" +
+            "  " + result + " = getelementptr i32, ptr " + value(f, inst.left) + ", i64 " + result + ".cells\n");
+    }
+    if (inst.op == "Distance") {
+        let base = f.code.getOr(inst.left, intValue(-1, 0));
+        return out.append("  " + result + ".lhs = ptrtoint ptr " + value(f, inst.left) + " to i64\n" +
+            "  " + result + ".rhs = ptrtoint ptr " + value(f, inst.right) + " to i64\n" +
+            "  " + result + ".bytes = sub i64 " + result + ".lhs, " + result + ".rhs\n" +
+            "  " + result + ".count = sdiv i64 " + result + ".bytes, " + toString(4 * (len(base.kind) - 1)) + "\n" +
+            "  " + result + " = trunc i64 " + result + ".count to i32\n");
+    }
     if (inst.op == "Pack") {
         let ty = llvmType(inst.kind);
         let prior = "poison";
@@ -116,7 +144,7 @@ specialize BlockValues = std.Vector(FlowQueue);
     if (!out.append("define " + linkage + llvmType(sig.result) + " " + symbol(sig.binding, entry) + "(")) { return false; }
     for (let i = 0; i < sig.parameters.size(); i++) {
         let kind = sig.parameters.getOr(i, "");
-        if (kind != "Int" && kind != "Bool") { return false; }
+        if (startsWith(kind, "Fn(")) { return false; }
         if (i > 0 && !out.append(", ")) { return false; }
         if (!out.append(llvmType(kind) + " %v" + toString(i))) { return false; }
     }
@@ -135,6 +163,14 @@ specialize BlockValues = std.Vector(FlowQueue);
     }
     for (let i = 0; i < f.blocks.size(); i++) {
         if (!out.append("b" + toString(i) + ":\n")) { return false; }
+        // One slot per address-taken local per invocation, including loops.
+        if (i == 0) {
+            for (let j = 0; j < f.code.size(); j++) {
+                let local = f.code.getOr(j, intValue(-1, 0));
+                if (local.op == "Alloca" && !out.append("  %v" + toString(j) +
+                    " = alloca i32, i32 " + toString(len(local.kind) - 1) + "\n")) { return false; }
+            }
+        }
         let group = groups.getOr(i, makeFlowQueue());
         for (let j = 0; j < group.size(); j++) {
             if (!instruction(out, f, group.getOr(j, -1), entry)) { return false; }

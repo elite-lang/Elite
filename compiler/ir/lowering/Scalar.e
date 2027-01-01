@@ -70,6 +70,30 @@ struct State { let locals: Registers; let stack: FlowQueue; }
 }
 
 @private func emitEvent(f: ScalarFlow, s: State, block: Int, e: Event) -> Bool {
+    if (startsWith(e.op, "alloc*") || startsWith(e.op, "field*")) {
+        let op = "Alloca";
+        let base = -1;
+        if (startsWith(e.op, "field*")) {
+            op = "FieldGEP";
+            base = popValue(s);
+            if (base < 0) { return false; }
+        }
+        let ty = e.op[5:len(e.op)];
+        let ref = emitValue(f, binaryValue(block, op, ty, base, e.arg), e.at);
+        return ref >= 0 && s.stack.push(ref);
+    }
+    if (e.op == "Load" || e.op == "Store") {
+        let ptr = popValue(s);
+        if (ptr < 0) { return false; }
+        if (e.op == "Store") {
+            let input = popValue(s);
+            return input >= 0 && emitValue(f, binaryValue(block, "Store", "Void", ptr, input), e.at) >= 0;
+        }
+        let ty = "Int";
+        if (valueType(f, ptr) == "*B") { ty = "Bool"; }
+        let result = emitValue(f, binaryValue(block, "Load", ty, ptr, -1), e.at);
+        return result >= 0 && s.stack.push(result);
+    }
     if (e.op == "read" || e.op == "write" || startsWith(e.op, "param")) {
         if (e.arg < 0) { return false; }
         let index = lookup(s, e.arg);
@@ -106,7 +130,13 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         if (left < 0 || right < 0) { return false; }
         let kind = "Bool";
         if (integerBinary(e.op)) { kind = "Int"; }
-        inst = binaryValue(block, e.op, kind, left, right);
+        if (e.op == "Distance") { kind = "Int"; }
+        if (e.op == "OffsetFirst") { let swap = left; left = right; right = swap; }
+        if (e.op == "Advance" || e.op == "OffsetFirst" || e.op == "Retreat") {
+            let op = "GEP";
+            if (e.op == "Retreat") { op = "BackGEP"; }
+            inst = binaryValue(block, op, valueType(f, left), left, right);
+        } else { inst = binaryValue(block, e.op, kind, left, right); }
     }
     let value = emitValue(f, inst, e.at);
     return value >= 0 && s.stack.push(value);
