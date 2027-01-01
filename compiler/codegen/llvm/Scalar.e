@@ -162,6 +162,7 @@ import std.strings;
 }
 
 @private func terminator(out: StringBuilder, f: ScalarFlow, block: Block) -> Bool {
+    if (block.op == "trap") { return out.append("  call void @llvm.trap()\n  unreachable\n"); }
     if (block.op == "return") { return out.append("  ret " + typed(f, block.operand) + "\n"); }
     if (block.op == "jump") { return out.append("  br label %b" + toString(block.first) + "\n"); }
     return block.op == "branch" && out.append("  br " + typed(f, block.operand) +
@@ -245,12 +246,17 @@ specialize BlockValues = std.Vector(FlowQueue);
 func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
     let out = stringBuilder();
     if (!stringGlobals(out, program)) { return ""; }
+    let trapUsed = false;
     let sliceUsed = false;
     let indexUsed = false;
     let empty = ScalarSignature(-1, "", makeSlotTypes());
     for (let i = 0; i < program.bodies.size(); i++) {
         let sig = program.signatures.getOr(i, empty);
         let f = program.bodies.getOr(i, scalarFlow());
+        for (let j = 0; !trapUsed && j < f.blocks.size(); j++) {
+            let term = f.blocks.getOr(j, jump(noStore(), -1));
+            trapUsed = term.op == "trap";
+        }
         for (let j = 0; j < f.code.size(); j++) {
             let item = f.code.getOr(j, intValue(-1, 0));
             if (item.op == "Slice") { sliceUsed = true; }
@@ -258,7 +264,7 @@ func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
         }
         if (!functionIR(out, f, sig, entry)) { return ""; }
     }
-    if ((sliceUsed || indexUsed) && !out.append("declare void @llvm.trap()\n")) { return ""; }
+    if ((trapUsed || sliceUsed || indexUsed) && !out.append("declare void @llvm.trap()\n")) { return ""; }
     if (indexUsed && !out.append("define internal void @elite.bounds(i32 %i, i32 %n) {\n" +
         "  %ok = icmp ult i32 %i, %n\n  br i1 %ok, label %valid, label %bad\n" +
         "bad:\n  call void @llvm.trap()\n  unreachable\nvalid:\n  ret void\n}\n")) { return ""; }

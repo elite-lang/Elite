@@ -181,6 +181,7 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
         }
         let term = f.blocks.getOr(block, jump(noStore(), -1));
         let result = values.getOr(term.operand, -1002);
+        if (term.op == "trap") { return -1008; }
         if (term.op == "return") {
             while (memory.size() > frame) { memory.removeAt(memory.size() - 1); }
             return result;

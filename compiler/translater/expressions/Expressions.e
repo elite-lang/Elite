@@ -33,6 +33,15 @@ import std.strings;
     let a = s.analysis;
     let name = textOf(a.tree, id, "name");
     let decl = localId(s, name, 0);
+    let captured = a.names.captures.getOr(id, 0);
+    if (captured != 0 && decl != captured) {
+        let active = false;
+        for (let i = 0; i < s.locals.size(); i++) {
+            if (s.locals.getOr(i, 0) == captured) { active = true; break; }
+        }
+        if (!active) { return reject(s, id, "out of scope syntax capture: " + name); }
+        decl = captured;
+    }
     if (decl == 0) {
         for (let i = 0; i < a.constants.size(); i++) {
             let constant = a.constants.getOr(i, 0);
@@ -753,7 +762,10 @@ func typeOperand(s: Scope, id: Int) -> String {
     let overloads = makeSymbols();
     for (let i = 0; i < a.functions.size(); i++) {
         let fn = a.functions.getOr(i, 0);
-        if (matchesFunction(s, fn, name)) { overloads.push(fn); }
+        let owner = fileOf(t, callee);
+        if (owner != s.unit) {
+            if (fileOf(t, fn) == owner && a.names.functions.getOr(fn, "") == name) { overloads.push(fn); }
+        } else if (matchesFunction(s, fn, name)) { overloads.push(fn); }
     }
     let found = overloads.size();
     if (found == 0 && record == 0 && name != "len" && numericWidth(canonicalType(name)) == 0) {
@@ -995,6 +1007,16 @@ func typeOperand(s: Scope, id: Int) -> String {
 @private func expressionType(s: Scope, id: Int, expected: String) -> String {
     let t = s.analysis.tree;
     let kind = kindOf(t, id);
+    if (kind == "NewExpr") {
+        let ty = annotation(t, id, "type");
+        let init = childOf(t, id, "arguments");
+        let extra = astGet(t, id, "arguments", 1);
+        if (init == 0 || extra.child != 0 || childOf(t, id, "dimensions") != 0 || !knownType(s, ty)) {
+            return reject(s, id, "Expected single value allocation");
+        }
+        requireType(s, init, inferExpected(s, init, ty), ty, "Allocation type mismatch");
+        return "*" + ty;
+    }
     if (kind == "LambdaExpr") { return lambdaType(s, id, expected); }
     if (kind == "Identifier") { return identifier(s, id, true, expected); }
     if (kind == "IntLiteral") {
@@ -1073,9 +1095,33 @@ func typeOperand(s: Scope, id: Int) -> String {
         return joined;
     }
     if (kind == "BlockExpr") {
-        let body = astNode(t, childOf(t, id, "body"));
-        if (body.count != 0) { return reject(s, id, "Unsupported statements in value block"); }
-        return inferExpected(s, childOf(t, id, "result"), expected);
+        let blockId = childOf(t, id, "body");
+        let body = astNode(t, blockId);
+        let start = s.locals.size();
+        for (let i = 0; i < body.count; i++) {
+            let item = astAt(t, blockId, i);
+            let stmt = item.child;
+            if (kindOf(t, stmt) == "VarDecl") {
+                let init = childOf(t, stmt, "initializer");
+                let ty = annotation(t, stmt, "type");
+                let actual = inferExpected(s, init, ty);
+                if (ty == "") { ty = actual; }
+                else { requireType(s, init, actual, ty, "Initializer mismatch"); }
+                declareLocal(s, start, stmt, ty, true);
+            } else if (kindOf(t, stmt) == "ExprStmt") {
+                inferExpr(s, childOf(t, stmt, "expression"));
+            } else if (kindOf(t, stmt) == "DeferStmt" && kindOf(t, childOf(t, stmt, "action")) == "DeleteStmt") {
+                let target = childOf(t, childOf(t, stmt, "action"), "target");
+                if (pointerBase(inferExpr(s, target)) == "") { reject(s, stmt, "Expected pointer for delete"); }
+            } else { reject(s, stmt, "Unsupported statement in value block"); }
+        }
+        let result = inferExpected(s, childOf(t, id, "result"), expected);
+        while (s.locals.size() > start) {
+            let index = s.locals.size() - 1;
+            s.assigned.erase(s.locals.getOr(index, 0));
+            s.locals.removeAt(index);
+        }
+        return result;
     }
     if (kind == "MemberExpr") {
         let owner = inferExpr(s, childOf(t, id, "object"));
