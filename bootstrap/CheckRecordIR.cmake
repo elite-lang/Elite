@@ -129,3 +129,56 @@ check("enum Code { Fail, Ready }
 check("enum Code { Fail, Ready }
     func choose(b:Bool)->Code {match b { true => {return Code.Ready;}, false => {return Code.Fail;} }}"
     0 "literal 1" "match")
+
+# The address and indexed paths must observe the same storage, including
+# when a call mutates the indexed cell after the old value has been read.
+function(run_record_case source)
+    file(WRITE "${path}" "${source}\n")
+    execute_process(COMMAND "${DRIVER}" --run "${path}" RESULT_VARIABLE result
+        OUTPUT_VARIABLE output ERROR_VARIABLE error)
+    if(NOT result STREQUAL "42" OR NOT output STREQUAL "" OR NOT error STREQUAL "")
+        message(FATAL_ERROR "${source} returned ${result}\n${output}\n${error}")
+    endif()
+endfunction()
+run_record_case([=[
+func change(p:*Int)->Int{*p=80; return 2;}
+func main()->Int{
+    let a=[40,0]; let i=0;
+    a[i++] += change(&a[0]);
+    if(i!=1){return 1;}
+    return a[0];
+}
+]=])
+run_record_case([=[
+func main()->Int{
+    let a=new Int[2,3]; defer delete[] a;
+    let p=&a[0,0]; let q=p+5;
+    q[-1]=40; p[2]=2;
+    let d:Int64=p-q;
+    if(d != -5 || q != &a[1,2]){return 1;}
+    return a[1,1]+a[0,2];
+}
+]=])
+run_record_case([=[
+func main()->Int{
+    let a=new Float[2,3]; defer delete[] a;
+    a[1,2]=40.5;
+    let n=a[5]; let old=n++;
+    if(old!=40.5 || n!=41.5){return 1;}
+    return Int(n+0.5);
+}
+]=])
+run_record_case("func main()->Int { let n:Int64=4294967338; return Int(n); }")
+check("func fail(p:*const Int)->Int{p[0]=1;return p[0];}" 1 "Invalid assignment")
+
+run_record_case([=[
+func main() -> Int {
+    let x = 40;
+    let y = 42;
+    let p = &x;
+    let pp = &p;
+    if (**pp != 40) { return 1; }
+    p = &y;
+    return **pp;
+}
+]=])

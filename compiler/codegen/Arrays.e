@@ -95,14 +95,16 @@ func arrayRuntime() -> String {
     ir.append("  ret i32 0\n");
     ir.append("}\n");
     ir.append("\n");
+    // Scalar cells and dimension headers are contiguous i32 words. Row
+    // references retain their separate pointer-width indexing below.
     ir.append("define internal i32 @elite.ArrayLoad(ptr %a, i32 %i) {\n");
-    ir.append("  %p = getelementptr i64, ptr %a, i32 %i\n");
+    ir.append("  %p = getelementptr i32, ptr %a, i32 %i\n");
     ir.append("  %v = load i32, ptr %p\n");
     ir.append("  ret i32 %v\n");
     ir.append("}\n");
     ir.append("\n");
     ir.append("define internal i32 @elite.ArrayStore(ptr %a, i32 %i, i32 %v) {\n");
-    ir.append("  %p = getelementptr i64, ptr %a, i32 %i\n");
+    ir.append("  %p = getelementptr i32, ptr %a, i32 %i\n");
     ir.append("  store i32 %v, ptr %p\n");
     ir.append("  ret i32 %v\n");
     ir.append("}\n");

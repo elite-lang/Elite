@@ -1,3 +1,5 @@
+import compiler.translater.Namespaces;
+import compiler.translater.Annotations;
 import compiler.translater.Macros;
 import compiler.translater.declarations.RuleEval;
 import compiler.translater.Script;
@@ -113,6 +115,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
     if (error != "") { eprintln(error); return 1; }
     let roots = makeNodeRefs();
     let macros = makeSymbols();
+    let namespaceExports = makeSpaceNames();
     let trusted = makeAssigned();
     let policy = inferencePolicy();
     let empty = PackageUnit("", 0, makeDependencies());
@@ -144,6 +147,10 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             let dep = unit.imports.getOr(j, Dependency("", "", ""));
             let imported = graph.getOr(unitIndex(graph, dep.unit), empty);
             let key = toString(unit.fileId) + ":" + toString(imported.fileId);
+            if (startsWith(dep.qualifier, "$block:")) {
+                a.names.imports.put("$block:" + key, dep.qualifier[7:]);
+                continue;
+            }
             a.names.imports.put(key, dep.qualifier);
             let source = snapshot(files, imported.fileId);
             let folder = parentPath(source.path);
@@ -179,11 +186,15 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             result = scriptEntry(a.tree, result.id);
             if (result.error != "") { eprintln(result.error); return 1; }
         }
+        a.names.files.put(unit.fileId, name);
+        result = expandNamespaces(a, result.id, namespaceExports, firstNode);
+        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
         result = expandMacros(a, result.id, macros);
+        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
+        result = expandAnnotations(a.tree, result.id);
         if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
         result = normalizeReturns(a.tree, result.id, firstNode);
         if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
-        a.names.files.put(unit.fileId, name);
         registerUnit(a, result.id);
         // Only register declarations for trusted modules containing native intrinsics.
         roots.put(unit.fileId, result.id);
@@ -199,6 +210,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         for (let j = 0; j < unit.imports.size(); j++) {
             let dep = unit.imports.getOr(j, Dependency("", "", ""));
             let imported = graph.getOr(unitIndex(graph, dep.unit), empty);
+            if (startsWith(dep.qualifier, "$block:")) { continue; }
             visible.add(imported.fileId);
             let members = qualifiers.getOr(dep.qualifier, makeAssigned());
             members.add(imported.fileId);

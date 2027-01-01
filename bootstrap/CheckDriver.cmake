@@ -151,3 +151,87 @@ func main() -> Int {
 }
 ]=])
 check(42 "" "" --run "${program}")
+
+# Receiver evaluation precedes named arguments and runs exactly once.
+file(WRITE "${program}" [=[
+func score(x: Int, gain: Int = 2, delta: Int = 1) -> Int { return x * gain + delta; }
+func main() -> Int {
+    let n = 20;
+    let result = (n++).score(delta: n - 19);
+    if (n != 21) { return 0; }
+    return result;
+}
+]=])
+check(42 "" "" --run "${program}")
+
+# Reopened namespaces and hidden locals have distinct lexical bindings.
+file(WRITE "${program}" [=[
+namespace calc { func next(n: Int) -> Int { return n + 1; } }
+namespace calc { func twice(n: Int) -> Int { return next(next(n)); } }
+func main() -> Int {
+    let n = 2;
+    namespace {
+        let n = 38;
+        @public let value = calc.twice(n);
+    }
+    return n + value;
+}
+]=])
+check(42 "" "" --run "${program}")
+
+# An explicit Void return and falling off the end both run defer exactly once.
+file(WRITE "${program}" [=[
+func add(p: *Int) -> Void { *p += 1; }
+func work(p: *Int, stop: Bool) -> Void {
+    defer add(p);
+    if (stop) { return; }
+    let f: Fn(*Int, Void) = (q: *Int) => { *q += 2; };
+    f(p);
+}
+func main() -> Int {
+    let x = 38;
+    work(&x, true);
+    work(&x, false);
+    return x;
+}
+]=])
+check(42 "" "" --run "${program}")
+
+file(WRITE "${program}" [=[
+func order(x: String, y: String) -> Bool {
+    return x < y && y > x && x <= x && y >= y && !(y < x);
+}
+func main() -> Int {
+    if (order("ab", "abc") && order("z", "zz")) { return 42; }
+    return 0;
+}
+]=])
+check(42 "" "" --run "${program}")
+
+# Exit annotations run after body defers, in reverse modifier order.
+file(WRITE "${program}" [=[
+func putchar(n: Int) -> Int;
+@enter @first @second func work() -> Int { defer done(); return 42; }
+annotation @enter = onEnter(begin);
+annotation @first = onExit(one);
+annotation @second = onExit(two);
+func begin() -> Void { putchar(65); }
+func done() -> Void { putchar(66); }
+func two() -> Void { putchar(67); }
+func one() -> Void { putchar(68); }
+func main() -> Int { return work(); }
+]=])
+check(42 "ABCD" "" --run "${program}")
+
+# A lexical rename inside a source lambda must preserve an escaping capture.
+file(WRITE "${program}" [=[
+func answer() -> Fn(Int, Int) {
+    namespace {
+        let n = 40;
+        @public let add: Fn(Int, Int) = (x: Int) => x + n;
+    }
+    return add;
+}
+func main() -> Int { let f = answer(); return f(2); }
+]=])
+check(42 "" "" --run "${program}")

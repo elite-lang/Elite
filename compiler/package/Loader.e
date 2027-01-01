@@ -172,14 +172,25 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
         let text = view(file.text);
         let names = makeSourceNames();
         let packages = makeSourceImports();
-        let bad = scanImports(text, packages, makeSyntaxSites());
+        let bad = scanImports(text, packages, makeSyntaxSites(), project.semantic);
         if (bad >= 0) {
             let at = locate(file, bad);
             return unit + ":" + toString(at.line) + ":" + toString(at.column) + ": invalid import";
         }
         for (let j = 0; j < packages.size(); j++) {
-            let dep = packages.getOr(j, SourceImport("", 0));
+            let dep = packages.getOr(j, SourceImport("", 0, false));
             if (seen(names, dep.name)) { continue; }
+            let qualifier = dep.name;
+            if (dep.local) {
+                // A later file-level import supersedes a block-only one.
+                let global = false;
+                for (let k = j + 1; k < packages.size(); k++) {
+                    let other = packages.getOr(k, SourceImport("", 0, false));
+                    if (other.name == dep.name && !other.local) { global = true; break; }
+                }
+                if (global) { continue; }
+                qualifier = "$block:" + dep.name;
+            }
             if (!names.push(dep.name)) { return "too many imports"; }
             let pos = locate(file, dep.start);
             let origin = unit + ":" + toString(pos.line) + ":" + toString(pos.column) + ": ";
@@ -187,7 +198,7 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
             let error = lookup(project, unit, dep.name, units);
             if (error != "") { return origin + error; }
             for (let i = 0; i < units.size(); i++) {
-                if (!imports.push(Dependency(units.getOr(i, ""), origin, dep.name))) { return "too many imports"; }
+                if (!imports.push(Dependency(units.getOr(i, ""), origin, qualifier))) { return "too many imports"; }
             }
         }
     }

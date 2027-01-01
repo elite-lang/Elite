@@ -30,6 +30,15 @@ import std.strings;
             }
             current = childOf(t, current, "element");
         }
+        let extent = childOf(t, typeId, "size");
+        if (kindOf(t, extent) == "CallExpr" && callName(t, childOf(t, extent, "callee")) == "eval" &&
+            a.bindings.getOr(childOf(t, extent, "callee"), 0) == 0) {
+            let value = evaluateConstant(s, extent);
+            if (value.kind == "Int" && value.number >= 0) {
+                let element = typeSyntax(t, childOf(t, typeId, "element"));
+                return "[" + element + ";" + toString(value.number) + "]";
+            }
+        }
         declared = arraySyntax(t, typeId, a.bindings, a.types);
         if (declared == "<invalid array length>") { reject(s, typeId, "Expected a non-negative fixed array length"); }
     } else { declared = typeSyntax(t, typeId); }

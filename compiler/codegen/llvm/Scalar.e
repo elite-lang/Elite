@@ -39,6 +39,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
 
 @private func value(f: ScalarFlow, id: Int) -> String {
     let inst = f.code.getOr(id, intValue(-1, 0));
+    if (inst.op == "Null") { return "null"; }
     if (inst.op == "int" || inst.op == "bool") { return toString(inst.left); }
     if (inst.op == "int64") { return wideText(UInt64(wideLiteral(inst))); }
     if (inst.op == "string") { return "@.str." + toString(inst.left); }
@@ -166,7 +167,10 @@ func scalarFunctionPointer(kind: String) -> Bool {
     let inst = f.code.getOr(id, intValue(-1, 0));
     if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool" || inst.op == "string" || inst.op == "int64") { return true; }
     let result = "%v" + toString(id);
-    if (inst.op == "Alloca") { return true; }
+    if (inst.op == "Alloca" || inst.op == "Null") { return true; }
+    if (inst.op == "ArrayAddress") {
+        return out.append("  " + result + " = getelementptr i32, " + typed(f, inst.left) + ", " + typed(f, inst.right) + "\n");
+    }
     if (inst.op == "Store") {
         return out.append("  store " + typed(f, inst.right) + ", ptr " + value(f, inst.left) + "\n");
     }
@@ -184,13 +188,18 @@ func scalarFunctionPointer(kind: String) -> Bool {
             "  " + result + ".cells = mul i64 " + result + ".index, " + toString(stride) + "\n" +
             "  " + result + " = getelementptr i32, ptr " + value(f, inst.left) + ", i64 " + result + ".cells\n");
     }
-    if (inst.op == "Distance") {
+    if (inst.op == "Distance" || inst.op == "PointerDiff") {
         let base = f.code.getOr(inst.left, intValue(-1, 0));
+        let quotient = result;
+        let tail = "";
+        if (inst.op == "Distance") {
+            quotient = result + ".count";
+            tail = "  " + result + " = trunc i64 " + quotient + " to i32\n";
+        }
         return out.append("  " + result + ".lhs = ptrtoint ptr " + value(f, inst.left) + " to i64\n" +
             "  " + result + ".rhs = ptrtoint ptr " + value(f, inst.right) + " to i64\n" +
             "  " + result + ".bytes = sub i64 " + result + ".lhs, " + result + ".rhs\n" +
-            "  " + result + ".count = sdiv i64 " + result + ".bytes, " + toString(4 * (len(base.kind) - 1)) + "\n" +
-            "  " + result + " = trunc i64 " + result + ".count to i32\n");
+            "  " + quotient + " = sdiv i64 " + result + ".bytes, " + toString(4 * (len(base.kind) - 1)) + "\n" + tail);
     }
     let dest = "  %v" + toString(id) + " = ";
     let tmp = "%tmp" + toString(id);
@@ -205,6 +214,36 @@ func scalarFunctionPointer(kind: String) -> Bool {
         }
         return point && out.append(dest + "fadd double -0.0, " + decimal + "\n");
     }
+    if (inst.op == "FloatJoin") {
+        return out.append("  " + tmp + ".lo = zext " + typed(f, inst.left) + " to i64\n" +
+            "  " + tmp + ".hi = zext " + typed(f, inst.right) + " to i64\n" +
+            "  " + tmp + ".shift = shl i64 " + tmp + ".hi, 32\n" +
+            "  " + tmp + ".bits = or i64 " + tmp + ".lo, " + tmp + ".shift\n" +
+            dest + "bitcast i64 " + tmp + ".bits to double\n");
+    }
+    if (inst.op == "FloatLow" || inst.op == "FloatHigh") {
+        if (!out.append("  " + tmp + ".bits = bitcast " + typed(f, inst.left) + " to i64\n")) { return false; }
+        if (inst.op == "FloatLow") { return out.append(dest + "trunc i64 " + tmp + ".bits to i32\n"); }
+        return out.append("  " + tmp + ".hi = lshr i64 " + tmp + ".bits, 32\n" +
+            dest + "trunc i64 " + tmp + ".hi to i32\n");
+    }
+    if (inst.op == "FloatToInt") { return out.append(dest + "fptosi " + typed(f, inst.left) + " to i32\n"); }
+    if (startsWith(inst.op, "Float")) {
+        let op = inst.op[5:];
+        let code = "";
+        if (op == "Add") { code = "fadd"; }
+        if (op == "Subtract") { code = "fsub"; }
+        if (op == "Multiply") { code = "fmul"; }
+        if (op == "Divide") { code = "fdiv"; }
+        if (op == "Equal") { code = "fcmp oeq"; }
+        if (op == "NotEqual") { code = "fcmp une"; }
+        if (op == "Less") { code = "fcmp olt"; }
+        if (op == "LessEqual") { code = "fcmp ole"; }
+        if (op == "Greater") { code = "fcmp ogt"; }
+        if (op == "GreaterEqual") { code = "fcmp oge"; }
+        return code != "" && out.append(dest + code + " " + typed(f, inst.left) + ", " + value(f, inst.right) + "\n");
+    }
+    if (inst.op == "Truncate") { return out.append(dest + "trunc " + typed(f, inst.left) + " to i32\n"); }
     if (inst.op == "Extend") { return out.append(dest + "sext " + typed(f, inst.left) + " to i64\n"); }
     if (inst.op == "Length") {
         return out.append("  " + tmp + " = call i64 @strlen(" + typed(f, inst.left) + ")\n") &&
@@ -226,7 +265,8 @@ func scalarFunctionPointer(kind: String) -> Bool {
         return out.append("  call void @elite.bounds(" + typed(f, inst.right) + ", i32 " + toString(stringCount(lhs.kind)) + ")\n") &&
             out.append(dest + "extractelement " + typed(f, inst.left) + ", " + typed(f, inst.right) + "\n");
     }
-    if ((inst.op == "Equal" || inst.op == "NotEqual") && lhs.kind == "String") {
+    if (lhs.kind == "String" && (inst.op == "Equal" || inst.op == "NotEqual" ||
+        inst.op == "Less" || inst.op == "LessEqual" || inst.op == "Greater" || inst.op == "GreaterEqual")) {
         return out.append("  " + tmp + " = call i32 @strcmp(" + typed(f, inst.left) + ", " + typed(f, inst.right) + ")\n") &&
             out.append(dest + opcode(inst.op) + " i32 " + tmp + ", 0\n");
     }
@@ -319,6 +359,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
         return out.append("xor " + typed(f, inst.left) + ", -1\n");
     }
     let op = opcode(inst.op);
+    if (addressType(lhs.kind) && startsWith(op, "icmp s")) { op = "icmp u" + op[6:]; }
     return op != "" && out.append(op + " " + typed(f, inst.left) + ", " + value(f, inst.right) + "\n");
 }
 
@@ -366,6 +407,10 @@ specialize BlockValues = std.Vector(FlowQueue);
         if (i == 0) {
             for (let j = 0; j < f.code.size(); j++) {
                 let local = f.code.getOr(j, intValue(-1, 0));
+                if (local.op == "Alloca" && (local.kind == "*PI" || local.kind == "*PB")) {
+                    if (!out.append("  %v" + toString(j) + " = alloca ptr\n")) { return false; }
+                    continue;
+                }
                 if (local.op == "Alloca" && !out.append("  %v" + toString(j) +
                     " = alloca i32, i32 " + toString(len(local.kind) - 1) + "\n")) { return false; }
             }

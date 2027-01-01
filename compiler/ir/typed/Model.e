@@ -34,7 +34,12 @@ struct MetaField { let name: String; let ty: String; let writable: Bool; }
 specialize MetaFields = std.Vector(MetaField);
 specialize FieldLists = std.Vector(MetaFields);
 specialize GeneratedArguments = std.Map(String, TypeParts);
+// Scalar constants wider than RuleValue.number live in typed pools.
+specialize MetaUnsigned = std.Vector(UInt64);
+specialize MetaFloats = std.Vector(Float32);
 struct MetaStore {
+    let unsigneds: MetaUnsigned;
+    let floats: MetaFloats;
     let arguments: GeneratedArguments;
     let deferred: Assigned;
     let folded: Folded;
@@ -79,7 +84,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    let meta = MetaStore(makeGeneratedArguments(), makeAssigned(), makeFolded(), makeMetaObjects(), makeAssigned(), makeFieldLists(), makeNodeTypes(), makeTypeArgs());
+    let meta = MetaStore(makeMetaUnsigned(), makeMetaFloats(), makeGeneratedArguments(), makeAssigned(), makeFolded(), makeMetaObjects(), makeAssigned(), makeFieldLists(), makeNodeTypes(), makeTypeArgs());
     let names = Names(makeIntegerValues(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeAssigned(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs());
     return Analysis(makeElementIds(), makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }

@@ -159,6 +159,11 @@ struct RuleFrame {
     }
     let x = expression(f, arg);
     if (x.kind == "error") { return x; }
+    if (count == 1 && selected == 0) {
+        if (name == "eval") { return x; }
+        if (name == "UInt64" && x.kind == "Int") { return unsignedConstant(a, UInt64(x.number)); }
+        if (name == "Float32" && x.kind == "Int") { return floatConstant(a, Float32(x.number)); }
+    }
     if (name == "len" && count == 1) {
         if (x.kind == "String") { return RuleValue("Int", "", len(x.text)); }
         if (arrayElement(x.kind) != "") { return RuleValue("Int", "", a.meta.objects.getOr(x.number, makeFolded()).size()); }
@@ -278,17 +283,23 @@ struct RuleFrame {
     let node = astNode(t, id);
     let offset = 0;
     let count = f.scope.analysis.meta.objects.getOr(value.number, makeFolded()).size();
+    let dims = axes(arrayShape(ty));
+    let rectangular = dims.size() > 1;
+    if (rectangular && node.count != 2 && node.count-1 != dims.size()) {
+        reject(f.scope, id, "Invalid array rank"); return -1;
+    }
     for (let i = 0; i < node.count-1; i++) {
         let key = expression(f, astGet(t, id, "indices", i).child);
         let element = arrayElement(ty);
         if (element == "") { reject(f.scope, id, "Invalid array rank"); return -1; }
-        let n = parseInt(ty[len(element)+2:len(ty)-1]).value;
+        let n = fixedLength(arrayShape(ty));
+        if (rectangular) { n = fixedLength(dims.getOr(i, "")); }
         if (node.count == 2 && arrayElement(f.scope.analysis.types.getOr(id, "")) == "") { n = count; }
         if (key.kind != "Int" || key.number < 0 || key.number >= n) {
             reject(f.scope, id, "Array index out of bounds"); return -1;
         }
         offset = offset * n + key.number;
-        ty = element;
+        if (!rectangular) { ty = element; }
     }
     return offset;
 }
@@ -316,6 +327,58 @@ struct RuleFrame {
     for (let i = 0; i < width; i++) { row.put(i, values.getOr(index*width+i, RuleValue("", "", 0))); }
     a.meta.objects.push(row);
     return RuleValue(ty, "array", a.meta.objects.size()-1);
+}
+
+@private func unsignedConstant(a: Analysis, value: UInt64) -> RuleValue {
+    a.meta.unsigneds.push(value);
+    return RuleValue("UInt64", "", a.meta.unsigneds.size()-1);
+}
+
+@private func floatConstant(a: Analysis, value: Float32) -> RuleValue {
+    a.meta.floats.push(value);
+    return RuleValue("Float32", "", a.meta.floats.size()-1);
+}
+
+// Do these operations at the source width. Widening the operands to a
+// common value loses unsigned wraparound or intermediate Float32 rounding.
+@private func widthOperation(f: RuleFrame, id: Int, op: String, x: RuleValue, y: RuleValue) -> RuleValue {
+    let a = f.scope.analysis;
+    if (x.kind == "UInt64") {
+        let l = a.meta.unsigneds.getOr(x.number, UInt64(0));
+        let r = a.meta.unsigneds.getOr(y.number, UInt64(0));
+        if (op == "==") { return truth(l == r); }
+        if (op == "!=") { return truth(l != r); }
+        if (op == "<") { return truth(l < r); }
+        if (op == ">") { return truth(l > r); }
+        if (op == "<=") { return truth(l <= r); }
+        if (op == ">=") { return truth(l >= r); }
+        if (op == "+") { return unsignedConstant(a, l+r); }
+        if (op == "-") { return unsignedConstant(a, l-r); }
+        if (op == "*") { return unsignedConstant(a, l*r); }
+        if ((op == "/" || op == "%") && r == UInt64(0)) { return invalid(f, id, "Compile-time evaluation: division by zero"); }
+        if (op == "/") { return unsignedConstant(a, l/r); }
+        if (op == "%") { return unsignedConstant(a, l%r); }
+        if (op == "&") { return unsignedConstant(a, l & r); }
+        if (op == "|") { return unsignedConstant(a, l | r); }
+        if (op == "^") { return unsignedConstant(a, l ^ r); }
+        if ((op == "<<" || op == ">>") && r >= UInt64(64)) { return invalid(f, id, "Invalid shift count"); }
+        if (op == "<<") { return unsignedConstant(a, l << r); }
+        if (op == ">>") { return unsignedConstant(a, l >> r); }
+    } else {
+        let l = a.meta.floats.getOr(x.number, Float32(0));
+        let r = a.meta.floats.getOr(y.number, Float32(0));
+        if (op == "==") { return truth(l == r); }
+        if (op == "!=") { return truth(l != r); }
+        if (op == "<") { return truth(l < r); }
+        if (op == ">") { return truth(l > r); }
+        if (op == "<=") { return truth(l <= r); }
+        if (op == ">=") { return truth(l >= r); }
+        if (op == "+") { return floatConstant(a, l+r); }
+        if (op == "-") { return floatConstant(a, l-r); }
+        if (op == "*") { return floatConstant(a, l*r); }
+        if (op == "/") { return floatConstant(a, l/r); }
+    }
+    return invalid(f, id, "Unsupported constant operator: " + op);
 }
 
 @private func arithmetic(f: RuleFrame, id: Int, op: String, x: RuleValue, y: RuleValue) -> RuleValue {
@@ -355,6 +418,55 @@ struct RuleFrame {
     return invalid(f, id, "No matching compile-time pattern");
 }
 
+// A single runtime body can use a static layout if every direct call
+// supplies the same compile-time integer. Do not choose a layout for
+// ambiguous names, escaping functions or different specializations.
+@private func sharedIntegerArgument(a: Analysis, param: Int) -> RuleValue {
+    let t = a.tree;
+    let unknown = RuleValue("", "", 0);
+    let owner = 0;
+    let index = 0;
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        let params = parameters(t, fn);
+        for (let j = 0; j < params.size(); j++) {
+            if (params.getOr(j, 0) == param) { owner = fn; index = j; }
+        }
+    }
+    if (owner == 0) { return unknown; }
+    let name = declName(t, owner);
+    let pending = a.constants.clone();
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (fn != owner && declName(t, fn) == name) { return unknown; }
+        pending.push(fn);
+    }
+    let result = unknown;
+    while (pending.size() > 0) {
+        let last = pending.size()-1;
+        let site = pending.getOr(last, 0);
+        pending.removeAt(last);
+        let node = astNode(t, site);
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(t, site, i);
+            if (item.tag != "Child") { continue; }
+            if (kindOf(t, item.child) != "Identifier" || textOf(t, item.child, "name") != name) {
+                pending.push(item.child);
+                continue;
+            }
+            if (site == owner && item.field == "name") { continue; }
+            if (node.kind != "CallExpr" || item.field != "callee" || fileOf(t, site) != fileOf(t, owner)) {
+                return unknown;
+            }
+            let arg = demandArgument(t, site, param, index);
+            let n = constantInt(t, arg, a.bindings, a.types);
+            if (!n.ok || (result.kind != "" && n.value != result.number)) { return unknown; }
+            result = RuleValue("Int", "", n.value);
+        }
+    }
+    return result;
+}
+
 @private func expression(f: RuleFrame, id: Int) -> RuleValue {
     let t = f.scope.analysis.tree;
     let kind = kindOf(t, id);
@@ -380,6 +492,10 @@ struct RuleFrame {
         let decl = a.bindings.getOr(id, 0);
         if (decl == 0 && f.depth == 0) { decl = constantDecl(f.scope, name); }
         if (a.meta.folded.contains(decl)) { return a.meta.folded.getOr(decl, RuleValue("", "", 0)); }
+        if (kindOf(t, decl) == "Parameter" && hasModifier(t, decl, "comptime") && annotation(t, decl, "type") == "Int") {
+            let shared = sharedIntegerArgument(a, decl);
+            if (shared.kind == "Int") { return shared; }
+        }
         if (kindOf(t, decl) == "ConstDecl" && f.depth < 32) {
             // Evaluate the initializer in its lexical scope, without importing
             // equally named arguments from the caller's frame.
@@ -415,9 +531,28 @@ struct RuleFrame {
             }
         }
         a.meta.objects.push(values);
-        return RuleValue("[" + element + ";" + toString(node.count) + "]", "array", a.meta.objects.size()-1);
+        let ty = "[" + element + ";" + toString(node.count) + "]";
+        let checked = a.types.getOr(id, "");
+        if (axes(arrayShape(checked)).size() > 1 && fixedLength(arrayShape(checked)) == values.size()) {
+            ty = checked;
+        }
+        return RuleValue(ty, "array", a.meta.objects.size()-1);
     }
     if (kind == "CallExpr") { return invoke(f, id); }
+    if (kind == "SliceExpr") {
+        let source = expression(f, childOf(t, id, "object"));
+        if (source.kind != "String") { return invalid(f, id, "Expected a compile-time string"); }
+        let lower = childOf(t, id, "lower");
+        let upper = childOf(t, id, "upper");
+        let lo = RuleValue("Int", "", 0);
+        let hi = RuleValue("Int", "", len(source.text));
+        if (lower != 0) { lo = expression(f, lower); }
+        if (upper != 0) { hi = expression(f, upper); }
+        if (lo.kind != "Int" || hi.kind != "Int" || lo.number < 0 || lo.number > hi.number || hi.number > len(source.text)) {
+            return invalid(f, id, "Compile-time string range out of bounds");
+        }
+        return RuleValue("String", source.text[lo.number:hi.number], 0);
+    }
     if (kind == "IfExpr") {
         let test = expression(f, childOf(t, id, "condition"));
         if (test.kind != "Bool") { return invalid(f, id, "Expected Bool"); }
@@ -425,9 +560,10 @@ struct RuleFrame {
         return expression(f, childOf(t, id, "thenValue"));
     }
     if (kind == "BlockExpr") { return expression(f, childOf(t, id, "result")); }
-    if (kind == "AssignExpr" || kind == "PostfixExpr") {
+    let prefix = kind == "UnaryExpr" && (textOf(t, id, "op") == "++" || textOf(t, id, "op") == "--");
+    if (kind == "AssignExpr" || kind == "PostfixExpr" || prefix) {
         let target = childOf(t, id, "target");
-        if (kind == "PostfixExpr") { target = childOf(t, id, "operand"); }
+        if (kind != "AssignExpr") { target = childOf(t, id, "operand"); }
         let path = makeSymbols();
         let root = target;
         while (kindOf(t, root) == "IndexExpr" || kindOf(t, root) == "MemberExpr") {
@@ -497,6 +633,9 @@ struct RuleFrame {
         let y = expression(f, childOf(t, id, "right"));
         if (x.kind == "Bool" && y.kind == "Bool" && (op == "&&" || op == "||")) { return y; }
         if (x.kind == "String" && y.kind == "String" && op == "+") { return RuleValue("String", x.text + y.text, 0); }
+        if ((x.kind == "UInt64" || x.kind == "Float32") && x.kind == y.kind) {
+            return widthOperation(f, id, op, x, y);
+        }
         if (x.kind == "Int" && y.kind == "Int") {
             if (op == "<") { return truth(x.number < y.number); }
             if (op == ">") { return truth(x.number > y.number); }
@@ -674,7 +813,7 @@ struct RuleFrame {
             let value = expression(f, childOf(t, id, "initializer"));
             let ty = annotation(t, id, "type");
             // The evaluator stores rectangular literals as nested rows in a flat arena.
-            if (value.text == "array" && kindOf(t, childOf(t, id, "type")) == "RectArrayType") {
+            if (ty != value.kind && value.text == "array" && kindOf(t, childOf(t, id, "type")) == "RectArrayType") {
                 let dims = axes(arrayShape(ty));
                 ty = arrayElement(ty);
                 for (let i = dims.size()-1; i >= 0; i--) {

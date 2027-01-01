@@ -148,12 +148,13 @@ func flowValueType(kind: String) -> Bool {
     let parts = fnParts(kind);
     if (parts.size() == 0 || appliedName(parts, "Fn") != kind) { return false; }
     for (let i = 0; i < parts.size(); i++) {
-        if (!flowValueType(parts.getOr(i, ""))) { return false; }
+        if (!flowValueType(parts.getOr(i, "")) && !(i + 1 < parts.size() && addressType(parts.getOr(i, "")))) { return false; }
     }
     return true;
 }
 
 func addressType(ty: String) -> Bool {
+    if (ty == "*PI" || ty == "*PB") { return true; }
     if (!startsWith(ty, "*") || len(ty) < 2 || len(ty) > 1025) { return false; }
     for (let i = 1; i < len(ty); i++) {
         if (ty[i:i + 1] != "I" && ty[i:i + 1] != "B") { return false; }
@@ -278,15 +279,45 @@ func addressType(ty: String) -> Bool {
         return "";
     }
     if (inst.inputs.size() != 0) { return "unexpected predecessor"; }
+    if (startsWith(inst.op, "Float")) {
+        let input = types.getOr(inst.left, "");
+        if (!available(blocks, code, inst.left, inst.block, id)) { return "missing floating operand"; }
+        if (inst.op == "FloatLow" || inst.op == "FloatHigh" || inst.op == "FloatToInt") {
+            if (input != "Float" || inst.right != -1 || inst.kind != "Int") { return "invalid floating conversion"; }
+            return "";
+        }
+        if (!available(blocks, code, inst.right, inst.block, id) || types.getOr(inst.right, "") != input) {
+            return "invalid floating operands";
+        }
+        if (inst.op == "FloatJoin" && input == "Int" && inst.kind == "Float") { return ""; }
+        if (input != "Float") { return "expected floating operands"; }
+        let op = inst.op[5:];
+        if (inst.kind == "Float" && (op == "Add" || op == "Subtract" || op == "Multiply" || op == "Divide")) { return ""; }
+        if (inst.kind == "Bool" && (op == "Equal" || op == "NotEqual" || op == "Less" || op == "LessEqual" ||
+            op == "Greater" || op == "GreaterEqual")) { return ""; }
+        return "invalid floating operation";
+    }
+    if (inst.op == "Null") {
+        if (!addressType(inst.kind) || inst.left != -1 || inst.right != -1) { return "invalid null"; }
+        return "";
+    }
+    if (inst.op == "ArrayAddress") {
+        if (inst.kind != "*I" || types.getOr(inst.left, "") != "Array" || types.getOr(inst.right, "") != "Int" ||
+            !available(blocks, code, inst.left, inst.block, id) ||
+            !available(blocks, code, inst.right, inst.block, id)) { return "invalid array address"; }
+        return "";
+    }
     if (inst.op == "Alloca") {
         if (!addressType(inst.kind) || inst.left != -1 || inst.right != 0) { return "invalid allocation"; }
         return "";
     }
     if (inst.op == "FieldGEP" || inst.op == "Load" || inst.op == "Store" ||
-        inst.op == "GEP" || inst.op == "BackGEP" || inst.op == "Distance") {
+        inst.op == "GEP" || inst.op == "BackGEP" || inst.op == "Distance" || inst.op == "PointerDiff") {
         let ptr = types.getOr(inst.left, "");
         if (!addressType(ptr) || !available(blocks, code, inst.left, inst.block, id)) { return "invalid address"; }
+        let nested = ptr == "*PI" || ptr == "*PB";
         if (inst.op == "FieldGEP") {
+            if (nested) { return "invalid pointer field"; }
             if (!addressType(inst.kind) || inst.right < 0 || inst.right > len(ptr) - len(inst.kind) ||
                 ptr[inst.right + 1:inst.right + len(inst.kind)] != inst.kind[1:len(inst.kind)]) {
                 return "invalid field offset";
@@ -295,14 +326,22 @@ func addressType(ty: String) -> Bool {
         }
         let leaf = "Int";
         if (ptr == "*B") { leaf = "Bool"; }
+        if (nested) { leaf = "*" + ptr[2:3]; }
         if (inst.op == "Load") {
-            if (len(ptr) != 2 || inst.right != -1 || inst.kind != leaf) { return "invalid load"; }
+            if ((!nested && len(ptr) != 2) || inst.right != -1 || inst.kind != leaf) { return "invalid load"; }
             return "";
         }
         if (!available(blocks, code, inst.right, inst.block, id)) { return "unavailable memory operand"; }
         let rhs = types.getOr(inst.right, "");
         if (inst.op == "Store") {
-            if (len(ptr) != 2 || inst.kind != "Void" || rhs != leaf) { return "invalid store"; }
+            // Do not export a local address via a caller-owned pointer slot.
+            if (nested) {
+                let target = code.getOr(inst.left, intValue(-1, 0));
+                if (target.op != "Alloca") { return "unsafe indirect pointer store"; }
+            }
+            if ((!nested && len(ptr) != 2) || inst.kind != "Void" || rhs != leaf) { return "invalid store"; }
+        } else if (inst.op == "PointerDiff") {
+            if (rhs != ptr || inst.kind != "Int64") { return "invalid pointer difference"; }
         } else if (inst.op == "Distance") {
             if (rhs != ptr || inst.kind != "Int") { return "invalid pointer difference"; }
         } else if (rhs != "Int" || inst.kind != ptr) { return "invalid pointer offset"; }
@@ -316,9 +355,10 @@ func addressType(ty: String) -> Bool {
         if (inst.kind != "Int64") { return "invalid wide integer"; }
         return "";
     }
-    if (inst.op == "Extend" || inst.op == "Count" || inst.op == "Index") {
+    if (inst.op == "Truncate" || inst.op == "Extend" || inst.op == "Count" || inst.op == "Index") {
         let source = types.getOr(inst.left, "");
         if (!available(blocks, code, inst.left, inst.block, id)) { return "unavailable operand"; }
+        if (inst.op == "Truncate" && source == "Int64" && inst.kind == "Int" && inst.right == -1) { return ""; }
         if (inst.op == "Extend" && source == "Int" && inst.kind == "Int64" && inst.right == -1) { return ""; }
         if (stringCount(source) > 0) {
             if (inst.op == "Count" && inst.kind == "Int" && inst.right == -1) { return ""; }
@@ -374,7 +414,7 @@ func addressType(ty: String) -> Bool {
     let concat = inst.op == "Concat";
     if (!arithmetic && !comparison && !concat) { return "unknown instruction"; }
     let operand = types.getOr(inst.left, "");
-    let equality = (operand == "Bool" || operand == "String" || addressType(operand)) && (inst.op == "Equal" || inst.op == "NotEqual");
+    let equality = ((addressType(operand) || operand == "String") && comparison) || (operand == "Bool" && (inst.op == "Equal" || inst.op == "NotEqual"));
     if (arithmetic && operand == "Int64" && inst.op != "Add" && inst.op != "Subtract" && inst.op != "Multiply") { return "unsupported Int64 operator"; }
     if ((arithmetic && inst.kind != operand) || (comparison && inst.kind != "Bool") ||
         (concat && (operand != "String" || inst.kind != "String")) ||
@@ -424,7 +464,7 @@ func traceReturns(code: Instructions, origins: BitSet, signatures: Signatures,
             if (inst.op == "Alloca") {
                 return invalidFlow(inst.block, i, "Pointer results may escape local storage");
             }
-            if ((inst.op == "GEP" || inst.op == "BackGEP" || inst.op == "FieldGEP") && origins.add(inst.left)) { changed = true; }
+            if ((inst.op == "GEP" || inst.op == "BackGEP" || inst.op == "FieldGEP" || inst.op == "Load") && origins.add(inst.left)) { changed = true; }
             if (inst.op == "phi") {
                 for (let j = 0; j < inst.inputs.size(); j++) {
                     if (origins.add(inst.inputs.getOr(j, PhiInput(-1, -1)).value)) { changed = true; }
@@ -479,7 +519,7 @@ func verifySSAStructure(blocks: FlowBlocks, code: Instructions, result: String, 
         } else { started.add(inst.block); }
         let aggregate = (inst.op == "Pack" || inst.op == "DirectCall") && tupleWidth(inst.kind) > 0;
         let array = (inst.op == "Strings" || inst.op == "phi") && stringCount(inst.kind) > 0;
-        if ((!flowValueType(inst.kind) && inst.op != "double" && !aggregate && !array && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
+        if ((!flowValueType(inst.kind) && !(inst.kind == "Float" && (inst.op == "double" || startsWith(inst.op, "Float"))) && !aggregate && !array && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
             !types.push(inst.kind)) {
             return invalidFlow(inst.block, i, "invalid value type");
         }

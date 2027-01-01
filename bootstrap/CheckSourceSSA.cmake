@@ -532,3 +532,13 @@ func main() -> Int {
     return 0;
 }
 ]=] 42 "[*]I = DirectCall" "Bool = phi")
+
+reject([=[
+func leak() -> *Int {
+    let x = 42;
+    let p = &x;
+    let pp = &p;
+    return *pp;
+}
+func main() -> Int { return *leak(); }
+]=] "Pointer results may escape local storage")

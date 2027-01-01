@@ -316,7 +316,13 @@ func substitute(s: Scope, name: String) -> String {
 
 func visibleDecl(s: Scope, id: Int) -> Bool {
     let owner = fileOf(s.analysis.tree, id);
-    return owner == s.unit || (s.visible.contains(owner) && !privateDecl(s.analysis.tree, id));
+    if (owner == s.unit) { return true; }
+    if (privateDecl(s.analysis.tree, id)) { return false; }
+    if (s.visible.contains(owner)) { return true; }
+    // Only identifiers bound inside the importing block carry a generated
+    // namespace symbol. Ordinary declarations never leak through this edge.
+    return startsWith(declName(s.analysis.tree, id), "$ns") &&
+        s.analysis.names.imports.contains("$block:" + toString(s.unit) + ":" + toString(owner));
 }
 
 func matchesFunction(s: Scope, fn: Int, name: String) -> Bool {

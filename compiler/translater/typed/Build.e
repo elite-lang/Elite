@@ -176,6 +176,14 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     let t = b.a.tree;
     let args = makeIRIds();
     let used = makeAssigned();
+    let callee = childOf(t, id, "callee");
+    if (op == "call" && kindOf(t, callee) == "MemberExpr" &&
+        b.a.bindings.getOr(childOf(t, callee, "member"), 0) == decl) {
+        let first = params.getOr(0, IRField(0, "", 0));
+        let receiver = operand(b, childOf(t, callee, "object"), first.ty);
+        if (receiver == 0 || !args.push(receiver)) { return 0; }
+        used.add(0);
+    }
     let node = astNode(t, id);
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
@@ -478,6 +486,16 @@ specialize ArrayViews = std.Map(Int, ArrayView);
             return viewIndex(b, id, object);
         }
         let base = 0;
+        let owner = a.types.getOr(object, "");
+        if (kind == "IndexExpr" && pointerBase(owner) != "") {
+            let args = makeIRIds();
+            args.push(expression(b, object));
+            args.push(expression(b, childOf(t, id, "indices")));
+            let ptr = resolveType(b.m, a, id, owner);
+            let ty = typeAt(b.m, ptr);
+            let addr = emit(b, id, "Advance", ptr, 0, args);
+            return addPlace(b, Place("deref", ty.element, id, ty.kind == "ptr", 0, 0, addr, 0));
+        }
         if (kind == "MemberExpr" && promotedAllocation(b, a.bindings.getOr(object, 0))) {
             base = b.m.roots.getOr(a.bindings.getOr(object, 0), 0);
         } else if (kind == "MemberExpr" && pointerBase(a.types.getOr(object, "")) != "") {
@@ -543,11 +561,18 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         args.push(call);
         return emit(b, id, "store", dest.ty, 0, args, p);
     }
-    if (step) { rhs = emit(b, id, "literal", dest.ty, 0, makeIRIds(), 0, 1); }
-    else { rhs = operand(b, childOf(t, id, "value"), dest.ty); }
+    let item = typeAt(b.m, dest.ty);
+    let rhsType = dest.ty;
+    if (op != "=" && pointerBase(item.name) != "") { rhsType = resolveType(b.m, b.a, id, "Int"); }
+    if (step) { rhs = emit(b, id, "literal", rhsType, 0, makeIRIds(), 0, 1); }
+    else { rhs = operand(b, childOf(t, id, "value"), rhsType); }
     if (rhs == 0 || !args.push(rhs)) { return 0; }
     if (op != "=") {
-        let result = emit(b, id, op[0:len(op) - 1], dest.ty, 0, args);
+        let operation = op[0:len(op) - 1];
+        if (pointerBase(item.name) != "") {
+            if (operation == "+") { operation = "Advance"; } else { operation = "Retreat"; }
+        }
+        let result = emit(b, id, operation, dest.ty, 0, args);
         args = makeIRIds();
         args.push(result);
     }
@@ -745,6 +770,7 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         if (!b.m.strings.push(textOf(t, id, "value"))) { return fail(b, id, "Cannot allocate string"); }
         return emit(b, id, "string", ty, 0, args, 0, Int64(index));
     }
+    if (kind == "NullLiteral") { return emit(b, id, "null", ty, 0, args); }
     if (kind == "IntLiteral" || kind == "BoolLiteral") {
         let v = astGet(t, id, "value");
         return emit(b, id, "literal", ty, 0, args, 0, v.number);
@@ -757,6 +783,11 @@ specialize ArrayViews = std.Map(Int, ArrayView);
             args.push(expression(b, left));
             args.push(expression(b, right));
             return emit(b, id, "call", ty, binding, args);
+        }
+        if (op == "-" && pointerBase(a.types.getOr(left, "")) != "" && pointerBase(a.types.getOr(right, "")) != "") {
+            args.push(expression(b, left));
+            args.push(expression(b, right));
+            return emit(b, id, "PointerDiff", ty, 0, args);
         }
         if (pointerBase(a.types.getOr(id, "")) != "") {
             args.push(expression(b, left));
@@ -988,7 +1019,9 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
             }
             continue;
         }
-        if (kindOf(a.tree, fn.decl) == "LambdaExpr") {
+        if (kindOf(a.tree, fn.decl) == "LambdaExpr" && kindOf(a.tree, body) == "EffectExpr") {
+            body = childOf(a.tree, body, "body");
+        } else if (kindOf(a.tree, fn.decl) == "LambdaExpr") {
             let args = makeIRIds();
             let result = operand(b, body, fn.result);
             if (result == 0 || !args.push(result)) { return false; }

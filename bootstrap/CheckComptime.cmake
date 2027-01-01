@@ -172,3 +172,86 @@ func sum(b: Box(Int)) -> Int { return b.n + b.extra; }
 func main() -> Int { let b: I = Box(Int)(40); return sum(b); }
 ]=])
 run("${path}" 42)
+
+# Forward overloads, string ranges, nested eval and mutable conditionals.
+file(WRITE "${path}" [=[
+const seed = eval(value("elite"[1:4]));
+func value(s: String) -> Int { return len(s) * 10; }
+func value(n: Int) -> Int { return n + 1; }
+func update(n: Int) -> Int {
+    let x = n;
+    return if (x > 0) { ++x } else { x += 3 };
+}
+func main() -> Int { return seed + eval(update(9)) + eval(update(-1)); }
+]=])
+run("${path}" 42)
+
+# A folded rectangular record uses the same row-major coordinates as runtime.
+file(WRITE "${path}" [=[
+struct Grid { let t: Type; let values: [Int; 2, 2]; }
+func edit(g: Grid) -> Grid {
+    let q = g;
+    q.values[1, 1] = q.values[1, 0] + 1;
+    return q;
+}
+func main() -> Int {
+    let g = Grid(Int, [[0, 1], [40, 1]]);
+    let q = edit(g);
+    let i = 1;
+    return q.values[i, i] + g.values[3];
+}
+]=])
+run("${path}" 42)
+
+# Evaluate array bounds and intermediate arithmetic at their source widths.
+file(WRITE "${path}" [=[
+func main() -> Int {
+    let values: [Int; eval(sizeOf(Int32) - 2)] = [42, 0];
+    const hi = UInt64(0) - UInt64(1);
+    if (eval(hi / UInt64(2) == (hi >> UInt64(1))) &&
+        eval(Float32(16777216) + Float32(1) == Float32(16777216))) {
+        return values[0];
+    }
+    return 0;
+}
+]=])
+run("${path}" 42)
+
+# One static argument fixes the layout while the second remains dynamic.
+file(WRITE "${path}" [=[
+func Buf(n: Int) -> Type {
+    struct Data { let a: [Int32; n]; }
+    return Data;
+}
+func f(@comptime n: Int, x: Int) -> Int {
+    let B = Buf(n);
+    return sizeOf(B) + x;
+}
+func main() -> Int { return f(2, 34); }
+]=])
+run("${path}" 42)
+
+# Do not silently wrap a column into the next row, or evaluate a zero divisor.
+function(reject_comptime source pattern)
+    file(WRITE "${path}" "${source}")
+    foreach(tool IN ITEMS ELITE DRIVER)
+        execute_process(COMMAND "${${tool}}" --run "${path}" RESULT_VARIABLE status ERROR_VARIABLE error TIMEOUT 20)
+        if(NOT status STREQUAL "1" OR NOT error MATCHES "${pattern}")
+            message(FATAL_ERROR "Expected ${pattern} from ${tool}: ${status}, ${error}")
+        endif()
+    endforeach()
+endfunction()
+reject_comptime([=[
+struct Grid { let vals: [Int; 2, 2]; }
+func main() -> Int {
+    let g = Grid([[0, 1], [2, 3]]);
+    g.vals[0, 2] = 42;
+    return g.vals[1, 0];
+}
+]=] "Array index out of bounds")
+reject_comptime([=[
+func main() -> Int {
+    if (eval(UInt64(1) / UInt64(0) == UInt64(1))) { return 1; }
+    return 0;
+}
+]=] "division by zero")
