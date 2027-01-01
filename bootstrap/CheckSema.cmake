@@ -217,7 +217,7 @@ compare("func f() -> Int {let xs: [Int; 2] = [1,2]; return len(xs);}" ok)
 compare("func f() -> Int {let xs = [1,true]; return xs[0];}" "Array element type mismatch")
 
 # Check real bootstrap code using the new semantic pass, not only fixtures.
-set(self "${root}/compiler/sema/Types.e")
+set(self "${root}/compiler/typesystem/types/Types.e")
 execute_process(COMMAND "${ELITE}" --check "${self}" WORKING_DIRECTORY "/"
     OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${DRIVER}" --check "${grammar}" "${self}" WORKING_DIRECTORY "/"

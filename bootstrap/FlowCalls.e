@@ -1,8 +1,8 @@
 import bootstrap.flowtest;
-import compiler.ir.lowering;
+import compiler.ir.ssa.Scalar;
 import compiler.ir.flow;
-import compiler.analysis;
-import compiler.ir.bridge;
+import compiler.analysis.dataflow;
+import compiler.translater.Reflection;
 
 func positive(n: Int) -> Bool { return n > 0; }
 func pair(a: Int, b: Int, flag: Bool) -> Int {

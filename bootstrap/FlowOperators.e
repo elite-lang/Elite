@@ -1,8 +1,8 @@
 import bootstrap.flowtest;
-import compiler.ir.bridge;
-import compiler.ir.lowering;
+import compiler.translater.Reflection;
+import compiler.ir.ssa.Scalar;
 import compiler.ir.flow;
-import compiler.analysis;
+import compiler.analysis.dataflow;
 
 func bits(x: Int) -> Int {
     let mix = ((~x & 31) | (x << 3)) ^ (x >> 2);

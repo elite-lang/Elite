@@ -42,6 +42,9 @@ foreach(path IN LISTS golden_files)
     set_tests_properties("Golden.${name}" PROPERTIES LABELS "parser;golden" TIMEOUT 30)
 endforeach()
 
+add_test(NAME BootstrapCompilerModules COMMAND ${CMAKE_COMMAND} -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckCompilerModules.cmake")
+set_tests_properties(BootstrapCompilerModules PROPERTIES LABELS "bootstrap")
+
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME BootstrapAstSchema COMMAND "${Python3_EXECUTABLE}"
@@ -149,6 +152,10 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         set_tests_properties(BootstrapSema BootstrapRuleSema BootstrapInferenceSema BootstrapStandardSema BootstrapArchiveSema BootstrapRecordSema PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         # Includes Stage 0 checking the entire bootstrap compiler, now including ELP ASTs.
         set_tests_properties(BootstrapPackages PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        add_test(NAME BootstrapRecordIR COMMAND ${CMAKE_COMMAND}
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckRecordIR.cmake")
+        set_tests_properties(BootstrapRecordIR PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapSourceSSA COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DCC=${ELITE_CC} -DJIT=$<TARGET_FILE:elite-jit>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
@@ -176,11 +183,11 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/GenericABI.cmake")
     endif()
     if(ELITE_LLC AND ELITE_CC)
-        set(lower "${PROJECT_SOURCE_DIR}/compiler/codegen/Lower.e")
+        set(lower "${PROJECT_SOURCE_DIR}/compiler/codegen/llvm/Lower.e")
         add_custom_command(OUTPUT lower.o BYPRODUCTS lower.ll
             COMMAND elite_cli --emit-llvm "${lower}" > lower.ll
             COMMAND "${ELITE_LLC}" -filetype=obj -relocation-model=pic lower.ll -o lower.o
-            DEPENDS elite_cli "${lower}" "${PROJECT_SOURCE_DIR}/compiler/llvm/Core.e" VERBATIM)
+            DEPENDS elite_cli "${lower}" "${PROJECT_SOURCE_DIR}/compiler/codegen/llvm/api/Core.e" VERBATIM)
         add_executable(bootstrap_codegen ../bootstrap/TypedIR.cpp lower.o)
         target_include_directories(bootstrap_codegen SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
         target_link_libraries(bootstrap_codegen PRIVATE Elite ${llvm_libs})

@@ -1,9 +1,9 @@
 import compiler.ast;
-import compiler.grammar;
-import compiler.grammar.Reader;
-import compiler.grammar.Validate;
-import compiler.parser;
-import compiler.implode;
+import compiler.parser.grammar;
+import compiler.parser.grammar.Reader;
+import compiler.parser.grammar.Validate;
+import compiler.parser.sglr;
+import compiler.parser.implode;
 import compiler.source;
 import std.bitset;
 import std.process;

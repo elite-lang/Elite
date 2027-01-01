@@ -1,5 +1,6 @@
+import compiler.ir.ssa.Build;
 import compiler.ir.flow;
-import compiler.analysis;
+import compiler.analysis.dataflow;
 
 func main() -> Int {
     let slots = makeSlotTypes();
@@ -219,5 +220,19 @@ func checkClosures() -> Int {
     code.set(1, binaryValue(0, "FieldGEP", "*I", 0, 1));
     code.set(3, binaryValue(0, "Store", "Void", 1, 4));
     if (verifySSA(blocks, code, "Int").message != "unavailable memory operand") { return 104; }
+    code.set(3, binaryValue(0, "Store", "Void", 1, 2));
+    blocks.set(0, returnValueId(1));
+    if (verifySSA(blocks, code, "*I").message != "Pointer results may escape local storage") { return 105; }
+    code.set(0, binaryValue(0, "parameter", "*BI", 0, -1));
+    if (!verifySSA(blocks, code, "*I").ok) { return 106; }
+    code.set(0, binaryValue(0, "Alloca", "*I", -1, 0));
+    code.set(1, binaryValue(0, "GEP", "*I", 0, 2));
+    if (verifySSA(blocks, code, "*I").message != "unavailable memory operand") { return 107; }
+    code.set(1, intValue(0, 0));
+    code.set(2, binaryValue(0, "BackGEP", "*I", 0, 1));
+    code.set(3, binaryValue(0, "Store", "Void", 2, 1));
+    code.set(4, binaryValue(0, "GEP", "*I", 2, 1));
+    blocks.set(0, returnValueId(4));
+    if (verifySSA(blocks, code, "*I").message != "Pointer results may escape local storage") { return 108; }
     return 0;
 }
