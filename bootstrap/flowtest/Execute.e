@@ -19,7 +19,8 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
     let fuel = makeFlowQueue();
     fuel.push(1000);
     let entry = program.bodies.getOr(index, scalarFlow());
-    return runBody(program, entry, args, fuel, 0, makePackedResults());
+    let session = ScalarProgram(program.signatures, program.bodies, program.literals.clone());
+    return runBody(session, entry, args, fuel, 0, makePackedResults());
 }
 
 @private func runBody(program: ScalarProgram, f: ScalarFlow, args: FlowQueue, fuel: FlowQueue, depth: Int, results: PackedResults) -> Int {
@@ -37,6 +38,7 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
             let op = inst.op;
             let x = values.getOr(inst.left, 0);
             let y = values.getOr(inst.right, 0);
+            let lhs = f.code.getOr(inst.left, intValue(-1, 0));
             let v = 0;
             if (op == "phi") {
                 let found = false;
@@ -68,7 +70,22 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                 }
                 v = runBody(program, callee, actuals, fuel, depth + 1, results);
             } else if (op == "parameter") { v = args.getOr(inst.left, -1007); }
-            else if (op == "int" || op == "bool") { v = inst.left; }
+            else if (op == "int" || op == "bool" || op == "string") { v = inst.left; }
+            else if (op == "Length") { v = len(program.literals.getOr(x, "")); }
+            else if (op == "Concat") {
+                v = program.literals.size();
+                program.literals.push(program.literals.getOr(x, "") + program.literals.getOr(y, ""));
+            } else if (op == "Slice") {
+                let src = program.literals.getOr(values.getOr(inst.arguments.getOr(0, -1), -1), "");
+                let lo = values.getOr(inst.arguments.getOr(1, -1), -1);
+                let hi = values.getOr(inst.arguments.getOr(2, -1), -1);
+                if (lo < 0 || lo > hi || hi > len(src)) { return -1008; }
+                v = program.literals.size();
+                program.literals.push(src[lo:hi]);
+            } else if ((op == "Equal" || op == "NotEqual") && lhs.kind == "String") {
+                let same = program.literals.getOr(x, "") == program.literals.getOr(y, "");
+                if (same == (op == "Equal")) { v = 1; }
+            }
             else if (op == "Add") { v = x + y; }
             else if (op == "Subtract") { v = x - y; }
             else if (op == "Multiply") { v = x * y; }

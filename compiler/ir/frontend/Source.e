@@ -3,6 +3,7 @@ import compiler.sema.Model;
 import compiler.source;
 import compiler.ir.lowering;
 import compiler.analysis;
+import compiler.ir.flow;
 import std.strings;
 
 specialize FieldSlots = std.Map(String, Int);
@@ -14,6 +15,8 @@ struct Projection {
     let events: Events;
     let fields: FieldSlots;
     let layout: StringBuilder;
+    let literals: SlotTypes;
+    let ids: FieldSlots;
 }
 
 @private func emit(p: Projection, id: Int, op: String, arg: Int = 0) -> Void {
@@ -57,7 +60,7 @@ struct Projection {
         found = childOf(a.tree, record, "body");
     }
     if (found == 0 || astNode(a.tree, found).count == 0) {
-        report(a, id, "Expected Int, Bool or nonempty plain record, got " + ty);
+        report(a, id, "Expected Int, Bool, String or nonempty plain record, got " + ty);
     }
     return found;
 }
@@ -67,11 +70,12 @@ struct Projection {
 @private func transfer(p: Projection, id: Int, slot: Int, ty: String, op: String, depth: Int = 0) -> Int {
     let a = p.model;
     if (a.issues.size() != 0) { return 0; }
-    if (ty == "Int" || ty == "Bool") {
+    if (ty == "Int" || ty == "Bool" || ty == "String") {
         if (op == "param") { emit(p, id, "param" + ty, slot); }
         else if (op == "layout") {
             let tag = "I";
             if (ty == "Bool") { tag = "B"; }
+            if (ty == "String") { tag = "S"; }
             if (!p.layout.append(tag)) { report(a, id, "Cannot allocate result layout"); }
         }
         else if (op != "width") { emit(p, id, op, slot); }
@@ -98,7 +102,7 @@ struct Projection {
 }
 
 @private func resultKind(p: Projection, id: Int, ty: String) -> String {
-    if (ty == "Int" || ty == "Bool") { return ty; }
+    if (ty == "Int" || ty == "Bool" || ty == "String") { return ty; }
     p.layout.clear();
     transfer(p, id, 0, ty, "layout");
     return "Tuple:" + toString(p.layout);
@@ -128,8 +132,28 @@ struct Projection {
     let node = astNode(t, id);
     let kind = node.kind;
     let ty = a.types.getOr(id, "");
-    if (ty != "Int" && ty != "Bool") {
+    if (ty != "Int" && ty != "Bool" && ty != "String") {
         if (recordBody(a, id, ty) == 0) { return; }
+    }
+    if (kind == "StringLiteral") {
+        let text = textOf(t, id, "value");
+        let index = p.ids.getOr(text, -1);
+        if (index < 0) {
+            index = p.literals.size();
+            if (!p.literals.push(text)) { report(a, id, "Cannot allocate string literal"); return; }
+            p.ids.put(text, index);
+        }
+        emit(p, id, "string", index);
+        return;
+    }
+    if (kind == "SliceExpr") {
+        expression(p, childOf(t, id, "object"));
+        let lo = childOf(t, id, "lower");
+        let hi = childOf(t, id, "upper");
+        if (lo == 0) { emit(p, id, "int", 0); } else { expression(p, lo); }
+        if (hi == 0) { emit(p, id, "Slice", 2); }
+        else { expression(p, hi); emit(p, id, "Slice", 3); }
+        return;
     }
     if (kind == "IntLiteral" || kind == "BoolLiteral") {
         let literal = astGet(t, id, "value");
@@ -144,6 +168,14 @@ struct Projection {
     if (kind == "CallExpr") {
         let callee = childOf(t, id, "callee");
         let fn = a.bindings.getOr(callee, 0);
+        if (fn == 0 && textOf(t, callee, "name") == "len") {
+            let arg = childOf(t, id, "arguments");
+            if (a.types.getOr(arg, "") == "String") {
+                expression(p, arg);
+                emit(p, id, "Length");
+                return;
+            }
+        }
         let constructor = kindOf(t, fn) == "StructDecl";
         if (fn == 0 || (!constructor && kindOf(t, fn) != "FunctionDecl")) {
             report(a, id, "Expected a direct call or plain record constructor");
@@ -172,6 +204,7 @@ struct Projection {
     }
     let op = textOf(t, id, "op");
     let code = operation(op);
+    if (ty == "String" && code == "Add") { code = "Concat"; }
     if (kind == "UnaryExpr" && (op == "!" || op == "-" || op == "+")) {
         if (op == "-") { emit(p, id, "int", 0); }
         expression(p, childOf(t, id, "operand"));
@@ -264,11 +297,12 @@ struct Projection {
 
 func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> FlowCheck {
     let streams = makeEventStreams();
+    let ids = makeFieldSlots();
     let t = a.tree;
     for (let i = 0; i < a.functions.size() && a.issues.size() == 0; i++) {
         let fn = a.functions.getOr(i, 0);
         let file = files.getOr(fileOf(t, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
-        let p = Projection(a, file, makeEvents(), makeFieldSlots(), stringBuilder());
+        let p = Projection(a, file, makeEvents(), makeFieldSlots(), stringBuilder(), program.literals, ids);
         let result = annotation(t, fn, "result");
         let body = childOf(t, fn, "body");
         if (body == 0) {

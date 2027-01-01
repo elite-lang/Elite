@@ -73,5 +73,10 @@ func main() -> Int {
     fields.set(1, 3);
     packed.set(2, packValue(0, "Tuple:IB", fields));
     if (verifySSA(blocks, packed, "Bool").message != "tuple field unavailable") { return 14; }
+    blocks.set(0, returnValueId(0));
+    code.set(0, binaryValue(0, "string", "String", 1, -1));
+    if (verifyLinkedSSA(blocks, code, "String", program.signatures, 1).message != "invalid string literal") { return 15; }
+    code.set(0, binaryValue(0, "Length", "Int", 1, -1));
+    if (verifySSA(blocks, code, "Int").message != "invalid string length") { return 16; }
     return 0;
 }

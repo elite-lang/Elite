@@ -22,7 +22,8 @@ import std.strings;
         return text;
     }
     if (inst.op == "Extract") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
-    if (inst.op == "DirectCall" || inst.op == "Pack") {
+    if (inst.op == "Length") { return " %" + toString(inst.left); }
+    if (inst.op == "DirectCall" || inst.op == "Pack" || inst.op == "Slice") {
         if (inst.op == "DirectCall") { text = " @" + toString(inst.left); }
         for (let i = 0; i < inst.arguments.size(); i++) {
             text = text + " %" + toString(inst.arguments.getOr(i, -1));

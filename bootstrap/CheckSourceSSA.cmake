@@ -24,7 +24,7 @@ function(check_llvm entry expected)
     if(CC)
         execute_process(COMMAND "${LLC}" -filetype=obj -relocation-model=pic "${out}.ll" -o "${out}.o"
             COMMAND_ERROR_IS_FATAL ANY)
-        execute_process(COMMAND "${CC}" "${out}.o" -o "${out}" COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND "${CXX}" "${out}.o" "${RUNTIME}" -o "${out}" COMMAND_ERROR_IS_FATAL ANY)
         execute_process(COMMAND "${out}" RESULT_VARIABLE native)
         if(NOT native STREQUAL expected)
             message(FATAL_ERROR "Native program returned ${native}, expected ${expected}")
@@ -215,8 +215,8 @@ function(reject source expected)
 endfunction()
 reject("struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; return p.x; }" "Field assignment type mismatch")
-reject("struct P { let x: Int64; } func main() -> Int { let p = P(1); return 1; }" "Expected Int, Bool or nonempty plain record")
-reject("func main() -> Int { if (2147483648 > 2147483647) { return 1; } return 0; }" "Expected Int, Bool or nonempty plain record")
+reject("struct P { let x: Int64; } func main() -> Int { let p = P(1); return 1; }" "Expected Int, Bool, String or nonempty plain record")
+reject("func main() -> Int { if (2147483648 > 2147483647) { return 1; } return 0; }" "Expected Int, Bool, String or nonempty plain record")
 reject("func main() -> Int { return true; }" "Return type mismatch")
 reject("func main() -> Int { return 12 / 2; }" "Unsupported scalar operator")
 reject("func main() -> Int { let x: Int; x = 7; return x; }" "Scalar locals require")
@@ -238,3 +238,33 @@ file(WRITE "${path}" "func main() -> Int { return 12 / 2; }")
 reject_llvm("Unsupported scalar operator")
 file(WRITE "${path}" "import lib.other; func main() -> Int { return 42; }")
 check_llvm("${work}/app" 42)
+
+compare([=[
+struct Word { let s: String; }
+func trim(w: Word) -> String { return w.s[1:]; }
+func main() -> Int {
+    let s = "";
+    for (let i = 0; i < 3; i++) { s += "a"; }
+    let t = trim(Word(s + "中"));
+    if (t[:2] == "aa" && t != "aa") { return len(t); }
+    return 0;
+}
+]=] 5 "String = parameter" "String = phi" "Concat" "Slice" "Length")
+
+# Exercise the actual scalar type rules without the later array and Int64 helpers.
+file(READ "${root}/compiler/sema/Types.e" types)
+string(FIND "${types}" "func commonType(" end)
+string(SUBSTRING "${types}" 0 ${end} rules)
+compare("${rules}
+func main() -> Int { return conversion(canonicalType(\"Int32\"), \"Int64\", true); }" 32 "String = DirectCall")
+
+compare([=[
+struct Token { let text: String; let n: Int; }
+func token(s: String) -> Token { return Token(s[1:4], len(s)); }
+func main() -> Int {
+    let t = token("a\"\\\nb");
+    if (t.text == "\"\\\n" && t.text[1:1] == "") { return t.n; }
+    return 0;
+}
+]=] 5 "Tuple:SI" "Extract")
+reject([=[func main() -> Int { return len("x"[true:]); }]=] "Expected Int slice bounds")
