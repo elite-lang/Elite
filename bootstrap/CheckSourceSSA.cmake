@@ -8,6 +8,30 @@ set(runner "${work}/runner")
 execute_process(COMMAND "${ELITE}" --build "${root}/bootstrap/SourceSSA.e" -o "${runner}"
                 COMMAND_ERROR_IS_FATAL ANY)
 
+# Feed only the standalone driver's output to LLVM. Never pass the source
+# or the Stage 0 reference module to the backend under test.
+function(check_llvm entry expected)
+    set(out "${work}/program")
+    execute_process(COMMAND "${DRIVER}" --emit-llvm "${grammar}" "${entry}"
+        WORKING_DIRECTORY "/" OUTPUT_FILE "${out}.ll" COMMAND_ERROR_IS_FATAL ANY)
+    if(OPT)
+        execute_process(COMMAND "${OPT}" -passes=verify -disable-output "${out}.ll" COMMAND_ERROR_IS_FATAL ANY)
+    endif()
+    execute_process(COMMAND "${JIT}" "${out}.ll" RESULT_VARIABLE jit)
+    if(NOT jit STREQUAL expected)
+        message(FATAL_ERROR "LLVM JIT returned ${jit}, expected ${expected}")
+    endif()
+    if(CC)
+        execute_process(COMMAND "${LLC}" -filetype=obj -relocation-model=pic "${out}.ll" -o "${out}.o"
+            COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND "${CC}" "${out}.o" -o "${out}" COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND "${out}" RESULT_VARIABLE native)
+        if(NOT native STREQUAL expected)
+            message(FATAL_ERROR "Native program returned ${native}, expected ${expected}")
+        endif()
+    endif()
+endfunction()
+
 function(compare source expected)
     file(WRITE "${path}" "${source}\n")
     execute_process(COMMAND "${DRIVER}" --ssa "${grammar}" "${path}"
@@ -15,11 +39,16 @@ function(compare source expected)
     if(NOT status STREQUAL "0" OR NOT ir MATCHES "main -> Int")
         message(FATAL_ERROR "Cannot lower ${source}: ${error} ${ir}")
     endif()
-    foreach(pattern IN LISTS ARGN)
+    set(patterns ${ARGN})
+    list(REMOVE_ITEM patterns SSA_ONLY)
+    foreach(pattern IN LISTS patterns)
         if(NOT ir MATCHES "${pattern}")
             message(FATAL_ERROR "Missing ${pattern} in ${ir}")
         endif()
     endforeach()
+    if(NOT "SSA_ONLY" IN_LIST ARGN)
+        check_llvm("${path}" "${expected}")
+    endif()
     execute_process(COMMAND "${ELITE}" --run "${path}" RESULT_VARIABLE reference)
     execute_process(COMMAND "${runner}" "${grammar}" "${path}" RESULT_VARIABLE actual)
     if(NOT reference STREQUAL expected OR NOT actual STREQUAL expected)
@@ -80,6 +109,20 @@ func main() -> Int {
 }
 ]=] 14 "Bool = Equal" "Bool = NotEqual" "phi")
 
+compare([=[
+func main() -> Int {
+    let n = -7;
+    if (n <= -1 && n >= -8 && n < 0 && 0 > n) { return -n * 6; }
+    return 0;
+}
+]=] 42 "LessEqual")
+
+compare([=[
+func odd(x: Int) -> Bool { if (x == 0) { return false; } return even(x - 1); }
+func even(x: Int) -> Bool { if (x == 0) { return true; } return odd(x - 1); }
+func main() -> Int { if (odd(7)) { return 23; } return 0; }
+]=] 23 "DirectCall")
+
 function(reject source expected)
     file(WRITE "${path}" "${source}\n")
     execute_process(COMMAND "${DRIVER}" --ssa "${grammar}" "${path}"
@@ -103,7 +146,7 @@ func main() -> Int {
     if (a(1) == 11) { f = b; }
     return apply(f, a(12));
 }
-]=] 42 "Closure" "IndirectCall" "phi")
+]=] 42 SSA_ONLY "Closure" "IndirectCall" "phi")
 
 compare([=[
 func main() -> Int {
@@ -114,7 +157,7 @@ func main() -> Int {
     let twice: Fn(Int, Int) = (n: Int) => inner(n);
     return twice(10);
 }
-]=] 42 "lambda" "IndirectCall")
+]=] 42 SSA_ONLY "lambda" "IndirectCall")
 
 compare([=[
 func main() -> Int {
@@ -142,4 +185,27 @@ func main() -> Int {
     let other = choose(7);
     return add(other(33));
 }
-]=] 42 "Closure" "IndirectCall")
+]=] 42 SSA_ONLY "Closure" "IndirectCall")
+
+# The entry package owns main. Imported functions retain distinct bindings.
+file(WRITE "${work}/lib/other.e" "func main() -> Int { return 99; }")
+file(WRITE "${path}" "import lib.other; func helper() -> Int { return 7; }")
+function(reject_llvm expected)
+    execute_process(COMMAND "${DRIVER}" --emit-llvm "${grammar}" "${path}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE ir ERROR_VARIABLE error)
+    if(NOT status STREQUAL "1" OR NOT ir STREQUAL "" OR NOT error MATCHES "${expected}")
+        message(FATAL_ERROR "Expected ${expected} without LLVM output, got ${status} ${ir} ${error}")
+    endif()
+endfunction()
+reject_llvm("missing func main")
+file(WRITE "${path}" "func main(x: Int) -> Int { return x; }")
+reject_llvm("expected one func main")
+file(WRITE "${path}" "func main() -> Int { return 12 / 2; }")
+reject_llvm("Unsupported scalar operator")
+file(WRITE "${path}" "import lib.other; func main() -> Int { return 42; }")
+check_llvm("${work}/app" 42)
+file(WRITE "${path}" "func main() -> Int { let f: Fn(Int, Int) = (x: Int) => x; return f(42); }")
+reject_llvm("cannot emit LLVM IR")
+# Even an unused function parameter must not silently become i32.
+file(WRITE "${path}" "func ignore(f: Fn(Int, Int)) -> Int { return 1; } func main() -> Int { return 0; }")
+reject_llvm("cannot emit LLVM IR")
