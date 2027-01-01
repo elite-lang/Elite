@@ -39,6 +39,7 @@ struct File { let state: const *FileState; }
 
 func openRead(path: String) -> File { return openStream(path, "rb", false); }
 func openWrite(path: String) -> File { return openStream(path, "wb", true); }
+func openExclusive(path: String) -> File { return openStream(path, "wbx", true); }
 func openAppend(path: String) -> File { return openStream(path, "ab", true); }
 func isOpen(f: File) -> Bool { return f.state.stream != null; }
 
