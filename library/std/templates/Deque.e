@@ -60,6 +60,15 @@ template Deque(T: Type) {
     func frontOr(q: Self, fallback: T) -> T { return getOr(q, 0, fallback); }
     func backOr(q: Self, fallback: T) -> T { return getOr(q, size(q) - 1, fallback); }
 
+    func set(q: Self, i: Int, value: T) -> Bool {
+        if (i < 0 || i >= size(q)) { return false; }
+        let slot = __index(q, i);
+        let old = q.state.slots[slot].box;
+        q.state.slots[slot] = __Slot(new __Box(value));
+        delete old;
+        return true;
+    }
+
     func popFront(q: Self) -> Bool {
         let p = q.state;
         if (p.used == 0) { return false; }

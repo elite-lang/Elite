@@ -96,6 +96,21 @@ extern "C" void* elite_fs_list(const char* path, int32_t* count, int32_t* code) 
     });
 }
 
+extern "C" void* elite_fs_walk(const char* path, int32_t* count, int32_t* code) noexcept {
+    *count = 0;
+    return checked<void*>(code, nullptr, [&] {
+        auto root = fs::path(path);
+        auto names = std::make_unique<Directory>();
+        for (const auto& entry : fs::recursive_directory_iterator(root)) {
+            if (names->size() == INT32_MAX) throw std::system_error(EOVERFLOW, std::generic_category());
+            names->push_back(fs::relative(entry.path(), root).generic_string());
+        }
+        std::sort(names->begin(), names->end());
+        *count = static_cast<int32_t>(names->size());
+        return names.release();
+    });
+}
+
 extern "C" const char* elite_fs_entry(void* handle, int32_t index) noexcept {
     auto* names = static_cast<Directory*>(handle);
     if (!names || index < 0 || static_cast<size_t>(index) >= names->size()) return "";

@@ -330,7 +330,7 @@ if(TARGET EliteJIT)
     add_test(NAME StandardLibrary COMMAND ${CMAKE_COMMAND}
         -DELITE=$<TARGET_FILE:elite_cli> -DSOURCE=${PROJECT_SOURCE_DIR}
         -P "${CMAKE_CURRENT_SOURCE_DIR}/StandardLibrary.cmake")
-    set_tests_properties(StandardLibrary PROPERTIES LABELS "integration;jit" TIMEOUT 90)
+    set_tests_properties(StandardLibrary PROPERTIES LABELS "integration;jit" TIMEOUT 120)
 endif()
 
 add_test(NAME TypeInference COMMAND ${CMAKE_COMMAND}

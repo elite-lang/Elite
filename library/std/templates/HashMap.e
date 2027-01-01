@@ -82,6 +82,11 @@ template HashMap(K: Type, V: Type) {
         if (i < 0 || i >= size(m)) { return fallback; }
         return m.state.slots[i].box.key;
     }
+    // Slot indexes follow insertion order until a deletion moves the last entry.
+    func valueOr(m: Self, i: Int, fallback: V) -> V {
+        if (i < 0 || i >= size(m)) { return fallback; }
+        return m.state.slots[i].box.value;
+    }
 
     func put(m: Self, key: K, value: V) -> Bool {
         let p = m.state;
