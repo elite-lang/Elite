@@ -21,10 +21,12 @@ std::string source(const char* name)
 
 using fixtures::compile;
 
-TEST_CASE("Line comments accept CRLF and LF in the same source")
+TEST_CASE("Line comments accept mixed CRLF and LF without shifting offsets")
 {
-    AST::Program program(compile().parse("// policy\r\n// rule\nreturn 42; // end\r\n"));
-    CHECK_EQ(program.statements().size(), 1u);
+    const std::string prefix = "// policy\r\n// rule\n";
+    AST::Program program(compile().parse(prefix + "func f() -> Int { return 1; }\r\n"));
+    REQUIRE(program.statements().size() == 1u);
+    CHECK_EQ(program.statements()[0].as<AST::FunctionDecl>().name().node()->source.begin, prefix.size() + 5);
 }
 
 TEST_CASE("Ownership: mutable argument addresses the caller's local")

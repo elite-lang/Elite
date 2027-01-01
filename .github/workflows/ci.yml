@@ -1,22 +1,50 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-      - name: Build
-        run: cmake --build build --config Release --parallel 4
-      - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+        with:
+          persist-credentials: false
+
+      - name: Install LLVM 23
+        run: |
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o llvm.asc
+          echo '8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  llvm.asc' | sha256sum -c -
+          sudo install -m 0644 llvm.asc /etc/apt/keyrings/llvm.asc
+          echo 'deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' |
+            sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm-23-dev llvm-23 ninja-build
+          llvm-config-23 --version
+          llc-23 --version
+
+      - name: Configure Stage 0
+        run: |
+          mkdir -p build
+          printf 'enable_language(C)\n' > build/enable-c.cmake
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON -DELITE_BUILD_CODEGEN=ON \
+            -DLLVM_DIR="$(llvm-config-23 --cmakedir)" \
+            -DCMAKE_PROJECT_Elite_INCLUDE="$PWD/build/enable-c.cmake"
+
+      - name: Build Stage 0 and tests
+        run: cmake --build build --parallel 2
+
+      - name: Bootstrap checks
+        run: ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
+
+      - name: Regression tests
+        run: ctest --test-dir build -LE bootstrap --parallel 2 --output-on-failure --no-tests=error

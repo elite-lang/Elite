@@ -35,6 +35,12 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         if (metaCall(base)) return evaluate(base);
         return reflect(base);
     };
+    // Named child properties and indexed methods must retain the inspected
+    // module's resolver, just like structural indexing through irChild.
+    auto irResult = [](const CT::Node& parent, Meta result) {
+        if (auto child = std::get_if<CT::Node>(&result)) child->resolve = parent.resolve;
+        return result;
+    };
     auto indexOf = [&](A::Expr arg) -> size_t {
         auto value = dynamic_cast<const I::IntegerConstant*>(&fold(expression(arg)));
         if (!value || value->value < 0 || value->value > INT32_MAX)
@@ -94,7 +100,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         auto base = object(member.object());
         if (!base) return {};
         auto key = member.member().name();
-        if (auto node = std::get_if<CT::Node>(&*base)) return irProperty(*node, key);
+        if (auto node = std::get_if<CT::Node>(&*base)) return irResult(*node, irProperty(*node, key));
         if (auto pack = std::get_if<Pack>(&*base)) {
             if ((*pack)->runtimeType) return {};
             if (!(*pack)->record && key == "length") return number((*pack)->items.size());
@@ -197,11 +203,15 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             slots[key] = value;
             return CT::Node{value};
         }
-        if (op == "sameBinding" || op == "replacing" || op == "replacingParameterLoads" ||
-            op == "replacingLocalLoads" || op == "parameterName" || op == "parameterType") {
+        static const std::set<std::string> irMethods{
+            "replacingParameterLoads", "replacingLocalLoads", "argument", "sameBinding", "replacing", "parameterName", "parameterType",
+            "caseBody", "casePattern", "isDefaultCase", "statement", "cleanup",
+            "index", "dimension", "typeArgument", "element", "operand"
+        };
+        if (irMethods.contains(op)) {
             auto base = object(member.object());
             if (base)
-                if (auto node = std::get_if<CT::Node>(&*base)) return irMethod(*node, op, call);
+                if (auto node = std::get_if<CT::Node>(&*base)) return irResult(*node, irMethod(*node, op, call));
             return {};
         }
         if (op == "append") {

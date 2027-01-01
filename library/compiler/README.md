@@ -15,6 +15,8 @@ let param = parameterAt(fn, 0);
 | --- | --- | --- |
 | `describeNode(s)` | `NodeInfo` | 原始语法、种类、行、列 |
 | `describeBlock(s)` | `BlockInfo` | 语句数，按 `statementAt(block, i)` 取语句 |
+| `directImports(s)` | `ImportList` | 当前程序或语句块中直接声明的普通包导入，按源码顺序保留重复项，数量为 `count` |
+| `describeImport(s)`、`importAt(imports, i)` | `ImportInfo` | [包导入示例](../../examples/compiler/imports.e)中的点分路径 `path` 和位置 `node.line`、`node.column`。下标从 0 开始，不解析磁盘路径或传递依赖 |
 | `describeFunction(s)` | `FunctionInfo` | 名称、参数数量、返回类型语法、是否有函数体，按 `bodyOf(fn)` 取函数体 |
 | `parameterAt(fn, i)` | `ParameterInfo` | 名称、类型语法、是否有默认值 |
 | `describeBinary(s)` | `BinaryInfo` | 运算符、左右操作数语法 |
@@ -75,3 +77,22 @@ let result = foldIRInt(expr);
 - 支持 `Int` 局部变量、赋值、复合赋值和作为语句或循环步进的自增、自减。
 - 支持块、`if/else`、`for`、`while`、`do while`、`do until`、`break`、`continue` 和提前返回。条件支持布尔常量、整数比较、逻辑非和短路与或。
 - 只解释有函数体的直接调用，参数与返回值限定为 `Int`。不支持全局存储、指针、间接调用或清理动作。未绑定读取和不支持的节点会报错。循环和递归受编译期求值预算限制。
+
+## 在编译期规划本地包依赖
+
+`packageOrder(project, root)` 接受一个引用的清单块和入口包名，返回由可达包组成的语句块。每个子块的第一条语句是非空的包名字符串，后面只允许普通导入。用 `packageName(plan[i])` 读取名称，用 `directImports(plan[i])` 查看原始导入位置。
+
+```elite
+let manifest = quote {
+    func packages() -> Void {
+        { "app"; import util.math; }
+        { "util.math"; }
+    }
+};
+let project = bodyOf(describeFunction(manifest[0]));
+let plan = packageOrder(project, "app");
+```
+
+上例依次得到 `util.math` 和 `app`。遍历按导入顺序深度优先进行，依赖先于使用者，每个包只出现一次。所有条目都会检查结构和重名，缺包和循环只检查从入口可达的路径。错误会给出导入链，例如 `Import cycle: app -> a -> b -> a`。
+
+清单按名称精确匹配，所有可达依赖都需显式列出，包括标准库模块。此接口只分析传入的语法，不读取项目文件或安装包。[完整示例](../../examples/compiler/packages.e)演示共享依赖、重复导入和不可达包。

@@ -37,7 +37,7 @@ target_sources(Elite PRIVATE
     src/Translater/Ownership.cpp src/Translater/PassManager.cpp src/Translater/VariableFlow.cpp
     src/Translater/Escape.cpp src/Translater/ValueFlow.cpp src/Translater/DefiniteAssignment.cpp
     src/Translater/Reflection.cpp src/Translater/IRReflection.cpp src/Translater/SourcePackages.cpp src/Translater/TypeInference.cpp)
-target_sources(Elite PRIVATE src/TypeSystem/ConstraintSolver.cpp src/Translater/Namespace.cpp src/Translater/Requirements.cpp)
+target_sources(Elite PRIVATE src/TypeSystem/InferenceContext.cpp src/TypeSystem/ConstraintSolver.cpp src/Translater/Namespace.cpp src/Translater/Requirements.cpp)
 target_include_directories(Elite PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/Parser>")
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/Parser/Elite.sdf3)
@@ -55,6 +55,8 @@ function(embed_elite_sources output directory prefix)
     set(${output} "${entries}" PARENT_SCOPE)
 endfunction()
 embed_elite_sources(ELITE_STD_MODULES library/std/modules "std.")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS library/inference/rules.e)
+file(READ library/inference/rules.e ELITE_CONSTRAINT_RULES)
 embed_elite_sources(ELITE_STD_TEMPLATES library/std/templates "")
 target_sources(Elite PRIVATE src/Parser/StdSpecialization.cpp)
 configure_file(src/Translater/StandardLibrary.h.in generated/StandardLibrary.h @ONLY)
@@ -118,6 +120,7 @@ if(ELITE_BUILD_CODEGEN)
                 ELITE_LLC="${ELITE_LLC}" ELITE_CXX="${CMAKE_CXX_COMPILER}"
                 ELITE_RUNTIME="$<TARGET_FILE:runtime>")
             add_subdirectory(library/oo)
+            add_subdirectory(compiler)
         endif()
     endif()
 endif()

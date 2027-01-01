@@ -52,3 +52,39 @@ func main() -> Int { return f(2, 34); }
 >>> --run
 exit 42
 #case end
+#case value-parameter record uses evaluated arguments and exposes type arguments
+<<< constant_record
+struct Buffer(T: Type, N: Int) { let data: [T; N]; }
+let B = Buffer(Int, 2 + 2);
+func read(x: Buffer(Int, 4)) -> Int { return x.data[3]; }
+func main() -> Int {
+    let x = B([0, 0, 0, 41]);
+    if (sameType(B, Buffer(Int, 3))) { return 0; }
+    return read(x) + typeArgumentCount(B);
+}
+>>> --run
+exit 42
+#case end
+#case family aliases and inferred constructors share one record
+<<< alias
+struct Box(T: Type) { let value: T; }
+let B = Box(Int);
+func read(b: B) -> Int { return b.value; }
+func main() -> Int { return read(Box(20)) + read(B(22)); }
+>>> --run
+exit 42
+#case end
+#case scalar arguments distinguish otherwise identical layouts
+<<< labels
+struct Tag(T: Type, flag: Bool, name: String) { let value: T; }
+let A = Tag(Int, true, "a");
+let B = Tag(Int, true, "b");
+func main() -> Int {
+    if (sameType(A, B)) { return 1; }
+    if (sameType(A, Tag(Int, false, "a"))) { return 2; }
+    let a = A(42);
+    return a.value;
+}
+>>> --run
+exit 42
+#case end

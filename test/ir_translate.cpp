@@ -116,7 +116,7 @@ TEST_CASE_FIXTURE(IRTranslateTest, "IRTranslateTest.LoopTargetAndAssignment") {
     const auto& code = pass.translate(ctx, A::Program(r, {loop}));
     const auto& lowered = dynamic_cast<const I::ForStmt&>(*code.statements.at(0));
     CHECK_EQ(&dynamic_cast<const I::ContinueStmt&>(lowered.body).target, &lowered.label);
-    CHECK_EQ(dynamic_cast<const I::AssignExpr&>(lowered.step).type.kind, I::TypeKind::Void);
+    CHECK_EQ(dynamic_cast<const I::AssignExpr&>(lowered.step).type.kind, I::TypeKind::Integer);
 }
 
 TEST_CASE_FIXTURE(IRTranslateTest, "IRTranslateTest.NestedMacrosPreserveParameterIdentity") {

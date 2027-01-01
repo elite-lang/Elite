@@ -182,6 +182,16 @@ if(jit)
     endif()
 endif()
 
+# Descriptor inference must work with no AST for the generic declaration.
+file(WRITE "${work}/client/inferred.e" [=[
+import base;
+func main() -> Int { return base.identity(21) + base.identity(Int, 21); }
+]=])
+elite(0 --check client/inferred.e)
+if(jit)
+    elite(42 --run client/inferred.e)
+endif()
+
 # Even when its name is unchanged, a dependency with a new signature cannot
 # silently bind an existing call to a different ABI.
 file(WRITE "${work}/producer/base.e" [=[
@@ -470,6 +480,7 @@ reject_type("recordOf(fields().append(\"n\", Int)[0].offset)" "Field offset requ
 # The logical code model is written in Elite. Its metadata records must
 # survive publication even though they have no runtime StructDecl.
 elite(0 --check "${root}/examples/compiler/inspect.e")
+elite(0 --check "${root}/examples/compiler/imports.e")
 file(MAKE_DIRECTORY "${work}/compiler")
 elite(0 --lib "${root}/library/compiler/model.e" -o compiler/model.elp)
 configure_file("${root}/examples/compiler/inspect.e" "${work}/client/inspect_code.e" COPYONLY)
@@ -485,9 +496,76 @@ func main() -> Int {
 }
 ]=])
 elite(0 --check client/model_types.e)
+configure_file("${root}/examples/compiler/imports.e" "${work}/client/imports.e" COPYONLY)
+elite(0 --emit-ir client/imports.e)
+if(log MATCHES "ImportInfo|ImportList|::@directImports#")
+    message(FATAL_ERROR "Import metadata leaked into runtime IR: ${log}")
+endif()
+file(WRITE "${work}/client/import_order.e" [=[import compiler.model;
+func verify(source: Syntax) -> Syntax {
+    let deps = directImports(source);
+    if (deps.count != 3 || importAt(deps, 0).path != "missing.a" ||
+        importAt(deps, 1).path != "missing.b" || importAt(deps, 2).path != "missing.a" ||
+        importAt(deps, 0).node.line >= importAt(deps, 2).node.line) {
+        return syntaxError("Incorrect direct imports");
+    }
+    return importAt(deps, 0).node.syntax;
+}
+func main() -> Int {
+    let first = verify(quote {
+        import missing.a;
+        func nested() -> Int { import missing.inner; return 0; }
+        import missing.b;
+        import missing.a;
+    });
+    return first.line;
+}
+]=])
+elite(0 --check client/import_order.e)
+
+# The manifest uses logical names only. No dependency files are installed.
+elite(0 --check "${root}/examples/compiler/packages.e")
+configure_file("${root}/examples/compiler/packages.e" "${work}/client/packages.e" COPYONLY)
+elite(0 --check client/packages.e)
+if(jit)
+    elite(4 --run client/packages.e)
+endif()
+function(reject_manifest entries reason)
+    file(WRITE "${work}/client/bad_manifest.e"
+        "import compiler.model; func main() -> Int {
+            let manifest = quote { func packages() -> Void { ${entries} } };
+            let plan = packageOrder(bodyOf(describeFunction(manifest[0])), \"app\");
+            return plan.childCount;
+        }")
+    elite(1 --check client/bad_manifest.e)
+    string(FIND "${log}" "${reason}" found)
+    if(found LESS 0)
+        message(FATAL_ERROR "Expected ${reason}, got ${log}")
+    endif()
+endfunction()
+reject_manifest([[{ "app"; import a; } { "a"; import b; } { "b"; import a; }]]
+                "Import cycle: app -> a -> b -> a")
+reject_manifest([[{ "app"; import app; }]] "Import cycle: app -> app")
+reject_manifest([[{ "app"; import a; } { "a"; import missing; }]] "Missing package: app -> a -> missing")
+reject_manifest([[{ "app"; } { "app"; }]] "Duplicate package: app")
+reject_manifest([[{ "app"; return 0; }]] "Expected only imports after package name: app")
+reject_manifest([[{}]] "Expected a nonempty package block")
+reject_manifest([[{ import a; }]] "Expected a package name")
+
+file(WRITE "${work}/client/bad_index.e" [=[import compiler.model;
+func main() -> Int {
+    let bad = importAt(directImports(quote {}), 0);
+    return 0;
+}
+]=])
+elite(1 --check client/bad_index.e)
+if(NOT log MATCHES "Import index out of range")
+    message(FATAL_ERROR "Expected import bounds diagnostic: ${log}")
+endif()
 if(jit)
     elite(42 --run client/inspect_code.e)
     elite(42 --run client/model_types.e)
+    elite(42 --run client/imports.e)
 endif()
 file(WRITE "${work}/client/model_bad.e" [=[import compiler.model;
 func main() -> Int { let bad = describeFunction(quote { 42 }); return 0; }
@@ -499,6 +577,8 @@ endif()
 
 # Inspect bound code through an Elite library with no source on the import path.
 elite(0 --lib "${root}/library/compiler/ir.e" -o compiler/ir.elp)
+# The source examples qualify library.compiler.ir to avoid the compiler/ir directory.
+configure_file("${work}/compiler/ir.elp" "${work}/library/compiler/ir.elp" COPYONLY)
 configure_file("${root}/examples/compiler/fold.e" "${work}/client/fold.e" COPYONLY)
 elite(0 --emit-ir client/fold.e)
 if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRInt#")
@@ -696,6 +776,75 @@ if(jit)
     elite(42 --run client/typed_ir.e)
     elite(42 --run client/bound.e)
 endif()
+file(WRITE "${work}/client/call_ir.e" [=[import compiler.ir;
+func apply(f: Fn(Int, Int)) -> Int { return f(40); }
+func identity(T: Type, x: T) -> T { return x; }
+func compute() -> Int { return identity(Int, 42); }
+func checkedArgument(fn: IRNode, kind: String, expected: Int) -> IRNode {
+    let body = irBody(irFunction(fn));
+    let call = irCall(irReturnValue(body[0]));
+    let arg = irArgument(call, 0);
+    if (call.node.kind != kind || call.argumentCount != 1 ||
+        !sameType(call.result, Int) || arg.value != expected) {
+        return syntaxError("Unexpected reflected call");
+    }
+    if (kind == "IndirectCallExpr" && (call.node.hasBinding || call.target != "")) {
+        return syntaxError("Unexpected indirect binding");
+    }
+    if (kind == "GenericCallExpr" && !call.node.sameBinding(irOf(identity))) {
+        return syntaxError("Missing generic binding");
+    }
+    return arg;
+}
+func main() -> Int {
+    let indirect = checkedArgument(irOf(apply), "IndirectCallExpr", 40);
+    let generic = checkedArgument(irOf(compute), "GenericCallExpr", 42);
+    return generic.value;
+}
+]=])
+elite(0 --check client/call_ir.e)
+foreach(index -1 1)
+    file(WRITE "${work}/client/bad_argument.e" "import compiler.ir;
+func apply(f: Fn(Int, Int)) -> Int { return f(40); }
+func main() -> Int {
+    let body = irBody(irFunction(irOf(apply)));
+    let arg = irArgument(irCall(irReturnValue(body[0])), ${index});
+    return 0;
+}")
+    elite(1 --check client/bad_argument.e)
+    if(NOT log MATCHES "IR argument index out of bounds")
+        message(FATAL_ERROR "Expected argument bounds rejection: ${log}")
+    endif()
+endforeach()
+configure_file("${CMAKE_CURRENT_LIST_DIR}/fixtures/ir_flow.e" "${work}/client/ir_flow.e" COPYONLY)
+elite(0 --check client/ir_flow.e)
+if(jit)
+    elite(42 --run client/ir_flow.e)
+endif()
+
+function(reject_ir_access access diagnostic)
+    file(WRITE "${work}/client/bad_access.e" "import compiler.ir;
+func choose(n: Int) -> Int {
+    if (n < 0) { return 0; }
+    return match n { 1 => 40, _ => 42 };
+}
+func main() -> Int {
+    let body = irBody(irFunction(irOf(choose)));
+    let expr = irReturnValue(body.statement(1));
+    let bad = ${access};
+    return 0;
+}")
+    elite(1 --check client/bad_access.e)
+    if(NOT log MATCHES "${diagnostic}")
+        message(FATAL_ERROR "Expected ${diagnostic} for ${access}: ${log}")
+    endif()
+endfunction()
+reject_ir_access("body.statement(-1)" "IR statement index out of bounds")
+reject_ir_access("body.statement(0).elseBranch" "Unavailable IR property elseBranch on IfStmt")
+reject_ir_access("expr.caseBody(2)" "IR case index out of bounds")
+reject_ir_access("expr.casePattern(1)" "Default IR case has no pattern")
+reject_ir_access("expr.element(0)" "Unavailable IR method element on MatchExpr")
+reject_ir_access("irExpression(body)" "Expected an IR expression")
 file(WRITE "${work}/client/bad_ir.e" [=[import compiler.ir;
 func f() -> Int { return 7; }
 func main() -> Int {
@@ -734,4 +883,23 @@ if(native)
     if(NOT status EQUAL 42)
         message(FATAL_ERROR "Typed IR executable returned ${status}")
     endif()
+endif()
+
+# A record produced inside the package and the same application in the
+# consumer must use one nominal type even with different constant expressions.
+file(WRITE "${work}/producer/buffers.e" [=[
+struct Buffer(T: Type, n: Int) { let data: [T; n]; }
+func read(x: Buffer(Int, 2)) -> Int { return x.data[1]; }
+]=])
+elite(0 --lib producer/buffers.e -o buffers.elp)
+file(WRITE "${work}/client/buffer_user.e" [=[
+import buffers;
+func main() -> Int {
+    let b = buffers.Buffer(Int, 1+1)([0,42]);
+    return buffers.read(b);
+}
+]=])
+elite(0 --check client/buffer_user.e)
+if(jit)
+    elite(42 --run client/buffer_user.e)
 endif()

@@ -1,4 +1,4 @@
-import compiler.ir;
+import library.compiler.ir;
 
 func answer() -> Int { return ((3 + 4) * (14 - 2)) >> 1; }
 

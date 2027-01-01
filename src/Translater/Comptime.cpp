@@ -255,8 +255,9 @@ struct Frame {
         if (auto x = dynamic_cast<const AssignExpr*>(&e)) {
             Value temporary;
             auto loc = locate(x->target, temporary);
-            access(loc, true) = eval(x->value);
-            return {};
+            auto next = eval(x->value);
+            access(loc, true) = next;
+            return e.type.kind == TypeKind::Void ? Value{} : next;
         }
         if (auto x = dynamic_cast<const PostfixExpr*>(&e)) {
             Value temporary;
@@ -332,6 +333,9 @@ struct Frame {
             case CompareOp::GreaterEqual: return order >= 0;
             }
         }
+        if (dynamic_cast<const VoidExpr*>(&e)) return {};
+        if (auto x = dynamic_cast<const ConditionalExpr*>(&e))
+            return eval(std::get<bool>(eval(x->condition)) ? x->thenValue : x->elseValue);
         if (auto x = dynamic_cast<const BlockExpr*>(&e)) {
             Scope scope{*this};
             for (auto stmt : x->body.statements)
