@@ -1,64 +1,96 @@
+import compiler.grammar.Lower;
+import compiler.grammar.Reader;
+import compiler.parser.Table;
+import compiler.parser.Forest;
 import compiler.parser.Sglr;
+import std.bitset;
 import std.strings;
 
-specialize RepairRules = std.Map(Int, String);
+@private func tokenRule(name: String, origin: SdfOrigin, rhs: SdfSymbols, expected: String) -> SdfRule {
+    return SdfRule(name, "", origin, rhs, false, "", "", false, expected);
+}
 
-// Compute least cost on the packed forest. An unproductive cycle starts
-// above budget and can only acquire a witness through a finite derivation.
-// Keep the first witness on ties, counting each occurrence of a shared edge.
-func repairReport(parsed: ParseResult, repairs: RepairRules, budget: Int) -> String {
-    if (!parsed.accepted) { return ""; }
-    let g = parsed.graph;
-    // Lexicographic score (repairs, skipped bytes), preferring insertions.
-    let weight = budget + 1;
-    let limit = budget * weight + budget;
-    let costs = makeIndices();
-    let chosen = makeIndices();
-    for (let i = 0; i < g.links.size(); i++) {
-        costs.push(limit + 1);
-        chosen.push(-1);
+// Keep strict rules immutable. Recovery rules consume budget even when
+// empty, so they are excluded from the nullable fixed point.
+func recoveryLR(strict: LR) -> LR {
+    let g = strict.grammar;
+    let rules = g.rules.clone();
+    let marked = makeIds();
+    for (let i = 0; i < g.repairs.size(); i++) {
+        marked.push(rules.size());
+        rules.push(sdfRuleAt(g.repairs, i));
     }
-    let changed = true;
-    while (changed) {
-        changed = false;
-        for (let i = 0; i < g.links.size(); i++) {
-            if (at(costs, i) == 0) { continue; }
-            let edge = linkAt(g, i);
-            let index = edge.choices;
-            while (index >= 0) {
-                let a = choiceAt(g, index);
-                let cost = 0;
-                if (repairs.contains(a.rule)) {
-                    cost += weight;
-                    if (edge.end > edge.begin) { cost++; }
-                }
-                if (a.left >= 0) { cost += at(costs, a.left); }
-                if (a.right >= 0) { cost += at(costs, a.right); }
-                if (cost < at(costs, i)) {
-                    costs.set(i, cost);
-                    chosen.set(i, index);
-                    changed = true;
-                }
-                index = a.next;
-            }
+    for (let i = 0; i < g.rules.size(); i++) {
+        let r = sdfRuleAt(g.rules, i);
+        if (r.lexical) { continue; }
+        let rhs = r.rhs.clone();
+        for (let j = 0; j < rhs.size(); j++) {
+            let s = rhs.getOr(j, reference(""));
+            if (s.insertable == 0) { continue; }
+            let name = "#token." + toString(i) + "." + toString(j);
+            rhs.set(j, reference(name));
+            let literal = makeSdfSymbols();
+            literal.push(s);
+            rules.push(tokenRule(name, r.loc, literal, ""));
+            let expected = stringBuilder();
+            expected.appendByte(s.insertable);
+            marked.push(rules.size());
+            rules.push(tokenRule(name, r.loc, makeSdfSymbols(), expected.toString()));
         }
+        rules.set(i, SdfRule(r.sort, r.ctor, r.loc, rhs, r.lexical, r.group, r.assoc, r.bracket, r.expected));
     }
-    if (at(costs, parsed.root) > limit) { return ""; }
-    let pending = makeIndices();
-    pending.push(parsed.root);
+    let any = bitSet(256);
+    for (let i = 0; i < 256; i++) { any.add(i); }
+    for (let i = 0; i < strict.bySort.size(); i++) {
+        let sort = strict.bySort.keyOr(i, "");
+        if (!startsWith(sort, "#layout.")) { continue; }
+        let ids = strict.bySort.getOr(sort, makeIds());
+        let r = sdfRuleAt(g.rules, ids.getOr(0, -1));
+        let name = "#water." + sort;
+        let water = makeSdfSymbols();
+        water.push(SdfSymbol("", any, 0));
+        marked.push(rules.size());
+        rules.push(tokenRule(name, r.loc, water, ""));
+        let layout = makeSdfSymbols();
+        layout.push(reference(sort));
+        layout.push(reference(name));
+        rules.push(tokenRule(sort, r.loc, layout, ""));
+    }
+    let mask = bitSet(rules.size());
+    for (let i = 0; i < marked.size(); i++) { mask.add(marked.getOr(i, -1)); }
+    return buildLR(SdfTable(rules, g.repairs, g.constructors, g.rejected, g.forbidden, g.tighter), mask);
+}
+
+func parseBytes(t: LR, text: String, budget: Int) -> ParseResult {
+    return parseScoped(t, text, budget, makeSyntaxScopes());
+}
+
+func parseScoped(t: LR, text: String, budget: Int, scopes: SyntaxScopes) -> ParseResult {
+    let strict = runSglr(t, text, 0, scopes);
+    if (strict.roots.size() > 0 || budget <= 0) { return strict; }
+    let repaired = runSglr(recoveryLR(t), text, budget, scopes);
+    if (repaired.roots.size() == 0) { return strict; }
+    return ParseResult(repaired.table, strict.offset, repaired.roots, repaired.forest);
+}
+
+// Report the first least-cost derivation in source order. A shared empty
+// repair can occur more than once along that path.
+func repairReport(result: ParseResult, repairsOnly: Bool = false) -> String {
+    let pending = makeIds();
+    pending.push(result.roots.getOr(0, -1));
     let out = stringBuilder();
+    if (!repairsOnly) { out.append("recovered " + toString(result.offset)); }
     while (pending.size() > 0) {
-        let last = pending.size() - 1;
-        let id = at(pending, last);
-        pending.removeAt(last);
-        if (at(costs, id) == 0) { continue; }
-        let edge = linkAt(g, id);
-        let a = choiceAt(g, at(chosen, id));
-        if (repairs.contains(a.rule)) {
-            out.append(toString(edge.begin) + "-" + toString(edge.end) + " " + repairs.getOr(a.rule, "") + "\n");
+        let top = pending.size() - 1;
+        let n = nodeAt(result.forest, pending.getOr(top, -1));
+        pending.removeAt(top);
+        if (result.table.recovery.contains(n.rule)) {
+            let rule = sdfRuleAt(result.table.grammar.rules, n.rule);
+            if (out.size() > 0) { out.append("\n"); }
+            out.append(toString(n.begin) + "-" + toString(n.end) + " " + rule.expected);
         }
-        if (a.right >= 0) { pending.push(a.right); }
-        if (a.left >= 0) { pending.push(a.left); }
+        let path = n.alternatives.getOr(0, makeIds());
+        for (let i = path.size() - 1; i >= 0; i--) { pending.push(path.getOr(i, -1)); }
     }
     return out.toString();
 }

@@ -1,280 +1,162 @@
+import compiler.grammar.Reader;
+import compiler.grammar.Lower;
+import compiler.parser.Table;
+import compiler.parser.Context;
+import compiler.parser.Forest;
 import std.strings;
 import std.bitset;
 
-// Terminals are unsigned bytes. Sort 256 is reserved for the augmented start.
-// Binary rules bound the number of GSS edges visited by each reduction.
-struct Rule { let lhs: Int; let first: Int; let second: Int; }
-specialize Rules = std.Vector(Rule);
-specialize Indices = std.Vector(Int);
+struct StackEdge { let prev: Int; let node: Int; }
+specialize Edges = std.Vector(StackEdge);
+struct StackTop { let state: Int; let pos: Int; let edges: Edges; }
+specialize StackNodes = std.Vector(StackTop);
 
-func ruleAt(rules: Rules, index: Int) -> Rule {
-    return rules.getOr(index, Rule(-1, -1, -1));
-}
+// A module absent from scopes is active everywhere. Multiple half-open
+// ranges for the same module are alternatives, never a combined span.
+struct SyntaxRange { let name: String; let begin: Int; let end: Int; }
+specialize SyntaxScopes = std.Vector(SyntaxRange);
 
-func at(xs: Indices, i: Int) -> Int { return xs.getOr(i, -1); }
-
-@private func includeIndex(xs: Indices, value: Int) -> Bool {
-    for (let i = 0; i < xs.size(); i++) {
-        if (at(xs, i) == value) { return false; }
+@private func inScope(scopes: SyntaxScopes, name: String, begin: Int, end: Int) -> Bool {
+    let limited = false;
+    for (let i = 0; i < scopes.size(); i++) {
+        let range = scopes.getOr(i, SyntaxRange("", 0, 0));
+        if (range.name == name) {
+            if (range.begin <= begin && end <= range.end) { return true; }
+            limited = true;
+        }
     }
-    return xs.push(value);
+    return !limited;
 }
 
-// Item 3*r+d denotes rule r with the dot at position d.
-@private func afterDot(rules: Rules, item: Int) -> Int {
-    let r = ruleAt(rules, item / 3);
-    if (item % 3 == 0) { return r.first; }
-    if (item % 3 == 1) { return r.second; }
-    return -1;
-}
-
-specialize FollowSets = std.Map(Int, BitSet);
-specialize Rejections = std.Set(String);
-struct ParseGuards { let follow: FollowSets; let rejected: Rejections; }
-
-func parseGuards() -> ParseGuards { return ParseGuards(makeFollowSets(), makeRejections()); }
-
-struct Automaton {
-    let guards: ParseGuards;
+struct Machine {
+    let scopes: SyntaxScopes;
+    let table: LR;
+    let filters: Filters;
+    let stacks: StackNodes;
+    let forest: Forest;
     let input: StringView;
-    let rules: Rules;
-    let starts: Indices;
-    let items: Indices;
-    let transitions: Indices;
+    let budget: Int;
 }
 
-func lessItem(a: Int, b: Int) -> Bool { return a < b; }
+@private func stackAt(m: Machine, index: Int) -> StackTop {
+    return m.stacks.getOr(index, StackTop(-1, -1, makeEdges()));
+}
 
-@private func internState(t: Automaton, items: Indices) -> Int {
-    let expanded = makeIndices();
-    for (let i = 0; i < items.size(); i++) {
-        let sym = afterDot(t.rules, at(items, i));
-        if (sym < 256 || !includeIndex(expanded, sym)) { continue; }
-        for (let j = 1; j < t.rules.size(); j++) {
-            if (ruleAt(t.rules, j).lhs == sym) { includeIndex(items, j * 3); }
+@private func connect(m: Machine, front: Frontier, state: Int, prev: Int, node: Int) -> Bool {
+    let index = front.stacks.getOr(state, -1);
+    if (index < 0) {
+        index = m.stacks.size();
+        front.stacks.put(state, index);
+        m.stacks.push(StackTop(state, front.pos, makeEdges()));
+    }
+    let top = stackAt(m, index);
+    let i = 0;
+    while (i < top.edges.size()) {
+        let edge = top.edges.getOr(i, StackEdge(-1, -1));
+        if (edge.prev == prev && edge.node == node) { return false; }
+        if (edge.prev > prev || (edge.prev == prev && edge.node > node)) { break; }
+        i++;
+    }
+    top.edges.insert(i, StackEdge(prev, node));
+    return true;
+}
+
+@private func reducePath(m: Machine, front: Frontier, id: Int, r: SdfRule, top: Int, path: Ids) -> Bool {
+    let stack = stackAt(m, top);
+    if (path.size() < r.rhs.size()) {
+        let changed = false;
+        // New edges may arrive during a nullable reduction. The outer fixed
+        // point revisits this stack even if an insertion precedes our cursor.
+        for (let i = 0; i < stack.edges.size(); i++) {
+            let edge = stack.edges.getOr(i, StackEdge(-1, -1));
+            path.push(edge.node);
+            if (reducePath(m, front, id, r, edge.prev, path)) { changed = true; }
+            path.removeAt(path.size() - 1);
         }
+        return changed;
     }
-    items.sortBy(lessItem);
-    let n = t.starts.size() - 1;
-    for (let s = 0; s < n; s++) {
-        let start = at(t.starts, s);
-        if (at(t.starts, s + 1) - start != items.size()) { continue; }
-        let j = 0;
-        while (j < items.size() && at(items, j) == at(t.items, start + j)) { j++; }
-        if (j == items.size()) { return s; }
+    if (!inScope(m.scopes, r.loc.moduleName, stack.pos, front.pos)) { return false; }
+    let row = rowAt(m.table.rows, stack.state);
+    let target = row.jumps.getOr(id, -1);
+    if (target < 0) { return false; }
+    if (m.filters.rejected.contains(r.sort)) {
+        let key = stringBuilder();
+        key.append(r.sort);
+        for (let j = stack.pos; j < front.pos; j++) { key.append(" " + toString(m.input.byteAt(j))); }
+        if (m.table.grammar.rejected.contains(key.toString())) { return false; }
     }
-    for (let j = 0; j < items.size(); j++) { t.items.push(at(items, j)); }
-    t.starts.push(t.items.size());
-    return n;
+    let node = pack(m.table, m.filters, m.forest, front, id, stack.pos, path, m.budget);
+    return node >= 0 && connect(m, front, target, top, node);
 }
 
-// Construct LR(0) goto sets lazily. All completed items remain available
-// for reduction even when the same state also permits a shift.
-@private func transition(t: Automaton, state: Int, sym: Int) -> Int {
-    for (let i = 0; i < t.transitions.size(); i += 3) {
-        if (at(t.transitions, i) == state && at(t.transitions, i + 1) == sym) {
-            return at(t.transitions, i + 2);
-        }
-    }
-    let next = makeIndices();
-    for (let j = at(t.starts, state); j < at(t.starts, state + 1); j++) {
-        let item = at(t.items, j);
-        if (afterDot(t.rules, item) == sym) { next.push(item + 1); }
-    }
-    let target = -1;
-    if (next.size() > 0) { target = internState(t, next); }
-    t.transitions.push(state);
-    t.transitions.push(sym);
-    t.transitions.push(target);
-    return target;
-}
-
-// Each GSS link labels a forest node. Packed alternatives point to
-// child links, so new derivations do not require copying parent paths.
-struct Alternative {
-    let rule: Int;
-    let left: Int;
-    let right: Int;
-    let next: Int;
-}
-specialize Alternatives = std.Vector(Alternative);
-
-struct Link {
-    let prev: Int;
-    let sibling: Int;
-    let symbol: Int;
-    let begin: Int;
-    let end: Int;
-    let choices: Int;
-}
-specialize Links = std.Vector(Link);
-
-struct StackGraph {
-    let states: Indices;
-    let heads: Indices;
-    let offsets: Indices;
-    let links: Links;
-    let choices: Alternatives;
-}
-
-func linkAt(g: StackGraph, i: Int) -> Link {
-    return g.links.getOr(i, Link(-1, -1, -1, -1, -1, -1));
-}
-
-func choiceAt(g: StackGraph, i: Int) -> Alternative {
-    return g.choices.getOr(i, Alternative(-1, -1, -1, -1));
-}
-
-// Nodes share (input offset, state). Reductions end at the current
-// frontier, shifts one byte beyond it.
-@private func connect(g: StackGraph, base: Int, state: Int, prev: Int, symbol: Int,
-                      rule: Int, left: Int, right: Int) -> Void {
-    if (state < 0) { return; }
-    let node = base;
-    while (node < g.states.size() && at(g.states, node) != state) { node++; }
-    if (node == g.states.size()) {
-        let offset = at(g.offsets, base);
-        if (rule < 0) { offset = at(g.offsets, prev) + 1; }
-        g.offsets.push(offset);
-        g.states.push(state);
-        g.heads.push(-1);
-    }
-    let head = at(g.heads, node);
-    let i = head;
-    while (i >= 0) {
-        let e = linkAt(g, i);
-        if (e.prev == prev && e.symbol == symbol) {
-            let k = e.choices;
-            while (k >= 0) {
-                let a = choiceAt(g, k);
-                if (a.rule == rule && a.left == left && a.right == right) { return; }
-                k = a.next;
-            }
-            g.links.set(i, Link(prev, e.sibling, symbol, e.begin, e.end, g.choices.size()));
-            g.choices.push(Alternative(rule, left, right, e.choices));
-            return;
-        }
-        i = e.sibling;
-    }
-    g.heads.set(node, g.links.size());
-    g.links.push(Link(prev, head, symbol, at(g.offsets, prev), at(g.offsets, node), g.choices.size()));
-    g.choices.push(Alternative(rule, left, right, -1));
-}
-
-// Test the actual predecessor range before packing a reduction. A rejected
-// spelling must not suppress other sorts spanning the same input.
-@private func allowed(t: Automaton, g: StackGraph, lhs: Int, prev: Int, node: Int) -> Bool {
-    let end = at(g.offsets, node);
-    if (t.guards.follow.contains(lhs)) {
-        let blocked = t.guards.follow.getOr(lhs, bitSet(0));
-        if (blocked.contains(t.input.byteAt(end))) { return false; }
-    }
-    if (t.guards.rejected.size() == 0) { return true; }
-    let spelling = t.input.subview(at(g.offsets, prev), end).toString();
-    return !t.guards.rejected.contains(toString(lhs) + ":" + spelling);
-}
-
-@private func reduceRule(t: Automaton, g: StackGraph, base: Int, node: Int, id: Int) -> Void {
-    let r = ruleAt(t.rules, id);
-    if (r.first < 0) {
-        if (!allowed(t, g, r.lhs, node, node)) { return; }
-        connect(g, base, transition(t, at(g.states, node), r.lhs), node, r.lhs, id, -1, -1);
-        return;
-    }
-    let i = at(g.heads, node);
-    while (i >= 0) {
-        let a = linkAt(g, i);
-        if (r.second < 0 && a.symbol == r.first && allowed(t, g, r.lhs, a.prev, node)) {
-            connect(g, base, transition(t, at(g.states, a.prev), r.lhs), a.prev, r.lhs, id, i, -1);
-        }
-        if (a.symbol == r.second) {
-            let j = at(g.heads, a.prev);
-            while (j >= 0) {
-                let b = linkAt(g, j);
-                if (b.symbol == r.first && allowed(t, g, r.lhs, b.prev, node)) {
-                    connect(g, base, transition(t, at(g.states, b.prev), r.lhs), b.prev, r.lhs, id, j, i);
-                }
-                j = b.sibling;
+@private func saturate(m: Machine, front: Frontier, byte: Int) -> Void {
+    let path = makeIds();
+    let suffix = " " + toString(byte);
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (let i = 0; i < front.stacks.size(); i++) {
+            let state = front.stacks.keyOr(i, -1);
+            let top = front.stacks.getOr(state, -1);
+            let row = rowAt(m.table.rows, state);
+            for (let j = 0; j < row.reductions.size(); j++) {
+                let id = row.reductions.getOr(j, -1);
+                let r = sdfRuleAt(m.table.grammar.rules, id);
+                if (byte >= 0 && m.table.grammar.forbidden.contains(r.sort + suffix)) { continue; }
+                if (reducePath(m, front, id, r, top, path)) { changed = true; }
             }
         }
-        i = a.sibling;
     }
 }
 
-struct ParseResult {
-    let accepted: Bool;
-    let offset: Int;
-    let root: Int;
-    let graph: StackGraph;
-}
-
-// Only report alternatives reachable from the accepted root. Cyclic
-// grammars may also leave ambiguous edges on branches that died earlier.
-func ambiguityOffset(parsed: ParseResult) -> Int {
-    if (!parsed.accepted) { return -1; }
-    let pending = makeIndices();
-    let seen = bitSet(parsed.graph.links.size());
-    pending.push(parsed.root);
-    for (let i = 0; i < pending.size(); i++) {
-        let id = at(pending, i);
-        if (!seen.add(id)) { continue; }
-        let edge = linkAt(parsed.graph, id);
-        let a = choiceAt(parsed.graph, edge.choices);
-        if (a.next >= 0) { return edge.begin; }
-        if (a.left >= 0) { pending.push(a.left); }
-        if (a.right >= 0) { pending.push(a.right); }
+@private func bestRoots(m: Machine, front: Frontier) -> Ids {
+    let roots = makeIds();
+    let cost = -1;
+    let skipped = -1;
+    for (let i = 0; i < front.stacks.size(); i++) {
+        let state = front.stacks.keyOr(i, -1);
+        let row = rowAt(m.table.rows, state);
+        if (!row.accept) { continue; }
+        let top = stackAt(m, front.stacks.getOr(state, -1));
+        for (let j = 0; j < top.edges.size(); j++) {
+            let edge = top.edges.getOr(j, StackEdge(-1, -1));
+            if (edge.prev != 0) { continue; }
+            let n = nodeAt(m.forest, edge.node);
+            if (cost < 0 || n.cost < cost || (n.cost == cost && n.skipped < skipped)) {
+                roots.clear();
+                cost = n.cost;
+                skipped = n.skipped;
+            }
+            if (n.cost == cost && n.skipped == skipped) { roots.push(edge.node); }
+        }
     }
-    return -1;
+    return roots;
 }
 
-func parseBytes(rules: Rules, text: String) -> ParseResult {
-    return parseGuarded(rules, text, parseGuards());
-}
-
-func parseGuarded(rules: Rules, text: String, guards: ParseGuards) -> ParseResult {
-    let t = Automaton(guards, view(text), rules, makeIndices(), makeIndices(), makeIndices());
-    t.starts.push(0);
-    let initial = makeIndices();
-    initial.push(0);
-    let g = StackGraph(makeIndices(), makeIndices(), makeIndices(), makeLinks(), makeAlternatives());
-    g.offsets.push(0);
-    g.states.push(internState(t, initial));
-    g.heads.push(-1);
-    let base = 0;
-    let bytes = view(text);
+func runSglr(t: LR, text: String, budget: Int, scopes: SyntaxScopes) -> ParseResult {
+    let m = Machine(scopes, t, prepareFilters(t), makeStackNodes(), makeForest(), view(text), budget);
+    let active = Frontier(0, makeIntMap(), makeNamesToId());
+    active.stacks.put(0, 0);
+    m.stacks.push(StackTop(0, 0, makeEdges()));
     for (let pos = 0; pos <= len(text); pos++) {
-        // A new predecessor can enable a reduction on an existing node.
-        let before = -1;
-        while (before != g.links.size()) {
-            before = g.links.size();
-            for (let node = base; node < g.states.size(); node++) {
-                let s = at(g.states, node);
-                for (let j = at(t.starts, s); j < at(t.starts, s + 1); j++) {
-                    let item = at(t.items, j);
-                    if (item >= 3 && afterDot(rules, item) < 0) {
-                        reduceRule(t, g, base, node, item / 3);
-                    }
-                }
+        let byte = m.input.byteAt(pos);
+        saturate(m, active, byte);
+        if (pos == len(text)) {
+            let roots = bestRoots(m, active);
+            if (roots.size() > 0) {
+                let kept = retainReachable(m.forest, roots);
+                return ParseResult(t, pos, roots, kept);
             }
         }
-        let next = g.states.size();
-        for (let node = base; node < next; node++) {
-            if (pos == len(text)) {
-                let i = at(g.heads, node);
-                while (i >= 0) {
-                    let e = linkAt(g, i);
-                    if (e.prev == 0 && e.symbol == ruleAt(rules, 0).first) {
-                        return ParseResult(true, pos, i, g);
-                    }
-                    i = e.sibling;
-                }
-            } else {
-                let target = transition(t, at(g.states, node), bytes.byteAt(pos));
-                connect(g, next, target, node, bytes.byteAt(pos), -1, -1, -1);
-            }
+        let next = Frontier(pos + 1, makeIntMap(), makeNamesToId());
+        for (let i = 0; i < active.stacks.size(); i++) {
+            let state = active.stacks.keyOr(i, -1);
+            let row = rowAt(t.rows, state);
+            let target = row.shifts.getOr(byte, -1);
+            if (target >= 0) { connect(m, next, target, active.stacks.getOr(state, -1), -1); }
         }
-        if (next == g.states.size()) { return ParseResult(false, pos, -1, g); }
-        base = next;
+        if (next.stacks.size() == 0) { return ParseResult(t, pos, makeIds(), makeForest()); }
+        active = next;
     }
-    return ParseResult(false, len(text), -1, g);
+    return ParseResult(t, len(text), makeIds(), makeForest());
 }

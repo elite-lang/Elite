@@ -229,7 +229,7 @@ func main() -> Int {
 }
 ```
 
-- `openRead(path)`、`openWrite(path)`、`openAppend(path)` 分别以只读、覆盖写、追加写模式打开。用 `isOpen()` 检查结果。
+- `openRead(path)`、`openWrite(path)`、`openAppend(path)` 分别以只读、覆盖写、追加写模式打开。`openExclusive(path)` 以独占创建模式写入，路径已存在时打开失败。用 `isOpen()` 检查结果。
 - `nextLine()` 读取一行。`readByte()` 返回 0 至 255，末尾返回 -1，错误返回 -2。
 - `write(text)`、`writeByte(n)`、`flush()` 返回 Bool。字节值必须在 0 至 255 之间。
 - `close()` 关闭所有别名共享的流，重复关闭返回 false。需要检查写入是否落到操作系统时，显式检查 `flush()` 和 `close()` 的结果。

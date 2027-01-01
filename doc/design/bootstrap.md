@@ -17,9 +17,9 @@
 | B1 已实现 | [source](../../compiler/source/) 源文件、位置和诊断 | 同一字节区间可还原文件、行列和源码片段，覆盖空文件、换行、UTF-8 和文件末尾 |
 | B2 源码包已实现 | [包加载与导入解析](../../compiler/package/Loader.e) | 复用[源码扫描示例](../../examples/stdlib/sources.e)，按 P0b 与 [C++ 加载器](../../src/Translater/SourcePackages.cpp)对照文件顺序、依赖和失败位置 |
 | B3 多模块链接已接入 | [SDF 读取器](../../compiler/grammar/Reader.e) | 读取 [Elite.sdf3](../../src/Parser/Elite.sdf3) 和库文法，与 [Sdf.cpp](../../src/Parser/Sdf.cpp) 对照产生式、优先级、限制及无效输入诊断 |
-| B4 部分实现 | `grammar/` 解析表与 `parser/` SGLR、恢复 | 文法与源文件组合相同，接受、拒绝、歧义和错误恢复位置可对照 |
+| B4 已接入 `--parse` | [LR 解析表](../../compiler/parser/Table.e)、[SGLR](../../compiler/parser/Sglr.e) 与[错误恢复](../../compiler/parser/Recovery.e) | 文法与源文件组合相同，接受、拒绝、歧义和错误恢复位置可对照 |
 | B5 部分实现 | [AST 节点、Schema、语法树构造和改写](#bootstrap-ast) | 通过 AST 黄金测试，保留源码区间、绑定和展开来源，记录重复解析的峰值内存 |
-| B6 部分实现 | [语义检查](../../compiler/sema/Project.e)、[类型推导](../../compiler/sema/Statements.e)与[对照测试](../../bootstrap/CheckSema.cmake) | 对照符号可见性、重载选择和类型错误，覆盖跨包调用 |
+| B6 部分实现 | [内置文法和显式文法共用的语义检查](../../compiler/sema/Project.e)、[类型推导](../../compiler/sema/Statements.e)与[对照测试](../../bootstrap/CheckSema.cmake) | 对照符号可见性、重载选择和类型错误，覆盖跨包调用 |
 | B7 | `eval/` 编译期求值、特化和扩展执行 | 从源码重建并运行 Variant、OO、Result 规则，验证组合导入和失败诊断 |
 | B8 | `ir/`、`analysis/` 类型化 IR 和验证 | 对照规范化 IR 与程序行为，覆盖所有权、分支、短路和各退出路径的清理 |
 | B9 独立实验 | `codegen/` 与 `driver/` 原生构建 | 独立编译、链接并运行测试程序，覆盖运行库依赖和 C ABI |
@@ -138,7 +138,7 @@ defer 注册点不执行动作。正常离开块时读取 onFallthrough，break�
 
 [源码扫描示例](../../examples/stdlib/sources.e)已经能用 Elite 从目录快照中选出直接子文件，过滤链接与非源码项，检查规范路径并按确定顺序输出模块名。StringView 可借用原文并记录字节范围，StringBuilder 可在生成最终文本前复用缓冲区。路径、文件操作与目录枚举目前通过[宿主适配层](../../runtime/src/filesystem.cpp)调用 C++ 文件系统库。
 
-仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。Elite 驱动已实现顶层源码导入、路径优先级和循环检测。二进制包和完整语法解析仍依赖 Stage 0。下一步应测量大量目录及重复扫描时的驻留字符串增长。
+仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。Elite 驱动已实现顶层源码导入、路径优先级和循环检测。[ELP 容器](../../compiler/elp/Package.e)和[依赖清单](../../compiler/elp/Manifest.e)已接入自举驱动。内建 AST 记录可由 Elite 独立编解码。完整语法解析、发布时的声明划分和类型化 IR 编解码仍依赖 Stage 0。下一步应测量大量目录及重复扫描时的驻留字符串增长。
 
 [命令行与 I/O](../standard-library.md) 已支持用户参数、标准错误和按字节分块读取文本。JIT 用 `--` 隔开编译器和用户参数，Linux 原生构建通过链接器包装入口，保持 Elite 的无参 main。参数越界与合法空串分别报告。文本块复用驻留字符串，限制单次读取量无法限制累计驻留量。后续应以大型源码验证内存开销。
 

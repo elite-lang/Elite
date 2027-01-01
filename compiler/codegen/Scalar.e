@@ -7,7 +7,17 @@ import std.strings;
 
 @private func llvmType(kind: String) -> String {
     if (kind == "Bool") { return "i1"; }
-    return "i32";
+    let width = tupleWidth(kind);
+    if (width == 0) { return "i32"; }
+    let text = stringBuilder();
+    text.append("{ ");
+    for (let i = 0; i < width; i++) {
+        if (i > 0) { text.append(", "); }
+        if (tupleElement(kind, i) == "Bool") { text.append("i1"); }
+        else { text.append("i32"); }
+    }
+    text.append(" }");
+    return toString(text);
 }
 
 @private func symbol(binding: Int, entry: Int) -> String {
@@ -49,7 +59,23 @@ import std.strings;
 @private func instruction(out: StringBuilder, f: ScalarFlow, id: Int, entry: Int) -> Bool {
     let inst = f.code.getOr(id, intValue(-1, 0));
     if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool") { return true; }
+    if (inst.op == "Pack") {
+        let ty = llvmType(inst.kind);
+        let prior = "poison";
+        for (let i = 0; i < inst.arguments.size(); i++) {
+            let name = "%v" + toString(id);
+            if (i + 1 < inst.arguments.size()) { name = name + "." + toString(i); }
+            let field = typed(f, inst.arguments.getOr(i, -1));
+            if (!out.append("  " + name + " = insertvalue " + ty + " " + prior + ", " +
+                field + ", " + toString(i) + "\n")) { return false; }
+            prior = name;
+        }
+        return true;
+    }
     if (!out.append("  %v" + toString(id) + " = ")) { return false; }
+    if (inst.op == "Extract") {
+        return out.append("extractvalue " + typed(f, inst.left) + ", " + toString(inst.right) + "\n");
+    }
     if (inst.op == "phi") {
         if (!out.append("phi " + llvmType(inst.kind) + " ")) { return false; }
         for (let i = 0; i < inst.inputs.size(); i++) {

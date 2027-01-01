@@ -2,23 +2,27 @@ import compiler.ir.lowering;
 import compiler.ir.flow;
 import compiler.analysis;
 
+// Packed results are immutable snapshots. All frames in one test share
+// the same index space so a returned value survives its callee.
+specialize PackedResults = std.Vector(FlowQueue);
+
 // Read all phis from the predecessor snapshot before executing a block.
 func execute(f: ScalarFlow, arg: Int) -> Int {
     let args = makeFlowQueue();
     args.push(arg);
     let fuel = makeFlowQueue();
     fuel.push(300);
-    return runBody(scalarProgram(), f, args, fuel, 0);
+    return runBody(scalarProgram(), f, args, fuel, 0, makePackedResults());
 }
 
 func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int {
     let fuel = makeFlowQueue();
     fuel.push(1000);
     let entry = program.bodies.getOr(index, scalarFlow());
-    return runBody(program, entry, args, fuel, 0);
+    return runBody(program, entry, args, fuel, 0, makePackedResults());
 }
 
-@private func runBody(program: ScalarProgram, f: ScalarFlow, args: FlowQueue, fuel: FlowQueue, depth: Int) -> Int {
+@private func runBody(program: ScalarProgram, f: ScalarFlow, args: FlowQueue, fuel: FlowQueue, depth: Int, results: PackedResults) -> Int {
     if (depth > 64) { return -1004; }
     let values = makeFlowQueue();
     for (let i = 0; i < f.code.size(); i++) { values.push(0); }
@@ -44,6 +48,16 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                     }
                 }
                 if (!found) { return -1000; }
+            } else if (op == "Pack") {
+                let fields = makeFlowQueue();
+                for (let j = 0; j < inst.arguments.size(); j++) {
+                    fields.push(values.getOr(inst.arguments.getOr(j, -1), -1008));
+                }
+                v = results.size();
+                results.push(fields);
+            } else if (op == "Extract") {
+                let fields = results.getOr(x, makeFlowQueue());
+                v = fields.getOr(inst.right, -1009);
             } else if (op == "DirectCall") {
                 let index = signatureIndex(program.signatures, inst.left);
                 if (index < 0) { return -1005; }
@@ -52,7 +66,7 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                 for (let j = 0; j < inst.arguments.size(); j++) {
                     actuals.push(values.getOr(inst.arguments.getOr(j, -1), -1006));
                 }
-                v = runBody(program, callee, actuals, fuel, depth + 1);
+                v = runBody(program, callee, actuals, fuel, depth + 1, results);
             } else if (op == "parameter") { v = args.getOr(inst.left, -1007); }
             else if (op == "int" || op == "bool") { v = inst.left; }
             else if (op == "Add") { v = x + y; }

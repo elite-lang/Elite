@@ -3,12 +3,17 @@ import compiler.sema.Model;
 import compiler.source;
 import compiler.ir.lowering;
 import compiler.analysis;
+import std.strings;
 
-// All symbols, including overload targets, are declaration IDs in the B6 arena.
+specialize FieldSlots = std.Map(String, Int);
+
+// Source bindings and overload targets use B6 declaration IDs. Field slots are local to one function.
 struct Projection {
     let model: Analysis;
     let file: SourceFile;
     let events: Events;
+    let fields: FieldSlots;
+    let layout: StringBuilder;
 }
 
 @private func emit(p: Projection, id: Int, op: String, arg: Int = 0) -> Void {
@@ -39,10 +44,88 @@ struct Projection {
     return "";
 }
 
-@private func scalar(a: Analysis, id: Int) -> String {
-    let ty = a.types.getOr(id, "");
-    if (ty != "Int" && ty != "Bool") { report(a, id, "Expected Int or Bool, got " + ty); }
-    return ty;
+// Allocate synthetic bindings outside the AST ID range. Two instances
+// of the same record, including nested copies, never share a field slot.
+@private func fieldSlot(p: Projection, parent: Int, field: Int) -> Int {
+    let key = toString(parent) + "." + toString(field);
+    let slot = p.fields.getOr(key, 0);
+    if (slot != 0) { return slot; }
+    slot = p.model.tree.nodes.size() + 1 + p.fields.size();
+    p.fields.put(key, slot);
+    return slot;
+}
+
+@private func recordBody(a: Analysis, id: Int, ty: String) -> Int {
+    let found = 0;
+    for (let i = 0; i < a.records.size(); i++) {
+        let record = a.records.getOr(i, 0);
+        if (declName(a.tree, record) != ty) { continue; }
+        if (found != 0) { report(a, id, "Ambiguous record layout: " + ty); return 0; }
+        found = childOf(a.tree, record, "body");
+    }
+    if (found == 0 || astNode(a.tree, found).count == 0) {
+        report(a, id, "Expected Int, Bool or nonempty plain record, got " + ty);
+    }
+    return found;
+}
+
+// Constructors leave all leaves on the stack in declaration order. Store
+// in reverse order so that the entire RHS is evaluated before any mutation.
+@private func transfer(p: Projection, id: Int, slot: Int, ty: String, op: String, depth: Int = 0) -> Int {
+    let a = p.model;
+    if (a.issues.size() != 0) { return 0; }
+    if (ty == "Int" || ty == "Bool") {
+        if (op == "param") { emit(p, id, "param" + ty, slot); }
+        else if (op == "layout") {
+            let tag = "I";
+            if (ty == "Bool") { tag = "B"; }
+            if (!p.layout.append(tag)) { report(a, id, "Cannot allocate result layout"); }
+        }
+        else if (op != "width") { emit(p, id, op, slot); }
+        return 1;
+    }
+    let body = recordBody(a, id, ty);
+    if (a.issues.size() != 0) { return 0; }
+    if (depth >= a.records.size() || depth >= 64) {
+        report(a, id, "Recursive or unsupported record layout: " + ty);
+        return 0;
+    }
+    let node = astNode(a.tree, body);
+    let count = 0;
+    for (let i = 0; i < node.count && a.issues.size() == 0; i++) {
+        let index = i;
+        if (op == "write") { index = node.count - 1 - i; }
+        let field = astAt(a.tree, body, index).child;
+        let child = 0;
+        if (op != "width" && op != "discard" && op != "layout") { child = fieldSlot(p, slot, field); }
+        count += transfer(p, id, child, a.types.getOr(field, ""), op, depth + 1);
+        if (count > 1024) { report(a, id, "Record exceeds 1024 scalar fields"); }
+    }
+    return count;
+}
+
+@private func resultKind(p: Projection, id: Int, ty: String) -> String {
+    if (ty == "Int" || ty == "Bool") { return ty; }
+    p.layout.clear();
+    transfer(p, id, 0, ty, "layout");
+    return "Tuple:" + toString(p.layout);
+}
+
+@private func place(p: Projection, id: Int) -> Int {
+    let a = p.model;
+    let t = a.tree;
+    let kind = kindOf(t, id);
+    if (kind == "Identifier") { return a.bindings.getOr(id, 0); }
+    if (kind == "MemberExpr") {
+        let parent = place(p, childOf(t, id, "object"));
+        let field = a.bindings.getOr(childOf(t, id, "member"), 0);
+        if (field == 0) { report(a, id, "Missing record field binding"); return 0; }
+        return fieldSlot(p, parent, field);
+    }
+    // Projecting a temporary must still evaluate all its arguments once.
+    expression(p, id);
+    transfer(p, id, id, a.types.getOr(id, ""), "write");
+    return id;
 }
 
 @private func expression(p: Projection, id: Int) -> Void {
@@ -51,36 +134,47 @@ struct Projection {
     let t = a.tree;
     let node = astNode(t, id);
     let kind = node.kind;
-    let ty = scalar(a, id);
+    let ty = a.types.getOr(id, "");
+    if (ty != "Int" && ty != "Bool") {
+        if (recordBody(a, id, ty) == 0) { return; }
+    }
     if (kind == "IntLiteral" || kind == "BoolLiteral") {
         let literal = astGet(t, id, "value");
         if (kind == "IntLiteral") { emit(p, id, "int", Int(literal.number)); }
         else { emit(p, id, "bool", Int(literal.number)); }
         return;
     }
-    let binding = a.bindings.getOr(id, 0);
-    if (kind == "Identifier" && binding != 0) {
-        emit(p, id, "read", binding);
+    if (kind == "Identifier" || kind == "MemberExpr") {
+        transfer(p, id, place(p, id), ty, "read");
         return;
     }
     if (kind == "CallExpr") {
         let callee = childOf(t, id, "callee");
         let fn = a.bindings.getOr(callee, 0);
-        if (fn == 0 || kindOf(t, fn) != "FunctionDecl") { report(a, id, "Expected direct scalar call"); return; }
+        let constructor = kindOf(t, fn) == "StructDecl";
+        if (fn == 0 || (!constructor && kindOf(t, fn) != "FunctionDecl")) {
+            report(a, id, "Expected a direct call or plain record constructor");
+            return;
+        }
         let count = 0;
+        let arity = 0;
         for (let i = 0; i < node.count; i++) {
             let item = astAt(t, id, i);
             if (item.field == "arguments") {
                 expression(p, item.child);
+                if (!constructor) {
+                    arity += transfer(p, item.child, item.child, a.types.getOr(item.child, ""), "width");
+                }
                 count++;
             }
         }
+        if (constructor) { return; }
         if (count != parameters(t, fn).size()) {
             report(a, id, "Scalar calls require all arguments");
             return;
         }
-        emit(p, id, "arity", count);
-        emit(p, id, "call" + ty, fn);
+        emit(p, id, "arity", arity);
+        emit(p, id, "call" + resultKind(p, id, ty), fn);
         return;
     }
     let op = textOf(t, id, "op");
@@ -111,7 +205,7 @@ struct Projection {
     if (kind == "AssignExpr" || kind == "PostfixExpr") {
         let target = childOf(t, id, "target");
         if (kind == "PostfixExpr") { target = childOf(t, id, "operand"); }
-        let slot = a.bindings.getOr(target, 0);
+        let slot = place(p, target);
         if (slot == 0 || (op != "=" && code == "")) { report(a, id, "Unsupported scalar update"); return; }
         // A postfix expression leaves the old value underneath the update.
         if (kind == "PostfixExpr") { emit(p, id, "read", slot); }
@@ -119,8 +213,8 @@ struct Projection {
         if (kind == "PostfixExpr") { emit(p, id, "int", 1); }
         else { expression(p, childOf(t, id, "value")); }
         if (op != "=") { emit(p, id, code); }
-        emit(p, id, "write", slot);
-        if (kind == "AssignExpr") { emit(p, id, "read", slot); }
+        transfer(p, id, slot, ty, "write");
+        if (kind == "AssignExpr") { transfer(p, id, slot, ty, "read"); }
         return;
     }
     report(a, id, "Unsupported scalar expression " + kind);
@@ -143,12 +237,12 @@ struct Projection {
     } else if (kind == "VarDecl" || kind == "ConstDecl") {
         let init = childOf(t, id, "initializer");
         if (init == 0) { report(a, id, "Scalar locals require an initializer"); return; }
-        scalar(a, id);
         expression(p, init);
-        emit(p, id, "write", id);
+        transfer(p, id, id, a.types.getOr(id, ""), "write");
     } else if (kind == "ExprStmt") {
-        expression(p, childOf(t, id, "expression"));
-        emit(p, id, "discard");
+        let expr = childOf(t, id, "expression");
+        expression(p, expr);
+        transfer(p, expr, expr, a.types.getOr(expr, ""), "discard");
     } else if (kind == "IfStmt") {
         expression(p, childOf(t, id, "condition"));
         emit(p, id, "if");
@@ -165,8 +259,9 @@ struct Projection {
         statement(p, childOf(t, id, "body"), id);
         emit(p, id, "step");
         if (kind == "ForStmt") {
-            expression(p, childOf(t, id, "step"));
-            emit(p, id, "discard");
+            let step = childOf(t, id, "step");
+            expression(p, step);
+            transfer(p, step, step, a.types.getOr(step, ""), "discard");
         }
         emit(p, id, "back", id);
     } else if (kind == "BreakStmt" || kind == "ContinueStmt") {
@@ -180,18 +275,18 @@ func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> Flo
     for (let i = 0; i < a.functions.size() && a.issues.size() == 0; i++) {
         let fn = a.functions.getOr(i, 0);
         let file = files.getOr(fileOf(t, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
-        let p = Projection(a, file, makeEvents());
+        let p = Projection(a, file, makeEvents(), makeFieldSlots(), stringBuilder());
         let result = annotation(t, fn, "result");
         let body = childOf(t, fn, "body");
-        if (body == 0 || (result != "Int" && result != "Bool")) {
-            report(a, fn, "Expected a scalar function definition");
+        if (body == 0) {
+            report(a, fn, "Expected a function definition");
             break;
         }
-        emit(p, fn, result, fn);
+        emit(p, fn, resultKind(p, fn, result), fn);
         let params = parameters(t, fn);
         for (let j = 0; j < params.size(); j++) {
             let param = params.getOr(j, 0);
-            emit(p, param, "param" + scalar(a, param), param);
+            transfer(p, param, param, a.types.getOr(param, ""), "param");
         }
         statement(p, body, 0);
         if (!streams.push(p.events)) { report(a, fn, "Cannot allocate scalar function"); }

@@ -1,3 +1,6 @@
+import std.bitset;
+import compiler.parser;
+import compiler.implode;
 // Execute only in tests. The driver itself only constructs and verifies SSA.
 import bootstrap.flowtest;
 import compiler.analysis;
@@ -12,12 +15,13 @@ import std.process;
 import std.io;
 
 func main() -> Int {
-    let grammar = newGrammar();
+    let grammar = makeSdfTable();
+    let bindings = builtinBindings();
     let path = argument(0).text;
-    if (linkGrammar(grammar, loadSource(path)) != "") { return 1; }
+    if (loadSyntax(loadSource(path), grammar, bindings) != "") { return 1; }
     let a = analysis(astTree());
     let files = makeSourceFiles();
-    if (analyzeProject(grammar, path, argument(1).text, a, files) != 0) { return 2; }
+    if (analyzeProject(buildLR(grammar, bitSet(0)), bindings, argument(1).text, a, files) != 0) { return 2; }
     let program = scalarProgram();
     let check = lowerSource(a, files, program);
     if (!check.ok) { eprintln(check.message); return 3; }
