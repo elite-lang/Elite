@@ -1,0 +1,54 @@
+#case generated type in signatures and constructors
+<<< box
+@comptime func Box(T: Type) -> Type {
+    struct Data { let value: T; }
+    return Data;
+}
+let B = Box(Int);
+func read(x: Box(Int)) -> Int { return x.value; }
+func main() -> Int { return read(B(21)) + read(Box(Int)(21)); }
+>>> --run
+exit 42
+#case end
+#case fixed array field length and constructor defaults depend on generated layout
+<<< buffer
+func Buffer(T: Type, n: Int) -> Type {
+    struct Data { let data: [T; n]; let offset: Int = 1; }
+    return Data;
+}
+let B = Buffer(Int, 1+1);
+func main() -> Int {
+    let b: B = Buffer(Int, 2)([0, 40]);
+    return b.data[b.offset] + fieldCount(B);
+}
+>>> --run
+exit 42
+#case end
+#case nested local records compose with reflection and compile time evaluation
+<<< nested
+func Pair(T: Type) -> Type {
+    struct Inner { let x: T; }
+    struct Outer { let first: Inner; let last: T; }
+    return Outer;
+}
+const P = Pair(Int);
+const I: Type = fields(P)[0].type;
+@comptime func make() -> P { return P(I(40), 2); }
+func main() -> Int { let p = make(); return p.first.x + p.last; }
+>>> --run
+exit 42
+#case end
+#case compile time parameter supplies record layout while the value stays dynamic
+<<< specialization
+func Buf(n: Int) -> Type {
+    struct Data { let a: [Int32; n]; }
+    return Data;
+}
+func f(@comptime n: Int, x: Int) -> Int {
+    let B = Buf(n);
+    return sizeOf(B) + x;
+}
+func main() -> Int { return f(2, 34); }
+>>> --run
+exit 42
+#case end

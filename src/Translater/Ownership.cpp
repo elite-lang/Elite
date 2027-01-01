@@ -235,6 +235,7 @@ struct Trace {
             emit({Op::Declare, s.origin, &x->variable});
             if (auto a = dynamic_cast<const BorrowExpr*>(x->initializer)) borrow(*a, &x->variable);
             else if (auto view = dynamic_cast<const SliceType*>(&x->variable.type)) {
+                if (!x->initializer) fail(s.origin, "slice requires an initializer");
                 auto owner = sliceSource(*x->initializer);
                 auto key = &x->variable;
                 emit({view->writable ? Op::Exclusive : Op::Shared, s.origin, owner, key});

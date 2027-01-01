@@ -30,7 +30,7 @@ exit 42
 enum Op { Push, Sub, Mul }
 struct Step { let op: Op; let value: Int = 0; }
 func run(code: [Step; 5]) -> Int {
-    let stack: [Int; 5];
+    let stack: [Int; 5] = [0, 0, 0, 0, 0];
     let depth = 0;
     for (let i = 0; i < 5; i++) {
         let step = code[i];

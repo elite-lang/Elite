@@ -1036,3 +1036,170 @@ TEST_CASE_FIXTURE(SemanticFile, "C callbacks and variadic argument constraints")
     CHECK_THROWS(translate("func f(x: Int, ...) -> Int; func g() -> Int { return f(); }"));
     CHECK_THROWS(translate("func f(x: Int, ...) -> Int; func g(h: Fn(Int)) -> Int { return f(1, h); }"));
 }
+
+TEST_CASE_FIXTURE(SemanticFile, "Flow.DefiniteAssignment") {
+    auto error = [&](const std::string& body) {
+        return diagnostic("func f(flag: Bool) -> Int { let x: Int; " + body + " }");
+    };
+    for (auto body : {"return x;", "if (flag) { x = 42; } return x;",
+                      "while (flag) { x = 42; break; } return x;",
+                      "x = x + 1; return x;", "x++; return x;",
+                      "flag && x == 1; return 0;",
+                      "defer x = x + 1; if (flag) { return 0; } x = 42; return x;"})
+        CHECK(error(body).find("uninitialized variable: x") != std::string::npos);
+    CHECK(error("if (flag) { return 42; }").find("missing return") != std::string::npos);
+    CHECK(error("if (flag) { x = 1; } else { x = 2; } return x;").empty());
+    CHECK(error("if (flag) { return 42; } x = 0; return x;").empty());
+    CHECK(error("do { x = 42; } while (flag); return x;").empty());
+    CHECK(error("defer x = x + 1; x = 42; return x;").empty());
+    CHECK(error("return 42; return x;").empty());
+    CHECK(error("false && x == 1; return 42;").empty());
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Flow.PartialInitialization") {
+    const std::string pair = "struct Pair { let a: Int; let b: Int; } "
+                             "func f(flag: Bool) -> Int { let p: Pair; p.a = 1; ";
+    CHECK(diagnostic(pair + "return p.a; }").empty());
+    CHECK(diagnostic(pair + "return p.b; }").find("uninitialized") != std::string::npos);
+    CHECK(diagnostic(pair + "if (flag) { p.b = 1; } let q = p; return q.b; }")
+              .find("uninitialized") != std::string::npos);
+    CHECK(diagnostic(pair + "p.b = 2; let q = p; return q.a; }").empty());
+    const std::string array = "func f(i: Int) -> Int { let a: [Int; 2]; a[0] = 1; ";
+    CHECK(diagnostic(array + "return a[0]; }").empty());
+    CHECK(diagnostic(array + "return a[1]; }").find("uninitialized") != std::string::npos);
+    CHECK(diagnostic(array + "return a[i]; }").find("uninitialized") != std::string::npos);
+    CHECK(diagnostic(array + "a[1] = 2; return a[i]; }").empty());
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Comptime.AggregateConstantIR") {
+    using namespace Elite;
+    auto& mod = translate(R"(
+        struct Box { let a: [Int; 2]; }
+        @comptime func make(n: Int) -> Box {
+            let b: Box;
+            b.a[0] = n;
+            b.a[1] = b.a[0] + 1;
+            return b;
+        }
+        func f() -> Box { return make(41); }
+    )");
+    auto& box = dynamic_cast<const IR::ConstructExpr&>(returned(mod));
+    auto& array = dynamic_cast<const IR::ArrayExpr&>(*box.elements.at(0));
+    CHECK(dynamic_cast<const IR::IntegerConstant&>(*array.elements.at(0)).value == 41);
+    CHECK(dynamic_cast<const IR::IntegerConstant&>(*array.elements.at(1)).value == 42);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Comptime.ArrayBounds") {
+    const std::string code = "func f(i: Int) -> Int { let a: [Int; 2, 2] = [[1,2],[3,4]]; ";
+    for (auto body : {"return a[0,i]; } const n = f(2);", "a[i] = 0; return 1; } const n = f(-1);"})
+        CHECK(diagnostic(code + body).find("array index out of bounds") != std::string::npos);
+    const std::string partial = "func g() -> Int { let a: [Int; 2, 2]; a[1,0] = 42; ";
+    CHECK(diagnostic(partial + "return a[2]; }").empty());
+    CHECK(diagnostic(partial + "return a[1]; }").find("uninitialized") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Comptime.AggregateSpecialization") {
+    using namespace Elite;
+    auto& mod = translate(R"(
+        struct Config { let values: [Int; 2]; }
+        func compute(x: Int, @comptime config: Config) -> Int { return x + config.values[1]; }
+        func run(x: Int) -> Int {
+            return compute(x, Config([1, 20])) + compute(x, Config([1, 10 + 10]));
+        }
+    )");
+    auto& sum = dynamic_cast<const IR::BinaryExpr&>(returned(mod));
+    auto& first = dynamic_cast<const IR::DirectCallExpr&>(sum.left);
+    auto& second = dynamic_cast<const IR::DirectCallExpr&>(sum.right);
+    CHECK(&first.function == &second.function);
+    CHECK_EQ(first.arguments.size(), 1u);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Comptime.AggregateBudget") {
+    CHECK(diagnostic("func f() -> Int { let a: [Int; 100001]; a[0] = 1; return a[0]; } const n = f();")
+              .find("step limit") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Comptime.RecordIdentity") {
+    using namespace Elite;
+    const std::string box =
+        "func Box(T: Type) -> Type { struct Data { let value: T; } return Data; } ";
+    auto& mod = translate(box + "let A = Box(Int); let B = Box(Int); let C = Box(Bool); "
+                                "func f(x: A) -> B { return x; }");
+    CHECK_EQ(std::count_if(mod.members.begin(), mod.members.end(), [](auto d) {
+        return dynamic_cast<const IR::StructDecl*>(d) != nullptr;
+    }), 2);
+    CHECK(diagnostic(box + "func Other(T: Type) -> Type { struct Data { let value: T; } return Data; } "
+                           "func f() -> Box(Int) { return Other(Int)(42); }")
+              .find("Return type mismatch") != std::string::npos);
+    CHECK(!diagnostic(box + "let B = Box(Int); func f(x: Data) -> Int { return x.value; }").empty());
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Comptime.RecordDiagnostics") {
+    auto error = [&](std::string fields) {
+        return diagnostic("func Box(T: Type) -> Type { struct Data { " + fields +
+                          " } return Data; } let B = Box(Int);");
+    };
+    CHECK(error("let x: T; let x: Int;").find("Duplicate field") != std::string::npos);
+    CHECK(error("let x: Void;").find("Void field") != std::string::npos);
+    CHECK(error("let x = 1;").find("explicitly typed field") != std::string::npos);
+    CHECK(!diagnostic("func Buf(n: Int) -> Type { struct R { let a: [Int; n]; } return R; } "
+                           "let B = Buf(-1);").empty());
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Comptime.MetadataFlow") {
+    auto error = [&](std::string body) {
+        return diagnostic("struct P { let a: Int; } func F(T: Type) -> Type { " +
+                          body + " } let Result = F(P);");
+    };
+    CHECK(error("if (true) { return Int; } return fields(T)[9].type;").empty());
+    CHECK(error("let i = 1; return fields(T)[i].type;").find("out of bounds") != std::string::npos);
+    CHECK(error("let i = 1; if (i) { return T; } return Int;").find("Bool") != std::string::npos);
+    CHECK(error("break; return T;").find("outside loop") != std::string::npos);
+    CHECK(error("while (true) {} return T;").find("step limit") != std::string::npos);
+    CHECK(error("const R: Type = T; R = Bool; return R;").find("mutable") != std::string::npos);
+    CHECK(!error("for (let i = 0; i < 1; i++) {} return fields(T)[i].type;").empty());
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Comptime.MetadataValues") {
+    auto error = [&](std::string source) {
+        return diagnostic("struct Info { let t: Type; let n: Int; } " + source);
+    };
+    CHECK(error("const p = Info(Int, 1); func f() -> Int { return p.n; }").empty());
+    CHECK(!error("let p = Info(1, 2);").empty());
+    CHECK(!error("let a: [Type; 2] = [Int];").empty());
+    CHECK(!error("let a: [Type; 2] = [Int, quote { 1 }];").empty());
+    CHECK(!error("let a: [Type; 1] = [Int]; let t = a[1];").empty());
+    CHECK(!error("func f(n: Int) -> Int { let p = Info(Int, n); return p.n; }").empty());
+    CHECK(!error("func f() -> Int { let p = Info(Int, 1); return p; }").empty());
+    CHECK(!error("struct Other { let t: Type; let n: Int; } "
+                 "func f(p: Info) -> Type { return p.t; } let T = f(Other(Int, 1));").empty());
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Comptime.MixedAggregateBounds") {
+    auto check = [&](std::string index) {
+        return diagnostic("struct Grid { let t: Type; let a: [Int; 2, 2]; } "
+                          "func edit(p: Grid) -> Grid { let q = p; q.a[" + index +
+                          "] = 42; return q; } let value = edit(Grid(Int, [[0,1],[2,3]]));");
+    };
+    CHECK(check("1, 0").empty());
+    CHECK(check("0, 2").find("out of bounds") != std::string::npos);
+    CHECK(check("-1").find("out of bounds") != std::string::npos);
+    CHECK(check("0, 0, 0").find("rank mismatch") != std::string::npos);
+}
+
+TEST_CASE_FIXTURE(SemanticFile, "Comptime.CallBindings") {
+    auto error = [&](std::string args) {
+        return diagnostic("func pick(T: Type, n: Int, a: [Type; n], i: Int = n - 1) -> Type { "
+                          "return a[i]; } let R = pick(" + args + ");");
+    };
+    CHECK(error("Int, 2, [Bool, Int]").empty());
+    CHECK(error("Int, 2, [Bool]").find("Invalid compile-time argument") != std::string::npos);
+    CHECK(error("Int, 2").find("Missing argument") != std::string::npos);
+    CHECK(error("Int, T: Bool").find("Duplicate argument") != std::string::npos);
+    CHECK(error("other: Int").find("Unknown parameter") != std::string::npos);
+    CHECK(error("T: Int, 2").find("Positional argument") != std::string::npos);
+    CHECK(!diagnostic("func change(T: Type) -> Type { T = Bool; return T; } let R = change(Int);").empty());
+    CHECK(!diagnostic("func bad(T: Type, x: T) -> Type { return T; } let R = bad(Int, true);").empty());
+    CHECK(diagnostic("func F(T: Type) -> Type { return F(T); } let R = F(Int);")
+              .find("call depth limit") != std::string::npos);
+}

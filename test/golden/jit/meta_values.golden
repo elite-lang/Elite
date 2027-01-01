@@ -1,0 +1,117 @@
+#case fixed arrays of types cross function boundaries
+<<< types
+func reverse(a: [Type; 2]) -> [Type; 2] { return [a[1], a[0]]; }
+func select(a: [Type; 2]) -> Type { return a[a.length - 1]; }
+const T = select(reverse([Int, Bool]));
+func main() -> Int { let n: T = 42; return n; }
+>>> --run
+exit 42
+#case end
+#case mixed metadata record carries a syntax array and an ordinary value
+<<< mixed
+struct Spec { let t: Type; let code: [Syntax; 2]; let index: Int; }
+func make(s: Syntax) -> Spec { return Spec(Int, [quote { 0 }, s], 1); }
+func select(p: Spec) -> Syntax { return p.code[p.index]; }
+func main() -> Int {
+    let x = 40;
+    let p = make(quote { x + 2 });
+    let T = p.t;
+    let n: T = $(select(p));
+    return n;
+}
+>>> --run
+exit 42
+#case end
+#case field descriptors as parameters and record members
+<<< descriptors
+struct Point { let x: Bool; let y: Int; }
+struct Info { let field: Field; }
+func last(fs: Fields) -> Field { return fs[fs.length - 1]; }
+func inspect(f: Field) -> Info { return Info(f); }
+const T: Type = inspect(last(fields(Point))).field.type;
+func main() -> Int { let n: T = 42; return n; }
+>>> --run
+exit 42
+#case end
+#case nested updates preserve argument and quotation snapshots
+<<< snapshot
+struct Plan { let parts: [Syntax; 2]; let n: Int; }
+func edit(p: Plan) -> Plan {
+    let q = p;
+    q.parts[q.n] = quote { $(q.parts[0]) + 2 };
+    q.n++;
+    return q;
+}
+func main() -> Int {
+    let x = 20;
+    let p = Plan([quote { x }, quote { 0 }], 0);
+    let q = edit(p);
+    return $(p.parts[0]) + $(q.parts[0]) + q.n - 1;
+}
+>>> --run
+exit 42
+#case end
+#case nested record and array updates preserve the original metadata value
+<<< mixedrecord
+struct Data { let row: [Int; 2]; let bias: Int; }
+struct Plan { let t: Type; let value: Data; }
+func edit(p: Plan) -> Plan {
+    let q = p;
+    q.value.row[1]++;
+    q.value.bias = q.value.row[1] + 1;
+    return q;
+}
+func read(d: Data, i: Int) -> Int { return d.row[i] + d.bias; }
+func main() -> Int {
+    let p = Plan(Int, Data([0, 19], 1));
+    let q = edit(p);
+    let i = 1;
+    return read(q.value, i) + p.value.bias;
+}
+>>> --run
+exit 42
+#case end
+#case syntax function returns an ordinary array after an indexed write
+<<< mixedarray
+func adjust(t: Syntax, a: [Int; 2]) -> [Int; 2] {
+    let b = a;
+    b[1] = b[0] + 2;
+    return b;
+}
+func main() -> Int {
+    let r = adjust(quote { 0 }, [40, 0]);
+    return r[1];
+}
+>>> --run
+exit 42
+#case end
+#case local array updates determine the generated field layout
+<<< mixedlocal
+func build(T: Type) -> Type {
+    let sizes: [Int; 2] = [1, 1];
+    sizes[1]++;
+    struct Data { let row: [T; sizes[1]]; }
+    return Data;
+}
+let Row = build(Int);
+func main() -> Int { return Row([0, 42]).row[1]; }
+>>> --run
+exit 42
+#case end
+#case metadata updates use row major coordinates and runtime index reads
+<<< matrix
+struct Grid { let t: Type; let values: [Int; 2, 2]; }
+func edit(g: Grid) -> Grid {
+    let q = g;
+    q.values[1, 1] = q.values[1, 0] + 1;
+    return q;
+}
+func main() -> Int {
+    let g = Grid(Int, [[0, 1], [41, 0]]);
+    let q = edit(g);
+    let i = 1;
+    return q.values[i, i] + g.values[3];
+}
+>>> --run
+exit 42
+#case end

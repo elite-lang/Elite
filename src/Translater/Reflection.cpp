@@ -32,6 +32,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         if (base.is<A::Identifier>())
             if (auto v = constant(base.as<A::Identifier>().name())) return *v;
         if (base.is<A::QuoteExpr>()) return quote(base.as<A::QuoteExpr>().fragment());
+        if (metaCall(base)) return evaluate(base);
         return reflect(base);
     };
     auto indexOf = [&](A::Expr arg) -> size_t {
@@ -69,13 +70,20 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             }
             throw std::invalid_argument("Syntax child index out of bounds");
         }
+        if (auto pack = std::get_if<Pack>(&*base)) {
+            if ((*pack)->runtimeType) return {};
+            auto indices = index.indices();
+            if ((*pack)->record || indices.size() != 1) throw std::invalid_argument("Expected one array index");
+            auto n = indexOf(indices.front());
+            if (n >= (*pack)->items.size()) throw std::invalid_argument("Compile-time array index out of bounds");
+            return (*pack)->items[n];
+        }
         if (!std::holds_alternative<Fields>(*base)) return {};
-        auto record = std::get<Fields>(*base).record;
         auto indices = index.indices();
-        if (indices.size() != 1 || !indices.front().is<A::IntLiteral>())
-            throw std::invalid_argument("Expected one constant field index");
-        auto n = indices.front().as<A::IntLiteral>().value();
-        if (n < 0 || static_cast<size_t>(n) >= builder.types.definition(*record).fields.size())
+        if (indices.size() != 1) throw std::invalid_argument("Expected one field index");
+        auto n = indexOf(indices.front());
+        auto record = std::get<Fields>(*base).record;
+        if (n >= builder.types.definition(*record).fields.size())
             throw std::invalid_argument("Field index out of bounds");
         return Field{record, static_cast<size_t>(n)};
     }
@@ -84,6 +92,13 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         auto base = object(member.object());
         if (!base) return {};
         auto key = member.member().name();
+        if (auto pack = std::get_if<Pack>(&*base)) {
+            if ((*pack)->runtimeType) return {};
+            if (!(*pack)->record && key == "length") return number((*pack)->items.size());
+            auto it = (*pack)->fields.find(key);
+            if (it == (*pack)->fields.end()) throw std::invalid_argument("Unknown compile-time field: " + key);
+            return (*pack)->items[it->second];
+        }
         if (auto syntax = std::get_if<SyntaxValue>(&*base)) {
             if (key == "kind") return text(syntax->fragment.kind());
             if (key == "parentKind") return text(syntax->parentKind);

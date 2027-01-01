@@ -1,3 +1,4 @@
+#include "DefiniteAssignment.h"
 #include "VariableFlow.h"
 #include "IR/ControlFlow.h"
 #include "IR/Traversal.h"
@@ -42,10 +43,12 @@ struct Builder {
             for (size_t j = 0; j < v.successors.size(); ++j) {
                 auto target = ids[v.successors[j]];
                 if (branch || loop) {
+                    auto condition = branch ? &branch->condition : &loop->condition;
+                    bool truth = (j == 0) != (loop && loop->test == WhileStmt::Test::DoUntil);
+                    if (auto literal = dynamic_cast<const BoolConstant*>(condition);
+                        literal && literal->value != truth) continue;
                     auto guard = add(Kind::Boundary, nullptr);
-                    bool inverted = loop && loop->test == WhileStmt::Test::DoUntil;
-                    graph.assumptions[guard] = {branch ? &branch->condition : &loop->condition,
-                                                (j == 0) != inverted};
+                    graph.assumptions[guard] = {condition, truth};
                     graph.edges[guard].push_back(target);
                     target = guard;
                 }
@@ -119,7 +122,9 @@ struct Builder {
         } else if (auto x = dynamic_cast<const BlockExpr*>(&e)) splice(ControlFlow(*x));
         else if (auto x = dynamic_cast<const LogicalExpr*>(&e)) {
             expr(x->left);
-            branches(e, {&x->right, nullptr});
+            if (auto literal = dynamic_cast<const BoolConstant*>(&x->left)) {
+                if (literal->value == (x->operation == LogicalOp::And)) expr(x->right);
+            } else branches(e, {&x->right, nullptr});
         } else if (auto x = dynamic_cast<const ConditionalExpr*>(&e)) {
             expr(x->condition);
             branches(e, {&x->thenValue, &x->elseValue});
@@ -210,7 +215,7 @@ void diagnose(const VariableGraph& g, const VariableSets& facts) {
         auto& p = g.points[i];
         if (!uses(p) || !facts.in[i] || !scalar(p.binding->type) || facts.in[i]->contains(p.binding)) continue;
         const auto& o = p.node->origin;
-        throw std::invalid_argument(o.file + ":" + std::to_string(o.line) + ":" + std::to_string(o.column) +
+        throw std::invalid_argument((o.file.empty() ? "" : o.file + ":") + std::to_string(o.line) + ":" + std::to_string(o.column) +
                                     ": possibly uninitialized variable: " + p.binding->name);
     }
 }
@@ -329,6 +334,7 @@ ByFunction<DefinitionLinks> ReachingDefinitions::operator()(ModuleAnalyses& a) c
 }
 
 void checkDefiniteAssignment(ModuleAnalyses& a) {
+    checkFunctionFlow(a);
     if (!needsCheck(a.module())) return;
     auto& facts = a.get<DefiniteAssignment>();
     for (auto member : a.module().members)

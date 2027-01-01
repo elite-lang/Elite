@@ -184,7 +184,7 @@ func clone(b: StringBuilder) -> StringBuilder {
 
 // Format in reverse on the stack, then append in one pass without interning.
 func appendInt(b: StringBuilder, value: Int) -> Bool {
-    let digits: [UInt8; 11];
+    let digits: [UInt8; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let n = Int64(value);
     if (value < 0) { n = Int64(0) - n; }
     let count = 0;

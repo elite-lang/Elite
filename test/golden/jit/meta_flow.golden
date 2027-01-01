@@ -1,0 +1,79 @@
+#case type generator chooses a branch without evaluating the other one
+<<< pick
+func Pick(T: Type) -> Type {
+    if (isInteger(T)) { return T; }
+    return Bool;
+}
+let B = Pick(Int);
+func main() -> Int { let x: B = 42; return x; }
+>>> --run
+exit 42
+#case end
+#case reflect over fields and select a type
+<<< fields
+struct Data { let a: Bool; let b: Int; let c: Bool; }
+func Find(T: Type) -> Type {
+    let R = Bool;
+    for (let i = 0; i < fieldCount(T); i++) {
+        let f = fields(T)[i];
+        if (!isInteger(f.type)) { continue; }
+        R = f.type;
+        break;
+    }
+    return R;
+}
+func main() -> Int { let x: Find(Data) = 42; return x; }
+>>> --run
+exit 42
+#case end
+#case syntax loop snapshots and early return
+<<< syntax
+func build(e: Syntax) -> Syntax {
+    let s = e;
+    let i = 0;
+    while (i < 4) {
+        if (i == 2) { return s; }
+        s = quote { $(s) + 1 };
+        i++;
+    }
+    return e;
+}
+func main() -> Int { return @build(40); }
+>>> --run
+exit 42
+#case end
+#case field selection by folded expression and local shadowing
+<<< shadow
+struct Pair { let x: Bool; let y: Int; }
+func Pick(T: Type) -> Type {
+    let R = Int;
+    if (isStruct(T)) {
+        let R = Bool;
+        const n = 2;
+        R = fields(T)[n - 1].type;
+        return R;
+    }
+    return R;
+}
+func main() -> Int { let n: Pick(Pair) = 42; return n; }
+>>> --run
+exit 42
+#case end
+#case repeated local record declaration reflects the current iteration
+<<< layouts
+func Last(T: Type) -> Type {
+    let R = T;
+    let i = 0;
+    do {
+        i++;
+        struct Row { let data: [T; i]; }
+        R = Row;
+    } until (i == 2);
+    if (T == Int) { return R; }
+    return Bool;
+}
+let B = Last(Int);
+func main() -> Int { let b = B([0, 42]); return b.data[1]; }
+>>> --run
+exit 42
+#case end

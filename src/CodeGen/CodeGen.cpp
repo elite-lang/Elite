@@ -1315,6 +1315,13 @@ class Generator {
     }
 
     void branch(const IfStmt& x) {
+        if (auto literal = dynamic_cast<const BoolConstant*>(&x.condition)) {
+            auto saved = slots;
+            if (literal->value) statement(x.thenBranch);
+            else if (x.elseBranch) statement(*x.elseBranch);
+            slots = std::move(saved);
+            return;
+        }
         auto* yes = block("if.then");
         auto* no = block("if.else");
         auto* join = block("if.end");
@@ -1344,10 +1351,6 @@ class Generator {
             if (!loops.emplace(&x.label, Loop{exit, next}).second) fail(x, "duplicate label");
             using Test = WhileStmt::Test;
             b.CreateBr(x.test == Test::While ? test : body);
-            b.SetInsertPoint(test);
-            auto* condition = value(x.condition);
-            if (x.test == Test::DoUntil) condition = b.CreateNot(condition);
-            b.CreateCondBr(condition, body, exit);
             b.SetInsertPoint(body);
             statement(x.body);
             if (!done()) b.CreateBr(next);
@@ -1356,8 +1359,20 @@ class Generator {
                 release(value(counted->step));
                 b.CreateBr(test);
             }
+            // A do-loop can return or break on every path before the
+            // first test. Do not manufacture a fallthrough from dead code.
+            b.SetInsertPoint(test);
+            if (llvm::pred_empty(test)) b.CreateUnreachable();
+            else if (auto literal = dynamic_cast<const BoolConstant*>(&x.condition))
+                b.CreateBr(literal->value != (x.test == Test::DoUntil) ? body : exit);
+            else {
+                auto* condition = value(x.condition);
+                if (x.test == Test::DoUntil) condition = b.CreateNot(condition);
+                b.CreateCondBr(condition, body, exit);
+            }
             loops.erase(&x.label);
             b.SetInsertPoint(exit);
+            if (llvm::pred_empty(exit)) b.CreateUnreachable();
         }
         slots = std::move(saved);
     }

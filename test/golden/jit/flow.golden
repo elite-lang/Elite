@@ -1,0 +1,88 @@
+#case enum matches have the same result at compile time and runtime
+<<< match
+enum Code: Int8 { Fail = -5, Ready = 42 }
+func score(x: Code) -> Int {
+    return match x { Code.Fail => 1 / 0, Code.Ready => 21 };
+}
+@comptime func choose(flag: Bool) -> Code {
+    match flag {
+        true => { return Code.Ready; },
+        false => { return Code.Fail; }
+    }
+}
+func main() -> Int {
+    let value = choose(true);
+    return eval(score(Code.Ready)) + score(value);
+}
+>>> --run
+exit 42
+#case end
+#case compile time match evaluates the subject once and only the selected arm
+<<< once
+@comptime func calc() -> Int {
+    let i = 20;
+    let x = match i++ { 20 => i, _ => 1 / 0 };
+    return x + i;
+}
+func main() -> Int { return calc(); }
+>>> --run
+exit 42
+#case end
+#case exhaustive statement match initializes on all paths
+<<< assign
+enum Mode { A, B }
+func read(mode: Mode) -> Int {
+    let n: Int;
+    match mode {
+        Mode.A => { n = 42; },
+        Mode.B => { return 0; }
+    }
+    return n;
+}
+func main() -> Int { return read(Mode.A); }
+>>> --run
+exit 42
+#case end
+#case literal loop exits only after initialization
+<<< loop
+func run(flag: Bool) -> Int {
+    let n: Int;
+    while (true) {
+        if (flag) { n = 42; break; }
+        return 0;
+    }
+    return n;
+}
+func main() -> Int { return run(true); }
+>>> --run
+exit 42
+#case end
+#case conditionally written local rejected before code generation
+<<< invalid
+func f(flag: Bool) -> Int {
+    let x: Int;
+    if (flag) { x = 42; }
+    return x;
+}
+>>> --check
+exit 1
+stderr:
+{input}: 4:12: possibly uninitialized variable: x
+#case end
+#case missing return caught by check
+<<< missing
+func f(flag: Bool) -> Int { if (flag) { return 42; } }
+>>> --check
+exit 1
+stderr:
+{input}: 1:1: missing return in f
+#case end
+#case do loop with no path to the condition has no fallthrough
+<<< returning
+func first(flag: Bool) -> Int {
+    do { return 42; } while (flag);
+}
+func main() -> Int { return first(false); }
+>>> --run
+exit 42
+#case end

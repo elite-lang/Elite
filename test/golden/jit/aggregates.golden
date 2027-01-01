@@ -1,0 +1,48 @@
+#case compile time struct containing fixed array preserves value semantics
+<<< pair
+struct Box { let data: [Int; 2]; }
+@comptime func change(b: Box) -> Box {
+    let c = b;
+    c.data[0]++;
+    c.data[1] = b.data[0];
+    return c;
+}
+const original = Box([20, 1]);
+const changed = change(original);
+func main() -> Int { return changed.data[0] + changed.data[1] + original.data[1]; }
+>>> --run
+exit 42
+#case end
+#case compile time matrix iteration and array return
+<<< matrix
+@comptime func row(a: [Int; 2, 2]) -> [Int; 2] {
+    let result: [Int; 2] = [0, len(a)];
+    for (let i = 0; i < 2; i++) { result[0] = result[0] + a[1, i]; }
+    return result;
+}
+func main() -> Int {
+    let r = row([[0, 1], [18, 20]]);
+    return r[0] + r[1];
+}
+>>> --run
+exit 42
+#case end
+#case array specialization distinguishes all elements
+<<< specialize
+func add(x: Int, @comptime a: [Int; 2]) -> Int { return x + a[1]; }
+func main() -> Int { return add(1, [0, 19]) + add(1, [0, 21]); }
+>>> --run
+exit 42
+#case end
+#case folded and runtime assignments evaluate nested subscripts once before the rhs
+<<< nested
+func calc() -> Int {
+    let a: [[Int; 2]; 2] = [[0, 0], [0, 0]];
+    let i = 0;
+    a[i++][1] = i + 20;
+    return a[0, 1];
+}
+func main() -> Int { return eval(calc()) + calc(); }
+>>> --run
+exit 42
+#case end
