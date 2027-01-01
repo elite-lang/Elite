@@ -6,12 +6,11 @@ import compiler.ir.ssa.Scalar;
 import std.strings;
 
 @private func llvmType(kind: String) -> String {
-    if (kind == "Array") { return "ptr"; }
     if (startsWith(kind, "*")) { return "ptr"; }
     if (kind == "Int64") { return "i64"; }
     let count = stringCount(kind);
     if (count > 0) { return "<" + toString(count) + " x ptr>"; }
-    if (kind == "String") { return "ptr"; }
+    if (kind == "String" || kind == "Array") { return "ptr"; }
     if (kind == "Bool") { return "i1"; }
     let width = tupleWidth(kind);
     if (width == 0) { return "i32"; }
@@ -118,6 +117,15 @@ import std.strings;
         return out.append(dest + "call ptr @elite.slice(" + typed(f, args.getOr(0, -1)) + ", " +
             typed(f, args.getOr(1, -1)) + ", " + typed(f, args.getOr(2, -1)) + ")\n");
     }
+    // Runtime helpers have no source declaration or function binding.
+    if (arraySignature(inst.op) != "") {
+        if (!out.append(dest + "call " + llvmType(inst.kind) + " @elite." + inst.op + "(")) { return false; }
+        for (let i = 0; i < inst.arguments.size(); i++) {
+            if (i > 0 && !out.append(", ")) { return false; }
+            if (!out.append(typed(f, inst.arguments.getOr(i, -1)))) { return false; }
+        }
+        return out.append(")\n");
+    }
     if (inst.op == "Pack" || inst.op == "Strings") {
         let insert = "insertvalue ";
         let index = ", ";
@@ -147,10 +155,8 @@ import std.strings;
         }
         return out.append("\n");
     }
-    if (inst.op == "DirectCall" || arraySignature(inst.op) != "") {
-        let target = symbol(inst.left, entry);
-        if (inst.op != "DirectCall") { target = "@elite." + inst.op; }
-        if (!out.append("call " + llvmType(inst.kind) + " " + target + "(")) { return false; }
+    if (inst.op == "DirectCall") {
+        if (!out.append("call " + llvmType(inst.kind) + " " + symbol(inst.left, entry) + "(")) { return false; }
         for (let i = 0; i < inst.arguments.size(); i++) {
             if (i > 0 && !out.append(", ")) { return false; }
             if (!out.append(typed(f, inst.arguments.getOr(i, -1)))) { return false; }
