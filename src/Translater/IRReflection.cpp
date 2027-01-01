@@ -93,6 +93,12 @@ Translation::Meta Translation::irProperty(CT::Node handle, const std::string& ke
         }
     }
     if (key == "kind") return text(I::nodeName(I::kindOf(n)));
+    // Context-local identity for the scalar bootstrap bridge. Never a package ID.
+    if (key == "bindingId" && binding(n)) return number(binding(n)->id);
+    if (key == "integerText") {
+        if (auto literal = dynamic_cast<const I::IntegerConstant*>(&n))
+            return text(std::to_string(literal->value));
+    }
     if (key == "line") return number(n.origin.line);
     if (key == "column") return number(n.origin.column);
     if (key == "childCount") {
@@ -387,7 +393,7 @@ Translation::Meta Translation::irMethod(CT::Node handle, const std::string& op, 
         auto b = binding(argument(0));
         return &context.create<I::BoolConstant>(n.origin, builder.types.primitive(I::TypeKind::Bool), a && a == b);
     }
-    if (op != "parameterType" && op != "parameterName" && op != "replacing" && !parameter && !local)
+    if (op != "parameterId" && op != "parameterType" && op != "parameterName" && op != "replacing" && !parameter && !local)
         throw std::invalid_argument("Unavailable IR method " + op + " on " + std::string(I::nodeName(I::kindOf(n))));
     auto fn = dynamic_cast<const I::FunctionDecl*>(&n);
     if (!fn) throw std::invalid_argument("Expected an IR function declaration");
@@ -426,6 +432,10 @@ Translation::Meta Translation::irMethod(CT::Node handle, const std::string& op, 
         return CT::Node{&result};
     }
     auto p = parameterAt();
+    if (op == "parameterId") {
+        if (p->id > INT32_MAX) throw std::invalid_argument("IR parameter ID exceeds Int32");
+        return &builder.integer(builder.types.integer(32), p->id);
+    }
     if (op == "parameterType") return &p->type;
     return &context.create<I::StringConstant>(n.origin, builder.types.primitive(I::TypeKind::String), p->name);
 }

@@ -5,6 +5,12 @@ FetchContent_Declare(zeroerr
 )
 FetchContent_MakeAvailable(zeroerr)
 
+set(flow_fixtures TypedFlow LoopJumps LoopPost LoopNested)
+foreach(fixture IN LISTS flow_fixtures)
+    add_test(NAME ${fixture}Check COMMAND $<TARGET_FILE:elite_cli> --check "${PROJECT_SOURCE_DIR}/bootstrap/${fixture}.e")
+    set_tests_properties(${fixture}Check PROPERTIES LABELS "bootstrap" TIMEOUT 90)
+endforeach()
+
 add_executable(all_test apptest.cpp ELP.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp ir.cpp ir_translate.cpp VariableFlow.cpp)
 target_compile_definitions(all_test PRIVATE SDF_CASES="${PROJECT_SOURCE_DIR}/doc/design/grammar-cases/sdf3")
 target_compile_definitions(all_test PRIVATE ELP_MIXED="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elp/mixed.e")
@@ -79,14 +85,24 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_test(NAME BootstrapPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckPackages.cmake")
+        add_test(NAME BootstrapSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
+        set_tests_properties(BootstrapSema PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        add_test(NAME BootstrapGoldenAst COMMAND ${CMAKE_COMMAND} -DGOLDEN=$<TARGET_FILE:golden_test>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckGoldenAst.cmake")
+        set_tests_properties(BootstrapGoldenAst PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapGrammar COMMAND ${CMAKE_COMMAND} -DREFERENCE=$<TARGET_FILE:sdf_reference>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckGrammar.cmake")
         set_tests_properties(BootstrapSources BootstrapDriver BootstrapSourceSpans BootstrapPackages BootstrapGrammar
             PROPERTIES LABELS "bootstrap" TIMEOUT 90)
-        add_test(NAME BootstrapFlow COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
-            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckFlow.cmake")
-        set_tests_properties(BootstrapFlow PROPERTIES LABELS "bootstrap" TIMEOUT 90)
+        foreach(fixture Flow ${flow_fixtures})
+            add_test(NAME Bootstrap${fixture} COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+                -Dfixture=${fixture} -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckFlow.cmake")
+            set_tests_properties(Bootstrap${fixture} PROPERTIES LABELS "bootstrap" TIMEOUT 90)
+        endforeach()
     endif()
     if(ELITE_LLC AND ELITE_OPT AND ELITE_NM)
         add_test(NAME GenericABI COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>

@@ -1,8 +1,8 @@
 # Elite 自举编译器
 
-当前完成[自举计划](../doc/design/bootstrap.md#roadmap)的 B0 至 B3（源码包和单模块文法读取）。这个用 Elite 写的命令行程序可以枚举源码文件、定位字节区间、解析源码依赖和读取 SDF3 声明。Elite 程序的语法解析、类型检查和生成机器码仍由 Stage 0 提供。
+[自举驱动](../doc/design/bootstrap.md#roadmap)能枚举源码文件、定位字节区间、解析源码依赖，链接多模块 SDF3 文法并解析单个输入文件。B6 已接入部分类型推导和语义检查。完整语言检查和机器码生成仍依赖 Stage 0。
 
-[B5 AST 模块](ast/README.md)已支持内建节点构造、校验、遍历和局部改写，当前由独立测试验证，尚未接入命令行驱动。
+[B5 AST 模块](ast/README.md)已支持内建节点构造、校验、遍历和局部改写，已通过 `--ast` 接入驱动，覆盖部分内建构造器。
 
 ## 构建与运行
 
@@ -14,6 +14,7 @@ build/bin/elite-bootstrap --help
 build/bin/elite-bootstrap --sources compiler/source
 build/bin/elite-bootstrap --deps compiler
 build/bin/elite-bootstrap --sdf src/Parser/Elite.sdf3
+build/bin/elite-bootstrap --check src/Parser/Elite.sdf3 compiler/sema/Types.e
 build/bin/elite-bootstrap --locate compiler/main.e 0
 build/bin/elite-bootstrap --span compiler/main.e 0 6
 cmake --build build --target sdf_reference
@@ -61,13 +62,33 @@ ctest --test-dir build -R '^Bootstrap(LLVM|TypedIR)$' --output-on-failure
 
 [扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。它不执行宏和模板，也不负责完整语法检查。二进制 `.elp` 暂由 Stage 0 处理。内置模块名和依赖目前在加载器中显式列出，增改标准库时需同步维护。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
 
+## B6 语义检查
+
+`--check <grammar> <entry>` 从源码文件或包目录开始，按依赖顺序加载源码，使用指定文法构造 AST，再检查声明和函数体。成功输出 `checked`，失败返回 1 并报告首个诊断。`--types` 使用相同流程，成功时按节点编号输出声明的路径、行、字节列、名称与类型。函数行显示返回类型。两个入口都在原生自举驱动中执行，不调用 Stage 0。
+
+```sh
+build/bin/elite-bootstrap --types src/Parser/Elite.sdf3 compiler/sema/Types.e
+ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
+```
+
+- [Project.e](sema/Project.e) 复用源码包图与文件快照。多个文件共用 AST 节点池，节点保存各自的文件编号。函数查找允许同文件声明和直接导入的公开声明。
+- [Model.e](sema/Model.e) 保存声明编号、使用处绑定和推导类型。[Types.e](sema/Types.e) 定义标量转换和公共数值类型。严格模式默认要求同类型，整数字面量按目标范围检查。`import inference;` 在所在作用域开启数值拓宽和局部 `_` 推导。当前按标准策略执行，要求导入的 `inference/rules.e` 与文法所在仓库的 `library/inference/rules.e` 内容一致。
+- [Expressions.e](sema/Expressions.e) 检查运算符、调用、结构体字段和一维定长数组。重载按转换、默认参数和泛型约束排序。支持函数值调用、部分标注的函数引用和表达式 Lambda。
+- [Shapes.e](sema/Shapes.e) 在定长数组、指针和 `Fn` 签名中推导多个类型参数，按整组实参区分泛型实例。[Constraints.e](sema/Constraints.e) 检查内建数值约束及其 `AllOf`、`AnyOf` 和 `Not` 组合。
+- [Statements.e](sema/Statements.e) 反复传播局部类型直到稳定。分支共享类型约束，各自记录确定赋值的变量。合流只保留每条可继续执行路径都已写入的变量。循环体可能执行零次。
+- [BootstrapSema](../bootstrap/CheckSema.cmake) 用相同输入对照 Stage 0 的接受与拒绝、错误类别、部分位置以及类型化 IR 中的局部引用类型。
+
+当前范围不含嵌入式标准库、ELP、用户自定义推导策略、泛型结构体和自定义类型谓词。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
+
 ## SDF3 文法读取
 
 `--sdf FILE` 读取单个模块，先输出模块名、去重排序的导入、按声明顺序排列的起始符号和按名称排序的非重复文法符号（sort），再按原文顺序输出声明。例如 `lex` 表示词法产生式，`syntax` 表示上下文无关产生式，`restrictions` 和 `priorities` 分别表示后继限制和优先级。每条声明以半开字节区间开头，随后是节名和逐个带字节长度的词元，保留引号、字符类和转义。
 
-[读取器](grammar/Reader.e) 的 `readSdf(file)` 返回 `SdfModule`。每条 `SdfLine` 持有源码范围 `[start, end)` 和模块词元池中的范围 `[first, limit)`。调用 [validateSdf](grammar/Validate.e) 检查读取错误、产生式结构、属性、分隔列表、优先级链和字符范围。返回空串才可继续处理。跨模块符号解析、优先级环检测和解析表生成留给后续阶段。
+[读取器](grammar/Reader.e) 的 `readSdf(file)` 返回 `SdfModule`。每条 `SdfLine` 持有源码范围 `[start, end)` 和模块词元池中的范围 `[first, limit)`。调用 [validateSdf](grammar/Validate.e) 检查读取错误、产生式结构、属性、分隔列表、优先级链和字符范围。返回空串才可继续处理。[链接器](grammar/Link.e) 从入口文法所在目录按 `模块名.sdf3` 加载传递依赖。共享依赖只加载一次。导入环、缺失模块、模块名不符、重复构造器和优先级环均会导致链接失败。不同模块声明同名符号时用 `模块名.符号` 限定。
 
 [BootstrapGrammar](../bootstrap/CheckGrammar.cmake) 从仓库外启动原生驱动，与直接调用 Stage 0 读取器的 `sdf_reference` 对比输出和诊断。该对照程序只用于测试，独立驱动运行时无需加载它。
+
+[BootstrapGoldenAst](../bootstrap/CheckGoldenAst.cmake) 复用 `golden_test` 读取每个 AST 用例，包括显式指定 Power 的输入。先比较 Stage 0 的打印结果和黄金文件，再用相同的输入逐字比较自举驱动的 `--ast` 输出。失败时保留输入和预期结果，文件名中的数字为黄金文件中预期输出的行号。运行 `ctest --test-dir build -R '^BootstrapGoldenAst$' -V` 可查看对照数量。
 
 ## SGLR
 
@@ -90,11 +111,21 @@ build/bin/elite-bootstrap --parse build/sum.sdf3 build/sum.txt
 
 唯一解析输出 `accepted`，退出码为 0。把输入换成 `1+2+3` 时，两种结合顺序都成立，驱动报告歧义节点的起点。输入 `1+` 时报告文件末尾的错误位置。歧义、语法错误和不支持的文法均返回 1。
 
-[文法读取器](grammar/Grammar.e) 支持单个起始符号，每行一条产生式。支持空右部、双引号字面量、字节集合和范围、非终结符引用以及单个符号后的 `?`、`*`、`+`。构造器后缀仅用于区分文法中的产生式，暂不保留名称。词法规则逐字节匹配，上下文无关规则允许在符号之间及重复项之间出现零个或多个 `LAYOUT`，起始符号两端也允许布局。
+[文法读取器](grammar/Grammar.e) 支持单个起始符号，每行一条产生式。支持空右部、双引号字面量、字节集合和范围、非终结符引用以及单个符号后的 `?`、`*`、`+`。支持分隔列表、`embed(Sort)`、`reject`、后继限制和直接递归操作数的优先级、结合性约束。词法规则逐字节匹配，上下文无关规则允许在符号之间及重复项之间出现零个或多个 `LAYOUT`，起始符号两端也允许布局。
 
-[解析器](parser/Sglr.e) 对二元化产生式按需计算 LR(0) 状态。它直接移入输入字节，按偏移和状态共享栈顶，归约到不再增加前驱边为止。调用 `parseBytes(readGrammar(grammar), text)` 前应检查文法规则集非空。成功时从 `ParseResult.root` 出发，用 `linkAt` 读取半开字节区间和候选项索引，用 `choiceAt` 沿 `next` 访问各归约及左右子节点。索引 -1 表示缺失。可空递归能形成环，遍历时须记录已访问的节点。
+[解析器](parser/Sglr.e) 对二元化产生式按需计算 LR(0) 状态。它直接移入输入字节，按偏移和状态共享栈顶，归约到不再增加前驱边为止。用 `newGrammar()` 创建文法，`linkGrammar(g, file)` 返回空串后再调用 `parseGuarded(g.rules, text, g.guards)`。`readGrammar(text)` 只用于无导入、无词法限制的内存文法。成功时从 `ParseResult.root` 出发，用 `linkAt` 读取半开字节区间和候选项索引，用 `choiceAt` 沿 `next` 访问各归约及左右子节点。索引 -1 表示缺失。可空递归能形成环，遍历时须记录已访问的节点。
 
-当前入口用于小型文法。尚未实现模块组合、词法限制、优先级和结合性过滤、布局歧义消除、错误恢复或 AST 构造，不能直接加载完整的 `src/Parser/Elite.sdf3`。
+在仓库根目录用完整文法解析自举入口，或用菱形导入样例检查构造器树。
+
+```sh
+build/bin/elite-bootstrap --ast src/Parser/Elite.sdf3 compiler/main.e
+printf '(r)' > build/sample.txt
+build/bin/elite-bootstrap --tree doc/design/grammar-cases/sdf3/Both.sdf3 build/sample.txt
+```
+
+`--tree` 输出构造器和词法文本。驱动比较候选时忽略布局分配差异，保留用户产生式身份。`--ast` 对唯一解析结果按 Schema 构造节点，文件编号为 1，区间为原始字节偏移。已验证调用、参数、函数、导入、整数、字符串和常用运算符。已支持扩展文法的 `@ir binary`、`@ir unary` 运算符绑定。其他扩展绑定、可空前后缀的间接递归优先级和任意可选字段的槽位匹配仍不完整。树转换的递归深度限制为 512。
+
+`--recover` 先严格解析。失败后在独立文法中启用标点插入、布局处逐字节跳过和显式恢复规则。最多修复两处，优先选择修复数少、跳过次数少的路径。每行输出原始字节区间 `begin-end`、空格和期望内容。严格通过时输出 `accepted`，超过预算时返回原始错误。恢复只报告一条路径，不生成 AST。
 
 ## 控制流图与分析
 
@@ -139,7 +170,7 @@ func main() -> Int {
 }
 ```
 
-`lessValue` 比较两个整数并产生 Bool，`branchValue` 读取该值。汇合块开头可写 `phiValue(3, "Int", 1, 3, 2, 4)`，表示从块 1 进入块 3 时取值 3，从块 2 进入时取值 4。两个来源必须覆盖全部不同前驱。循环回边可以引用表中靠后的定义。
+`lessValue` 比较两个整数并产生 Bool，`branchValue` 读取该值。汇合块开头可写 `phiValue(3, "Int", 1, 3, 2, 4)`，表示从块 1 进入块 3 时取值 3，从块 2 进入时取值 4。更多前驱使用 `phiInputsValue(block, kind, inputs)`，其中 `inputs` 由 `makePhiInputs()` 创建，每个不同前驱恰好对应一个 `PhiInput(predecessor, value)`。循环回边可以引用表中靠后的定义。
 
 `verifySSA` 要求所有块可达，不允许混入槽写入。失败时 `FlowCheck.slot` 表示出错的指令编号或终结指令读取的值编号。该接口也可验证手工构造的 SSA。
 
@@ -153,4 +184,22 @@ let code = makeInstructions();
 let check = buildSSA(blocks, slots, "Int", output, code);
 ```
 
-`dominatorTree(blocks, parent)` 要求已验证、全部可达的图和空的 `makeFlowQueue()`。成功后按块编号读取直接支配者，入口对应 -1。`inFrontier(blocks, parent, d, target)` 判断 target 是否位于 d 的支配边界。仅在槽值仍活跃时插入 phi，汇合后立即覆盖的槽无需合并。当前只支持双前驱 phi，保留块编号，尚未接入源码生成和执行。
+`dominatorTree(blocks, parent)` 要求已验证、全部可达的图和空的 `makeFlowQueue()`。成功后按块编号读取直接支配者，入口对应 -1。`inFrontier(blocks, parent, d, target)` 判断 target 是否位于 d 的支配边界。仅在槽值仍活跃时插入 phi，汇合后立即覆盖的槽无需合并。转换保留块编号，允许三个及以上前驱汇合。
+
+### 从已绑定的函数生成 SSA
+
+[TypedFlow.e](../bootstrap/TypedFlow.e) 演示如何在 Stage 0 反射函数体，再交给 Elite 实现的 CFG 和 SSA 构造器。
+
+```elite
+let projected = projectFlow(irOf(score));
+let f = scalarFlow();
+let check = lowerScalar(projected.text, f);
+```
+
+[projectFlow](ir/bridge/Project.e) 只在编译期运行。每个函数独立投影为一串事件，每行包含操作、整数参数、行、列。第一行声明返回类型，随后按顺序声明形参。符号编号仅在当前投影中有效，不可写入包接口或跨函数比较。这是临时的编译期到运行时传递格式，避免将宿主节点和指针带入自举程序。
+
+[lowerScalar](ir/lowering/Scalar.e) 接收空的输出容器。每个基本块可有多条指令。按值编号读取 `f.code` 和 `f.locations`，按块编号读取 `f.blocks`。分支合并仍可达的定义，循环先保留头部 phi，再填回边。只有通过 `verifySSA` 的输出才能使用。失败时丢弃该容器。
+
+当前支持已初始化的 Int、Bool 局部和参数、整数加减乘、整数比较、短路逻辑、条件表达式、分支、`for`、`while`、`do while`、`do until`、标量赋值清理和返回。循环通过绑定编号核对 `break` 和 `continue` 的目标。清理完成后，继续路径在步进或后测之前合并，退出路径在循环之后合并。当所有路径都退出时，循环头的 phi 只有入口操作数。调用、指针和资源析构尚未接入这个转换器。该路径独立于原生驱动，仍由 Stage 0 负责绑定和类型检查。
+
+`TypedFlowCheck` 验证投影与类型检查。启用 LLVM 后，`BootstrapTypedFlow`、`BootstrapLoopJumps`、`BootstrapLoopPost` 和 `BootstrapLoopNested` 分别用 JIT 和原生构建运行差分测试，对照 SSA 解释结果和原函数。

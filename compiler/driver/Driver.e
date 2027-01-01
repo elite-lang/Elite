@@ -1,3 +1,5 @@
+import compiler.sema.Project;
+import compiler.ast;
 import compiler.parser;
 import compiler.grammar;
 import compiler.source;
@@ -7,7 +9,7 @@ import std.process;
 import std.strings;
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file>";
+    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --check <grammar> <entry> | --types <grammar> <entry>";
 }
 
 @private func failure(path: String, message: String) -> Int {
@@ -54,20 +56,49 @@ import std.strings;
     return 0;
 }
 
-@private func parseFile(grammarPath: String, path: String) -> Int {
+@private func parseFile(cmd: String, grammarPath: String, path: String) -> Int {
     let grammar = loadSource(grammarPath);
     if (!grammar.ok) { return failure(grammarPath, "cannot read grammar"); }
-    let rules = readGrammar(grammar.text);
-    if (rules.size() == 0) { return failure(grammarPath, "invalid or unsupported grammar"); }
+    let linked = newGrammar();
+    let error = linkGrammar(linked, grammar);
+    if (error != "") {
+        if (cmd == "--parse") { return failure(grammarPath, "invalid or unsupported grammar"); }
+        return failure(grammarPath, error);
+    }
+    if (cmd == "--check" || cmd == "--types") { return analyzeEntry(linked, grammarPath, path, cmd == "--types"); }
     let file = loadSource(path);
     if (!file.ok) { return failure(path, "cannot read source"); }
-    let parsed = parseBytes(rules, file.text);
+    let parsed = parseGuarded(linked.rules, file.text, linked.guards);
+    if (!parsed.accepted && cmd == "--recover") {
+        let recovery = newGrammar(true);
+        let problem = linkGrammar(recovery, grammar);
+        if (problem != "") { return failure(grammarPath, problem); }
+        let result = parseGuarded(recovery.rules, file.text, recovery.guards);
+        let report = repairReport(result, recovery.repairs, 2);
+        if (report != "") {
+            if (!print(report)) { return 1; }
+            return 0;
+        }
+    }
     if (!parsed.accepted) {
         return failure(formatLocation(file, locate(file, parsed.offset)), "unexpected input");
     }
-    let conflict = ambiguityOffset(parsed);
+    let conflict = grammarConflict(linked, parsed);
     if (conflict >= 0) {
         return failure(formatLocation(file, locate(file, conflict)), "ambiguous input");
+    }
+    if (cmd == "--ast" || cmd == "--tree") {
+        let ctx = Implosion(linked, parsed.graph, file.text, astTree(), cmd == "--ast", 1);
+        let args = makeAstValues();
+        let problem = implodeUnique(ctx, parsed, args);
+        if (problem != "") { return failure(path, problem); }
+        if (ctx.typed) {
+            let root = args.getOr(0, astText("", ""));
+            if (args.size() != 1 || root.child == 0) { return failure(path, "expected one AST root"); }
+            let output = astPrint(ctx.tree, root.child);
+            if (output == "" || !println(output)) { return 1; }
+        } else if (!println(treeText(args))) { return 1; }
+        return 0;
     }
     if (!println("accepted")) { return 1; }
     return 0;
@@ -105,7 +136,10 @@ func runDriver() -> Int {
         return 0;
     }
     if (count == 2 && cmd == "--sources") { return sources(argument(1).text); }
-    if (count == 3 && cmd == "--parse") { return parseFile(argument(1).text, argument(2).text); }
+    if (count == 3 && (cmd == "--parse" || cmd == "--tree" || cmd == "--ast" || cmd == "--recover"
+        || cmd == "--check" || cmd == "--types")) {
+        return parseFile(cmd, argument(1).text, argument(2).text);
+    }
     if (count == 3 && cmd == "--locate") { return location(argument(1).text, argument(2).text); }
     if (count == 4 && cmd == "--span") {
         return showSpan(argument(1).text, argument(2).text, argument(3).text);
