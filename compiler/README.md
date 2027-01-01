@@ -195,7 +195,7 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](ir/frontend/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、聚合类型、闭包和清理动作。此命令只输出 SSA，尚未连接 LLVM。[对照测试](../bootstrap/CheckSourceSSA.cmake)用独立的测试解释器执行 SSA，并与 Stage 0 运行源码的结果比较。
+当前支持 Int 和 Bool、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、聚合类型、闭包和清理动作。此命令只输出 SSA，尚未连接 LLVM。[对照测试](../bootstrap/CheckSourceSSA.cmake)用独立的测试解释器执行 SSA，并与 Stage 0 运行源码的结果比较。
 
 ### 从已绑定的函数生成 SSA
 
@@ -211,7 +211,7 @@ let check = lowerScalar(projected.text, f);
 
 [lowerScalar](ir/lowering/Scalar.e) 接收空的输出容器。每个基本块可有多条指令。按值编号读取 `f.code` 和 `f.locations`，按块编号读取 `f.blocks`。分支合并仍可达的定义，循环先保留头部 phi，再填回边。只有通过 SSA 验证的输出才能使用。失败时丢弃该容器。
 
-当前支持已初始化的 Int、Bool 局部和参数、整数加减乘、整数比较、短路逻辑、条件表达式、分支、`for`、`while`、`do while`、`do until`、标量赋值清理和返回。循环通过绑定编号核对 `break` 和 `continue` 的目标。清理完成后，继续路径在步进或后测之前合并，退出路径在循环之后合并。当所有路径都退出时，循环头的 phi 只有入口操作数。间接调用、指针和资源析构尚未接入这个转换器。该路径独立于原生驱动，仍由 Stage 0 负责绑定和类型检查。
+当前支持已初始化的 Int、Bool 局部和参数、整数四则运算、取余、取负、位运算、移位、布尔取反、整数比较和布尔相等性比较、短路逻辑、条件表达式、分支、`for`、`while`、`do while`、`do until`、标量赋值清理和返回。循环通过绑定编号核对 `break` 和 `continue` 的目标。清理完成后，继续路径在步进或后测之前合并，退出路径在循环之后合并。当所有路径都退出时，循环头的 phi 只有入口操作数。间接调用、指针和资源析构尚未接入这个转换器。该路径独立于原生驱动，仍由 Stage 0 负责绑定和类型检查。
 
 `TypedFlowCheck` 验证投影与类型检查。启用 LLVM 后，`BootstrapTypedFlow`、`BootstrapLoopJumps`、`BootstrapLoopPost` 和 `BootstrapLoopNested` 分别用 JIT 和原生构建运行差分测试，对照 SSA 解释结果和原函数。
 

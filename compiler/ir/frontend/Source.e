@@ -23,6 +23,13 @@ struct Projection {
     if (op == "+" || op == "+=" || op == "++") { return "Add"; }
     if (op == "-" || op == "-=" || op == "--") { return "Subtract"; }
     if (op == "*" || op == "*=") { return "Multiply"; }
+    if (op == "/" || op == "/=") { return "Divide"; }
+    if (op == "%" || op == "%=") { return "Remainder"; }
+    if (op == "&" || op == "&=") { return "BitAnd"; }
+    if (op == "|" || op == "|=") { return "BitOr"; }
+    if (op == "^" || op == "^=") { return "BitXor"; }
+    if (op == "<<" || op == "<<=") { return "ShiftLeft"; }
+    if (op == ">>" || op == ">>=") { return "ShiftRight"; }
     if (op == "<") { return "Less"; }
     if (op == "<=") { return "LessEqual"; }
     if (op == ">") { return "Greater"; }
@@ -78,11 +85,11 @@ struct Projection {
     }
     let op = textOf(t, id, "op");
     let code = operation(op);
-    if (kind == "UnaryExpr" && (op == "!" || op == "-" || op == "+")) {
-        if (op == "-") { emit(p, id, "int", 0); }
+    if (kind == "UnaryExpr" && (op == "!" || op == "-" || op == "+" || op == "~")) {
         expression(p, childOf(t, id, "operand"));
-        if (op == "-") { emit(p, id, "Subtract"); }
-        if (op == "!") { emit(p, id, "bool", 0); emit(p, id, "Equal"); }
+        if (op == "-") { emit(p, id, "Negate"); }
+        if (op == "!") { emit(p, id, "Not"); }
+        if (op == "~") { emit(p, id, "Complement"); }
         return;
     }
     if (kind == "BinaryExpr") {

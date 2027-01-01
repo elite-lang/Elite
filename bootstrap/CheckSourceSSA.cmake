@@ -78,7 +78,7 @@ func main() -> Int {
     if (same(false, false)) { n = -n; } else { n = 0; }
     return 9 - n;
 }
-]=] 14 "Bool = Equal" "Bool = NotEqual" "phi")
+]=] 14 "Bool = Not %" "Int = Negate %" "Bool = NotEqual" "phi")
 
 function(reject source expected)
     file(WRITE "${path}" "${source}\n")
@@ -89,5 +89,12 @@ function(reject source expected)
     endif()
 endfunction()
 reject("func main() -> Int { return true; }" "Return type mismatch")
-reject("func main() -> Int { return 12 / 2; }" "Unsupported scalar operator")
+compare([=[
+func main() -> Int {
+    let x = 5;
+    let mix = ((~x & 15) | (1 << 4)) ^ (12 >> 2);
+    let n = -13;
+    return mix + (n / 3) - (n % 3);
+}
+]=] 22 "Complement %" "BitAnd" "BitOr" "BitXor" "ShiftLeft" "ShiftRight" "Divide" "Remainder")
 reject("func main() -> Int { let x: Int; x = 7; return x; }" "Scalar locals require")
