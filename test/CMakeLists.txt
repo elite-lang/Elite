@@ -140,10 +140,13 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_test(NAME BootstrapRecordSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DRECORD_ONLY=Records
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
+        add_test(NAME BootstrapRuleSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DRULE_ONLY=Rule
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
         add_test(NAME BootstrapInferenceSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DINFERENCE_ONLY=Inference
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
-        set_tests_properties(BootstrapSema BootstrapInferenceSema BootstrapStandardSema BootstrapArchiveSema BootstrapRecordSema PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        set_tests_properties(BootstrapSema BootstrapRuleSema BootstrapInferenceSema BootstrapStandardSema BootstrapArchiveSema BootstrapRecordSema PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         # Includes Stage 0 checking the entire bootstrap compiler, now including ELP ASTs.
         set_tests_properties(BootstrapPackages PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapSourceSSA COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>

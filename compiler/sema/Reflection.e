@@ -1,6 +1,7 @@
 import compiler.ast.Tree;
 import compiler.package.Loader;
 import compiler.sema.Model;
+import compiler.sema.Constraints;
 import compiler.sema.Types;
 import compiler.sema.Shapes;
 import std.strings;
@@ -88,9 +89,9 @@ func matchesFacts(t: AstTree, fn: Int, ty: String) -> Bool {
     return factTest(t, childOf(t, stmt, "value"), parameters(t, fn), ty) == 1;
 }
 
-// Lower a single-return reflection wrapper to its field or equality test.
+// Bind all constraint arguments, even those skipped during evaluation.
 // Never execute arbitrary imported code while trying overload candidates.
-@private func bindRule(a: Analysis, id: Int, name: String, fn: Int) -> Void {
+@private func bindRule(a: Analysis, id: Int, name: String, fn: Int, unit: PackageUnit, graph: PackageGraph) -> Void {
     let t = a.tree;
     let params = parameters(t, fn);
     let node = astNode(t, id);
@@ -108,51 +109,33 @@ func matchesFacts(t: AstTree, fn: Int, ty: String) -> Bool {
             factTest(t, childOf(t, ret, "value"), params, "") < 0) {
             report(a, id, "Unsupported predicate body: " + name); return;
         }
-        a.rules.put(id, ReflectedRule("facts", "", "", fn));
+        a.rules.put(id, ReflectedRule("facts", fn));
         return;
     }
     if (!hasModifier(t, fn, "comptime") || annotation(t, fn, "result") != "Bool" ||
         annotation(t, first, "type") != "Type") { report(a, id, "Unsupported type predicate: " + name); return; }
-    if (params.size() != node.count) { report(a, id, "Wrong constraint argument count: " + name); return; }
-    let names = makeTypeArgs();
-    let types = makeTypeArgs();
-    for (let i = 1; i < params.size(); i++) {
-        let p = params.getOr(i, 0);
-        let key = declName(t, p);
+    let last = params.getOr(params.size() - 1, 0);
+    let pack = annotation(t, last, "type") == "Constraint[]";
+    if ((!pack && params.size() != node.count) || (pack && node.count < params.size() - 1)) {
+        report(a, id, "Wrong constraint argument count: " + name); return;
+    }
+    for (let i = 1; i < node.count; i++) {
+        let p = params.getOr(i, last);
         let arg = astAt(t, id, i);
         let ty = annotation(t, p, "type");
-        if (ty == "String") {
-            if (kindOf(t, arg.child) != "NamedType") { report(a, id, "Expected name for " + name + "." + key); return; }
-            names.put(key, textOf(t, arg.child, "name"));
-        } else if (ty == "Type" && kindOf(t, arg.child) == "NamedType") {
-            types.put(key, typeSyntax(t, arg.child));
-        } else { report(a, id, "Unsupported predicate argument: " + key); return; }
+        if (ty == "Constraint" || ty == "Constraint[]") {
+            let checked = evaluateRule(t, arg.child, "", (n: Int, k: String, v: String) => "");
+            if (checked.error != "") { report(a, id, checked.error); return; }
+            bindTree(a, arg.child, unit, graph);
+        } else if (ty == "String") {
+            if (kindOf(t, arg.child) != "NamedType") {
+                report(a, id, "Expected name for " + name + "." + declName(t, p)); return;
+            }
+        } else if (ty != "Type" || kindOf(t, arg.child) != "NamedType") {
+            report(a, id, "Unsupported predicate argument: " + declName(t, p)); return;
+        }
     }
-    let body = childOf(t, fn, "body");
-    let block = astNode(t, body);
-    let stmt = childOf(t, body, "statements");
-    let call = childOf(t, stmt, "value");
-    let op = textOf(t, childOf(t, call, "callee"), "name");
-    let args = astNode(t, call);
-    let receiver = astGet(t, call, "arguments", 0);
-    let error = "Unsupported predicate body: " + name;
-    if (block.count != 1 || kindOf(t, stmt) != "ReturnStmt" || args.kind != "CallExpr" ||
-        textOf(t, receiver.child, "name") != declName(t, first) ||
-        !((op == "sameType" && args.count == 3) || (op == "hasField" && args.count == 4))) {
-        report(a, id, error); return;
-    }
-    let field = "";
-    if (op == "hasField") {
-        let key = astGet(t, call, "arguments", 1);
-        if (kindOf(t, key.child) == "StringLiteral") { field = textOf(t, key.child, "value"); }
-        else { field = names.getOr(textOf(t, key.child, "name"), ""); }
-        if (field == "") { report(a, id, error); return; }
-    }
-    let last = astAt(t, call, args.count - 1);
-    let target = textOf(t, last.child, "name");
-    let expected = types.getOr(target, canonicalType(target));
-    if (target == "" || (!types.contains(target) && !scalarType(expected))) { report(a, id, error); return; }
-    a.rules.put(id, ReflectedRule(op, field, expected, fn));
+    a.rules.put(id, ReflectedRule("body", fn));
 }
 
 @private func bindTree(a: Analysis, id: Int, unit: PackageUnit, graph: PackageGraph) -> Void {
@@ -160,7 +143,7 @@ func matchesFacts(t: AstTree, fn: Int, ty: String) -> Bool {
     let name = textOf(t, id, "name");
     if (view(name).find(".") >= 0) {
         let fn = resolveRule(a, id, name, unit, graph);
-        if (fn != 0) { bindRule(a, id, name, fn); }
+        if (fn != 0) { bindRule(a, id, name, fn, unit, graph); }
         return;
     }
     if (name != "Type" && name != "AllOf" && name != "AnyOf" && name != "Not") { return; }

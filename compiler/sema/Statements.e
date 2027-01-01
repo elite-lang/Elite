@@ -60,6 +60,16 @@ import std.strings;
 @private func branch(s: Scope, id: Int) -> Bool {
     let t = s.analysis.tree;
     let test = childOf(t, id, "condition");
+    let op = textOf(t, test, "op");
+    if (s.arguments.size() > 0 && (op == "==" || op == "!=")) {
+        let x = typeOperand(s, childOf(t, test, "left"));
+        let y = typeOperand(s, childOf(t, test, "right"));
+        if (x != "" && y != "") {
+            let taken = childOf(t, id, "thenBranch");
+            if ((x == y) != (op == "==")) { taken = childOf(t, id, "elseBranch"); }
+            return taken != 0 && statement(s, taken, s.locals.size());
+        }
+    }
     condition(s, test);
     return alternatives(s, test, childOf(t, id, "thenBranch"), childOf(t, id, "elseBranch"));
 }
@@ -219,6 +229,7 @@ import std.strings;
     // Reflected predicates are validated at the constraint use site.
     if (hasModifier(t, fn, "comptime") && params.size() > 0 &&
         annotation(t, params.getOr(0, 0), "type") == "Type" && annotation(t, fn, "result") == "Bool") { return; }
+    if (hasModifier(t, fn, "comptime") && annotation(t, fn, "result") == "Constraint") { return; }
     let generic = false;
     let result = annotation(t, fn, "result");
     if (actual.size() == 0) {
