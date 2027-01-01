@@ -1,3 +1,4 @@
+import compiler.sema.Project;
 import compiler.ast;
 import compiler.parser;
 import compiler.grammar;
@@ -8,7 +9,7 @@ import std.process;
 import std.strings;
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file>";
+    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --check <grammar> <entry> | --types <grammar> <entry>";
 }
 
 @private func failure(path: String, message: String) -> Int {
@@ -64,6 +65,7 @@ import std.strings;
         if (cmd == "--parse") { return failure(grammarPath, "invalid or unsupported grammar"); }
         return failure(grammarPath, error);
     }
+    if (cmd == "--check" || cmd == "--types") { return analyzeEntry(linked, grammarPath, path, cmd == "--types"); }
     let file = loadSource(path);
     if (!file.ok) { return failure(path, "cannot read source"); }
     let parsed = parseGuarded(linked.rules, file.text, linked.guards);
@@ -86,7 +88,7 @@ import std.strings;
         return failure(formatLocation(file, locate(file, conflict)), "ambiguous input");
     }
     if (cmd == "--ast" || cmd == "--tree") {
-        let ctx = Implosion(linked, parsed.graph, file.text, astTree(), cmd == "--ast");
+        let ctx = Implosion(linked, parsed.graph, file.text, astTree(), cmd == "--ast", 1);
         let args = makeAstValues();
         let problem = implodeUnique(ctx, parsed, args);
         if (problem != "") { return failure(path, problem); }
@@ -134,7 +136,10 @@ func runDriver() -> Int {
         return 0;
     }
     if (count == 2 && cmd == "--sources") { return sources(argument(1).text); }
-    if (count == 3 && (cmd == "--parse" || cmd == "--tree" || cmd == "--ast" || cmd == "--recover")) { return parseFile(cmd, argument(1).text, argument(2).text); }
+    if (count == 3 && (cmd == "--parse" || cmd == "--tree" || cmd == "--ast" || cmd == "--recover"
+        || cmd == "--check" || cmd == "--types")) {
+        return parseFile(cmd, argument(1).text, argument(2).text);
+    }
     if (count == 3 && cmd == "--locate") { return location(argument(1).text, argument(2).text); }
     if (count == 4 && cmd == "--span") {
         return showSpan(argument(1).text, argument(2).text, argument(3).text);

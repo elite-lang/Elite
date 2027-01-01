@@ -1,6 +1,6 @@
 # Elite 自举编译器
 
-[自举驱动](../doc/design/bootstrap.md#roadmap)能枚举源码文件、定位字节区间、解析源码依赖，链接多模块 SDF3 文法并解析单个输入文件。类型检查和机器码生成仍由 Stage 0 提供。
+[自举驱动](../doc/design/bootstrap.md#roadmap)能枚举源码文件、定位字节区间、解析源码依赖，链接多模块 SDF3 文法并解析单个输入文件。B6 已接入部分类型推导和语义检查。完整语言检查和机器码生成仍依赖 Stage 0。
 
 [B5 AST 模块](ast/README.md)已支持内建节点构造、校验、遍历和局部改写，已通过 `--ast` 接入驱动，覆盖部分内建构造器。
 
@@ -14,6 +14,7 @@ build/bin/elite-bootstrap --help
 build/bin/elite-bootstrap --sources compiler/source
 build/bin/elite-bootstrap --deps compiler
 build/bin/elite-bootstrap --sdf src/Parser/Elite.sdf3
+build/bin/elite-bootstrap --check src/Parser/Elite.sdf3 compiler/sema/Types.e
 build/bin/elite-bootstrap --locate compiler/main.e 0
 build/bin/elite-bootstrap --span compiler/main.e 0 6
 cmake --build build --target sdf_reference
@@ -45,6 +46,23 @@ ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 调用 `loadPackage(entry, files, graph, order)` 时分别传入新建的 `makeSourceFiles()`、`makePackageGraph()`、`makeSourceNames()`。空串表示成功，此时可按 `order` 消费依赖。图节点保留直接导入、导入位置及对应的文件编号，内置模块编号为 0。失败时丢弃这三组输出。
 
 [扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。它不执行宏和模板，也不负责完整语法检查。二进制 `.elp` 暂由 Stage 0 处理。内置模块名和依赖目前在加载器中显式列出，增改标准库时需同步维护。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
+
+## B6 语义检查
+
+`--check <grammar> <entry>` 从源码文件或包目录开始，按依赖顺序加载源码，使用指定文法构造 AST，再检查声明和函数体。成功输出 `checked`，失败返回 1 并报告首个诊断。`--types` 使用相同流程，成功时按节点编号输出声明的路径、行、字节列、名称与类型。函数行显示返回类型。两个入口都在原生自举驱动中执行，不调用 Stage 0。
+
+```sh
+build/bin/elite-bootstrap --types src/Parser/Elite.sdf3 compiler/sema/Types.e
+ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
+```
+
+- [Project.e](sema/Project.e) 复用源码包图与文件快照。多个文件共用 AST 节点池，节点保存各自的文件编号。函数查找允许同文件声明和直接导入的公开声明。
+- [Model.e](sema/Model.e) 保存声明编号、使用处绑定和推导类型。[Types.e](sema/Types.e) 定义标量转换和公共数值类型。严格模式默认要求同类型，整数字面量按目标范围检查。`import inference;` 在所在作用域开启数值拓宽和局部 `_` 推导。当前按标准策略执行，要求导入的 `inference/rules.e` 与文法所在仓库的 `library/inference/rules.e` 内容一致。
+- [Expressions.e](sema/Expressions.e) 检查运算符、调用、结构体字段和一维定长数组。重载按转换、默认参数和泛型约束排序。支持单个类型参数和内建数值约束。按实际类型检查被调用的泛型实例。
+- [Statements.e](sema/Statements.e) 反复传播局部类型直到稳定。分支共享类型约束，各自记录确定赋值的变量。合流只保留每条可继续执行路径都已写入的变量。循环体可能执行零次。
+- [BootstrapSema](../bootstrap/CheckSema.cmake) 用相同输入对照 Stage 0 的接受与拒绝、错误类别、部分位置以及类型化 IR 中的局部引用类型。
+
+当前范围不含嵌入式标准库、ELP、用户自定义推导策略、多类型参数、闭包、指针或所有控制流形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
 
 ## SDF3 文法读取
 

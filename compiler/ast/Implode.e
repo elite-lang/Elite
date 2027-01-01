@@ -14,6 +14,7 @@ struct Implosion {
     let source: String;
     let tree: AstTree;
     let typed: Bool;
+    let fileId: Int;
 }
 
 // Anonymous productions (including list spines) forward their children.
@@ -111,13 +112,13 @@ struct Implosion {
                 if (i == 0) { field = "type"; }
                 fields.push(astChild(field, child.child));
             }
-            let created = astMake(ctx.tree, "NewExpr", AstSpan(1, edge.begin, edge.end), fields);
+            let created = astMake(ctx.tree, "NewExpr", AstSpan(ctx.fileId, edge.begin, edge.end), fields);
             if (created.error != "") { return created.error; }
             args.push(astChild("", created.id));
             return "";
         }
         if (kind == "FunctionDecl") { children = functionFields(ctx.tree, children); }
-        let node = construct(ctx.tree, kind, AstSpan(1, edge.begin, edge.end), children);
+        let node = construct(ctx.tree, kind, AstSpan(ctx.fileId, edge.begin, edge.end), children);
         if (node.error != "") { return node.error; }
         args.push(astChild("", node.id));
     } else {

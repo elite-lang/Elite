@@ -19,7 +19,7 @@
 | B3 多模块链接已接入 | [SDF 读取器](../../compiler/grammar/Reader.e) | 读取 [Elite.sdf3](../../src/Parser/Elite.sdf3) 和库文法，与 [Sdf.cpp](../../src/Parser/Sdf.cpp) 对照产生式、优先级、限制及无效输入诊断 |
 | B4 部分实现 | `grammar/` 解析表与 `parser/` SGLR、恢复 | 文法与源文件组合相同，接受、拒绝、歧义和错误恢复位置可对照 |
 | B5 部分实现 | [AST 节点、Schema、语法树构造和改写](#bootstrap-ast) | 通过 AST 黄金测试，保留源码区间、绑定和展开来源，记录重复解析的峰值内存 |
-| B6 | `sema/` 名称解析、类型、推断和约束 | 对照符号可见性、重载选择和类型错误，覆盖跨包调用 |
+| B6 部分实现 | [语义检查](../../compiler/sema/Project.e)、[类型推导](../../compiler/sema/Statements.e)与[对照测试](../../bootstrap/CheckSema.cmake) | 对照符号可见性、重载选择和类型错误，覆盖跨包调用 |
 | B7 | `eval/` 编译期求值、特化和扩展执行 | 从源码重建并运行 Variant、OO、Result 规则，验证组合导入和失败诊断 |
 | B8 | `ir/`、`analysis/` 类型化 IR 和验证 | 对照规范化 IR 与程序行为，覆盖所有权、分支、短路和各退出路径的清理 |
 | B9 | `codegen/` 与 `driver/` 原生构建 | 独立编译、链接并运行测试程序，覆盖运行库依赖和 C ABI |
