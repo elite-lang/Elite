@@ -781,25 +781,22 @@ func typeOperand(s: Scope, id: Int) -> String {
         } else if (matchesFunction(s, fn, name)) { overloads.push(fn); }
     }
     let found = overloads.size();
-    // typeOf inspects its operand without evaluating it at runtime.
+    // Keep the concrete name for lowering. Type-valued expressions go through reflectionCall.
     if (found == 0 && record == 0 && name == "typeName" && args.size() == 1) {
         let arg = args.getOr(0, 0);
         if (kindOf(t, arg) == "Identifier") {
             let label = textOf(t, arg, "name");
-            if (localId(s, label, 0) != 0) { return reject(s, arg, "Expected a type, use typeOf(" + label + ") for a value"); }
-            let ty = typeOperand(s, arg);
-            if (ty == "") { return reject(s, arg, "Unknown type: " + label); }
-            a.types.put(arg, ty);
-        } else if (kindOf(t, arg) == "CallExpr" && callName(t, childOf(t, arg, "callee")) == "typeOf" &&
-                   astNode(t, arg).count == 2 && localId(s, "typeOf", 0) == 0) {
-            for (let i = 0; i < a.functions.size(); i++) {
-                if (matchesFunction(s, a.functions.getOr(i, 0), "typeOf")) {
-                    return reject(s, arg, "Expected a type");
-                }
+            let local = localId(s, label, 0);
+            if (local == 0) {
+                let ty = typeOperand(s, arg);
+                if (ty == "") { return reject(s, arg, "Unknown type: " + label); }
+                a.types.put(arg, ty);
+                return "String";
             }
-            inferExpr(s, childOf(t, arg, "arguments"));
-        } else { return reject(s, arg, "Expected a type"); }
-        return "String";
+            if (a.types.getOr(local, "") != "Type") {
+                return reject(s, arg, "Expected a type, use typeOf(" + label + ") for a value");
+            }
+        }
     }
     if (found == 0 && record == 0 && name != "len" && numericWidth(canonicalType(name)) == 0) {
         let reflected = reflectionResult(name);

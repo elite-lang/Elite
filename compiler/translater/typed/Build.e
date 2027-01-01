@@ -84,8 +84,11 @@ import compiler.ast.Tree;
         let items = makeIRIds();
         if (decl == 0 && name == "typeName") {
             let label = b.a.types.getOr(input, "");
-            if (kindOf(t, input) == "CallExpr") {
+            if (kindOf(t, input) == "CallExpr" && callName(t, childOf(t, input, "callee")) == "typeOf" &&
+                b.a.bindings.getOr(childOf(t, input, "callee"), 0) == 0) {
                 label = b.a.types.getOr(childOf(t, input, "arguments"), "");
+            } else if (label == "Type") {
+                return fail(b, input, "Cannot lower computed type name");
             }
             let index = b.m.strings.size();
             if (label == "" || !b.m.strings.push(reflectedName(label))) { return fail(b, id, "Missing type name"); }

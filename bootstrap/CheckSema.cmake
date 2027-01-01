@@ -314,6 +314,7 @@ compare("func f() -> Int { let x: Int; defer x = 2; return x; }" "possibly unini
 set(row "struct Row { let id: Int; let flag: Bool; }")
 compare("${row} func first(T: Type) -> Type { let fs = fields(T); return fs[0].type; }
     func f() -> String { return typeName(first(Row)); }" ok "fs: Fields")
+compare("func f() -> String { return typeName(fields()); }" "Expected a compile-time Type" "Expected Type for typeName")
 compare("${row} func f() -> Int { let fs = fields(Row); let item = fs[1]; return fs.length + item.offset; }" ok "item: Field")
 compare("${row} func f() -> Bool { let item = fields(Row)[0]; return item.writable && item.name == \"id\" && sameType(item.type, Int); }" ok)
 compare("${row} func f(r: Row) -> Int { return sizeOf(typeOf(r)) + alignOf(Row) + fieldCount(Row); }" ok)
