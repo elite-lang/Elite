@@ -77,7 +77,7 @@ func binaryType(op: String, a: String, b: String, inference: Bool) -> String {
         return "";
     }
     if (a == "String" && b == a && op == "+") { return a; }
-    if ((op == "==" || op == "!=") && a == b && (a == "String" || a == "Bool")) { return "Bool"; }
+    if ((op == "==" || op == "!=") && a == b && (a == "String" || a == "Bool" || a == "Type")) { return "Bool"; }
     let t = commonType(a, b, inference);
     if (numericWidth(t) == 0) { return ""; }
     if (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=") { return "Bool"; }

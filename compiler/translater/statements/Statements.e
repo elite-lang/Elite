@@ -1,3 +1,4 @@
+import compiler.translater.declarations.Reflection;
 import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
 import compiler.translater.expressions.Expressions;
@@ -206,7 +207,7 @@ import std.strings;
     for (let i = 0; i < params.size(); i++) {
         let param = params.getOr(i, 0);
         let ty = substitute(s, annotation(t, param, "type"));
-        if (ty == "Type") { continue; }
+        if (ty == "Type" && !a.names.metadata.contains(fn)) { continue; }
         if (ty == "Void" || !knownType(s, ty)) { reject(s, param, "Unknown type: " + ty); }
         let init = childOf(t, param, "defaultValue");
         if (init != 0) {
@@ -233,7 +234,7 @@ import std.strings;
     if (hasModifier(t, fn, "comptime") && annotation(t, fn, "result") == "Constraint") { return; }
     let generic = false;
     let result = annotation(t, fn, "result");
-    if (actual.size() == 0) {
+    if (actual.size() == 0 && !a.names.metadata.contains(fn)) {
         let seen = makeTypeArgs();
         for (let i = 0; i < params.size(); i++) {
             let param = params.getOr(i, 0);
@@ -399,6 +400,11 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
     let inference = inherited;
     let globals = makeSymbols();
     let ready = makeAssigned();
+    let moduleScope = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, root, i);
+        if (kindOf(t, item.child) == "FunctionDecl") { classifyMetadata(moduleScope, item.child); }
+    }
     let done = makeAssigned();
     // Check file-level data before any function uses it.
     for (let i = 0; i < node.count; i++) {

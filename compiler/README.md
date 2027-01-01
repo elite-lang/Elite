@@ -197,6 +197,7 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 - [Expressions.e](translater/expressions/Expressions.e) 检查运算符、调用、结构体字段和一维定长数组。重载按转换、默认参数和泛型约束排序。支持函数值调用、部分标注的函数引用和表达式 Lambda。嵌套调用可以从外层返回类型和其他实参获得类型信息。具名实参按候选函数的参数名匹配，暂不支持跳过中间的默认参数。
 - [Shapes.e](typesystem/inference/Shapes.e) 在泛型结构体、定长数组、指针和 `Fn` 签名中推导多个类型参数，按整组实参区分泛型实例。[Constraints.e](typesystem/constraints/Constraints.e) 检查数值、字段和二元运算符约束，复用标准推导包的运算符映射和默认返回类型。支持 `AllOf`、`AnyOf` 和 `Not` 组合。
 - [Reflection.e](translater/declarations/Reflection.e) 按声明文件的直接导入解析公开谓词。支持单条返回语句包装的 `hasField`、`sameType`，以及旧式 `(Int, Int, String) -> Bool` 谓词对类型类别、位宽和名称的字面量比较。[RuleEval.e](translater/declarations/RuleEval.e) 支持类型实参、字段反射、约束传递、列表遍历和条件短路。`eval` 仅检查部分标量常量表达式和单条返回语句的函数调用。
+- 元编程函数中的 `Type` 形参按值检查，普通泛型函数继续按类型参数推导。支持检查 `fields(T)`、`Fields.length`、索引、`append` 和 `Field` 的 `name`、`type`、`offset`、`writable` 属性。直接对已知结构体的字段列表使用整数字面量索引时会检查越界。反射调用目前检查参数和结果类型，尚未执行元编程函数或将 `recordOf`、`arrayOf` 的结果展开为具体类型。
 - 仅含类型参数的结构体支持推导构造、具名字段、嵌套字段访问和部分类型标注。显式构造支持 `Pair(Int, Bool)(42, true)` 这类使用简单类型名的调用。
 - [Statements.e](translater/statements/Statements.e) 从返回类型、带标注的别名和调用实参反推局部变量与 Lambda 参数类型，并反复传播直到稳定。`if` 和布尔 `match` 分支共享类型约束，各自记录确定赋值的变量。合流只保留每条可继续执行路径都已写入的变量。循环体可能执行零次。
 - [BootstrapSema](../bootstrap/CheckSema.cmake) 用相同输入对照 Stage 0 的接受与拒绝、错误类别、部分位置以及类型化 IR 中的局部引用类型。
