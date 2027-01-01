@@ -54,6 +54,36 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 
 `irConstant` 从可折叠的标量表达式构造常量节点。`replaceIR` 按节点身份替换函数内的表达式，检查类型、值类别及完整函数的合法性。副本仅供编译期继续分析，生成机器码时仍使用原函数。节点只在本次编译上下文内有效，不支持检查正在构造的函数。
 
+### 用 Elite 折叠整数表达式
+
+[fold.e](../../examples/compiler/fold.e) 用 `foldIRInt(expr)` 递归读取已绑定的表达式，再用 `replaceIR` 把结果写入函数副本。示例将 `((3 + 4) * (14 - 2)) >> 1` 折叠为值为 42 的 `IntegerConstant`。
+
+`foldIRInt` 从空环境开始，接受 `Int` 常量、一元负号和按位取反、二元运算及直接调用。`BinaryExpr.op` 返回运算符文本，两个操作数分别是 `n[0]`、`n[1]`。支持四则运算、取余、位运算、移位和扩展语法产生的整数幂。负指数会报错，零次幂为 1。普通 `eval` 仍由宿主编译器处理。
+
+### 调用帧和控制流
+
+[fold_loop.e](../../examples/compiler/fold_loop.e) 中的 `compute` 调用 `sum(6)`。求值器在 `for` 中跳过 0，依次调用 `twice(1)` 到 `twice(5)` 得到总和 30，再用 `while` 累加 6 次，每次加 2。最终生成的 `main` 直接返回 42。
+
+```elite
+let fn = irFunction(irOf(compute));
+let expr = irReturnValue(irBody(fn)[0]);
+let result = foldIRInt(expr);
+```
+
+直接调用通过 `expr.callee` 沿已绑定的函数符号查找定义，支持嵌套、递归和 ELP 导入。若要指定函数副本，可以像 [fold_call.e](../../examples/compiler/fold_call.e) 一样调用 `foldIRCallInt(irFunction(irOf(score)), irCall(expr))`。求值器会先核对目标的符号身份。
+
+每次调用都通过 `fn.node.newFrame` 创建独立的 `IRFrame`。实参在调用方从左到右求值，`bindIR` 按参数下标绑定结果。函数内的语句共享这个帧，`readIR` 和 `writeIR` 按符号身份读写槽位。局部声明每次执行都会重新初始化槽位，无初始值时由 `declareIR` 标为未初始化。求值过程不会改写原函数。
+
+- 支持 `Int` 和 `Bool` 局部变量。赋值表达式返回写入的新值，整数后缀自增、自减返回更新前的值。表达式语句会执行调用并丢弃结果。
+- 支持块、`if/else`、`for`、`while`、`do while`、`do until`、`break`、`continue` 和提前返回。条件支持布尔常量、变量、直接调用、布尔相等性比较、整数比较、逻辑非和短路与或。
+- 只解释有函数体的直接调用，参数与返回值限定为 `Int` 和 `Bool`。用 `foldIRInt` 读取整数结果，用 `foldIRCondition` 读取布尔结果。不支持全局存储、指针、间接调用或清理动作。未绑定读取和不支持的节点会报错。循环和递归受编译期求值预算限制。
+
+### 求值器和宿主的职责
+
+Elite 代码负责求值顺序、控制流、调用帧的创建时机和实参绑定。当前 C++ 还保存槽位表、检查槽位类型，并通过符号查找函数体。这些属于待迁移的编译器数据结构和逻辑。等 Elite 能直接持有符号表和已绑定 IR 后，可逐步把这些职责移入库。
+
+在仍需访问宿主 IR 的阶段，底层接口只需提供稳定的节点与符号身份、受检的属性与子节点访问、常量构造和求值预算。普通 `eval` 继续由宿主执行，库解释器通过显式调用使用。
+
 ## 在编译期规划本地包依赖
 
 `packageOrder(project, root)` 接受一个引用的清单块和入口包名，返回由可达包组成的语句块。每个子块的第一条语句是非空的包名字符串，后面只允许普通导入。用 `packageName(plan[i])` 读取名称，用 `directImports(plan[i])` 查看原始导入位置。
