@@ -23,8 +23,25 @@ specialize ReflectedRules = std.Map(Int, ReflectedRule);
 
 specialize CaptureLayouts = std.Map(Int, Symbols);
 
-// Shared by overload probes and generic instances. A package qualifier
-// is valid only for a direct import in the file containing the use.
+// Aggregate snapshots use arena indices. Assignment copies only the
+// modified path, leaving earlier results and argument values unchanged.
+struct RuleValue { let kind: String; let text: String; let number: Int; }
+specialize Folded = std.Map(Int, RuleValue);
+specialize MetaObjects = std.Vector(Folded);
+struct MetaField { let name: String; let ty: String; let writable: Bool; }
+specialize MetaFields = std.Vector(MetaField);
+specialize FieldLists = std.Vector(MetaFields);
+struct MetaStore {
+    let deferred: Assigned;
+    let folded: Folded;
+    let objects: MetaObjects;
+    let typeOnly: Assigned;
+    let lists: FieldLists;
+    let owners: NodeTypes;
+    let shapes: TypeArgs;
+}
+
+// A package qualifier is valid only for a direct import in this file.
 struct Names {
     let captures: NodeRefs;
     let generators: Symbols;
@@ -36,6 +53,7 @@ struct Names {
 
 struct Analysis {
     let captures: CaptureLayouts;
+    let meta: MetaStore;
     let names: Names;
     let rules: ReflectedRules;
     let instances: Instances;
@@ -52,5 +70,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(makeCaptureLayouts(), Names(makeNodeRefs(), makeSymbols(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
+    let meta = MetaStore(makeAssigned(), makeFolded(), makeMetaObjects(), makeAssigned(), makeFieldLists(), makeNodeTypes(), makeTypeArgs());
+    let names = Names(makeNodeRefs(), makeSymbols(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs());
+    return Analysis(makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }

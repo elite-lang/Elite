@@ -153,10 +153,15 @@ import compiler.ast.Tree;
         let parent = placeAt(b.m, base);
         let info = typeAt(b.m, parent.ty);
         if (kind == "IndexExpr") {
-            if (info.kind != "array") { return fail(b, id, "Expected typed array"); }
-            let index = expression(b, childOf(t, id, "indices"));
-            if (index == 0) { return 0; }
-            return addPlace(b, Place("index", info.element, id, parent.writable, 0, base, index, 0));
+            let node = astNode(t, id);
+            for (let i = 0; i < node.count-1; i++) {
+                if (info.kind != "array") { return fail(b, id, "Expected typed array"); }
+                let index = expression(b, astGet(t, id, "indices", i).child);
+                if (index == 0) { return 0; }
+                base = addPlace(b, Place("index", info.element, id, parent.writable, 0, base, index, 0));
+                info = typeAt(b.m, info.element);
+            }
+            return base;
         }
         let decl = a.bindings.getOr(childOf(t, id, "member"), 0);
         for (let i = 0; i < info.fields.size(); i++) {
@@ -201,11 +206,50 @@ import compiler.ast.Tree;
     return emit(b, id, "store", dest.ty, 0, args, p);
 }
 
+// Materialize values, never their original calls. Aggregate elements are
+// stored in source order for arrays and by field declaration for records.
+@private func constantValue(b: Builder, id: Int, value: RuleValue) -> Int {
+    let args = makeIRIds();
+    let ty = resolveType(b.m, b.a, id, value.kind);
+    if (value.kind == "Int" || value.kind == "Bool") {
+        return emit(b, id, "literal", ty, 0, args, 0, Int64(value.number));
+    }
+    if (value.kind == "String") {
+        let index = b.m.strings.size();
+        if (!b.m.strings.push(value.text)) { return fail(b, id, "Cannot allocate string"); }
+        return emit(b, id, "string", ty, 0, args, 0, Int64(index));
+    }
+    let info = typeAt(b.m, ty);
+    let values = b.a.meta.objects.getOr(value.number, makeFolded());
+    if (info.kind == "record") {
+        for (let i = 0; i < info.fields.size(); i++) {
+            let field = info.fields.getOr(i, IRField(0, "", 0));
+            args.push(constantValue(b, id, values.getOr(field.decl, RuleValue("", "", 0))));
+        }
+        return emit(b, id, "construct", ty, info.decl, args);
+    }
+    if (info.kind == "array") { return constantArray(b, id, ty, values, 0, values.size()); }
+    return fail(b, id, "Unsupported constant type: " + value.kind);
+}
+
+@private func constantArray(b: Builder, id: Int, ty: Int, values: Folded, start: Int, count: Int) -> Int {
+    let info = typeAt(b.m, ty);
+    if (info.kind != "array") { return constantValue(b, id, values.getOr(start, RuleValue("", "", 0))); }
+    let args = makeIRIds();
+    for (let i = 0; i < info.extent; i++) {
+        let width = count / info.extent;
+        args.push(constantArray(b, id, info.element, values, start+i*width, width));
+    }
+    return emit(b, id, "array", ty, 0, args);
+}
+
 @private func expression(b: Builder, id: Int) -> Int {
     let a = b.a;
     let t = a.tree;
     let kind = kindOf(t, id);
     let args = makeIRIds();
+    let folded = a.meta.folded.getOr(id, RuleValue("", "", 0));
+    if (folded.kind != "") { return constantValue(b, id, folded); }
     if (kind == "BlockExpr") {
         let body = childOf(t, id, "body");
         let block = astNode(t, body);
@@ -429,6 +473,9 @@ import compiler.ast.Tree;
     }
     if (kind == "VarDecl" || kind == "ConstDecl") {
         let init = childOf(t, id, "initializer");
+        if (b.a.meta.folded.contains(id) || (init == 0 && b.a.meta.typeOnly.contains(id))) {
+            return emit(b, id, "block", resolveType(b.m, b.a, id, "Void"), 0, args);
+        }
         if (init == 0) { return fail(b, id, "Scalar locals require an initializer"); }
         let name = b.a.types.getOr(id, "");
         // Only direct dereferences are permitted for promoted scalar allocations.
@@ -454,6 +501,7 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
     if (a.issues.size() != 0 || !declareTypes(m, a)) { return false; }
     let b = Builder(a, m, makeTypeIndex());
     for (let i = 0; i < a.functions.size(); i++) {
+        if (a.names.metadata.contains(a.functions.getOr(i, 0))) { continue; }
         if (!signature(b, a.functions.getOr(i, 0))) { return false; }
     }
     for (let i = 0; i < a.captures.size(); i++) {
@@ -463,7 +511,7 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
         let fn = m.functions.getOr(i, Function(0, "", 0, makeIRFields(), makeIRIds()));
         let body = childOf(a.tree, fn.decl, "body");
         if (body == 0) { report(a, fn.decl, "Expected function body"); return false; }
-        if (i >= a.functions.size()) {
+        if (kindOf(a.tree, fn.decl) == "LambdaExpr") {
             let args = makeIRIds();
             let result = operand(b, body, fn.result);
             if (result == 0 || !args.push(result)) { return false; }

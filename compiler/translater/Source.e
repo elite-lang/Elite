@@ -141,6 +141,26 @@ struct Projection {
         emit(p, id, op, slot);
         return 1;
     }
+    // Fixed arrays produced by arrayOf use the same scalar slots as
+    // records. Negative slot keys cannot collide with declaration IDs.
+    if (arrayElement(ty) != "" && stringCount(ty) == 0) {
+        let arrayId = known;
+        if (arrayId == 0) { arrayId = resolveType(p.module, a, id, ty); }
+        let array = typeAt(p.module, arrayId);
+        let element = typeAt(p.module, array.element);
+        if (array.extent <= 0 || array.extent > 1024 || depth >= 64) {
+            report(a, id, "Unsupported scalar array extent"); return 0;
+        }
+        let width = 0;
+        for (let i = 0; i < array.extent && a.issues.size() == 0; i++) {
+            let index = i;
+            if (op == "write") { index = array.extent-1-i; }
+            let child = fieldSlot(p, slot, -1-index);
+            width += transfer(p, id, child, element.name, op, depth+1, array.element);
+            if (width > 1024) { report(a, id, "Array exceeds 1024 scalar fields"); }
+        }
+        return width;
+    }
     let info = recordInfo(p, id, ty, known);
     if (a.issues.size() != 0) { return 0; }
     if (depth >= a.records.size() || depth >= 64) {
@@ -180,6 +200,15 @@ struct Projection {
         transfer(p, id, id, ty.name, "write", 0, loc.ty);
         return id;
     }
+    if (loc.kind == "index" && ty.name != "String") {
+        let index = valueAt(p.module, loc.input);
+        let base = placeAt(p.module, loc.base);
+        let array = typeAt(p.module, base.ty);
+        if (index.op != "literal" || index.literal < Int64(0) || index.literal >= Int64(array.extent)) {
+            report(p.model, id, "Expected constant array index"); return 0;
+        }
+        return fieldSlot(p, place(p, loc.base), -1-Int(index.literal));
+    }
     if (loc.kind == "deref") {
         expression(p, loc.input);
     } else if (loc.kind == "field") {
@@ -205,7 +234,7 @@ struct Projection {
 // Read a local fixed-size array without duplicating the subscript expression.
 // A balanced decision tree keeps control-flow nesting logarithmic.
 @private func selectElement(p: Projection, id: Int, decl: Int, first: Int, end: Int) -> Void {
-    if (end == first + 1) { emit(p, id, "read", fieldSlot(p, decl, first)); return; }
+    if (end == first + 1) { emit(p, id, "read", fieldSlot(p, decl, -1-first)); return; }
     let middle = (first + end) / 2;
     emit(p, id, "read", id);
     emit(p, id, "int", middle);
@@ -255,10 +284,11 @@ struct Projection {
         if (op == "load" && loc.kind == "index" && (ty == "Int" || ty == "Bool")) {
             let base = placeAt(p.module, loc.base);
             let array = typeAt(p.module, base.ty);
-            if (base.kind != "local" || array.extent < 1 || array.extent > 256) {
-                report(a, id, "Expected a local array of 1 to 256 scalars");
+            if (array.extent < 1 || array.extent > 256) {
+                report(a, id, "Expected an array of 1 to 256 scalars");
                 return;
             }
+            let parent = place(p, loc.base);
             expression(p, loc.input);
             emit(p, id, "write", id);
             for (let i = 0; i < 2; i++) {
@@ -270,7 +300,7 @@ struct Projection {
                 emit(p, id, "else");
                 emit(p, id, "end");
             }
-            selectElement(p, id, base.source, 0, array.extent);
+            selectElement(p, id, parent, 0, array.extent);
             return;
         }
         if (op == "load" && loc.kind == "index" && ty == "String") {
@@ -348,6 +378,7 @@ struct Projection {
         if (op == "construct") { return; }
         if (op == "Slice") { emit(p, id, op, args.size()); return; }
         if (op == "array") {
+            if (stringCount(ty) == 0) { return; }
             if (stringCount(ty) != args.size()) { report(a, id, "Unsupported scalar array"); return; }
             emit(p, id, "Strings", args.size());
             return;
@@ -427,19 +458,6 @@ struct Projection {
             }
             return;
         }
-        if (ty.kind == "array" && stringCount(ty.name) == 0) {
-            let list = valueAt(p.module, first);
-            let element = typeAt(p.module, ty.element);
-            if (list.op != "array" || ty.extent > 256 || (element.name != "Int" && element.name != "Bool")) {
-                report(a, id, "Expected local scalar array");
-                return;
-            }
-            for (let i = 0; i < list.operands.size(); i++) {
-                expression(p, list.operands.getOr(i, 0));
-                emit(p, id, "write", fieldSlot(p, id, i));
-            }
-            return;
-        }
         if (p.memory.contains(toString(id))) {
             emit(p, id, "alloc*" + layout(p, id, ty.name, 0, v.ty));
             emit(p, id, "write", id);
@@ -471,8 +489,14 @@ struct Projection {
 }
 
 func sourceFunction(a: Analysis, index: Int) -> Int {
-    if (index < a.functions.size()) { return a.functions.getOr(index, 0); }
-    return a.captures.keyOr(index - a.functions.size(), 0);
+    let slot = index;
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (a.names.metadata.contains(fn)) { continue; }
+        if (slot == 0) { return fn; }
+        slot--;
+    }
+    return a.captures.keyOr(slot, 0);
 }
 
 func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> FlowCheck {
@@ -502,7 +526,7 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
         let ret = typeAt(module, item.result);
         let result = ret.name;
         let p = Projection(a, module, file, makeEvents(), makeSymbols(), makeFieldSlots(), memory, stringBuilder(), program.literals, ids);
-        if (i >= a.functions.size() && pointerBase(result) != "") {
+        if (kindOf(a.tree, fn) == "LambdaExpr" && pointerBase(result) != "") {
             report(a, fn, "Pointer results may escape local storage");
             break;
         }

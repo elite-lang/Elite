@@ -35,6 +35,7 @@ func annotation(t: AstTree, id: Int, field: String) -> String {
 
 func typeSyntax(t: AstTree, typeId: Int) -> String {
     if (typeId == 0) { return ""; }
+    if (t.resolved.contains(typeId)) { return t.resolved.getOr(typeId, ""); }
     let kind = kindOf(t, typeId);
     if (kind == "PointerType") {
         let base = childOf(t, typeId, "base");
@@ -51,6 +52,17 @@ func typeSyntax(t: AstTree, typeId: Int) -> String {
             if (arg.field == "arguments") { parts.push(typeSyntax(t, arg.child)); }
         }
         return appliedName(parts, family);
+    }
+    if (kind == "RectArrayType") {
+        let ty = annotation(t, typeId, "element");
+        let node = astNode(t, typeId);
+        for (let i = node.count-1; i > 0; i--) {
+            let dim = astAt(t, typeId, i).child;
+            let length = astGet(t, dim, "value");
+            if (kindOf(t, dim) != "IntLiteral" || !fitsLiteral(length.number, "Int")) { return "<invalid array length>"; }
+            ty = "[" + ty + ";" + toString(Int(length.number)) + "]";
+        }
+        return ty;
     }
     if (kindOf(t, typeId) == "ArrayType") {
         let element = childOf(t, typeId, "element");
@@ -128,7 +140,7 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
             }
             a.records.push(id);
         }
-        if (kind == "ConstDecl") { a.constants.push(id); }
+        if (kind == "ConstDecl" || kind == "VarDecl") { a.constants.push(id); }
         if (kind != "FunctionDecl") { continue; }
         let params = parameters(t, id);
         for (let k = 0; k < params.size(); k++) {
