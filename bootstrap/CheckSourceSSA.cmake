@@ -21,6 +21,13 @@ function(check_llvm entry expected)
     if(NOT jit STREQUAL expected)
         message(FATAL_ERROR "LLVM JIT returned ${jit}, expected ${expected}")
     endif()
+    # Exercise the LLVM C API backend independently of the textual emitter.
+    execute_process(COMMAND "${DRIVER}" --build "${grammar}" "${entry}" -o "${out}.native"
+        WORKING_DIRECTORY "/" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${out}.native" RESULT_VARIABLE built TIMEOUT 5)
+    if(NOT built STREQUAL expected)
+        message(FATAL_ERROR "Bootstrap --build returned ${built}, expected ${expected}")
+    endif()
     if(CC)
         execute_process(COMMAND "${LLC}" -filetype=obj -relocation-model=pic "${out}.ll" -o "${out}.o"
             COMMAND_ERROR_IS_FATAL ANY)
@@ -204,6 +211,21 @@ func odd(x: Int) -> Bool { if (x == 0) { return false; } return even(x - 1); }
 func even(x: Int) -> Bool { if (x == 0) { return true; } return odd(x - 1); }
 func main() -> Int { if (odd(7)) { return 23; } return 0; }
 ]=] 23 "DirectCall")
+
+file(WRITE "${work}/lib/series.e" [=[
+func sum(x: Int) -> Int {
+    if (x <= 0) { return 0; }
+    return x + sum(x - 1);
+}
+]=])
+compare([=[
+import lib.series;
+func main() -> Int {
+    let n = 0;
+    for (let i = 0; i < 2; i++) { n += sum(6); }
+    return n;
+}
+]=] 42 "phi" "DirectCall" "LessEqual")
 
 function(reject source expected)
     file(WRITE "${path}" "${source}\n")
