@@ -11,6 +11,10 @@ execute_process(COMMAND "${ELITE}" --build "${root}/bootstrap/SourceSSA.e" -o "$
 # Feed only the standalone driver's output to LLVM. Never pass the source
 # or the Stage 0 reference module to the backend under test.
 function(check_llvm entry expected)
+    execute_process(COMMAND "${DRIVER}" --run "${entry}" WORKING_DIRECTORY "/" RESULT_VARIABLE result)
+    if(NOT result STREQUAL expected)
+        message(FATAL_ERROR "Bootstrap --run returned ${result}, expected ${expected}")
+    endif()
     set(out "${work}/program")
     execute_process(COMMAND "${DRIVER}" --emit-llvm "${grammar}" "${entry}"
         WORKING_DIRECTORY "/" OUTPUT_FILE "${out}.ll" COMMAND_ERROR_IS_FATAL ANY)

@@ -1,3 +1,4 @@
+import compiler.backend.Run;
 import compiler.analysis;
 import compiler.ir.flow;
 import compiler.ir.lowering;
@@ -118,9 +119,17 @@ struct Backend {
     return true;
 }
 
-func compileScalar(program: ScalarProgram, entry: Int, output: String) -> Int {
+struct ScalarOptions {
+    let command: String;
+    let output: String;
+    let library: String;
+    let firstArg: Int;
+}
+
+func compileScalar(program: ScalarProgram, entry: Int, options: ScalarOptions) -> Int {
     let ctx = LLVMContextCreate();
-    defer LLVMContextDispose(ctx);
+    let shared = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(ctx);
+    defer LLVMOrcDisposeThreadSafeContext(shared);
     let m = LLVMModuleCreateWithNameInContext("scalar", ctx);
     defer LLVMDisposeModule(m);
     let b = LLVMCreateBuilderInContext(ctx);
@@ -144,7 +153,8 @@ func compileScalar(program: ScalarProgram, entry: Int, output: String) -> Int {
     let invalid = LLVMVerifyModule(m, 2, &message) != 0;
     if (message != null) { LLVMDisposeMessage(message); }
     if (invalid) { eprintln("LLVM module verification failed"); return 1; }
+    if (options.command == "--run") { return runScalar(m, shared, options.library, options.firstArg); }
     let text = LLVMPrintModuleToString(m);
     defer LLVMDisposeMessage(text);
-    return elite_build_executable(text, output);
+    return elite_build_executable(text, options.output);
 }
