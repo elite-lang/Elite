@@ -1,7 +1,7 @@
 import compiler.implode.Bindings;
-import compiler.lr.grammar.Link;
+import compiler.grammar.Link;
 import compiler.grammar.Reader;
-import compiler.lr.grammar.Lower;
+import compiler.grammar.Lower;
 import compiler.ast.Tree;
 import compiler.ast.Schema;
 import compiler.source;
@@ -76,12 +76,17 @@ import std.strings;
 }
 
 // Only reachable modules may supply bindings, and only for their own rules.
-func extensionBindings(b: Bindings, scope: SdfScope, root: SdfModule, table: SdfTable) -> String {
+func extensionBindings(b: Bindings, scope: SdfScope, root: SdfModule, table: SdfTable, schemaNames: Bool = false) -> String {
     let owners = makeSdfNames();
     for (let i = 0; i < table.rules.size(); i++) {
         let r = sdfRuleAt(table.rules, i);
         if (!r.lexical && !r.bracket && r.ctor != "") {
             let key = r.sort + "." + r.ctor;
+            // Standalone --ast grammars may name schema constructors
+            // directly. A module-local directive still takes precedence.
+            if (schemaNames && !b.actions.contains(key) && astSchema(r.ctor) != "") {
+                b.actions.put(key, bindKind(r.ctor));
+            }
             owners.add(r.loc.moduleName + ":" + key);
             let owner = scope.modules.getOr(r.loc.moduleName, root);
             b.locations.put(key, origin(owner, r.loc.start));

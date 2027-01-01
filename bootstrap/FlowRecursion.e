@@ -18,20 +18,17 @@ func sumTo(n: Int) -> Int {
 }
 
 func main() -> Int {
-    let a = projectFlow(irOf(even));
-    let b = projectFlow(irOf(odd));
-    let c = projectFlow(irOf(sumTo));
-    let sources = makeProjections();
-    sources.push(b.text);
-    sources.push(c.text);
-    sources.push(a.text);
-    let program = scalarProgram();
-    if (!lowerProgram(sources, program).ok) { return 1; }
+    let mutual = projectProgram(irOf(odd));
+    let recursive = projectProgram(irOf(sumTo));
+    if (mutual.count != 2 || recursive.count != 1) { return 1; }
+    let parity = scalarProgram();
+    let sums = scalarProgram();
+    if (!lowerProjected(mutual.text, parity).ok || !lowerProjected(recursive.text, sums).ok) { return 4; }
     for (let i = 0; i < 12; i++) {
         let args = makeFlowQueue();
         args.push(i);
-        if ((executeProgram(program, 0, args) == 1) != odd(i)) { return 2; }
-        if (executeProgram(program, 1, args) != sumTo(i)) { return 3; }
+        if ((executeProgram(parity, 0, args) == 1) != odd(i)) { return 2; }
+        if (executeProgram(sums, 0, args) != sumTo(i)) { return 3; }
     }
     return 0;
 }

@@ -1,8 +1,8 @@
 import compiler.ast;
-import compiler.lr.grammar;
+import compiler.grammar;
 import compiler.grammar.Reader;
 import compiler.grammar.Validate;
-import compiler.lr.parser;
+import compiler.parser;
 import compiler.implode;
 import compiler.source;
 import std.bitset;

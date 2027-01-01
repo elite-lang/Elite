@@ -1,4 +1,4 @@
-import compiler.lr.grammar.Lower;
+import compiler.grammar.Lower;
 import std.bitset;
 import compiler.grammar.Reader;
 import std.strings;

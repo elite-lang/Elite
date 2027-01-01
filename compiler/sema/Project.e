@@ -1,5 +1,8 @@
+import compiler.sema.Shapes;
+import compiler.sema.Elite;
+import compiler.implode;
+import compiler.sema.Reflection;
 import compiler.ast;
-import compiler.grammar;
 import compiler.parser;
 import compiler.package;
 import compiler.source;
@@ -19,32 +22,28 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
     return formatLocation(file, locate(file, node.span.begin));
 }
 
-@private func loadAst(a: Analysis, grammar: Grammar, file: SourceFile, fileId: Int) -> AstResult {
-    let parsed = parseGuarded(grammar.rules, file.text, grammar.guards);
-    if (!parsed.accepted) {
+@private func loadAst(a: Analysis, grammar: LR, bindings: Bindings, file: SourceFile, fileId: Int) -> AstResult {
+    let parsed = parseBytes(grammar, file.text, 0);
+    if (parsed.roots.size() == 0) {
         return AstResult(0, formatLocation(file, locate(file, parsed.offset)) + ": unexpected input");
     }
-    let ctx = Implosion(grammar, parsed.graph, file.text, a.tree, true, fileId);
-    let args = makeAstValues();
-    let problem = implodeUnique(ctx, parsed, args);
-    if (problem != "") { return AstResult(0, file.path + ": " + problem); }
-    let root = args.getOr(0, astText("", ""));
-    if (args.size() != 1 || kindOf(a.tree, root.child) != "Program") {
+    let result = implode(a.tree, parsed, file.text, fileId, bindings);
+    if (result.error != "") { return AstResult(0, file.path + ": " + result.error); }
+    if (kindOf(a.tree, result.id) != "Program") {
         return AstResult(0, file.path + ": expected a Program AST");
     }
-    return AstResult(root.child, "");
+    return result;
 }
 
 // Signatures are collected before bodies. Imports expose only direct
 // dependencies; loading a dependency does not re-export its own imports.
-func analyzeProject(grammar: Grammar, grammarPath: String, entry: String, a: Analysis, files: SourceFiles) -> Int {
+func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis, files: SourceFiles) -> Int {
     let graph = makePackageGraph();
     let order = makeSourceNames();
     let error = loadPackage(entry, files, graph, order);
     if (error != "") { eprintln(error); return 1; }
     let roots = makeNodeRefs();
-    let parserDir = parentPath(absolutePath(grammarPath).path);
-    let policyPath = joinPath(parentPath(parentPath(parserDir)), "library/inference/rules.e");
+    let policy = inferencePolicy();
     let empty = PackageUnit("", 0, makeDependencies());
     for (let i = 0; i < order.size(); i++) {
         let name = order.getOr(i, "");
@@ -54,15 +53,15 @@ func analyzeProject(grammar: Grammar, grammarPath: String, entry: String, a: Ana
         // The built-in inference policy uses compile-time Type reflection.
         // Its scalar conversion rules run in the bootstrap type checker.
         if (endsWith(file.path, "/inference/rules.e") && file.path != canonicalPath(entry).path) {
-            let policy = readFile(policyPath);
-            if (!policy.ok || policy.text != file.text) {
+            if (policy != file.text) {
                 eprintln(file.path + ": unsupported custom inference policy");
                 return 1;
             }
             continue;
         }
-        let result = loadAst(a, grammar, file, unit.fileId);
+        let result = loadAst(a, grammar, bindings, file, unit.fileId);
         if (result.error != "") { eprintln(result.error); return 1; }
+        a.names.files.put(unit.fileId, name);
         registerUnit(a, result.id);
         roots.put(unit.fileId, result.id);
     }
@@ -76,7 +75,11 @@ func analyzeProject(grammar: Grammar, grammarPath: String, entry: String, a: Ana
             let dep = unit.imports.getOr(j, Dependency("", "", ""));
             let imported = graph.getOr(unitIndex(graph, dep.unit), empty);
             visible.add(imported.fileId);
+            let key = toString(unit.fileId) + ":" + toString(imported.fileId);
+            a.names.imports.put(key, dep.qualifier);
         }
+        bindRequirements(a, root, unit, graph);
+        if (a.issues.size() > 0) { break; }
         checkUnit(a, root, visible);
         if (a.issues.size() > 0) { break; }
     }
@@ -89,14 +92,32 @@ func analyzeProject(grammar: Grammar, grammarPath: String, entry: String, a: Ana
     return 0;
 }
 
-func analyzeEntry(grammar: Grammar, grammarPath: String, entry: String, dump: Bool) -> Int {
+@private func bindingLocation(a: Analysis, files: SourceFiles, id: Int) -> String {
+    let node = astNode(a.tree, id);
+    let file = snapshot(files, node.span.file);
+    let start = node.span.begin;
+    let bytes = view(file.text);
+    while (start < node.span.end && bytes.byteAt(start) <= 32) { start++; }
+    let pos = locate(file, start);
+    return a.names.files.getOr(node.span.file, file.path) + ":" + toString(pos.line) + ":" + toString(pos.column);
+}
+
+func analyzeEntry(grammar: LR, bindings: Bindings, entry: String, dump: Bool) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
-    if (analyzeProject(grammar, grammarPath, entry, a, files) != 0) { return 1; }
+    if (analyzeProject(grammar, bindings, entry, a, files) != 0) { return 1; }
     if (!dump) { println("checked"); return 0; }
     for (let i = 0; i < a.types.size(); i++) {
         let id = a.types.keyOr(i, 0);
         let kind = kindOf(a.tree, id);
+        if (kind == "CallExpr") {
+            let callee = childOf(a.tree, id, "callee");
+            let target = a.bindings.getOr(callee, 0);
+            if (target != 0) {
+                println(bindingLocation(a, files, id) + " CallExpr " + callName(a.tree, callee) + " : " +
+                    a.types.getOr(id, "") + " -> " + bindingLocation(a, files, target));
+            }
+        }
         if (kind == "VarDecl" || kind == "ConstDecl" || kind == "Parameter" || kind == "FunctionDecl") {
             println(locationOf(a, files, id) + " " + declName(a.tree, id) + ": " + a.types.getOr(id, ""));
         }

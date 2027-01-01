@@ -1,18 +1,22 @@
-import compiler.driver.Explicit;
-import compiler.lr.sema;
+import compiler.package;
+import compiler.driver.SSA;
+import compiler.sema.Project;
+import compiler.sema.Elite;
+import std.fs;
 import compiler.implode;
 import compiler.ast;
 import std.bitset;
-import compiler.lr.parser;
-import compiler.lr.grammar;
-import compiler.grammar.Reader;
-import compiler.grammar.Validate;
-import compiler.grammar.Dump;
+import compiler.parser;
+import compiler.grammar;
 import compiler.source;
-import compiler.package;
 import std.io;
 import std.process;
 import std.strings;
+
+@private func failure(path: String, message: String) -> Int {
+    eprintln(path + ": " + message);
+    return 1;
+}
 
 @private func usage() -> String {
     return "usage: elite-bootstrap --help | --version | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
@@ -57,7 +61,7 @@ import std.strings;
     return 0;
 }
 
-@private func parseFile(table: SdfTable, path: String, budget: Int, tree: Bool, ast: Bool, bindings: Bindings, ranges: SyntaxScopes) -> Int {
+@private func parseFile(table: SdfTable, path: String, budget: Int, tree: Bool, ast: Bool, bindings: Bindings, ranges: SyntaxScopes, repairsOnly: Bool) -> Int {
     let file = loadSource(path);
     if (!file.ok) { return failure(path, "cannot read source"); }
     let parsed = parseScoped(buildLR(table, bitSet(0)), file.text, budget, ranges);
@@ -65,7 +69,7 @@ import std.strings;
         return failure(formatLocation(file, locate(file, parsed.offset)), "unexpected input");
     }
     if (parsed.table.recovery.size() > 0) {
-        if (!println(repairReport(parsed))) { return 1; }
+        if (!println(repairReport(parsed, repairsOnly))) { return 1; }
         return 0;
     }
     let conflict = ambiguityOffset(parsed);
@@ -92,18 +96,24 @@ import std.strings;
 func runDriver() -> Int {
     let count = argCount();
     let cmd = argument(0).text;
-    if (count == 3 && (cmd == "--ssa" || cmd == "--tree" || cmd == "--ast" || cmd == "--recover" || cmd == "--types"
-        || (cmd == "--check" && !startsWith(argument(2).text, "--")))) {
-        return parseExplicit(cmd, argument(1).text, argument(2).text);
-    }
-    if (cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types"))) {
-        let model = semanticModel(makeSourceFiles(), makePackageGraph());
-        let error = checkPackage(argument(1).text, model);
-        if (error != "") { eprintln(error); return 1; }
-        if (count == 3) {
-            if (!println(dumpTypes(model))) { return 1; }
-        } else if (!println("checked")) { return 1; }
-        return 0;
+    let implicit = cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types"));
+    if (implicit || (count == 3 && (cmd == "--ssa" || cmd == "--types"
+        || (cmd == "--check" && !startsWith(argument(2).text, "--"))))) {
+        let grammar = indexSource("Elite.sdf3", "");
+        let entry = argument(1).text;
+        if (implicit) { grammar = indexSource("Elite.sdf3", eliteGrammar()); }
+        else {
+            grammar = loadSource(entry);
+            if (!grammar.ok) { return failure(entry, "cannot read grammar"); }
+            entry = argument(2).text;
+        }
+        let table = makeSdfTable();
+        let bindings = builtinBindings();
+        let error = loadSyntax(grammar, table, bindings);
+        if (error != "") { return failure(grammar.path, error); }
+        let lr = buildLR(table, bitSet(0));
+        if (cmd == "--ssa") { return dumpSourceSSA(lr, bindings, entry); }
+        return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3));
     }
     if (count == 1 && cmd == "--help") {
         if (!println(usage())) { return 1; }
@@ -113,7 +123,8 @@ func runDriver() -> Int {
         if (!println("Elite bootstrap driver B0")) { return 1; }
         return 0;
     }
-    if ((count >= 2 && (cmd == "--link-sdf" || cmd == "--lr")) || (count >= 3 && cmd == "--parse")) {
+    let standalone = count == 3 && (cmd == "--tree" || cmd == "--ast" || cmd == "--recover");
+    if (standalone || (count >= 2 && (cmd == "--link-sdf" || cmd == "--lr")) || (count >= 3 && cmd == "--parse")) {
         let scope = makeScope();
         let rootFile = loadSource(argument(1).text);
         if (!rootFile.ok) { return failure(rootFile.path, "cannot read grammar"); }
@@ -122,10 +133,14 @@ func runDriver() -> Int {
         let start = "";
         let first = 2;
         let budget = 0;
-        let tree = false;
-        let ast = false;
+        let tree = cmd == "--tree";
+        let ast = cmd == "--ast";
         let ranges = makeSyntaxScopes();
-        if (cmd == "--parse") { first = 3; }
+        if (cmd == "--parse" || standalone) { first = 3; }
+        if (cmd == "--recover") { budget = 2; }
+        if (standalone && error == "") {
+            error = registerImports(scope, root, parentPath(absolutePath(rootFile.path).path));
+        }
         for (let i = first; i < count && error == ""; i++) {
             let path = argument(i).text;
             if (path == "--scope" && cmd == "--parse") {
@@ -161,14 +176,14 @@ func runDriver() -> Int {
         let table = makeSdfTable();
         if (error == "") { error = compileSdf(scope, root, start, table); }
         if (error != "") { eprintln(error); return 1; }
-        if (cmd == "--parse") {
+        if (cmd == "--parse" || standalone) {
             let bindings = makeBindings();
             if (ast) {
                 bindings = builtinBindings();
-                error = extensionBindings(bindings, scope, root, table);
+                error = extensionBindings(bindings, scope, root, table, standalone);
                 if (error != "") { eprintln(error); return 1; }
             }
-            return parseFile(table, argument(2).text, budget, tree, ast, bindings, ranges);
+            return parseFile(table, argument(2).text, budget, tree, ast, bindings, ranges, cmd == "--recover");
         }
         if (cmd == "--lr") {
             if (!println(dumpLR(buildLR(table, bitSet(0))))) { return 1; }

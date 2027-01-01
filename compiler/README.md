@@ -70,7 +70,7 @@ build/bin/elite-bootstrap --check path/to/main.e --types
 ctest --test-dir build -R 'Bootstrap(LrSema|GrammarSource)' --output-on-failure
 ```
 
-[检查器](lr/sema/Package.e)按依赖顺序解析源码，先收集声明和签名，再检查函数体。默认按严格类型检查，导入仓库的 `inference` 后可使用数值拓宽和部分类型推断。每个重载候选独立求解泛型参数和约束。`--types` 输出节点位置、名称、类型和已解析的声明位置，便于核对重载选择。同一泛型函数体的节点只保留最后记录的类型。
+[检查器](sema/Project.e)按依赖顺序解析源码，先收集声明和签名，再检查函数体。默认按严格类型检查，导入仓库的 `inference` 后可使用数值拓宽和部分类型推断。每个重载候选独立求解泛型参数和约束。`--types` 输出节点位置、名称、类型和已解析的声明位置，便于核对重载选择。泛型实例使用独立的类型和绑定表。
 
 目前不支持内置标准库模块、二进制包和自定义推断策略。跨语句推断和复杂控制流仍有差异。修改 `src/Parser/Elite.sdf3` 或 `library/inference/rules.e` 后运行 `python3 tools/bootstrap_grammar.py` 更新内置文法和策略文本。策略文本仅用于识别标准版本，检查器不执行策略脚本。
 
@@ -80,7 +80,7 @@ ctest --test-dir build -R 'Bootstrap(LrSema|GrammarSource)' --output-on-failure
 
 ### 指定文法的语义检查
 
-`--check <grammar> <entry>` 从源码文件或包目录开始，按依赖顺序加载源码，使用指定文法构造 AST，再检查声明和函数体。成功输出 `checked`，失败返回 1 并报告首个诊断。`--types` 使用相同流程，成功时按节点编号输出声明的路径、行、字节列、名称与类型。函数行显示返回类型。两个入口都在原生自举驱动中执行，不调用 Stage 0。
+`--check <grammar> <entry>` 从源码文件或包目录开始，按依赖顺序加载源码，使用指定文法构造 AST，再检查声明和函数体。成功输出 `checked`，失败返回 1 并报告首个诊断。`--types` 使用相同流程，成功时按节点编号输出声明的路径、行、字节列、名称与类型。函数行显示返回类型，直接调用还显示选中声明的位置。两个入口都在原生自举驱动中执行，不调用 Stage 0。
 
 ```sh
 build/bin/elite-bootstrap --types src/Parser/Elite.sdf3 compiler/sema/Types.e
@@ -88,13 +88,15 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 ```
 
 - [Project.e](sema/Project.e) 复用源码包图与文件快照。多个文件共用 AST 节点池，节点保存各自的文件编号。函数查找允许同文件声明和直接导入的公开声明。
-- [Model.e](sema/Model.e) 保存声明编号、使用处绑定和推导类型。[Types.e](sema/Types.e) 定义标量转换和公共数值类型。严格模式默认要求同类型，整数字面量按目标范围检查。`import inference;` 在所在作用域开启数值拓宽和局部 `_` 推导。当前按标准策略执行，要求导入的 `inference/rules.e` 与文法所在仓库的 `library/inference/rules.e` 内容一致。
+- [Model.e](sema/Model.e) 保存声明编号、使用处绑定和推导类型。[Types.e](sema/Types.e) 定义标量转换和公共数值类型。严格模式默认要求同类型，整数字面量按目标范围检查。`import inference;` 在所在作用域开启数值拓宽和局部 `_` 推导。当前按标准策略执行，要求导入的 `inference/rules.e` 与构建驱动时嵌入的 `library/inference/rules.e` 内容一致。
 - [Expressions.e](sema/Expressions.e) 检查运算符、调用、结构体字段和一维定长数组。重载按转换、默认参数和泛型约束排序。支持函数值调用、部分标注的函数引用和表达式 Lambda。嵌套调用可以从外层返回类型和其他实参获得类型信息。具名实参按候选函数的参数名匹配，暂不支持跳过中间的默认参数。
-- [Shapes.e](sema/Shapes.e) 在定长数组、指针和 `Fn` 签名中推导多个类型参数，按整组实参区分泛型实例。[Constraints.e](sema/Constraints.e) 检查内建数值约束及其 `AllOf`、`AnyOf` 和 `Not` 组合。
+- [Shapes.e](sema/Shapes.e) 在泛型结构体、定长数组、指针和 `Fn` 签名中推导多个类型参数，按整组实参区分泛型实例。[Constraints.e](sema/Constraints.e) 检查数值、字段和二元运算符约束，复用标准推导包的运算符映射和默认返回类型。支持 `AllOf`、`AnyOf` 和 `Not` 组合。
+- [Reflection.e](sema/Reflection.e) 按声明文件的直接导入解析公开谓词。支持单条返回语句包装的 `hasField`、`sameType`，以及旧式 `(Int, Int, String) -> Bool` 谓词对类型类别、位宽和名称的字面量比较。暂不支持读取类型实参或自定义约束组合器。
+- 仅含类型参数的结构体支持推导构造、具名字段、嵌套字段访问和部分类型标注。显式构造支持 `Pair(Int, Bool)(42, true)` 这类使用简单类型名的调用。
 - [Statements.e](sema/Statements.e) 从返回类型、带标注的别名和调用实参反推局部变量与 Lambda 参数类型，并反复传播直到稳定。`if` 和布尔 `match` 分支共享类型约束，各自记录确定赋值的变量。合流只保留每条可继续执行路径都已写入的变量。循环体可能执行零次。
 - [BootstrapSema](../bootstrap/CheckSema.cmake) 用相同输入对照 Stage 0 的接受与拒绝、错误类别、部分位置以及类型化 IR 中的局部引用类型。
 
-当前范围不含嵌入式标准库、ELP、用户自定义推导策略、泛型结构体和自定义类型谓词。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
+当前范围不含嵌入式标准库、ELP、用户自定义推导策略、带值参数的结构体和通用编译期函数求值。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
 
 ## SDF3 文法读取
 
@@ -112,7 +114,7 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 
 `--sdf-imports FILE` 检查局部语法扩展并输出排序去重的直接依赖。局部扩展可使用现有优先级组，不能定义影响整个文法的优先级、后继限制或拒绝词。
 
-在 Elite 中用 `makeScope()` 创建模块表，逐个调用 [registerSdf](lr/grammar/Link.e) 注册读取结果。将根模块、起始符号（空串表示默认值）和新的 `makeSdfTable()` 传入 [compileSdf(scope, root, start, table)](lr/grammar/Compile.e)。检查每次返回的错误串，失败时丢弃结果。链接器只处理根模块可达的声明，先[展开产生式](lr/grammar/Lower.e)，再解析构造器引用和优先级，检查未定义符号和零宽递归。生成的 `SdfTable` 是 B4 建立 LR 状态前的输入。
+在 Elite 中用 `makeScope()` 创建模块表，逐个调用 [registerSdf](grammar/Link.e) 注册读取结果。将根模块、起始符号（空串表示默认值）和新的 `makeSdfTable()` 传入 [compileSdf(scope, root, start, table)](grammar/Compile.e)。检查每次返回的错误串，失败时丢弃结果。链接器只处理根模块可达的声明，先[展开产生式](grammar/Lower.e)，再解析构造器引用和优先级，检查未定义符号和零宽递归。生成的 `SdfTable` 是 B4 建立 LR 状态前的输入。
 
 [BootstrapLrGrammar](../bootstrap/LrCheckGrammar.cmake) 从仓库外启动原生驱动，与直接调用 Stage 0 读取器的 `lr_reference` 对比输出和诊断。该对照程序只用于测试，独立驱动运行时无需加载它。
 
@@ -132,14 +134,14 @@ build/bin/elite-bootstrap --parse test/fixtures/Power.sdf3 build/expr.txt src/Pa
 
 - 严格解析成功输出 `accepted`。指定 `--tree` 时输出构造器和词法文本，省略布局和透明产生式。歧义或拒绝返回 1，诊断给出文件名、行和字节列。参数错误返回 2。
 - `--scope` 限定某个模块的产生式可归约的半开字节区间。同一模块可以重复指定多个区间，整个归约必须落在其中一个区间内。未指定的模块全局生效。调用方负责预先用 `--sdf-imports` 检查局部扩展的全局约束。
-- 默认修复预算为 0。严格解析失败且预算大于 0 时，[恢复器](lr/parser/Recovery.e) 单独建表，允许插入指定标点、在布局处跳过字节、使用显式 `recover` 规则。先最小化修复数，再最小化非空修复数。修复成功返回 0，首行 `recovered OFFSET` 保留原始失败偏移，随后按源码顺序输出一条最优路径的 `BEGIN-END EXPECTED`。此时即使指定 `--tree` 也输出修复记录。超出预算保留严格模式的错误。
+- 默认修复预算为 0。严格解析失败且预算大于 0 时，[恢复器](parser/Recovery.e) 单独建表，允许插入指定标点、在布局处跳过字节、使用显式 `recover` 规则。先最小化修复数，再最小化非空修复数。修复成功返回 0，首行 `recovered OFFSET` 保留原始失败偏移，随后按源码顺序输出一条最优路径的 `BEGIN-END EXPECTED`。此时即使指定 `--tree` 也输出修复记录。超出预算保留严格模式的错误。
 - `--lr ROOT [MODULE...] [--start SORT]` 输出完整 LR(0) 表。每行以状态号开头，`s字节:状态` 表示移入，`g产生式:状态` 表示归约后的跳转，`r产生式` 表示可归约项，`accept` 表示可接受。编号从 0 开始。
 
 ### 解析接口
 
-[buildLR](lr/parser/Table.e) 接受已链接的 `SdfTable` 和标记恢复规则的位集，严格表使用 `bitSet(0)`。同一张表可多次传入 `parseBytes(lr, text, budget)` 或 `parseScoped(lr, text, budget, ranges)`。解析器对每个输入偏移共享相同状态的栈顶，先归约至不再增加前驱边，再移入一个字节。[边界分析](lr/parser/Context.e) 处理间接递归、结合性、优先级及悬空前后缀。
+[buildLR](parser/Table.e) 接受已链接的 `SdfTable` 和标记恢复规则的位集，严格表使用 `bitSet(0)`。同一张表可多次传入 `parseBytes(lr, text, budget)` 或 `parseScoped(lr, text, budget, ranges)`。解析器对每个输入偏移共享相同状态的栈顶，先归约至不再增加前驱边，再移入一个字节。[边界分析](parser/Context.e) 处理间接递归、结合性、优先级及悬空前后缀。
 
-[ParseResult](lr/parser/Forest.e) 的 `roots` 为空表示失败，`offset` 是失败偏移。成功时从根索引调用 `nodeAt(result.forest, id)` 读取产生式编号、半开区间和各候选的子节点索引。根节点的 `cost` 大于 0 表示经过修复。严格结果调用 `ambiguityOffset(result)`，返回 -1 时可调用 `printTree(result, text)`。输出为语法构造器树。选用 `--ast` 时，驱动调用 [implode](implode/Implode.e)，按 Schema 构造 AST。该选项与 `--tree` 和正数恢复预算互斥。
+[ParseResult](parser/Forest.e) 的 `roots` 为空表示失败，`offset` 是失败偏移。成功时从根索引调用 `nodeAt(result.forest, id)` 读取产生式编号、半开区间和各候选的子节点索引。根节点的 `cost` 大于 0 表示经过修复。严格结果调用 `ambiguityOffset(result)`，返回 -1 时可调用 `printTree(result, text)`。输出为语法构造器树。选用 `--ast` 时，驱动调用 [implode](implode/Implode.e)，按 Schema 构造 AST。该选项与 `--tree` 和正数恢复预算互斥。
 
 [BootstrapParser](../bootstrap/CheckParser.cmake) 对照 Stage 0 的完整状态表、语法树、拒绝与歧义位置、局部扩展和修复区间。运行 `ctest --test-dir build -R BootstrapParser --output-on-failure` 可单独验证。
 
@@ -165,13 +167,11 @@ build/bin/elite-bootstrap --parse build/sum.sdf3 build/sum.txt
 
 唯一解析输出 `accepted`，退出码为 0。把输入换成 `1+2+3` 时，两种结合顺序都成立，驱动报告歧义节点的起点。输入 `1+` 时报告文件末尾的错误位置。歧义、语法错误和不支持的文法均返回 1。
 
-### 显式文法兼容入口
+### 独立命令与文法导入
 
-单独使用 `--tree`、`--ast`、`--recover` 和带文法参数的 `--check`、`--types` 时仍然使用原有解析器。这些入口与 `--parse` 共用文法读取器和 AST 节点，但解析森林的表示、恢复策略和输出格式不同。
+`--tree`、`--ast`、`--recover` 和 `--parse` 使用同一个[解析器](parser/Sglr.e)和解析森林。前三个命令在根文法目录中按模块名加载依赖，`--parse` 接受显式提供的依赖文件。`--ast` 允许自定义文法按 Schema 中的节点名直接绑定构造器，模块内的显式绑定优先。`--parse … --ast` 对无绑定的扩展保留完整构造器名。
 
-[文法读取器](grammar/Grammar.e) 支持单个起始符号，每行一条产生式。支持空右部、双引号字面量、字节集合和范围、非终结符引用以及单个符号后的 `?`、`*`、`+`。支持分隔列表、`embed(Sort)`、`reject`、后继限制和直接递归操作数的优先级、结合性约束。词法规则逐字节匹配，上下文无关规则允许在符号之间及重复项之间出现零个或多个 `LAYOUT`，起始符号两端也允许布局。
-
-[解析器](parser/Sglr.e) 对二元化产生式按需计算 LR(0) 状态。它直接移入输入字节，按偏移和状态共享栈顶，归约到不再增加前驱边为止。用 `newGrammar()` 创建文法，`linkGrammar(g, file)` 返回空串后再调用 `parseGuarded(g.rules, text, g.guards)`。`readGrammar(text)` 只用于无导入、无词法限制的内存文法。成功时从 `ParseResult.root` 出发，用 `linkAt` 读取半开字节区间和候选项索引，用 `choiceAt` 沿 `next` 访问各归约及左右子节点。索引 -1 表示缺失。可空递归能形成环，遍历时须记录已访问的节点。
+语义检查与 `--ssa` 也使用同一条解析路径。[loadSyntax](implode/Syntax.e) 加载文法和构造器绑定，驱动为整个包创建一张 LR 表。[analyzeProject](sema/Project.e) 为各文件构造 AST 并生成共享的语义模型，SSA 直接使用其中的声明编号与重载绑定。
 
 在仓库根目录用完整文法解析自举入口，或用菱形导入样例检查构造器树。
 
@@ -181,9 +181,7 @@ printf '(r)' > build/sample.txt
 build/bin/elite-bootstrap --tree doc/design/grammar-cases/sdf3/Both.sdf3 build/sample.txt
 ```
 
-`--tree` 输出构造器和词法文本。驱动比较候选时忽略布局分配差异，保留用户产生式身份。`--ast` 对唯一解析结果按 Schema 构造节点，文件编号为 1，区间为原始字节偏移。已验证调用、参数、函数、导入、整数、字符串和常用运算符。已支持扩展文法的 `@ir binary`、`@ir unary` 运算符绑定。其他扩展绑定、可空前后缀的间接递归优先级和任意可选字段的槽位匹配仍不完整。树转换的递归深度限制为 512。
-
-`--recover` 先严格解析。失败后在独立文法中启用标点插入、布局处逐字节跳过和显式恢复规则。最多修复两处，优先选择修复数少、跳过次数少的路径。每行输出原始字节区间 `begin-end`、空格和期望内容。严格通过时输出 `accepted`，超过预算时返回原始错误。恢复只报告一条路径，不生成 AST。
+`--recover` 先严格解析。失败后从同一张表派生恢复表，启用标点插入、布局处逐字节跳过和显式恢复规则。最多修复两处，优先选择修复数少、跳过次数少的路径。每行输出原始字节区间 `begin-end`、空格和期望内容。严格通过时输出 `accepted`，超过预算时返回原始错误。恢复只报告一条路径，不生成 AST。
 
 ## 控制流图与分析
 
@@ -275,7 +273,17 @@ let check = lowerScalar(projected.text, f);
 
 ### 直接调用和递归
 
-[FlowCalls.e](../bootstrap/FlowCalls.e) 将入口和所有被调函数的投影显式放入同一组。函数可以按任意顺序提供。缺少目标或重复定义会导致验证失败。
+[FlowClosure.e](../bootstrap/FlowClosure.e) 从一个入口自动收集直接调用的函数，包含嵌套实参、跨模块调用和私有依赖。入口始终位于下标 0。每个绑定只投影一次，递归和相互递归无需指定依赖顺序。
+
+```elite
+let projected = projectProgram(irOf(entry));
+let program = scalarProgram();
+let check = lowerProjected(projected.text, program);
+```
+
+`projected.count` 包含入口本身。编译期按结构遍历所有分支，即使某个调用在运行时未执行，也必须能解析到受支持的函数体。单个函数仍使用原有的逐行事件格式，函数之间以空行分隔。只有在 `check.ok` 为真时才能使用结果。
+
+如需显式控制输入，[FlowCalls.e](../bootstrap/FlowCalls.e) 将入口和所有被调函数的投影显式放入同一组。函数可以按任意顺序提供。缺少目标或重复定义会导致验证失败。
 
 ```elite
 let entry = projectFlow(irOf(caller));

@@ -2,9 +2,9 @@ import compiler.ast.Tree;
 import compiler.ast.Schema;
 import compiler.implode.Bindings;
 import compiler.implode.Construct;
-import compiler.lr.grammar.Lower;
-import compiler.lr.parser.Table;
-import compiler.lr.parser.Forest;
+import compiler.grammar.Lower;
+import compiler.parser.Table;
+import compiler.parser.Forest;
 import std.strings;
 import std.bitset;
 

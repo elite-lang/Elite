@@ -116,3 +116,24 @@ check(missing_arm "func f(b: Bool) -> Int {
     let x: Int; match b { true => { x = 42; } } return x; }" "Non-exhaustive match")
 check(duplicate_arm "func f(b: Bool) -> Int {
     match b { true => { return 1; }, true => { return 2; } } }" "Duplicate match pattern")
+
+check(package_namespace "import lib; func f() -> Int { return lib.tools.twice(1); }" ok)
+check(namespace_visibility "import lib; func f() -> Int { return twice(1); }" "Unknown function")
+check(qualified_private "import lib; func f() -> Int { return lib.hidden(); }" "Unknown function")
+check(shared_instance "import inference;
+    func id(T: Type, x: T) -> T { if (T == Int) { return x + 1; } return x; }
+    func main() -> Int { return id(20) + id(Int, 20); }" ok)
+
+# Changing how the same grammar is supplied must not change resolution,
+# selected declarations, source locations or diagnostics.
+set(grammar "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.sdf3")
+foreach(name IN ITEMS cross qualified_private package_namespace shared_instance partial)
+    set(entry "${root}/app/${name}.e")
+    execute_process(COMMAND "${DRIVER}" --check "${entry}" --types WORKING_DIRECTORY "/"
+        RESULT_VARIABLE status OUTPUT_VARIABLE types ERROR_VARIABLE error)
+    execute_process(COMMAND "${DRIVER}" --types "${grammar}" "${entry}" WORKING_DIRECTORY "/"
+        RESULT_VARIABLE explicitStatus OUTPUT_VARIABLE explicitTypes ERROR_VARIABLE explicitError)
+    if(NOT status STREQUAL explicitStatus OR NOT types STREQUAL explicitTypes OR NOT error STREQUAL explicitError)
+        message(FATAL_ERROR "Grammar entry points disagree on ${name}: ${types}${error} vs ${explicitTypes}${explicitError}")
+    endif()
+endforeach()

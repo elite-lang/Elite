@@ -1,6 +1,6 @@
 import compiler.ast.Schema;
-import compiler.lr.grammar.Lower;
-import compiler.lr.grammar.Link;
+import compiler.grammar.Lower;
+import compiler.grammar.Link;
 import compiler.grammar.Reader;
 import std.strings;
 

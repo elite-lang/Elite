@@ -1,7 +1,7 @@
 import compiler.ast.Tree;
 import compiler.ast.Schema;
 import compiler.implode.Bindings;
-import compiler.lr.grammar.Lower;
+import compiler.grammar.Lower;
 import std.strings;
 
 // Delay materializing tokens until the schema selects text, integer or child.

@@ -1,7 +1,7 @@
 import compiler.grammar.Reader;
-import compiler.lr.parser.Table;
-import compiler.lr.parser.Context;
-import compiler.lr.grammar.Lower;
+import compiler.parser.Table;
+import compiler.parser.Context;
+import compiler.grammar.Lower;
 import std.strings;
 import std.bitset;
 

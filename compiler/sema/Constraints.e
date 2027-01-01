@@ -1,3 +1,4 @@
+import library.inference;
 import compiler.ast.Tree;
 import compiler.sema.Types;
 import std.strings;
@@ -11,17 +12,58 @@ struct Predicate { let key: String; let matches: Bool; let error: String; }
     return Predicate("", false, message);
 }
 
-@private func predicate(t: AstTree, id: Int, actual: String, enclosing: Predicates) -> Predicate {
+// Resolve exact field and operator types without checking a candidate body.
+// A lookup with no receiver is used during declaration validation.
+@private func structural(t: AstTree, id: Int, rule: String, actual: String, lookup: Fn(Int, String, String, String)) -> Predicate {
+    let node = astNode(t, id);
+    let first = astGet(t, id, "arguments");
+    let kind = astNode(t, first.child);
+    if (node.count < 2 || node.count > 3 || kind.kind != "NamedType") {
+        return invalidPredicate("Expected " + rule + "(name[, type])");
+    }
+    let label = astGet(t, first.child, "name");
+    let name = label.text;
+    let expected = "";
+    if (node.count == 3) {
+        let second = astGet(t, id, "arguments", 1);
+        let target = astNode(t, second.child);
+        if (target.kind != "NamedType") { return invalidPredicate("Expected named result type"); }
+        let ty = astGet(t, second.child, "name");
+        expected = canonicalType(ty.text);
+    }
+    let key = rule + "(" + name + "," + expected + ")";
+    if (rule == "Operator") {
+        name = operatorToken(name);
+        if (name == "") { return invalidPredicate("Unknown operator constraint: " + label.text); }
+        if (expected == "") {
+            expected = actual;
+            if (operatorReturnsBool(name)) { expected = "Bool"; }
+        }
+    }
+    if (actual == "") { return Predicate(key, false, ""); }
+    let result = lookup(id, rule, name);
+    return Predicate(key, result != "" && (expected == "" || result == expected), "");
+}
+
+@private func predicate(t: AstTree, id: Int, actual: String, enclosing: Predicates, lookup: Fn(Int, String, String, String)) -> Predicate {
     let node = astNode(t, id);
     let label = astGet(t, id, "name");
     let op = label.text;
+    if (view(op).find(".") >= 0) {
+        let key = op + "(";
+        for (let i = 1; i < node.count; i++) {
+            let item = astAt(t, id, i);
+            let value = astGet(t, item.child, "name");
+            key = key + value.text + ",";
+        }
+        return Predicate(key + ")", actual != "" && lookup(id, "Predicate", op) == "true", "");
+    }
     if (node.kind == "NamedType") {
         if (op == "Type") { return Predicate("", true, ""); }
-        if (op != "Integer" && op != "Numeric" && op != "Floating" && op != "Signed" && op != "Unsigned") {
-            return invalidPredicate("Unsupported type predicate: " + op);
-        }
+        // The default acceptType policy returns false for an unknown rule.
         return Predicate(op, satisfies(op, actual), "");
     }
+    if (op == "Operator" || op == "Member") { return structural(t, id, op, actual, lookup); }
     let outer = op == "Type";
     if (outer) { op = "AllOf"; }
     if (op != "AllOf" && op != "AnyOf" && op != "Not") {
@@ -37,7 +79,7 @@ struct Predicate { let key: String; let matches: Bool; let error: String; }
         let flatten = op == "AllOf" && child.text == "AllOf";
         let nested = makePredicates();
         if (flatten) { nested = keys; }
-        let part = predicate(t, value.child, actual, nested);
+        let part = predicate(t, value.child, actual, nested, lookup);
         if (part.error != "") { return part; }
         if (part.key == "") { return invalidPredicate("Invalid type predicate"); }
         if (!flatten && !keys.add(part.key)) { return invalidPredicate("Duplicate generic constraint"); }
@@ -51,6 +93,10 @@ struct Predicate { let key: String; let matches: Bool; let error: String; }
 }
 
 func checkPredicate(t: AstTree, param: Int, actual: String) -> Predicate {
+    return evaluatePredicate(t, param, actual, (id: Int, rule: String, name: String) => "");
+}
+
+func evaluatePredicate(t: AstTree, param: Int, actual: String, lookup: Fn(Int, String, String, String)) -> Predicate {
     let annotation = astGet(t, param, "type");
-    return predicate(t, annotation.child, actual, makePredicates());
+    return predicate(t, annotation.child, actual, makePredicates(), lookup);
 }

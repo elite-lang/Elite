@@ -98,7 +98,7 @@ struct Project { let root: String; let parent: String; let marked: Bool; }
     return false;
 }
 
-struct Dependency { let unit: String; let origin: String; let name: String; }
+struct Dependency { let unit: String; let origin: String; let qualifier: String; }
 specialize Dependencies = std.Vector(Dependency);
 // File ID zero denotes an embedded module.
 struct PackageUnit { let name: String; let fileId: Int; let imports: Dependencies; }
@@ -119,7 +119,7 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
     let fileId = 0;
     if (startsWith(unit, "@std.")) {
         if (unit == "@std.map" || unit == "@std.strings" || unit == "@std.vector") {
-            if (!imports.push(Dependency("@std.records", "", "std.records"))) { return "too many imports"; }
+            if (!imports.push(Dependency("@std.records", "", ""))) { return "too many imports"; }
         }
     } else {
         let file = loadSource(joinPath(project.root, unit));

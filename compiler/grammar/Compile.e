@@ -1,7 +1,7 @@
 import compiler.grammar.Reader;
 import compiler.grammar.Validate;
-import compiler.lr.grammar.Link;
-import compiler.lr.grammar.Lower;
+import compiler.grammar.Link;
+import compiler.grammar.Lower;
 import std.bitset;
 import std.strings;
 

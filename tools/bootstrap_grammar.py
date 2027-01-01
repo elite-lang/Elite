@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GRAMMAR = ROOT / "src/Parser/Elite.sdf3"
-OUTPUT = ROOT / "compiler/lr/sema/Elite.e"
+OUTPUT = ROOT / "compiler/sema/Elite.e"
 
 
 def main():

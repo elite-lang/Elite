@@ -142,3 +142,22 @@ func projectFlow(n: IRNode) -> FlowProjection {
     }
     return FlowProjection(text + projectStatement(irBody(fn)), n);
 }
+
+// Entry first, then each statically bound direct dependency once. A blank
+// line separates complete projections; individual events always occupy a line.
+struct ProgramProjection {
+    let entry: IRNode;
+    let text: String;
+    let count: Int;
+}
+
+func projectProgram(entry: IRNode) -> ProgramProjection {
+    let functions = entry.directCallClosure;
+    let text = "";
+    for (let i = 0; i < functions.length; i++) {
+        let part = projectFlow(functions[i]);
+        if (i != 0) { text = text + "\n"; }
+        text = text + part.text;
+    }
+    return ProgramProjection(entry, text, functions.length);
+}
