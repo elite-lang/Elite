@@ -75,6 +75,8 @@ struct Backend {
         }
         return LLVMBuildCall2(b, LLVMGlobalGetValueType(target), target, &args[0].value, count, "");
     }
+    // Closure operands are bindings, not binary register indices.
+    if (op == "Closure" || op == "IndirectCall") { return null; }
     let x = values[inst.left].value;
     if (op == "Negate") { return LLVMBuildNeg(b, x, ""); }
     if (op == "Not" || op == "Complement") { return LLVMBuildNot(b, x, ""); }

@@ -24,6 +24,8 @@ specialize Qualifiers = std.Map(String, Assigned);
 struct ReflectedRule { let kind: String; let field: String; let expected: String; let fn: Int; }
 specialize ReflectedRules = std.Map(Int, ReflectedRule);
 
+specialize CaptureLayouts = std.Map(Int, Symbols);
+
 // Shared by overload probes and generic instances. A package qualifier
 // is valid only for a direct import in the file containing the use.
 struct Names {
@@ -33,6 +35,7 @@ struct Names {
 }
 
 struct Analysis {
+    let captures: CaptureLayouts;
     let names: Names;
     let rules: ReflectedRules;
     let instances: Instances;
@@ -49,7 +52,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
+    return Analysis(makeCaptureLayouts(), Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {

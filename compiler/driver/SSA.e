@@ -1,3 +1,4 @@
+import compiler.analysis;
 import compiler.backend;
 import compiler.parser;
 import compiler.implode;
@@ -23,8 +24,9 @@ import std.strings;
         return text;
     }
     if (inst.op == "Extract") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
-    if (inst.op == "DirectCall" || inst.op == "Pack") {
-        if (inst.op == "DirectCall") { text = " @" + toString(inst.left); }
+    if (inst.op == "Pack" || inst.op == "DirectCall" || inst.op == "IndirectCall" || inst.op == "Closure") {
+        if (inst.op != "Pack") { text = " @" + toString(inst.left); }
+        if (inst.op == "IndirectCall") { text = " %" + toString(inst.left); }
         for (let i = 0; i < inst.arguments.size(); i++) {
             text = text + " %" + toString(inst.arguments.getOr(i, -1));
         }
@@ -74,9 +76,12 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, outp
     }
     if (cmd != "--ssa") { return emitModule(a, files, program, path, output); }
     for (let i = 0; i < program.bodies.size(); i++) {
-        let id = a.functions.getOr(i, 0);
+        let id = sourceFunction(a, i);
         let f = program.bodies.getOr(i, scalarFlow());
-        println("func @" + toString(id) + " " + declName(a.tree, id) + " -> " + annotation(a.tree, id, "result"));
+        let name = "lambda";
+        if (i < a.functions.size()) { name = declName(a.tree, id); }
+        let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
+        println("func @" + toString(id) + " " + name + " -> " + sig.result);
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
             println("  b" + toString(inst.block) + " %" + toString(j) + " " + inst.kind +
