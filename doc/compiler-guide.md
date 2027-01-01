@@ -158,10 +158,11 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 | --- | --- |
 | `std.math` | Integer min, max, clamp, absolute value and GCD |
 | `std.strings` | Borrowed StringView, reusable StringBuilder, ASCII trim, search and integer conversion |
+| `std.bytes` | Shared `Bytes` buffers that store NUL and 255, with indexed access, append, copy and clone |
 | `std.vector` | Growable IntVector with indexed updates, insertion, removal and sorting |
 | `std.map` | StringMap with String keys and Int values, linear lookup |
 | `std.fs` | Path operations, canonical root checks, file metadata, sorted directory snapshots and file operations |
-| `std.io` | Console output, stderr, whole files, lines, text chunks and bytes |
+| `std.io` | Console output, stderr, whole files, lines, text chunks, raw bytes, seek/tell and host error codes |
 | `std.records` | Generic ValueResult and ValuePair records with constructor inference |
 | `std.bitset` | Fixed-width bit sets with membership, population count, union and intersection |
 | `std.hash` | Hash and equality functions for Int, Bool and String keys |
@@ -171,9 +172,9 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 
 Run `build/bin/elite --run examples/stdlib/sources.e -- library/std/modules` to forward arguments after the separator. Native executables built with `--build` accept arguments directly through the Linux linker wrapper for main. Both omit the executable name. Check `.ok` to distinguish an empty argument from an invalid index. Standalone JIT hosts default to zero arguments.
 
-Use `eprint` or `eprintln` for flushed diagnostics. A positive `file.readChunk(limit)` byte limit can split UTF-8 characters. A final short chunk succeeds before the next call reports EOF. Embedded NUL is an error and may consume input.
+Use `eprint` or `eprintln` for flushed diagnostics. A positive `file.readChunk(limit)` byte limit can split UTF-8 characters. A final short chunk succeeds before the next call reports EOF. Embedded NUL is an error and may consume input. Keep binary payloads in `Bytes` and use `readBytes`, `writeBytes`, `readFileBytes` and `writeFileBytes`. `seek` origin `0`, `1` and `2` mean start, current and end.
 
-Copies of a container or file share its state. The last owner releases it automatically. Check `.ok` before reading `.value` or `.text`. For line input, `.eof` distinguishes end of input from an error. Use byte operations for embedded NULs. Returned strings share the runtime intern pool for the process lifetime. Link native objects with a C++ linker and `build/lib/libruntime.a`. See the [API reference in Chinese](standard-library.md).
+Copies of a container, file or `Bytes` buffer share its state. The last owner releases it automatically. Check `.ok` before reading `.value` or `.text`. For line input, `.eof` distinguishes end of input from an error. Text results and files also expose a host `code` and byte `position`. Use `Bytes` for embedded NULs. Returned strings share the runtime intern pool for the process lifetime. Link native objects with a C++ linker and `build/lib/libruntime.a`. See the [API reference in Chinese](standard-library.md).
 
 Run [examples/stdlib/sources.e](../examples/stdlib/sources.e) from the checkout root to scan the standard library. StringView operations use byte offsets and borrow immutable input. Bind the view to a local before calling its methods. A StringBuilder is shared on assignment, while `clone()` creates independent storage and `toString()` interns an immutable snapshot. Filesystem results expose `ok` and a host error `code`. `resolveWithin` compares canonical path components but cannot prevent a later symlink swap.
 

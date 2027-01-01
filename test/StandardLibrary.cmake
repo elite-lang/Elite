@@ -13,6 +13,7 @@ run("${SOURCE}/examples/stdlib/stdlib.e" 0 "sum = 42\n")
 run("${SOURCE}/test/fixtures/stdlib/core.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/containers.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/io.e" 42 "Elite42\n")
+run("${SOURCE}/test/fixtures/stdlib/bytes.e" 42 "")
 
 # A local package wins over the embedded fallback.
 file(MAKE_DIRECTORY "${root}/local/std")
