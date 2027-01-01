@@ -605,3 +605,17 @@ check_case(joint_closure "${use} func f() -> Int {
     b = 41; a = b; return g(a); }" ok)
 check_case(joint_alias "${use} func f() -> Int {
     let a: _; let b: _; b = 42; let c = b; a = c; return a; }" ok)
+# Generics are available independently of the numeric conversion policy.
+check_case(default_constraint "func only(T: Type(Integer), x: T) -> T { return x; }
+    func f() -> Bool { return only(true); }" "No matching overload")
+check_case(explicit_constraint "func only(T: Type(Integer), x: T) -> T { return x; }
+    func f() -> Bool { return only(Bool, true); }" "Unsatisfied constraint")
+check_case(strict_after_constraint "func only(T: Type(Integer), x: T) -> T { return x; }
+    func f(x: Int) -> Int64 { return only(x); }" "Return type mismatch")
+check_case(shared_with_policy "import inference;
+    func id(T: Type, x: T) -> T { if (T == Int) { return x + 1; } return x; }
+    func main() -> Int { return id(20) + id(Int, 20); }" ok)
+check_case(descriptor_callback "func id(T: Type, x: T) -> T { return x; }
+    func f() -> Int { let cb: CFn(Int, Int) = id; return cb(42); }" "C function pointer")
+check_case(dynamic_extent "struct Buffer(T: Type, n: Int) { let data: [T; n]; }
+    func f(n: Int) -> Int { let B = Buffer(Int, n); return 0; }" "compile-time argument required")

@@ -241,6 +241,34 @@ AST::NodeRef Imploder::implode(const Result& forest, std::string_view input) con
                 auto args = flatten(std::move(slots));
                 slots = {{Part{std::move(callee), {}, {}}}, std::move(args)};
             }
+            // Type-only families keep their inference patterns and recursive
+            // shells. Value-parameter records lower to ordinary type factories.
+            if (action.binding.kind == "Elite.GenericStructDecl") {
+                bool factory = false;
+                std::vector<AST::Parameter> params;
+                for (auto& part : slots.at(1)) {
+                    auto param = AST::Parameter(part.node);
+                    auto type = param.type();
+                    if (!param.modifiers().empty() || param.defaultValue() || !type.is<AST::NamedType>())
+                        throw std::invalid_argument("Expected a Type or scalar record parameter");
+                    auto name = type.as<AST::NamedType>().name();
+                    if (name != "Type" && name != "Int" && name != "Bool" && name != "String")
+                        throw std::invalid_argument("Unsupported record parameter: " + name);
+                    factory |= name != "Type";
+                    params.push_back(param);
+                }
+                if (factory) {
+                    auto local = AST::Identifier(registry, "$data");
+                    auto record = AST::StructDecl(registry, local, AST::Block(slots.at(2).front().node));
+                    auto result = AST::ReturnStmt(registry, AST::Expr(local));
+                    auto body = AST::Block(registry, {record, result});
+                    auto fn = AST::FunctionDecl(registry, AST::Identifier(slots.front().front().node),
+                        AST::NamedType(registry, "Type"), params, body, {});
+                    values.push_back({Part{fn.node(), {}, {}}});
+                    continue;
+                }
+                for (size_t i = 0; i < params.size(); ++i) slots[1][i].node = params[i].name().node();
+            }
             if (p.constructor == "VariadicFunction") {
                 auto tag = registry.make("Elite.Identifier", {{AST::Value(std::string("$variadic"))}}, range);
                 slots.at(0).push_back(Part{std::move(tag), {}, {}});
