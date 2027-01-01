@@ -34,7 +34,9 @@ struct AstOrigin {
 }
 specialize AstOrigins = std.Map(Int, AstOrigin);
 specialize AstExtensions = std.Map(String, String);
+specialize ResolvedTypes = std.Map(Int, String);
 struct AstTree {
+    let resolved: ResolvedTypes;
     let nodes: AstNodes;
     let values: AstValues;
     let origins: AstOrigins;
@@ -42,7 +44,7 @@ struct AstTree {
 }
 struct AstResult { let id: Int; let error: String; }
 
-func astTree() -> AstTree { return AstTree(makeAstNodes(), makeAstValues(), makeAstOrigins(), makeAstExtensions()); }
+func astTree() -> AstTree { return AstTree(makeResolvedTypes(), makeAstNodes(), makeAstValues(), makeAstOrigins(), makeAstExtensions()); }
 func astText(field: String, text: String) -> AstValue {
     return AstValue(field, "Text", text, 0, 0, 0);
 }

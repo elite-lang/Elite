@@ -66,11 +66,40 @@ import std.strings;
     return 0;
 }
 
+@private func collectRuntime(a: Analysis, id: Int, live: Assigned, work: Symbols) -> Void {
+    if (a.meta.folded.contains(id)) { return; }
+    let fn = a.bindings.getOr(id, 0);
+    if (kindOf(a.tree, fn) == "FunctionDecl" && !a.names.metadata.contains(fn) && live.add(fn)) { work.push(fn); }
+    let node = astNode(a.tree, id);
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(a.tree, id, i);
+        if (item.child != 0) { collectRuntime(a, item.child, live, work); }
+    }
+}
+
+// Executables need only the transitive closure of the entry points. Keep
+// the full declaration set for inspection and for semantic diagnostics.
+@private func executableAnalysis(a: Analysis) -> Analysis {
+    let live = makeAssigned();
+    let work = makeSymbols();
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (declName(a.tree, fn) == "main") { live.add(fn); work.push(fn); }
+    }
+    for (let i = 0; i < work.size(); i++) {
+        let fn = work.getOr(i, 0);
+        collectRuntime(a, childOf(a.tree, fn, "body"), live, work);
+    }
+    return Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
+                    a.bindings, work, a.records, a.layouts, a.constants, a.issues);
+}
+
 func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOptions, base: SourceFile) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
     if (analyzeProject(grammar, bindings, path, a, files, base) != 0) { return 1; }
     if (options.command == "--typed-ir") { return dumpTypedIR(a, files, path); }
+    if (options.command != "--ssa" && a.meta.folded.size() > 0) { a = executableAnalysis(a); }
     let program = scalarProgram();
     let check = lowerSource(a, files, program);
     if (!check.ok) {
@@ -84,7 +113,7 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOp
         let id = sourceFunction(a, i);
         let f = program.bodies.getOr(i, scalarFlow());
         let name = "lambda";
-        if (i < a.functions.size()) { name = declName(a.tree, id); }
+        if (kindOf(a.tree, id) == "FunctionDecl") { name = declName(a.tree, id); }
         let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
         println("func @" + toString(id) + " " + name + " -> " + sig.result);
         for (let j = 0; j < f.code.size(); j++) {

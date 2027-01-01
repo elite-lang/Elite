@@ -122,6 +122,7 @@ func arraySyntax(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes) -> Strin
 
 func typeSyntax(t: AstTree, typeId: Int) -> String {
     if (typeId == 0) { return ""; }
+    if (t.resolved.contains(typeId)) { return t.resolved.getOr(typeId, ""); }
     let kind = kindOf(t, typeId);
     if (kind == "PointerType") {
         let base = childOf(t, typeId, "base");
@@ -210,7 +211,7 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
             }
             a.records.push(id);
         }
-        if (kind == "ConstDecl") { a.constants.push(id); }
+        if (kind == "ConstDecl" || kind == "VarDecl") { a.constants.push(id); }
         if (kind != "FunctionDecl") { continue; }
         let params = parameters(t, id);
         for (let k = 0; k < params.size(); k++) {
