@@ -3,6 +3,7 @@
 #include "AST/Print.h"
 #include "FixtureGrammar.h"
 #include "IR/Linear.h"
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -122,6 +123,31 @@ std::vector<Case> readCases(std::istream& file)
     return cases;
 }
 
+// Export only AST cases, preserving the same input bytes and grammar
+// selection as the C++ golden runner. Never execute command fixtures here.
+void exportAsts(const Case& test, const std::filesystem::path& directory)
+{
+    static const auto base = fixtures::compile();
+    static const auto power = fixtures::compile(true);
+    for (const auto& output : test.outputs) {
+        if (output.kind != "ast") continue;
+        const auto& input = test.inputs.at(output.input);
+        auto ast = (input.power ? power : base).parse(input.source);
+        auto actual = Elite::AST::print(*ast) + "\n";
+        if (actual != output.expected)
+            throw std::runtime_error(test.name + ": C++ AST differs from golden");
+        auto prefix = directory / (std::to_string(output.line) + (input.power ? ".Power" : ".Elite"));
+        auto write = [&](const char* suffix, const std::string& text) {
+            std::ofstream file(prefix.string() + suffix, std::ios::binary);
+            file.exceptions(std::ios::failbit | std::ios::badbit);
+            file << text;
+            file.close();
+        };
+        write(".e", input.source);
+        write(".ast", actual);
+    }
+}
+
 bool check(const Case& test, bool dump)
 {
     bool passed = true;
@@ -187,8 +213,9 @@ bool check(const Case& test, bool dump)
 
 int main(int argc, char** argv)
 {
-    if (argc < 2 || argc > 3 || (argc == 3 && std::string_view(argv[2]) != "--dump")) {
-        std::cerr << "usage: golden_test FILE [--dump]\n";
+    bool exporting = argc == 4 && std::string_view(argv[2]) == "--export-ast";
+    if (!exporting && argc != 2 && !(argc == 3 && std::string_view(argv[2]) == "--dump")) {
+        std::cerr << "usage: golden_test FILE [--dump | --export-ast DIRECTORY]\n";
         return 2;
     }
     try {
@@ -197,6 +224,10 @@ int main(int argc, char** argv)
             throw std::runtime_error("cannot open golden file");
         bool passed = true;
         for (const auto& test : readCases(file)) {
+            if (exporting) {
+                exportAsts(test, argv[3]);
+                continue;
+            }
             if (argc == 3)
                 std::cout << "#case " << test.name << '\n';
             passed &= check(test, argc == 3);

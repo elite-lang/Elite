@@ -104,7 +104,7 @@ specialize Dependencies = std.Vector(Dependency);
 struct PackageUnit { let name: String; let fileId: Int; let imports: Dependencies; }
 specialize PackageGraph = std.Vector(PackageUnit);
 
-@private func unitIndex(graph: PackageGraph, unit: String) -> Int {
+func unitIndex(graph: PackageGraph, unit: String) -> Int {
     let missing = PackageUnit("", 0, makeDependencies());
     for (let i = 0; i < graph.size(); i++) {
         let candidate = graph.getOr(i, missing);
