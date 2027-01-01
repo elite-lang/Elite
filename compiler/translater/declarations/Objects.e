@@ -97,7 +97,7 @@ func validateObject(s: Scope, owner: Int) -> Void {
             }
             let ty = annotation(t, id, "type");
             if (!knownType(s, ty) || ty == "Void") { report(a, id, "Unknown type: " + ty); return; }
-            a.types.put(id, ty);
+            noteType(a, id, ty);
         } else {
             if (kind != "FunctionDecl") { report(a, id, "Expected method in " + declName(t, owner)); return; }
             if (seen.contains(name) || kindOf(t, base) == "VarDecl") { report(a, id, "Duplicate member: " + label); return; }

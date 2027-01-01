@@ -128,7 +128,8 @@ func implode(tree: AstTree, parsed: ParseResult, text: String, file: Int, bindin
             if (repeat || (!r.bracket && r.ctor != "")) {
                 pending.push(Frame(frame.node, values.size(), true));
             }
-            let path = node.alternatives.getOr(0, makeIds());
+            if (node.alternatives.size() == 0) { continue; }
+            let path = node.alternatives.state.slots[0].box.value;
             for (let i = path.size() - 1; i >= 0; i--) {
                 pending.push(Frame(path.getOr(i, -1), 0, false));
             }

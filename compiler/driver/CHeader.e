@@ -141,7 +141,7 @@ struct HeaderTypes {
     let t = a.tree;
     let name = declName(t, fn);
     let params = parameters(t, fn);
-    if (name == "main" || privateDecl(t, fn) || a.names.metadata.contains(fn)) { return ""; }
+    if (name == "main" || privateDecl(a, fn) || a.names.metadata.contains(fn)) { return ""; }
     if (params.size() > 0 && signatureType(a, params.getOr(0, 0), "type") == "Type") { return ""; }
     let overloaded = counts.getOr(name, 0) > 1;
     if (overloaded) { name = "elite_fn_" + encodeName(name); }

@@ -3,6 +3,8 @@ import compiler.translater.Project;
 import compiler.source;
 import compiler.ir.typed.Module;
 import compiler.translater.typed.Build;
+import compiler.translater.declarations.Generics;
+import compiler.translater.declarations.Scope;
 import std.io;
 import std.strings;
 
@@ -64,11 +66,21 @@ import std.strings;
 }
 
 func dumpTypedIR(a: Analysis, files: SourceFiles, path: String) -> Int {
+    specializeInstances(a);
+    let kept = makeSymbols();
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (!inferencePolicyFunction(a, fn) || endsWith(path, "/inference/rules.e") || endsWith(path, "inference/rules.e")) {
+            kept.push(fn);
+        }
+    }
+    let view = Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.calls, a.imports, a.policies, a.tree, a.types,
+                        a.bindings, kept, a.records, a.layouts, a.constants, a.issues, a.clones, a.owners, a.lives, a.revisions, a.templates);
     let m = typedModule();
-    if (!buildTyped(a, m)) {
-        let issue = a.issues.getOr(0, Issue(0, "Cannot build Typed IR"));
+    if (!buildTyped(view, m)) {
+        let issue = view.issues.getOr(0, Issue(0, "Cannot build Typed IR"));
         if (issue.node == 0) { eprintln(path + ": " + issue.message); }
-        else { eprintln(locationOf(a, files, issue.node) + ": " + issue.message); }
+        else { eprintln(locationOf(view, files, issue.node) + ": " + issue.message); }
         return 1;
     }
     dump(m);

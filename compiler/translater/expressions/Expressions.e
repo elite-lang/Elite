@@ -7,6 +7,7 @@ import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
 import compiler.ir.typed.Model;
 import compiler.translater.declarations.Scope;
+import compiler.translater.ownership.Check;
 import compiler.typesystem.types.Types;
 import std.strings;
 
@@ -64,7 +65,7 @@ import std.strings;
         if (decl == 0 && read) { return functionReference(s, id, name, expected); }
         if (decl == 0) { return reject(s, id, "Unbound variable: " + name); }
         a.bindings.put(id, decl);
-        let ty = a.types.getOr(decl, "");
+        let ty = substitute(s, a.types.getOr(decl, ""));
         if (ty == "") { return reject(s, id, "Unresolved constant: " + name); }
         return ty;
     }
@@ -72,7 +73,7 @@ import std.strings;
     if (s.checking && read && !s.assigned.contains(decl)) {
         return reject(s, id, "possibly uninitialized variable: " + name);
     }
-    let ty = a.types.getOr(decl, "");
+    let ty = substitute(s, a.types.getOr(decl, ""));
     if (read && s.inference && !s.checking && ty == "" && expected != "" && expected != "_"
         && acceptsHint(s, decl) && !s.hints.contains(decl)) {
         s.hints.put(decl, expected);
@@ -93,7 +94,7 @@ import std.strings;
     }
     if (id != 0 && owner == "Field") { return reject(s, id, "Unknown field property: " + name); }
     if (id != 0 && owner == "Fields") { return reject(s, id, "Unknown field list property: " + name); }
-    let record = recordFor(s, owner);
+    let record = loadedRecord(s, owner);
     if (objectKind(kindOf(t, record))) {
         if (id == 0) { return ""; }
         let field = objectMember(a, record, name);
@@ -136,8 +137,10 @@ import std.strings;
     let t = a.tree;
     let selected = 0;
     let tied = false;
-    for (let i = 0; i < a.functions.size(); i++) {
-        let fn = a.functions.getOr(i, 0);
+    let operators = namedFunctions(a, op);
+    for (let i = 0; i < operators.size(); i++) {
+        let fn = operators.getOr(i, 0);
+        if (clonedFunction(a, fn)) { continue; }
         if (declName(t, fn) != op || !visibleDecl(s, fn) || hasModifier(t, fn, "comptime")) { continue; }
         let params = parameters(t, fn);
         let arity = 2;
@@ -215,7 +218,15 @@ import std.strings;
 @private func lambdaType(s: Scope, id: Int, expected: String) -> String {
     let t = s.analysis.tree;
     let params = parameters(t, id);
-    let context = fnParts(expected);
+    let target = expected;
+    // A later unconstrained visit must keep a C pointer chosen by context.
+    if (target == "" && familyName(s.analysis.types.getOr(id, "")) == "CFn") {
+        target = s.analysis.types.getOr(id, "");
+    }
+    let context = fnParts(target);
+    if (context.size() == 0 && !s.inference) {
+        return reject(s, id, "Specify Fn type or import inference");
+    }
     if (context.size() > 0 && context.size() != params.size() + 1) {
         return reject(s, id, "Lambda parameter count mismatch");
     }
@@ -247,13 +258,13 @@ import std.strings;
         for (let i = 0; i < start; i++) { outer.add(s.locals.getOr(i, 0)); }
         let slots = makeSymbols();
         collectCaptures(s, body, outer, makeAssigned(), slots);
-        if (familyName(expected) == "CFn" && slots.size() != 0) {
+        if (familyName(target) == "CFn" && slots.size() != 0) {
             return reject(s, id, "C function pointer cannot capture local variables");
         }
         s.analysis.captures.put(id, slots);
     }
     parts.push(result);
-    if (familyName(expected) == "CFn") { return appliedName(parts, "CFn"); }
+    if (familyName(target) == "CFn") { return appliedName(parts, "CFn"); }
     return appliedName(parts, "Fn");
 }
 
@@ -270,7 +281,7 @@ import std.strings;
 @private func tryArgument(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
     let trial = Analysis(a.cells, makeCaptureLayouts(), a.meta, a.names, a.rules, makeInstances(), makeNodeRefs(), a.imports, a.policies, a.tree, a.types.clone(),
-                         a.bindings.clone(), a.functions, a.records, a.layouts, a.constants, makeIssues());
+                         a.bindings.clone(), a.functions, a.records, a.layouts, a.constants, makeIssues(), a.clones, a.owners, a.lives, makeRevisions(), a.templates);
     let probe = Scope(trial, s.unit, s.visible, s.locals.clone(), s.assigned.clone(), s.result, s.inference, true, s.loops, s.arguments, s.hints.clone());
     let ty = inferExpected(probe, id, expected);
     if (trial.issues.size() > 0) { return ""; }
@@ -285,7 +296,7 @@ import std.strings;
     if (kind == "LambdaExpr" || kind == "NullLiteral") { return; }
     if (kind != "CallExpr" || !s.inference) { inferExpr(s, arg); return; }
     let nested = Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.calls, a.imports, a.policies, a.tree, a.types,
-                          a.bindings, a.functions, a.records, a.layouts, a.constants, makeIssues());
+                          a.bindings, a.functions, a.records, a.layouts, a.constants, makeIssues(), a.clones, a.owners, a.lives, a.revisions, a.templates);
     let inner = Scope(nested, s.unit, s.visible, s.locals, s.assigned, s.result,
                       s.inference, s.checking, s.loops, s.arguments, s.hints);
     let ty = inferExpr(inner, arg);
@@ -551,7 +562,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         if (!values.contains(item.child)) { inferExpected(s, arg, target); }
         if (kindOf(t, arg) == "NullLiteral") {
             if (pointerBase(target) == "") { return reject(s, arg, "Argument type mismatch: " + key); }
-            a.types.put(arg, target);
+            noteType(a, arg, target);
         }
         requireType(s, arg, a.types.getOr(arg, ""), target, "Argument type mismatch: " + key);
     }
@@ -637,7 +648,12 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         if (familyName(expected) == family) { hint = hints.getOr(i, "_"); }
         bound.put(textOf(t, params.getOr(i, 0), "name"), hint);
     }
-    let body = childOf(t, record, "body");
+    let layout = recordLayout(a, record);
+    for (let i = 0; i < layout.args.size(); i++) {
+        let key = layout.args.keyOr(i, "");
+        bound.put(key, layout.args.getOr(key, ""));
+    }
+    let body = layout.body;
     let fields = astNode(t, body);
     if (fields.count != args.size()) { return reject(s, id, "Wrong field count: " + family); }
     let used = makeAssigned();
@@ -658,7 +674,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
             arg = childOf(t, arg, "value");
         } else if (named) { return reject(s, arg, "Positional argument after named argument"); }
         if (!used.add(field)) { return reject(s, arg, "Duplicate argument: " + declName(t, field)); }
-        let pattern = annotation(t, field, "type");
+        let pattern = recordField(t, layout, field);
         let target = applyTypes(bound, pattern);
         let actual = inferExpected(s, arg, target);
         if (actual == "") { return ""; }
@@ -693,6 +709,11 @@ func typeOperand(s: Scope, id: Int) -> String {
     let label = textOf(t, id, "name");
     let alias = constantType(s, label);
     if (alias != "") { return alias; }
+    if (s.arguments.contains(label) && localId(s, label, 0) != 0) {
+        let bound = s.arguments.getOr(label, label);
+        if (bound != "" && bound != label) { return bound; }
+        return label;
+    }
     if (localId(s, label, 0) != 0) { return ""; }
     let ty = substitute(s, canonicalType(label));
     if (!knownType(s, ty)) { return ""; }
@@ -711,7 +732,8 @@ func typeOperand(s: Scope, id: Int) -> String {
     if (arg == 0) { return 0; }
     let record = recordFor(s, typeOperand(s, arg));
     if (record == 0) { return -1; }
-    let body = astNode(t, childOf(t, record, "body"));
+    let layout = recordLayout(a, record);
+    let body = astNode(t, layout.body);
     return body.count;
 }
 
@@ -878,6 +900,10 @@ func typeOperand(s: Scope, id: Int) -> String {
 @private func callType(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
     let t = a.tree;
+    let target = expected;
+    // Nested generic calls are visited again without a result hint. Reuse the
+    // type already chosen by context so a later pass does not erase it.
+    if (target == "" && a.types.getOr(id, "") != "") { target = a.types.getOr(id, ""); }
     let callee = childOf(t, id, "callee");
     let name = callName(t, callee);
     let alias = constantType(s, name);
@@ -894,8 +920,9 @@ func typeOperand(s: Scope, id: Int) -> String {
             // field still uses the indirect-call path; packages are not values.
             name = "";
             let member = textOf(t, childOf(t, callee, "member"), "name");
-            for (let i = 0; i < a.functions.size(); i++) {
-                if (!matchesFunction(s, a.functions.getOr(i, 0), member)) { continue; }
+            let members = matchingFunctions(s, member);
+            for (let i = 0; i < members.size(); i++) {
+                if (!matchesFunction(s, members.getOr(i, 0), member)) { continue; }
                 let ty = inferExpr(s, object);
                 if (pointerBase(ty) != "") { ty = pointerBase(ty); }
                 if (fieldType(s, 0, ty, member) != "") { break; }
@@ -992,12 +1019,13 @@ func typeOperand(s: Scope, id: Int) -> String {
     // Resolve visibility before inspecting arguments of an inaccessible function.
     let family = genericRecord(s, name);
     if (family < 0) { return reject(s, id, "Ambiguous record template: " + name); }
-    if (family > 0 && familyName(expected) == name && mentions(expected, "_")) { return constructRecord(s, id, family, args, expected); }
+    if (family > 0 && familyName(target) == name && mentions(target, "_")) { return constructRecord(s, id, family, args, target); }
     if (family > 0) { return constructGeneric(s, id, family, args); }
     if (name == "eval") {
         let builtinEval = true;
-        for (let i = 0; i < a.functions.size(); i++) {
-            let fn = a.functions.getOr(i, 0);
+        let evals = namedFunctions(a, name);
+        for (let i = 0; i < evals.size(); i++) {
+            let fn = evals.getOr(i, 0);
             if (declName(t, fn) == name && visibleDecl(s, fn)) { builtinEval = false; break; }
         }
         if (builtinEval) {
@@ -1031,9 +1059,12 @@ func typeOperand(s: Scope, id: Int) -> String {
         return name;
     }
     let overloads = makeSymbols();
-    for (let i = 0; i < a.functions.size(); i++) {
-        let fn = a.functions.getOr(i, 0);
-        let owner = fileOf(t, callee);
+    let owner = fileOf(t, callee);
+    let candidates = matchingFunctions(s, name);
+    if (owner != s.unit) { candidates = namedFunctions(a, name); }
+    for (let i = 0; i < candidates.size(); i++) {
+        let fn = candidates.getOr(i, 0);
+        if (clonedFunction(a, fn)) { continue; }
         if (owner != s.unit) {
             if (fileOf(t, fn) == owner && a.names.functions.getOr(fn, "") == name) { overloads.push(fn); }
         } else if (matchesFunction(s, fn, name)) { overloads.push(fn); }
@@ -1067,7 +1098,7 @@ func typeOperand(s: Scope, id: Int) -> String {
                 if (yes) { bit = Int64(1); }
                 a.names.numbers.put(id, bit);
             }
-            a.types.put(arg, "Type");
+            noteType(a, arg, "Type");
             a.bindings.put(arg, recordFor(s, ty));
             return "Bool";
         }
@@ -1087,13 +1118,32 @@ func typeOperand(s: Scope, id: Int) -> String {
             if (local == 0) {
                 let ty = typeOperand(s, arg);
                 if (ty == "") { return reject(s, arg, "Unknown type: " + label); }
-                a.types.put(arg, ty);
+                noteType(a, arg, ty);
                 return "String";
             }
             if (a.types.getOr(local, "") != "Type") {
                 return reject(s, arg, "Expected a type, use typeOf(" + label + ") for a value");
             }
         }
+    }
+    if (found == 0 && record == 0 && name == "replace" && ownsUnit(a, s.unit)) {
+        if (args.size() != 2 || kindOf(t, args.getOr(0, 0)) == "NamedArg" || kindOf(t, args.getOr(1, 0)) == "NamedArg") {
+            return reject(s, id, "replace expects a destination and a replacement value");
+        }
+        let dest = args.getOr(0, 0);
+        let destKind = kindOf(t, dest);
+        if (destKind != "Identifier" && destKind != "MemberExpr" && destKind != "IndexExpr" &&
+            !(destKind == "UnaryExpr" && textOf(t, dest, "op") == "*")) {
+            return reject(s, dest, "replace requires a managed destination");
+        }
+        let ty = inferExpr(s, dest);
+        if (!managedValue(a, dest, ty)) {
+            return reject(s, dest, "replace requires a managed destination");
+        }
+        let incoming = inferExpected(s, args.getOr(1, 0), ty);
+        if (incoming != ty) { return reject(s, args.getOr(1, 0), "Replacement type mismatch"); }
+        checkCopied(s, args.getOr(1, 0), ty);
+        return ty;
     }
     if (found == 0 && record == 0 && name != "len" && numericWidth(canonicalType(name)) == 0) {
         let reflected = reflectionResult(name);
@@ -1169,7 +1219,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         let aligned = values;
         if (named) { aligned = orderedArgs(t, fn, values, metadata); }
         if (aligned.size() < values.size()) { continue; }
-        let matchResult = candidate(s, fn, aligned, expected, found == 1, supplied);
+        let matchResult = candidate(s, fn, aligned, target, found == 1, supplied);
         if (matchResult.score < 0) { continue; }
         if (best < 0 || matchResult.score < best) {
             best = matchResult.score;
@@ -1181,6 +1231,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         } else if (matchResult.score == best) { tied = true; }
     }
     if (found == 0) { return reject(s, callee, "Unknown function: " + name); }
+    let suppliedCount = args.size();
     if (selected == 0 && found == 1) {
         if (!a.names.metadata.contains(only)) { args = runtimeArgs; }
         if (named) { args = orderedArgs(t, only, args, a.names.metadata.contains(only)); }
@@ -1201,6 +1252,23 @@ func typeOperand(s: Scope, id: Int) -> String {
             }
         }
     }
+    if (selected == 0 && found == 1 && runtimeGeneric(a, only) && explicit.size() == 1 &&
+        runtimeArgs.size() == 0 && suppliedCount == 1) {
+        let params = parameters(t, only);
+        let key = declName(t, params.getOr(0, 0));
+        let actual = explicit.getOr(0, "");
+        let homogeneous = signatureType(a, only, "result") == key && params.size() > 1;
+        for (let i = 1; homogeneous && i < params.size(); i++) {
+            if (signatureType(a, params.getOr(i, 0), "type") != key) { homogeneous = false; }
+        }
+        if (!homogeneous) { return reject(s, id, "Partial binding requires homogeneous T arguments and result"); }
+        let bound = makeTypeArgs();
+        bound.put(key, actual);
+        let parts = makeTypeParts();
+        for (let i = 1; i < params.size(); i++) { parts.push(actual); }
+        parts.push(actual);
+        return bindFunction(s, callee, only, bound, appliedName(parts, "Fn"));
+    }
     if (selected == 0) { return overloadError(s, id, name, "No matching overload: ", runtimeArgs, overloads); }
     if (tied) { return overloadError(s, id, name, "Ambiguous overload: ", runtimeArgs, overloads); }
     let selectedParams = parameters(t, selected);
@@ -1216,12 +1284,57 @@ func typeOperand(s: Scope, id: Int) -> String {
         used++;
     }
     if (receiver != 0) { a.bindings.put(childOf(t, callee, "member"), selected); }
+    if (s.checking) { checkBorrowArgs(s, id, selected, selectedArgs); }
     return bindFunction(s, callee, selected, instance, result);
+}
+
+@private func argMode(t: AstTree, site: Int) -> String {
+    let arg = site;
+    if (kindOf(t, arg) == "NamedArg") { arg = childOf(t, arg, "value"); }
+    if (kindOf(t, arg) != "UnaryExpr") { return ""; }
+    let op = textOf(t, arg, "op");
+    if (op == "ref" || op == "mut ref") { return op; }
+    return "";
+}
+
+@private func checkBorrowArgs(s: Scope, id: Int, selected: Int, args: Symbols) -> Void {
+    let t = s.analysis.tree;
+    let params = parameters(t, selected);
+    let used = 0;
+    for (let i = 0; i < params.size() && used < args.size(); i++) {
+        let param = params.getOr(i, 0);
+        if (signatureType(s.analysis, param, "type") == "Type" && !s.analysis.names.metadata.contains(selected)) { continue; }
+        let arg = args.getOr(used, 0);
+        used++;
+        let expected = borrowMode(t, childOf(t, param, "type"));
+        let actual = argMode(t, arg);
+        if (ownsUnit(s.analysis, s.unit)) {
+            let pointer = pointerBase(signatureType(s.analysis, param, "type")) != "";
+            if (expected != actual && !(expected == "" && actual != "" && pointer)) {
+                let message = "Borrow mode mismatch for " + declName(t, param);
+                if (expected != "") { message = message + ": expected " + expected; }
+                reject(s, arg, message);
+            }
+            if (expected == "" && actual != "" && pointer) { verifyLegacyPointer(s, arg, selected, param); }
+            if (expected == "" && actual == "") { checkCopied(s, arg, signatureType(s.analysis, param, "type")); }
+        } else if (expected == "mut ref") {
+            let place = arg;
+            if (kindOf(t, place) == "NamedArg") { place = childOf(t, place, "value"); }
+            if (kindOf(t, place) != "Identifier" && kindOf(t, place) != "MemberExpr" && kindOf(t, place) != "IndexExpr") {
+                reject(s, arg, "Expected writable storage for mut ref " + declName(t, param));
+            }
+        }
+    }
 }
 
 @private func bindFunction(s: Scope, id: Int, selected: Int, instance: TypeArgs, result: String) -> String {
     let a = s.analysis;
-    if (instance.size() > 0 && s.checking) {
+    let concrete = instance.size() > 0;
+    for (let i = 0; concrete && i < instance.size(); i++) {
+        let key = instance.keyOr(i, "");
+        if (instance.getOr(key, "") == "" || instance.getOr(key, "") == key) { concrete = false; }
+    }
+    if (concrete && s.checking) {
         let seen = false;
         for (let i = 0; i < a.instances.size(); i++) {
             let old = a.instances.getOr(i, specialization(0, makeTypeArgs()));
@@ -1367,7 +1480,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     if (projected != "") { obj = projected; }
     else if (partial) {
         obj = identifier(s, base, false);
-        a.types.put(base, obj);
+        noteType(a, base, obj);
     } else { obj = inferExpr(s, base); }
     let node = astNode(t, id);
     let count = node.count - 1;
@@ -1441,8 +1554,14 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (heapArray(owner)) { return true; }
     }
     let decl = a.bindings.getOr(root, 0);
-    return kindOf(t, root) == "Identifier" && kindOf(t, decl) == "VarDecl"
-        && kindOf(t, childOf(t, decl, "type")) != "ConstType";
+    if (kindOf(t, root) != "Identifier") { return false; }
+    if (kindOf(t, decl) == "Parameter") { return borrowMode(t, childOf(t, decl, "type")) == "mut ref"; }
+    if (kindOf(t, decl) != "VarDecl" && kindOf(t, decl) != "MoveDecl") { return false; }
+    if (kindOf(t, childOf(t, decl, "type")) == "ConstType") { return false; }
+    if (borrowMode(t, childOf(t, decl, "type")) == "ref") { return false; }
+    let init = childOf(t, decl, "initializer");
+    if (kindOf(t, decl) == "MoveDecl") { init = childOf(t, decl, "value"); }
+    return !(kindOf(t, init) == "UnaryExpr" && textOf(t, init, "op") == "ref");
 }
 
 @private func assignElement(s: Scope, id: Int, element: String, op: String, value: Int) -> String {
@@ -1461,7 +1580,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     let value = childOf(t, id, "value");
     if (kindOf(t, target) == "IndexExpr" && kindOf(t, childOf(t, target, "object")) != "MemberExpr") {
         let itemType = indexType(s, target, op == "=");
-        a.types.put(target, itemType);
+        noteType(a, target, itemType);
         if (!writableIndex(s, target)) { return reject(s, target, "Invalid assignment"); }
         let right = inferExpected(s, value, itemType);
         if (op != "=") { right = binaryResult(s, id, op[0:len(op) - 1], itemType, right); }
@@ -1482,46 +1601,76 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (op == "=" && kindOf(t, object) == "Identifier" && kindOf(t, recordFor(s, ty)) == "UnionDecl") {
             let member = childOf(t, projection, "member");
             a.bindings.put(object, local);
-            a.types.put(object, ty);
+            noteType(a, object, ty);
             fieldTypeName = fieldType(s, member, ty, textOf(t, member, "name"));
-            a.types.put(projection, fieldTypeName);
+            noteType(a, projection, fieldTypeName);
         } else { fieldTypeName = inferExpr(s, projection); }
         if (objectKind(kindOf(t, recordFor(s, fieldTypeName)))) {
             return reject(s, target, "Managed reassignment requires owned local storage");
         }
         let base = projection;
+        let assignedField = true;
         let throughPointer = false;
-        while (kindOf(t, base) == "MemberExpr") {
-            let member = childOf(t, base, "member");
-            let field = a.bindings.getOr(member, 0);
-            if (field == 0) { return reject(s, member, "Invalid field assignment"); }
-            if (kindOf(t, childOf(t, field, "type")) == "ConstType" && base == projection) {
-                return reject(s, member, "Invalid field assignment");
+        while (kindOf(t, base) == "MemberExpr" || kindOf(t, base) == "IndexExpr" ||
+               (kindOf(t, base) == "UnaryExpr" && textOf(t, base, "op") == "*")) {
+            if (kindOf(t, base) == "MemberExpr") {
+                let member = childOf(t, base, "member");
+                let field = a.bindings.getOr(member, 0);
+                if (field == 0 || (assignedField && kindOf(t, childOf(t, field, "type")) == "ConstType")) {
+                    return reject(s, member, "Invalid field assignment");
+                }
+                assignedField = false;
+            }
+            if (kindOf(t, base) == "UnaryExpr") {
+                let operand = childOf(t, base, "operand");
+                if (startsWith(a.types.getOr(operand, ""), "*const ")) {
+                    return reject(s, operand, "Field assignment requires a mutable local");
+                }
+                throughPointer = true;
+                base = operand;
+                continue;
             }
             let object = childOf(t, base, "object");
-            if (pointerBase(a.types.getOr(object, "")) != "") { throughPointer = true; }
+            let objectType = a.types.getOr(object, "");
+            if (startsWith(objectType, "*const ")) {
+                return reject(s, object, "Field assignment requires a mutable local");
+            }
+            if (pointerBase(objectType) != "") { throughPointer = true; }
             base = object;
         }
-        let owner = a.bindings.getOr(base, 0);
-        let baseType = a.types.getOr(base, "");
-        if (pointerBase(baseType) != "") { throughPointer = true; }
+        let root = base;
+        while (kindOf(t, root) == "MemberExpr" || kindOf(t, root) == "IndexExpr" ||
+               (kindOf(t, root) == "UnaryExpr" && textOf(t, root, "op") == "*")) {
+            if (kindOf(t, root) == "UnaryExpr") { root = childOf(t, root, "operand"); }
+            else { root = childOf(t, root, "object"); }
+        }
+        let owner = a.bindings.getOr(root, 0);
+        let baseType = a.types.getOr(root, "");
         if (pointerBase(baseType) == "" && kindOf(t, owner) == "VarDecl" &&
             kindOf(t, childOf(t, owner, "type")) == "ConstType") {
-            return reject(s, base, "Invalid assignment");
+            return reject(s, root, "Invalid assignment");
         }
-        if (startsWith(baseType, "*const ") || (!throughPointer && pointerBase(baseType) == "" &&
-            (kindOf(t, base) != "Identifier" || (kindOf(t, owner) != "VarDecl" && kindOf(t, owner) != "OOClassDecl")))) {
-            return reject(s, base, "Field assignment requires a mutable local");
+        if (startsWith(baseType, "*const ") || (!throughPointer &&
+            (kindOf(t, root) != "Identifier" ||
+             (kindOf(t, owner) != "VarDecl" && kindOf(t, owner) != "MoveDecl" &&
+              kindOf(t, owner) != "Parameter" && kindOf(t, owner) != "OOClassDecl") ||
+             kindOf(t, childOf(t, owner, "type")) == "ConstType"))) {
+            return reject(s, root, "Field assignment requires a mutable local");
+        }
+        if (!throughPointer && kindOf(t, owner) == "Parameter") {
+            if (ownsUnit(a, s.unit)) { return reject(s, base, "ownership: cannot write through read-only access"); }
+            return reject(s, base, "Invalid assignment");
         }
         if (indexed) {
             if (arrayElement(fieldTypeName) == "") { return reject(s, target, "Invalid array index"); }
             fieldTypeName = indexType(s, target, true, fieldTypeName);
-            a.types.put(target, fieldTypeName);
+            noteType(a, target, fieldTypeName);
         }
         let rhs = inferExpected(s, value, fieldTypeName);
         if (op != "=") { rhs = binaryType(op[0:len(op) - 1], fieldTypeName, rhs, s.inference); }
         if (rhs == "") { return reject(s, id, "Invalid field assignment"); }
         requireType(s, value, rhs, fieldTypeName, "Field assignment type mismatch");
+        checkCopied(s, value, fieldTypeName);
         s.assigned.add(owner);
         return fieldTypeName;
     }
@@ -1536,7 +1685,19 @@ func typeOperand(s: Scope, id: Int) -> String {
     if (sliceElement(expected) != "") { return reject(s, id, "Cannot rebind a borrowed slice"); }
     let decl = a.bindings.getOr(target, 0);
     if (decl == 0) { return ""; }
-    if (kindOf(t, decl) == "Parameter") { return reject(s, target, "Invalid assignment"); }
+    if (kindOf(t, decl) == "Parameter") {
+        let mode = borrowMode(t, childOf(t, decl, "type"));
+        if (mode != "mut ref") { return reject(s, target, "Invalid assignment"); }
+    }
+    if (kindOf(t, decl) == "VarDecl" || kindOf(t, decl) == "MoveDecl") {
+        let mode = borrowMode(t, childOf(t, decl, "type"));
+        let init = childOf(t, decl, "initializer");
+        if (kindOf(t, decl) == "MoveDecl") { init = childOf(t, decl, "value"); }
+        if (mode == "ref" || (kindOf(t, init) == "UnaryExpr" && textOf(t, init, "op") == "ref")) {
+            if (ownsUnit(a, s.unit)) { return reject(s, target, "ownership: cannot write through read-only access"); }
+            return reject(s, target, "Invalid assignment");
+        }
+    }
     if (kindOf(t, decl) == "ConstDecl") { return reject(s, target, "Cannot assign to constant"); }
     let declared = annotation(t, decl, "type");
     if (kindOf(t, childOf(t, decl, "type")) == "ConstType") { return reject(s, target, "Cannot assign to read-only storage"); }
@@ -1554,11 +1715,12 @@ func typeOperand(s: Scope, id: Int) -> String {
         let joined = commonType(expected, actual, true);
         if (joined == "" && actual != "") {
             report(a, decl, "Cannot infer type: " + declName(t, decl));
-        } else if (joined != "") { a.types.put(decl, joined); expected = joined; }
+        } else if (joined != "") { noteType(a, decl, joined); expected = joined; }
     }
     requireType(s, value, actual, expected, "Invalid assignment");
+    checkCopied(s, value, expected);
     s.assigned.add(decl);
-    a.types.put(target, expected);
+    noteType(a, target, expected);
     return expected;
 }
 
@@ -1611,7 +1773,20 @@ func typeOperand(s: Scope, id: Int) -> String {
     }
     if (kind == "NewExpr" && childOf(t, id, "dimensions") == 0) {
         let ty = annotation(t, id, "type");
-        if (kindOf(t, recordFor(s, ty)) != "UnionDecl") {
+        let record = recordFor(s, ty);
+        let declared = kindOf(t, record);
+        if (declared == "StructDecl" || declared == "RecordSpecialization") {
+            let args = makeSymbols();
+            let node = astNode(t, id);
+            for (let i = 0; i < node.count; i++) {
+                let item = astAt(t, id, i);
+                if (item.field == "arguments") { args.push(item.child); }
+            }
+            if (checkRecordArgs(s, id, record, args) == "") { return ""; }
+            s.analysis.bindings.put(id, record);
+            return "*" + ty;
+        }
+        if (declared != "UnionDecl") {
             let init = childOf(t, id, "arguments");
             let extra = astGet(t, id, "arguments", 1);
             let record = recordFor(s, ty);
@@ -1703,6 +1878,7 @@ func typeOperand(s: Scope, id: Int) -> String {
             let stmt = item.child;
             if (kindOf(t, stmt) == "VarDecl") {
                 let init = childOf(t, stmt, "initializer");
+                if (childOf(t, stmt, "type") != 0) { resolveAnnotations(s, childOf(t, stmt, "type")); }
                 let ty = annotation(t, stmt, "type");
                 let actual = inferExpected(s, init, ty);
                 if (ty == "") { ty = actual; }
@@ -1722,7 +1898,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         // literal, including each arm of a conditional expression.
         if (kindOf(t, tail) == "IntLiteral" && argumentCost(s, tail, result, expected) == 1) {
             result = expected;
-            s.analysis.types.put(tail, result);
+            noteType(s.analysis, tail, result);
         }
         while (s.locals.size() > start) {
             let index = s.locals.size() - 1;
@@ -1773,11 +1949,16 @@ func typeOperand(s: Scope, id: Int) -> String {
     if (kind == "BinaryExpr") {
         let left = childOf(t, id, "left");
         let right = childOf(t, id, "right");
-        if ((op == "==" || op == "!=") && s.arguments.size() > 0 &&
-            (s.arguments.contains(textOf(t, left, "name")) || s.arguments.contains(textOf(t, right, "name"))) &&
-            typeOperand(s, left) != "" && typeOperand(s, right) != "") {
-            s.analysis.types.put(left, "Type");
-            s.analysis.types.put(right, "Type");
+        if ((op == "==" || op == "!=") && typeOperand(s, left) != "" && typeOperand(s, right) != "") {
+            let x = typeOperand(s, left);
+            let y = typeOperand(s, right);
+            noteType(s.analysis, left, "Type");
+            noteType(s.analysis, right, "Type");
+            if (s.checking && !s.arguments.contains(x) && !s.arguments.contains(y)) {
+                let bit = Int64(0);
+                if ((x == y) == (op == "==")) { bit = Int64(1); }
+                s.analysis.names.numbers.put(id, bit);
+            }
             return "Bool";
         }
         let x = "";
@@ -1806,7 +1987,12 @@ func typeOperand(s: Scope, id: Int) -> String {
         if ((kindOf(t, right) == "IntLiteral" || (kindOf(t, right) == "UnaryExpr" && textOf(t, right, "op") == "-" &&
             kindOf(t, childOf(t, right, "operand")) == "IntLiteral")) && argumentCost(s, right, y, x) == 1) { y = x; }
         let result = binaryResult(s, id, op, x, y);
-        if (result == "") { return reject(s, id, "Invalid operands for " + op + ": " + x + ", " + y); }
+        if (result == "") {
+            if (x == y && numericWidth(x) == 0 && !floating(x) && x != "String") {
+                return reject(s, id, "Expected equal numeric types after conversion");
+            }
+            return reject(s, id, "Invalid operands for " + op + ": " + x + ", " + y);
+        }
         return result;
     }
     if (kind == "UnaryExpr" || kind == "PostfixExpr") {
@@ -1829,15 +2015,26 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (op == "&" && kindOf(t, operand) == "MemberExpr" && ty != "") {
             let root = operand;
             let readonly = false;
-            while (kindOf(t, root) == "MemberExpr") {
-                let field = s.analysis.bindings.getOr(childOf(t, root, "member"), 0);
-                if (kindOf(t, childOf(t, field, "type")) == "ConstType") { readonly = true; }
+            let indexed = false;
+            while (kindOf(t, root) == "MemberExpr" || kindOf(t, root) == "IndexExpr") {
+                if (kindOf(t, root) == "MemberExpr") {
+                    let field = s.analysis.bindings.getOr(childOf(t, root, "member"), 0);
+                    if (field == 0 || kindOf(t, childOf(t, field, "type")) == "ConstType") { readonly = true; }
+                } else {
+                    indexed = true;
+                    let owner = s.analysis.types.getOr(childOf(t, root, "object"), "");
+                    if (sliceElement(owner) != "") {
+                        return reject(s, id, "Cannot take a raw address through a borrowed slice");
+                    }
+                    if (!writableIndex(s, root)) { readonly = true; }
+                }
                 root = childOf(t, root, "object");
             }
             let base = s.analysis.types.getOr(root, "");
             let decl = s.analysis.bindings.getOr(root, 0);
-            if (!readonly && !startsWith(base, "*const ") && (pointerBase(base) != "" ||
-                (kindOf(t, decl) == "VarDecl" && kindOf(t, childOf(t, decl, "type")) != "ConstType"))) {
+            if (!readonly && !startsWith(base, "*const ") && (pointerBase(base) != "" || indexed ||
+                ((kindOf(t, decl) == "VarDecl" || kindOf(t, decl) == "MoveDecl") &&
+                 kindOf(t, childOf(t, decl, "type")) != "ConstType"))) {
                 return "*" + ty;
             }
             return "*const " + ty;
@@ -1846,6 +2043,11 @@ func typeOperand(s: Scope, id: Int) -> String {
             let decl = s.analysis.bindings.getOr(operand, 0);
             if (kindOf(t, decl) == "VarDecl" && kindOf(t, childOf(t, decl, "type")) != "ConstType") { return "*" + ty; }
             return "*const " + ty;
+        }
+        if (op == "ref" || op == "mut ref") {
+            if (!ownsUnit(s.analysis, s.unit) && s.checking) { return reject(s, id, "Borrow requires import ownership"); }
+            if (ty == "") { return ""; }
+            return ty;
         }
         if (op == "!" && ty == "Bool") { return ty; }
         if ((op == "++" || op == "--") && pointerBase(ty) != "" && pointerBase(ty) != "Void") {
@@ -1873,7 +2075,10 @@ func typeOperand(s: Scope, id: Int) -> String {
                 }
                 let decl = s.analysis.bindings.getOr(root, 0);
                 if (kind == "PostfixExpr" && kindOf(t, decl) == "OOClassDecl" && root != operand) { return ty; }
-                if (kindOf(t, decl) == "VarDecl" && kindOf(t, childOf(t, decl, "type")) != "ConstType") { return ty; }
+                let rootType = s.analysis.types.getOr(root, "");
+                if (kindOf(t, decl) == "Parameter" && pointerBase(rootType) != "" && !startsWith(rootType, "*const ")) { return ty; }
+                if ((kindOf(t, decl) == "VarDecl" || kindOf(t, decl) == "MoveDecl") &&
+                    kindOf(t, childOf(t, decl, "type")) != "ConstType") { return ty; }
             }
         }
         if (ty != "" && kind == "UnaryExpr") {
@@ -1897,7 +2102,7 @@ func inferExpected(s: Scope, id: Int, expected: String, initializerOwner: Int = 
             return reject(s, id, "Cannot store a borrowed slice in an owning value");
         }
     }
-    s.analysis.types.put(id, result);
+    noteType(s.analysis, id, result);
     return result;
 }
 
@@ -1905,14 +2110,21 @@ func inferExpected(s: Scope, id: Int, expected: String, initializerOwner: Int = 
 @private func functionReference(s: Scope, id: Int, name: String, expected: String) -> String {
     let a = s.analysis;
     let t = a.tree;
+    let target = expected;
+    // Argument prepass infers function names without a formal type. Keep the
+    // C pointer selected by the call so the next pass does not widen it to Fn.
+    if (target == "" && familyName(a.types.getOr(id, "")) == "CFn") {
+        target = a.types.getOr(id, "");
+    }
     let found = false;
     let tied = false;
     let selected = 0;
     let result = "";
     let instance = makeTypeArgs();
-    for (let i = 0; i < a.functions.size(); i++) {
-        let fn = a.functions.getOr(i, 0);
-        if (!matchesFunction(s, fn, name)) { continue; }
+    let references = matchingFunctions(s, name);
+    for (let i = 0; i < references.size(); i++) {
+        let fn = references.getOr(i, 0);
+        if (clonedFunction(a, fn) || !matchesFunction(s, fn, name)) { continue; }
         found = true;
         let params = parameters(t, fn);
         let parts = makeTypeParts();
@@ -1925,11 +2137,11 @@ func inferExpected(s: Scope, id: Int, expected: String, initializerOwner: Int = 
         }
         parts.push(signatureType(a, fn, "result"));
         let signature = appliedName(parts, "Fn");
-        if (familyName(expected) == "CFn") {
+        if (familyName(target) == "CFn") {
             if (hasModifier(t, fn, "$variadic")) { continue; }
             signature = appliedName(parts, "CFn");
         }
-        if (expected != "" && !matchShape(bound, signature, expected)) { continue; }
+        if (target != "" && !matchShape(bound, signature, target)) { continue; }
         let valid = true;
         for (let j = 0; j < params.size(); j++) {
             let p = params.getOr(j, 0);
@@ -1979,8 +2191,8 @@ specialize MatchKeys = std.Set(Int64);
     if (!valid) { reject(s, pattern, "Match pattern type mismatch"); return false; }
     if (!seen.add(number)) { reject(s, pattern, "Duplicate match pattern"); return false; }
     if (s.checking) {
-        s.analysis.types.put(literal, subject);
-        s.analysis.types.put(pattern, subject);
+        noteType(s.analysis, literal, subject);
+        noteType(s.analysis, pattern, subject);
     }
     return true;
 }

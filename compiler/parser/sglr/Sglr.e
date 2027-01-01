@@ -28,6 +28,8 @@ specialize SyntaxScopes = std.Vector(SyntaxRange);
     return !limited;
 }
 
+specialize FollowMap = std.Map(String, BitSet);
+
 struct Machine {
     let scopes: SyntaxScopes;
     let table: LR;
@@ -36,10 +38,36 @@ struct Machine {
     let forest: Forest;
     let input: StringView;
     let budget: Int;
+    let follow: FollowMap;
+    let spareFollow: BitSet;
+}
+
+@private func buildFollow(forbidden: SdfNames) -> FollowMap {
+    let follow = makeFollowMap();
+    for (let i = 0; i < forbidden.size(); i++) {
+        let key = forbidden.getOr(i, "");
+        let cut = -1;
+        let text = view(key);
+        for (let j = 0; j < text.length; j++) {
+            if (Int(text.data[j]) == 32) { cut = j; }
+        }
+        if (cut < 0) { continue; }
+        let parsed = parseInt(key[cut + 1:len(key)]);
+        if (!parsed.ok || parsed.value < 0 || parsed.value > 255) { continue; }
+        let sort = key[0:cut];
+        let bits = bitSet(256);
+        if (follow.contains(sort)) { bits = follow.getOr(sort, bits); }
+        else { follow.put(sort, bits); }
+        add(bits, parsed.value);
+    }
+    return follow;
 }
 
 @private func stackAt(m: Machine, index: Int) -> StackTop {
-    return m.stacks.getOr(index, StackTop(-1, -1, makeEdges()));
+    if (index < 0 || index >= m.stacks.size()) {
+        return StackTop(-1, -1, makeEdges());
+    }
+    return m.stacks.state.slots[index].box.value;
 }
 
 @private func connect(m: Machine, front: Frontier, state: Int, prev: Int, node: Int) -> Bool {
@@ -52,7 +80,7 @@ struct Machine {
     let top = stackAt(m, index);
     let i = 0;
     while (i < top.edges.size()) {
-        let edge = top.edges.getOr(i, StackEdge(-1, -1));
+        let edge = top.edges.state.slots[i].box.value;
         if (edge.prev == prev && edge.node == node) { return false; }
         if (edge.prev > prev || (edge.prev == prev && edge.node > node)) { break; }
         i++;
@@ -68,7 +96,7 @@ struct Machine {
         // New edges may arrive during a nullable reduction. The outer fixed
         // point revisits this stack even if an insertion precedes our cursor.
         for (let i = 0; i < stack.edges.size(); i++) {
-            let edge = stack.edges.getOr(i, StackEdge(-1, -1));
+            let edge = stack.edges.state.slots[i].box.value;
             path.push(edge.node);
             if (reducePath(m, front, id, r, edge.prev, path)) { changed = true; }
             path.removeAt(path.size() - 1);
@@ -91,7 +119,6 @@ struct Machine {
 
 @private func saturate(m: Machine, front: Frontier, byte: Int) -> Void {
     let path = makeIds();
-    let suffix = " " + toString(byte);
     let changed = true;
     while (changed) {
         changed = false;
@@ -102,7 +129,7 @@ struct Machine {
             for (let j = 0; j < row.reductions.size(); j++) {
                 let id = row.reductions.getOr(j, -1);
                 let r = sdfRuleAt(m.table.grammar.rules, id);
-                if (byte >= 0 && m.table.grammar.forbidden.contains(r.sort + suffix)) { continue; }
+                if (byte >= 0 && m.follow.contains(r.sort) && contains(m.follow.getOr(r.sort, m.spareFollow), byte)) { continue; }
                 if (reducePath(m, front, id, r, top, path)) { changed = true; }
             }
         }
@@ -119,7 +146,7 @@ struct Machine {
         if (!row.accept) { continue; }
         let top = stackAt(m, front.stacks.getOr(state, -1));
         for (let j = 0; j < top.edges.size(); j++) {
-            let edge = top.edges.getOr(j, StackEdge(-1, -1));
+            let edge = top.edges.state.slots[j].box.value;
             if (edge.prev != 0) { continue; }
             let n = nodeAt(m.forest, edge.node);
             if (cost < 0 || n.cost < cost || (n.cost == cost && n.skipped < skipped)) {
@@ -134,8 +161,9 @@ struct Machine {
 }
 
 func runSglr(t: LR, text: String, budget: Int, scopes: SyntaxScopes) -> ParseResult {
-    let m = Machine(scopes, t, prepareFilters(t), makeStackNodes(), makeForest(), view(text), budget);
-    let active = Frontier(0, makeIntMap(), makeNamesToId());
+    let m = Machine(scopes, t, prepareFilters(t), makeStackNodes(), makeForest(), view(text), budget,
+                    buildFollow(t.grammar.forbidden), bitSet(0));
+    let active = Frontier(0, makeIntMap(), makePackRules(), makePackBegins(), makePackNodes());
     active.stacks.put(0, 0);
     m.stacks.push(StackTop(0, 0, makeEdges()));
     for (let pos = 0; pos <= len(text); pos++) {
@@ -148,7 +176,7 @@ func runSglr(t: LR, text: String, budget: Int, scopes: SyntaxScopes) -> ParseRes
                 return ParseResult(t, pos, roots, kept);
             }
         }
-        let next = Frontier(pos + 1, makeIntMap(), makeNamesToId());
+        let next = Frontier(pos + 1, makeIntMap(), makePackRules(), makePackBegins(), makePackNodes());
         for (let i = 0; i < active.stacks.size(); i++) {
             let state = active.stacks.keyOr(i, -1);
             let row = rowAt(t.rows, state);

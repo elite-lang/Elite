@@ -622,7 +622,7 @@ struct SyntaxEdit {
         let declared = declName(t, fn);
         if (owner == unit && name == declared) { return fn; }
         let key = toString(unit) + ":" + toString(owner);
-        if (!s.names.imports.contains(key) || privateDecl(t, fn)) { continue; }
+        if (!s.names.imports.contains(key) || s.names.hidden.contains(fn) || hasModifier(t, fn, "private")) { continue; }
         let qualifier = s.names.imports.getOr(key, "");
         if (name == declared || name == qualifier + "." + declared) {
             if (found != 0) { return -1; }
