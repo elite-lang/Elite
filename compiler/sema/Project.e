@@ -1,3 +1,4 @@
+import compiler.sema.Reflection;
 import compiler.ast;
 import compiler.grammar;
 import compiler.parser;
@@ -92,6 +93,8 @@ func analyzeProject(grammar: Grammar, grammarPath: String, entry: String, a: Ana
             members.add(imported.fileId);
             qualifiers.put(dep.qualifier, members);
         }
+        bindRequirements(a, root, unit, graph);
+        if (a.issues.size() > 0) { break; }
         prepareRecords(a, root, visible, qualifiers);
         if (a.issues.size() > 0) { break; }
         if (!trusted.contains(unit.fileId)) { checkUnit(a, root, visible); }

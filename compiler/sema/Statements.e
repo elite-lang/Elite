@@ -16,6 +16,8 @@ import std.strings;
     let t = a.tree;
     let init = childOf(t, id, "initializer");
     let declared = substitute(s, annotation(t, id, "type"));
+    let typeId = childOf(t, id, "type");
+    if (kindOf(t, typeId) == "ConstType") { declared = substitute(s, annotation(t, typeId, "base")); }
     let actual = "";
     let hint = declared;
     if (s.inference && (declared == "" || mentions(declared, "_"))) {
@@ -32,7 +34,7 @@ import std.strings;
             ty = joined;
         }
     } else if (s.inference && mentions(ty, "_")) {
-        if (init == 0) { reject(s, id, "Cannot infer type: " + declName(t, id)); }
+        if (init == 0) { actual = s.hints.getOr(id, ""); }
         else if (!matchShape(makeTypeArgs(), ty, actual)) { reject(s, id, "Partial type mismatch"); }
         ty = actual;
     } else if (!knownType(s, ty)) {
@@ -200,6 +202,9 @@ import std.strings;
 @private func checkFunction(a: Analysis, fn: Int, visible: Assigned, inference: Bool, actual: TypeArgs) -> Void {
     let t = a.tree;
     let params = parameters(t, fn);
+    // Reflected predicates are validated at the constraint use site.
+    if (hasModifier(t, fn, "comptime") && params.size() > 0 &&
+        annotation(t, params.getOr(0, 0), "type") == "Type" && annotation(t, fn, "result") == "Bool") { return; }
     let generic = false;
     let result = annotation(t, fn, "result");
     if (actual.size() == 0) {
@@ -211,9 +216,9 @@ import std.strings;
             let key = declName(t, param);
             if (seen.contains(key)) { report(a, param, "Duplicate type parameter: " + key); return; }
             seen.put(key, key);
-            let used = mentions(result, key);
+            let used = mentions(result, key, false);
             for (let j = 0; j < params.size(); j++) {
-                if (mentions(annotation(t, params.getOr(j, 0), "type"), key)) { used = true; }
+                if (mentions(annotation(t, params.getOr(j, 0), "type"), key, false)) { used = true; }
             }
             if (!used) { report(a, fn, "Cannot infer unused type parameter: " + key); return; }
         }
@@ -329,6 +334,13 @@ func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Quali
     let layout = recordLayout(s.analysis, id);
     let body = layout.body;
     let node = astNode(t, body);
+    let params = parameters(t, id);
+    let placeholders = makeTypeArgs();
+    for (let i = 0; i < params.size(); i++) {
+        let key = textOf(t, params.getOr(i, 0), "name");
+        if (placeholders.contains(key)) { reject(s, id, "Duplicate type parameter: " + key); return; }
+        placeholders.put(key, key);
+    }
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, body, i);
         let field = item.child;
@@ -346,7 +358,7 @@ func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Quali
         }
         let ty = recordField(t, layout, field);
         if (ty == "Void") { reject(s, id, "Void field: " + name); return; }
-        if (!knownType(s, ty)) {
+        if (!knownPattern(s, ty, placeholders)) {
             reject(s, field, "Unknown type: " + ty);
             return;
         }
@@ -370,6 +382,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned) -> Void {
         let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
         if (kind == "ImportDecl" && textOf(t, id, "path") == "inference") { inference = true; }
         if (kind == "ConstDecl") { local(s, id, 0); }
+        if (kind == "GenericStructDecl") { checkRecord(s, id); }
         if (kind == "StructDecl" || kind == "RecordSpecialization") {
             checkRecord(s, id);
             if (recursiveLayout(s, id, makeAssigned(), done)) { report(a, id, "Recursive value field in " + declName(t, id)); }
@@ -401,7 +414,7 @@ func checkInstances(a: Analysis) -> Void {
             let id = a.constants.getOr(j, 0);
             local.types.put(id, a.types.getOr(id, ""));
         }
-        let isolated = Analysis(a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
+        let isolated = Analysis(a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
                                 a.functions, a.records, a.layouts, a.constants, a.issues);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }

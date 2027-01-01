@@ -21,8 +21,11 @@ specialize ImportsByFile = std.Map(Int, Assigned);
 struct RecordLayout { let body: Int; let args: TypeArgs; }
 specialize RecordLayouts = std.Map(Int, RecordLayout);
 specialize Qualifiers = std.Map(String, Assigned);
+struct ReflectedRule { let kind: String; let field: String; let expected: String; let fn: Int; }
+specialize ReflectedRules = std.Map(Int, ReflectedRule);
 
 struct Analysis {
+    let rules: ReflectedRules;
     let instances: Instances;
     let imports: ImportsByFile;
     let policies: Assigned;
@@ -37,7 +40,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
+    return Analysis(makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {
@@ -85,7 +88,7 @@ func typeSyntax(t: AstTree, typeId: Int) -> String {
             let arg = astAt(t, typeId, i);
             if (arg.field == "arguments") { parts.push(typeSyntax(t, arg.child)); }
         }
-        return application(family, parts);
+        return appliedName(parts, family);
     }
     if (kindOf(t, typeId) == "ArrayType") {
         let element = childOf(t, typeId, "element");
@@ -116,10 +119,14 @@ func parameters(t: AstTree, id: Int) -> Symbols {
 }
 
 func privateDecl(t: AstTree, id: Int) -> Bool {
+    return hasModifier(t, id, "private");
+}
+
+func hasModifier(t: AstTree, id: Int, modifier: String) -> Bool {
     let node = astNode(t, id);
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
-        if (item.field == "modifiers" && textOf(t, item.child, "name") == "private") { return true; }
+        if (item.field == "modifiers" && textOf(t, item.child, "name") == modifier) { return true; }
     }
     return false;
 }
@@ -244,22 +251,27 @@ func resolveFamily(s: Scope, name: String, visible: Assigned, local: Bool) -> In
 }
 
 func knownType(s: Scope, name: String) -> Bool {
+    return knownPattern(s, name, makeTypeArgs());
+}
+
+func knownPattern(s: Scope, name: String, variables: TypeArgs) -> Bool {
+    if (variables.contains(name)) { return true; }
     let element = arrayElement(name);
-    if (element != "") { return element != "Void" && knownType(s, element); }
+    if (element != "") { return element != "Void" && knownPattern(s, element, variables); }
     let base = pointerBase(name);
-    if (base != "") { return knownType(s, base); }
-    let parts = applicationParts(name);
+    if (base != "") { return knownPattern(s, base, variables); }
+    let family = familyName(name);
+    let parts = typeParts(name);
+    if (family != "" && family != "Fn") {
+        let record = genericRecord(s, family);
+        if (kindOf(s.analysis.tree, record) != "GenericStructDecl") { return false; }
+        let params = parameters(s.analysis.tree, record);
+        if (parts.size() != params.size()) { return false; }
+    }
     if (parts.size() > 0) {
-        let family = applicationName(name);
-        if (family != "Fn") {
-            let id = genericRecord(s, family);
-            if (id <= 0) { return false; }
-            let params = parameters(s.analysis.tree, id);
-            if (params.size() != parts.size()) { return false; }
-        }
         for (let i = 0; i < parts.size(); i++) {
             let part = parts.getOr(i, "");
-            if (!knownType(s, part) || (part == "Void" && (family != "Fn" || i + 1 < parts.size()))) { return false; }
+            if (!knownPattern(s, part, variables) || (part == "Void" && (family != "Fn" || i + 1 < parts.size()))) { return false; }
         }
         return true;
     }

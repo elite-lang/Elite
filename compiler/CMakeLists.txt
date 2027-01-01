@@ -14,7 +14,7 @@ set(driver "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap")
 add_custom_command(OUTPUT "${driver}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
     COMMAND "${seed}" --build "${CMAKE_CURRENT_SOURCE_DIR}" -o "${driver}"
-    DEPENDS ${seed_dependency} ${sources} "${PROJECT_SOURCE_DIR}/library/compiler/loader.e"
+    DEPENDS ${seed_dependency} ${sources} "${PROJECT_SOURCE_DIR}/library/compiler/loader.e" "${PROJECT_SOURCE_DIR}/library/inference/rules.e"
     COMMENT "Building the Elite bootstrap driver"
     VERBATIM)
 add_custom_target(elite_bootstrap ALL DEPENDS "${driver}")
