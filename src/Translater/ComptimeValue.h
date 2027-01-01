@@ -12,6 +12,9 @@ class Translation;
 struct Generation;
 
 namespace CT {
+// An arena-borrowed, immutable handle. Distinct from a residual value.
+struct Node { const IR::IRNode* value; };
+
 struct Syntax {
     AST::Syntax fragment;
     std::shared_ptr<Translation> environment;
@@ -19,8 +22,33 @@ struct Syntax {
     std::string parentKind, parentField;
     std::shared_ptr<const Generation> generation;
 };
-struct Fields { const IR::StructType* record; };
-struct Field { const IR::StructType* record; size_t index; };
+struct Field {
+    std::string name;
+    const IR::Type* type;
+    const IR::StructType* record = nullptr;
+    size_t index = 0;
+    bool writable = true;
+};
+
+struct Fields {
+    const IR::StructType* record = nullptr;
+    // Copies share an append-only tail but each sees only its own prefix.
+    std::shared_ptr<std::vector<Field>> tail;
+    size_t count = 0;
+    size_t baseSize() const {
+        return record ? record->context.definition(record->symbol).fields.size() : 0;
+    }
+    size_t size() const { return baseSize() + count; }
+    Field at(size_t i) const {
+        auto base = baseSize();
+        if (i < base) {
+            auto f = record->context.definition(record->symbol).fields[i];
+            return {f->name, &f->type, record, i, f->writable};
+        }
+        if (i - base >= count) throw std::invalid_argument("Field index out of bounds");
+        return tail->at(i - base);
+    }
+};
 
 struct ConstraintValue { std::function<bool(const IR::Type&)> matches; };
 using ConstraintList = std::vector<ConstraintValue>;
@@ -30,7 +58,7 @@ using Storage = std::shared_ptr<Aggregate>;
 // The interpreter uses native scalars while evaluating arithmetic.
 using Value = std::variant<std::monostate, int64_t, double, bool, std::string,
                            const IR::Type*, Syntax, const IR::FunctionSymbol*,
-                           Fields, Field, Storage, const IR::ValueExpr*, ConstraintValue, ConstraintList>;
+                           Fields, Field, Node, Storage, const IR::ValueExpr*, ConstraintValue, ConstraintList>;
 
 // A binding owns a value, including the permission to rebind it. Copies
 // made by quote retain the old value even after the original is assigned.

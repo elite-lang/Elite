@@ -132,9 +132,12 @@ private:
     Translation* insertionSite = nullptr; // Runtime path to enclosing closures.
     const IR::PlaceExpr& reference(AST::Expr, const IR::VariableSymbol&);
     std::map<const IR::VariableSymbol*, const IR::ParameterSymbol*> captured;
-    Run* generator(const std::string&, const std::string& qualifier = {}, bool types = false);
+    enum class GeneratorKind { Syntax, Type, Metadata };
+    Run* generator(const std::string&, const std::string& qualifier = {},
+                   GeneratorKind kind = GeneratorKind::Syntax) const;
     using Fields = CT::Fields;
     using Field = CT::Field;
+    Fields appendField(Fields, AST::CallExpr);
     using Pack = CT::Storage;
     using Meta = CT::Value;
     bool metadata(AST::TypeExpr) const;
@@ -151,6 +154,11 @@ private:
     bool matchesMeta(AST::TypeExpr, const Meta&);
     const IR::Type& reflectionTarget(AST::Expr);
     std::optional<Meta> reflect(AST::Expr);
+    CT::Node irFunction(AST::Expr);
+    CT::Node irChild(CT::Node, size_t);
+    Meta irProperty(CT::Node, const std::string&);
+    Meta irMethod(CT::Node, const std::string&, AST::CallExpr);
+    void chargeIR();
     bool shadowsBuiltin(const std::string&) const;
     const Meta* constant(const std::string&) const;
     const IR::Type* namedType(const std::string&);

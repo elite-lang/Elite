@@ -2,6 +2,8 @@
 
 | 库 | 入口 | 示例 |
 | --- | --- | --- |
+| [已绑定代码](compiler/README.md#compilerir) | `import compiler.ir;` | [检查与改写函数副本](../examples/compiler/typed.e) |
+| [代码描述](compiler/README.md) | `import compiler.model;` | [读取函数和类型](../examples/compiler/inspect.e) |
 | [标准库](std/README.md) | `import std;`，也可按模块导入 | [容器与 IO](../examples/stdlib/stdlib.e) |
 | [对象系统](oo) | `import library.oo;`，声明语法见 [oo.sdf3](oo.sdf3) | [对象](../examples/oo/objects.e)、[接口](../examples/oo/interfaces.e) |
 | [变体](variant) | `import syntax library.variant;`，见 [variant.sdf3](variant.sdf3) | [匹配](../examples/basics/variant.e) |

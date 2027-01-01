@@ -585,6 +585,25 @@ the pointer. Copying, returning, forwarding or deleting it prevents conversion.
 This applies to direct calls between source files. Raw pointer arguments retain
 their ordinary semantics.
 
+### Inspect bound functions
+
+Import [compiler.ir](../library/compiler/README.md#compilerir) and use
+`irFunction(irOf(compute))` for a uniquely named concrete runtime function.
+The [example](../examples/compiler/typed.e) compares a direct call with its
+target by symbol identity and replaces one argument in a verified copy.
+The compiler still emits the original function. Handles belong to the current
+compilation and cannot inspect a definition that is still being built.
+
+### Inspect code through Elite records
+
+Import [compiler.model](../library/compiler/README.md) to inspect a quoted
+function, its parameters and body, call arguments and binary expressions.
+The [example](../examples/compiler/inspect.e) extracts an argument without
+resolving the callee. Source annotations retain their `Syntax`. Semantic
+descriptions such as `fieldAt(describeRecord(T), 0).valueType` retain the
+actual type in `identity`. These records are compile-time values. Importing
+the library from ELP also restores the metadata record declarations.
+
 ### Inspect and rewrite syntax
 
 A `Syntax` value preserves a tree and its lexical bindings. Use `quote { ... }`
@@ -764,7 +783,7 @@ literals and inserted trees are left intact. Duplicate or unused keys fail.
 
 ### Compile-time evaluation
 
-Use `const` for an immutable scalar binding at file or block scope. Use
+Use `const` for an immutable compile-time binding at file or block scope. Use
 `eval(expression)` to require a compile-time result inside a runtime expression.
 The built-in takes one positional expression. Translation fails if the result
 depends on runtime input. A user declaration named `eval` takes precedence,
@@ -798,7 +817,7 @@ The evaluator rebuilds typed aggregate expressions from the computed fields.
 Runtime code can read or modify the resulting local. Copying shared storage
 on a write and expanding the result both charge the evaluation budget per
 element. Tuple results are supported at the typed IR and LLVM layers only.
-`const` bindings still require scalars. Managed results, unions, runtime
+`const` also accepts generated types and aggregate constants. Managed results, unions, runtime
 storage, external calls, indirect calls, heap arrays and array slices are
 unavailable during evaluation.
 Each source module has a budget of 100,000 evaluation steps and calls may nest
@@ -824,6 +843,48 @@ can appear directly in a signature, as in `shapes.firstField(Sample)`.
 types with `fields(T)[i].type`. The field index must fold to an integer.
 Generators are exported by default. Mark local helpers `@private`.
 ELP preserves the generator syntax for evaluation at the import site.
+
+#### Generating record layouts
+
+`recordOf(name, type, ...)` accepts one or more pairs of compile-time strings
+and types. Names must be distinct identifiers. Every field is writable.
+The result is a type with a constructor that takes fields in declaration order.
+
+```elite
+let Result = recordOf("sample", Int, "valid", Bool);
+let value = eval(Result(42, true));
+```
+
+The [projection example](../examples/comptime/projection/main.e) passes a
+field name and an input record to an imported generator. Repeated calls in
+the same defining module share a type when field names, order and types
+match. This also applies to previously generated layouts restored from ELP.
+Different modules and explicitly declared structs retain separate identities.
+
+To choose fields in a compile-time loop, start with `fields()` or an existing
+`fields(T)` list. Each `append(name, type)` returns a new list. Bind that
+result to keep the change. Earlier lists retain their original contents.
+
+```elite
+func integers(T: Type, prefix: String) -> Type {
+    let input = fields(T);
+    let output = fields();
+    for (let i = 0; i < input.length; i++) {
+        let f = input[i];
+        if (isInteger(f.type)) {
+            output = output.append(prefix + f.name, f.type);
+        }
+    }
+    return recordOf(output);
+}
+```
+
+`recordOf(list)` requires a nonempty list with distinct field names.
+It uses the same ordered names and types as the pair form. It generates
+writable fields, including when the source contains read-only fields.
+An appended descriptor has no offset until a layout exists. Query
+`fields(Result)[i].offset` on the resulting type. See the
+[complete example](../examples/comptime/columns/main.e).
 
 ### Traversing and rewriting typed IR
 

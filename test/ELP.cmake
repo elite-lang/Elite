@@ -411,3 +411,161 @@ reject_type("matrix(Int, 0, n)" "cannot access runtime storage")
 reject_type("matrix(Int, 0, true)" "Scalar argument type mismatch")
 reject_type("arrayOf(Int, -1)" "non-negative fixed array length")
 reject_type("shapes.square(Int, 2)" "Unknown function")
+
+# The input layout belongs to the client. The generator itself is available only in the archive.
+set(projection "${root}/examples/comptime/projection")
+elite(0 --lib "${projection}/projection.e" -o projection.elp)
+configure_file("${projection}/main.e" "${work}/client/project.e" COPYONLY)
+elite(0 --emit-ir client/project.e)
+string(REGEX MATCHALL "StructDecl [^\n]*@sample#[0-9]+, @valid#[0-9]+" projected "${log}")
+list(LENGTH projected count)
+if(NOT count EQUAL 1)
+    message(FATAL_ERROR "Expected one shared projection layout: ${log}")
+endif()
+if(jit)
+    elite(42 --run client/project.e)
+endif()
+
+# A layout in the published IR must match a fresh call to the restored generator.
+file(WRITE "${work}/producer/numbered.e" [=[
+func numbered(T: Type) -> Type { return recordOf("item", T, "number", Int); }
+let Entry = numbered(Int);
+func total(e: Entry) -> Int { return e.item + e.number; }
+]=])
+elite(0 --lib producer/numbered.e -o numbered.elp)
+elite(0 --inspect numbered.elp)
+if(NOT log MATCHES "ir/numbered.e")
+    message(FATAL_ERROR "Missing generated record IR")
+endif()
+file(WRITE "${work}/client/numbered_test.e" [=[import numbered;
+let Item = numbered(Int);
+func main() -> Int { return total(Item(40, 2)); }
+]=])
+elite(0 --check client/numbered_test.e)
+if(jit)
+    elite(42 --run client/numbered_test.e)
+endif()
+reject_type("recordOf(\"a\", Int, \"a\", Bool)" "Duplicate field")
+reject_type("recordOf(\"a-b\", Int)" "valid field name")
+reject_type("recordOf(\"x\", Int, \"y\")" "name and type pairs")
+reject_type("recordOf(\"x\", Void)" "Void field")
+
+# Filter and rename fields from a client type in a generator-only library.
+set(columns "${root}/examples/comptime/columns")
+elite(0 --lib "${columns}/columns.e" -o columns.elp)
+configure_file("${columns}/main.e" "${work}/client/columns_test.e" COPYONLY)
+elite(0 --emit-ir client/columns_test.e)
+if(NOT log MATCHES "StructDecl [^\n]*@tick_start#[0-9]+, @tick_stop#[0-9]+" OR
+   log MATCHES "@tick_valid#|::@integers#")
+    message(FATAL_ERROR "Expected only the two projected integer fields: ${log}")
+endif()
+if(jit)
+    elite(42 --run client/columns_test.e)
+endif()
+reject_type("recordOf(fields())" "nonempty Fields")
+reject_type("recordOf(fields(Row).append(\"x\", Int))" "Duplicate field")
+reject_type("recordOf(fields().append(\"a-b\", Int))" "valid field name")
+reject_type("recordOf(fields().append(\"n\", Int)[0].offset)" "Field offset requires a record layout")
+
+# The logical code model is written in Elite. Its metadata records must
+# survive publication even though they have no runtime StructDecl.
+elite(0 --check "${root}/examples/compiler/inspect.e")
+file(MAKE_DIRECTORY "${work}/compiler")
+elite(0 --lib "${root}/library/compiler/model.e" -o compiler/model.elp)
+configure_file("${root}/examples/compiler/inspect.e" "${work}/client/inspect_code.e" COPYONLY)
+elite(0 --emit-ir client/inspect_code.e)
+if(log MATCHES "FunctionInfo|NodeInfo|::@describeFunction#|::@adjust#")
+    message(FATAL_ERROR "Compile-time descriptions leaked into runtime IR: ${log}")
+endif()
+file(WRITE "${work}/client/model_types.e" [=[import compiler.model;
+func main() -> Int {
+    if (compiler.model.describeFloat(Float64).bits == 64 &&
+        !describeInteger(UInt32).signed) { return 42; }
+    return 0;
+}
+]=])
+elite(0 --check client/model_types.e)
+if(jit)
+    elite(42 --run client/inspect_code.e)
+    elite(42 --run client/model_types.e)
+endif()
+file(WRITE "${work}/client/model_bad.e" [=[import compiler.model;
+func main() -> Int { let bad = describeFunction(quote { 42 }); return 0; }
+]=])
+elite(1 --check client/model_bad.e)
+if(NOT log MATCHES "describeFunction expects a function declaration")
+    message(FATAL_ERROR "Expected the Elite view's own diagnostic: ${log}")
+endif()
+
+# Inspect bound code through an Elite library with no source on the import path.
+elite(0 --lib "${root}/library/compiler/ir.e" -o compiler/ir.elp)
+configure_file("${root}/examples/compiler/typed.e" "${work}/client/typed_ir.e" COPYONLY)
+elite(0 --emit-ir client/typed_ir.e)
+if(log MATCHES "IRFunctionInfo|IRCallInfo|::@replaceIR#")
+    message(FATAL_ERROR "IR reflection leaked into runtime code")
+endif()
+file(WRITE "${work}/producer/typedOps.e" [=[
+func increment(n: Int) -> Int { return n + 1; }
+func compute() -> Int { return increment(40); }
+]=])
+elite(0 --lib producer/typedOps.e -o typedOps.elp)
+file(WRITE "${work}/producer/otherOps.e" "func increment(n: Int) -> Int { return n + 1; }")
+elite(0 --lib producer/otherOps.e -o otherOps.elp)
+file(WRITE "${work}/client/bound.e" [=[import compiler.ir;
+import typedOps;
+import otherOps;
+func main() -> Int {
+    let body = irBody(irFunction(irOf(typedOps.compute)));
+    let call = irCall(irReturnValue(body[0]));
+    if (call.node.sameBinding(irOf(typedOps.increment)) &&
+        !call.node.sameBinding(irOf(otherOps.increment)) &&
+        irFunction(irOf(local)).hasBody &&
+        describeIR(body).kind == "BlockStmt") { return 42; }
+    return 0;
+}
+func local(x: Int) -> Int { return x + 1; }
+]=])
+elite(0 --check client/bound.e)
+if(jit)
+    elite(42 --run client/typed_ir.e)
+    elite(42 --run client/bound.e)
+endif()
+file(WRITE "${work}/client/bad_ir.e" [=[import compiler.ir;
+func f() -> Int { return 7; }
+func main() -> Int {
+    let fn = irFunction(irOf(f));
+    let body = irBody(fn);
+    let bad = replaceIR(fn, irReturnValue(body[0]), irConstant(true));
+    return 0;
+}
+]=])
+elite(1 --check client/bad_ir.e)
+if(NOT log MATCHES "rewrite changes expression type or category")
+    message(FATAL_ERROR "Expected typed replacement rejection: ${log}")
+endif()
+file(WRITE "${work}/client/cycle_ir.e" "func main() -> Int { let n = irOf(main); return 0; }")
+elite(1 --check client/cycle_ir.e)
+if(NOT log MATCHES "Cyclic IR inspection")
+    message(FATAL_ERROR "Expected cyclic inspection rejection: ${log}")
+endif()
+file(WRITE "${work}/client/foreign_ir.e" [=[
+func f() -> Int { return 7; }
+func g() -> Int { return 9; }
+func main() -> Int {
+    let fn = irOf(f);
+    let other = irOf(g);
+    let bad = fn.replacing(other[0][0][0], irConstant(42));
+    return 0;
+}
+]=])
+elite(1 --check client/foreign_ir.e)
+if(NOT log MATCHES "IR expression does not belong to this function")
+    message(FATAL_ERROR "Expected foreign expression rejection: ${log}")
+endif()
+if(native)
+    elite(0 --build client/typed_ir.e -o typed_consumer)
+    execute_process(COMMAND "${work}/typed_consumer" RESULT_VARIABLE status)
+    if(NOT status EQUAL 42)
+        message(FATAL_ERROR "Typed IR executable returned ${status}")
+    endif()
+endif()

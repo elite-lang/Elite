@@ -57,6 +57,11 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         auto index = expr.as<A::IndexExpr>();
         auto base = object(index.object());
         if (!base) return {};
+        if (auto node = std::get_if<CT::Node>(&*base)) {
+            auto indices = index.indices();
+            if (indices.size() != 1) throw std::invalid_argument("Expected one IR child index");
+            return irChild(*node, indexOf(indices.front()));
+        }
         if (auto syntax = std::get_if<SyntaxValue>(&*base)) {
             auto indices = index.indices();
             if (indices.size() != 1) throw std::invalid_argument("Expected one constant syntax index");
@@ -82,16 +87,14 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         auto indices = index.indices();
         if (indices.size() != 1) throw std::invalid_argument("Expected one field index");
         auto n = indexOf(indices.front());
-        auto record = std::get<Fields>(*base).record;
-        if (n >= builder.types.definition(*record).fields.size())
-            throw std::invalid_argument("Field index out of bounds");
-        return Field{record, static_cast<size_t>(n)};
+        return std::get<Fields>(*base).at(n);
     }
     if (expr.is<A::MemberExpr>()) {
         auto member = expr.as<A::MemberExpr>();
         auto base = object(member.object());
         if (!base) return {};
         auto key = member.member().name();
+        if (auto node = std::get_if<CT::Node>(&*base)) return irProperty(*node, key);
         if (auto pack = std::get_if<Pack>(&*base)) {
             if ((*pack)->runtimeType) return {};
             if (!(*pack)->record && key == "length") return number((*pack)->items.size());
@@ -116,16 +119,18 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             throw std::invalid_argument("Unknown syntax property: " + key);
         }
         if (auto fields = std::get_if<Fields>(&*base)) {
-            if (key == "length") return number(builder.types.definition(*fields->record).fields.size());
+            if (key == "length") return number(fields->size());
             throw std::invalid_argument("Unknown field list property: " + key);
         }
         auto field = std::get_if<Field>(&*base);
         if (!field) return {};
-        auto symbol = builder.types.definition(*field->record).fields.at(field->index);
-        if (key == "name") return text(symbol->name);
-        if (key == "type") return &symbol->type;
-        if (key == "writable") return boolean(symbol->writable);
-        if (key == "offset") return number(I::nativeLayout(*field->record).offsets.at(field->index));
+        if (key == "name") return text(field->name);
+        if (key == "type") return field->type;
+        if (key == "writable") return boolean(field->writable);
+        if (key == "offset") {
+            if (!field->record) throw std::invalid_argument("Field offset requires a record layout");
+            return number(I::nativeLayout(*field->record).offsets.at(field->index));
+        }
         throw std::invalid_argument("Unknown field property: " + key);
     }
     auto call = expr.as<A::CallExpr>();
@@ -137,6 +142,18 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             "child", "children", "withChild", "appendChild", "withoutChild", "instantiate", "rewrite",
             "symbolCount", "symbol", "sameTree", "sortedByName"
         };
+        if (op == "sameBinding" || op == "replacing" || op == "parameterName" || op == "parameterType") {
+            auto base = object(member.object());
+            if (base)
+                if (auto node = std::get_if<CT::Node>(&*base)) return irMethod(*node, op, call);
+            return {};
+        }
+        if (op == "append") {
+            auto base = object(member.object());
+            if (base)
+                if (auto fields = std::get_if<Fields>(&*base)) return appendField(*fields, call);
+            return {};
+        }
         if (!methods.contains(op)) return {};
         auto base = object(member.object());
         if (!base) return {};
@@ -372,6 +389,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
     };
     if (!builtins.contains(name) || shadowsBuiltin(name)) return {};
     auto args = call.arguments();
+    if (name == "fields" && args.empty()) return Fields{};
     if (name == "sameType" || name == "typeArgument") {
         if (args.size() != 2) throw std::invalid_argument(name + " expects two arguments");
         const auto& target = reflectionTarget(args.front());

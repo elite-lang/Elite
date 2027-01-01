@@ -108,7 +108,7 @@ struct Translation::Run {
     std::map<std::string, const I::Type*> namedTypes;
     std::map<std::string, A::MacroDecl> macros;
     std::map<std::string, A::FunctionDecl> generators;
-    std::set<std::string> syntaxExports, typeExports, predicateExports;
+    std::set<std::string> syntaxExports, typeExports, predicateExports, metadataExports;
     // ELP must partition the declarations we actually lowered. Replaying
     // expansion requests alongside restored IR would define symbols twice.
     std::vector<A::Decl> expanded;
@@ -120,6 +120,9 @@ struct Translation::Run {
     std::map<std::string, A::StructDecl> metaRecords;
     std::map<std::string, A::GenericStructDecl> families;
     using RecordKey = std::pair<std::string, std::vector<uint64_t>>;
+    // Shape identity is local to the module that evaluates recordOf.
+    using ShapeKey = std::vector<std::pair<std::string, uint64_t>>;
+    std::map<ShapeKey, const I::StructType*> shapes;
     std::map<RecordKey, Callable> records;
     // Invert only canonical applications. Named specializations are nominal.
     std::map<const I::Type*, std::pair<std::string, I::Types>> recordArguments;
@@ -128,6 +131,13 @@ struct Translation::Run {
     std::vector<std::pair<A::Syntax, const I::StructType*>> pendingLayouts;
     std::set<const I::StructType*> checkedLayouts;
     I::Declarations generated;
+    void registerShape(ShapeKey key, const I::StructType& type, const I::StructDecl& layout) {
+        shapes.emplace(std::move(key), &type);
+        auto& ctor = constructors[&type];
+        ctor.record = &type;
+        ctor.module = module;
+        for (auto field : layout.fields) ctor.parameters.push_back({field->name, &field->type, nullptr});
+    }
     void appendGenerated(I::Declarations& members) {
         members.insert(members.end(), generated.begin(), generated.end());
         generated.clear();
@@ -379,7 +389,7 @@ bool Translation::metadata(A::TypeExpr annotation) const {
     if (annotation.is<A::ArrayType>()) return metadata(annotation.as<A::ArrayType>().element());
     if (!annotation.is<A::NamedType>()) return false;
     auto name = annotation.as<A::NamedType>().name();
-    return constraintType(annotation) || constraintType(annotation, true) || name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" ||
+    return constraintType(annotation) || constraintType(annotation, true) || name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" || name == "IRNode" ||
            run.metaRecords.contains(name);
 }
 
@@ -391,14 +401,23 @@ bool Translation::metadataFunction(A::FunctionDecl fn) const {
     });
 }
 
+static std::pair<std::string, std::string> qualifiedName(A::MemberExpr);
+
 bool Translation::metaCall(A::Expr expr) const {
     if (!expr.is<A::CallExpr>()) return false;
     auto callee = expr.as<A::CallExpr>().callee();
-    if (!callee.is<A::Identifier>() || lookup(identifier(callee))) return false;
-    auto name = identifier(callee);
-    if (run.metaRecords.contains(name)) return true;
-    auto fn = run.generators.find(name);
-    return fn != run.generators.end() && metadata(fn->second.result());
+    if (callee.is<A::Identifier>()) {
+        auto name = identifier(callee);
+        if (lookup(name)) return false;
+        if ((name == "irOf" || name == "irConstant") && !shadowsBuiltin(name)) return true;
+        return run.metaRecords.contains(name) || generator(name, {}, GeneratorKind::Metadata);
+    }
+    if (!callee.is<A::MemberExpr>()) return false;
+    auto root = callee;
+    while (root.is<A::MemberExpr>()) root = root.as<A::MemberExpr>().object();
+    if (!root.is<A::Identifier>() || lookup(identifier(root))) return false;
+    auto [qualifier, name] = qualifiedName(callee.as<A::MemberExpr>());
+    return generator(name, qualifier, GeneratorKind::Metadata);
 }
 
 bool Translation::matchesMeta(A::TypeExpr annotation, const Meta& value) {
@@ -418,7 +437,8 @@ bool Translation::matchesMeta(A::TypeExpr annotation, const Meta& value) {
         auto it = run.metaRecords.find(name);
         return it != run.metaRecords.end() && (*pack)->record == it->second.node();
     }
-    return (std::holds_alternative<const I::Type*>(value) && name == "Type") ||
+    return (std::holds_alternative<CT::Node>(value) && name == "IRNode") ||
+           (std::holds_alternative<const I::Type*>(value) && name == "Type") ||
            (std::holds_alternative<SyntaxValue>(value) && name == "Syntax") ||
            (std::holds_alternative<Field>(value) && name == "Field") ||
            (std::holds_alternative<Fields>(value) && name == "Fields");
@@ -532,7 +552,6 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expec
     return context.create<I::ClosureExpr>(origin, *signature, *symbol, std::move(body.snapshots));
 }
 
-static std::pair<std::string, std::string> qualifiedName(A::MemberExpr);
 
 const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& expected) {
     if (expr.is<A::LambdaExpr>())
@@ -1080,19 +1099,25 @@ const I::ValueExpr& Translation::insert(const SyntaxValue& syntax, A::Expr site)
 }
 
 
-Translation::Run* Translation::generator(const std::string& name, const std::string& qualifier, bool types) {
+Translation::Run* Translation::generator(const std::string& name, const std::string& qualifier, GeneratorKind kind) const {
     if (qualifier.empty()) {
         if (lookup(name) || run.callables.contains(name)) return nullptr;
-        if (auto it = run.generators.find(name); it != run.generators.end())
-            return (types ? metaType(it->second.result(), false) : syntaxFunction(it->second)) ? &run : nullptr;
+        if (auto it = run.generators.find(name); it != run.generators.end()) {
+            if (kind == GeneratorKind::Metadata) return metadata(it->second.result()) ? &run : nullptr;
+            if (kind == GeneratorKind::Type) return metaType(it->second.result(), false) ? &run : nullptr;
+            return syntaxFunction(it->second) ? &run : nullptr;
+        }
     }
-    auto exports = types ? &Run::typeExports : &Run::syntaxExports;
+    auto exports = kind == GeneratorKind::Metadata ? &Run::metadataExports :
+                   kind == GeneratorKind::Type ? &Run::typeExports : &Run::syntaxExports;
     if (!std::ranges::any_of(visible.units, [&](const auto& entry) {
         return (entry.second->*exports).contains(name) && visible.accessible(*entry.second, name) &&
                (qualifier.empty() || (visible.qualifiers.contains(qualifier) &&
                 visible.qualifiers.at(qualifier).contains(entry.first)));
     })) return nullptr;
-    return &visible.imported(name, exports, types ? "type function" : "syntax function", qualifier);
+    auto label = kind == GeneratorKind::Metadata ? "metadata function" :
+                 kind == GeneratorKind::Type ? "type function" : "syntax function";
+    return &visible.imported(name, exports, label, qualifier);
 }
 
 std::optional<Translation::Meta> Translation::metaConstant(A::ConstDecl decl) {
@@ -1112,6 +1137,38 @@ std::optional<Translation::Meta> Translation::metaConstant(A::ConstDecl decl) {
     if (!value || !std::holds_alternative<SyntaxValue>(*value))
         throw std::invalid_argument("Expected Syntax initializer: " + decl.name().name());
     return value;
+}
+
+// Match the base grammar's ID rule, including its rejected words.
+static bool fieldName(const std::string& name) {
+    static const std::set<std::string> reserved{
+        "return", "if", "else", "while", "for", "do", "until", "break", "continue", "const",
+        "let", "operator", "func", "enum", "match", "union", "struct", "namespace", "import",
+        "defer", "new", "delete", "null", "true", "false", "macro", "quote"
+    };
+    auto letter = [](char c) { return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+    return !name.empty() && letter(name.front()) && !reserved.contains(name) &&
+           std::ranges::all_of(name, [&](char c) { return letter(c) || (c >= '0' && c <= '9'); });
+}
+
+Translation::Fields Translation::appendField(Fields fields, A::CallExpr call) {
+    auto args = call.arguments();
+    if (args.size() != 2) throw std::invalid_argument("Expected Fields.append(name, type)");
+    auto name = dynamic_cast<const I::StringConstant*>(&fold(expression(args.front())));
+    if (!name || !fieldName(name->value)) throw std::invalid_argument("Expected a valid field name");
+    auto& type = reflectionTarget(args.back());
+    if (!fields.tail) fields.tail = std::make_shared<std::vector<Field>>();
+    // Forking an older snapshot copies just its visible tail. Linear builds
+    // append in amortized constant time without changing previous snapshots.
+    if (fields.count != fields.tail->size()) {
+        if (fields.count > run.steps) throw std::invalid_argument("Field list copy limit exceeded");
+        run.steps -= fields.count;
+        auto begin = fields.tail->begin();
+        fields.tail = std::make_shared<std::vector<Field>>(begin, begin + fields.count);
+    }
+    fields.tail->push_back({name->value, &type});
+    ++fields.count;
+    return fields;
 }
 
 std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
@@ -1135,6 +1192,61 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
             if (lookup(name)) return {};
             if (auto record = run.metaRecords.find(name); record != run.metaRecords.end())
                 return constructMeta(record->second, call);
+            if ((name == "irOf" || name == "irConstant") && !shadowsBuiltin(name)) {
+                auto args = call.arguments();
+                if (args.size() != 1) throw std::invalid_argument(name + " expects one argument");
+                if (name == "irOf") return irFunction(args.front());
+                auto& result = fold(expression(args.front()));
+                if (!dynamic_cast<const I::ConstantExpr*>(&result))
+                    throw std::invalid_argument("irConstant expects a scalar constant");
+                return CT::Node{&result};
+            }
+            if (name == "recordOf" && !shadowsBuiltin(name)) {
+                auto args = call.arguments();
+                Run::ShapeKey key;
+                I::Types types;
+                auto add = [&](const std::string& label, const I::Type& type) {
+                    if (!fieldName(label)) throw std::invalid_argument("recordOf expects a valid field name");
+                    if (type.kind == I::TypeKind::Reference || type.kind == I::TypeKind::Parameter)
+                        throw std::invalid_argument("Expected a concrete field type: " + label);
+                    key.emplace_back(label, type.id);
+                    types.push_back(&type);
+                };
+                if (args.size() == 1) {
+                    auto value = evaluate(args.front());
+                    auto list = value ? std::get_if<Fields>(&*value) : nullptr;
+                    if (!list || !list->size()) throw std::invalid_argument("recordOf expects nonempty Fields");
+                    auto count = list->size();
+                    if (count > run.steps) throw std::invalid_argument("Record field limit exceeded");
+                    run.steps -= count;
+                    for (size_t i = 0; i < count; ++i) {
+                        auto field = list->at(i);
+                        add(field.name, *field.type);
+                    }
+                } else {
+                    if (args.empty() || args.size() % 2)
+                        throw std::invalid_argument("recordOf expects field name and type pairs");
+                    for (size_t i = 0; i < args.size(); i += 2) {
+                        auto text = dynamic_cast<const I::StringConstant*>(&fold(expression(args[i])));
+                        if (!text) throw std::invalid_argument("recordOf expects a valid field name");
+                        add(text->value, reflectionTarget(args[i + 1]));
+                    }
+                }
+                if (auto it = run.shapes.find(key); it != run.shapes.end()) return it->second;
+                auto at = source(call);
+                auto& symbol = context.create<I::TypeSymbol>(at, "$record$" + std::to_string(run.serial++), run.module);
+                auto& record = builder.types.record(symbol);
+                std::vector<const I::FieldSymbol*> fields;
+                for (size_t i = 0; i < types.size(); ++i)
+                    fields.push_back(&context.create<I::FieldSymbol>(source(args[args.size() == 1 ? 0 : 2 * i]), key[i].first, *types[i], true, &symbol));
+                auto& decl = context.create<I::StructDecl>(at, symbol, std::move(fields));
+                builder.types.define(decl);
+                run.registerShape(std::move(key), record, decl);
+                run.generated.push_back(&decl);
+                if (run.layoutsReady) checkLayout(record);
+                else run.pendingLayouts.emplace_back(call, &record);
+                return &record;
+            }
             if (run.embedded && (name == "syntaxIdentifier" || name == "syntaxFresh")) {
                 auto args = call.arguments();
                 if (args.size() != 1) throw std::invalid_argument("Expected one identifier spelling");
@@ -1165,7 +1277,7 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
             std::tie(qualifier, name) = qualifiedName(call.callee().as<A::MemberExpr>());
             owner = generator(name, qualifier);
         } else return {};
-        if (!owner) owner = generator(name, qualifier, true);
+        if (!owner) owner = generator(name, qualifier, GeneratorKind::Metadata);
         if (!owner) return {};
         if (auto fn = owner->generators.find(name); fn != owner->generators.end() &&
             Translation(*owner).metadataFunction(fn->second)) {
@@ -1181,6 +1293,35 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
         return invoke(name, std::move(values));
     }
     return {};
+}
+
+void Translation::chargeIR() {
+    if (!run.steps) throw std::invalid_argument("Compile-time IR inspection limit exceeded");
+    --run.steps;
+}
+
+CT::Node Translation::irFunction(A::Expr target) {
+    if (!target.is<A::Identifier>() && !target.is<A::MemberExpr>())
+        throw std::invalid_argument("irOf expects a named function");
+    auto choices = lookupCallee(target);
+    if (choices.size() != 1) throw std::invalid_argument("irOf requires an unambiguous function");
+    const auto& entry = *choices.front();
+    auto symbol = entry.function;
+    auto owner = entry.definingUnit;
+    if (!symbol || !owner || entry.comptime || !entry.staticParameters.empty() || entry.generic)
+        throw std::invalid_argument("irOf expects a concrete runtime function");
+    const I::FunctionDecl* decl = nullptr;
+    if (auto it = owner->definitions.find(symbol); it != owner->definitions.end()) {
+        decl = it->second;
+        if (!decl) throw std::invalid_argument("Cyclic IR inspection: " + symbol->name);
+    } else if (auto src = owner->sources.find(symbol); src != owner->sources.end()) {
+        if (!owner->layoutsReady) throw std::invalid_argument("irOf requires completed module signatures");
+        Run::Expansion guard(*owner);
+        decl = Translation(*owner).define(src->second, *symbol);
+    }
+    if (!decl) throw std::invalid_argument("No runtime IR for " + symbol->name);
+    I::verify(*decl);
+    return {decl};
 }
 
 const I::ValueExpr* Translation::runtimeConstant(const Meta& value) {
@@ -1325,7 +1466,7 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
         }
         std::vector<Meta> args;
         for (auto arg : call.arguments()) args.emplace_back(&type(arg));
-        auto owner = generator(local, dot == std::string::npos ? "" : path.substr(0, dot), true);
+        auto owner = generator(local, dot == std::string::npos ? "" : path.substr(0, dot), GeneratorKind::Type);
         auto value = owner ? Translation(*owner).invoke(local, std::move(args))
                            : invoke(call.name(), std::move(args));
         if (auto t = std::get_if<const I::Type*>(&value)) return **t;
@@ -1492,7 +1633,7 @@ void Translation::declareType(A::Decl decl) {
     auto name = decl.is<A::EnumDecl>() ? decl.as<A::EnumDecl>().name().name()
                                        : recordName(decl).name();
     if (I::builtinType(builder.types, name) || name == "Type" || name == "Syntax" ||
-        name == "Fn" || name == "CFn" || run.namedTypes.contains(name))
+        name == "Fn" || name == "CFn" || name == "IRNode" || run.namedTypes.contains(name))
         throw std::invalid_argument("Duplicate type: " + name);
     const auto& symbol = context.create<I::TypeSymbol>(source(decl), name, run.module, run.namespaces.scopes.at(decl.node()));
     if (decl.is<A::EnumDecl>()) {
@@ -2337,6 +2478,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
             std::ranges::any_of(fn.parameters(), [](auto p) { return metaType(p.type(), false); });
         bool syntax = syntaxFunction(fn);
         bool typeFactory = metaType(fn.result(), false);
+        bool returnsMeta = metadata(fn.result());
         auto params = fn.parameters();
         auto boolResult = fn.result().is<A::NamedType>() && fn.result().as<A::NamedType>().name() == "Bool";
         auto compileTime = std::ranges::any_of(fn.modifiers(), [](auto m) { return m.name() == "comptime"; });
@@ -2358,11 +2500,12 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
         auto modifiers = fn.modifiers();
         if (std::erase_if(modifiers, [](auto mod) { return mod.name() == "comptime"; }) > 1)
             throw std::invalid_argument("Duplicate annotation: @comptime");
-        if (!fn.body() || (!modifiers.empty() && (!(syntax || predicate || helper || typeFactory) || modifiers.size() != 1 ||
+        if (!fn.body() || (!modifiers.empty() && (!(syntax || predicate || helper || returnsMeta) || modifiers.size() != 1 ||
             (modifiers.front().name() != "public" && modifiers.front().name() != "private"))) ||
             !run.generators.emplace(name, fn).second)
             throw std::invalid_argument("Invalid compile-time function: " + name);
         if (modifiers.empty() || modifiers.front().name() == "public") {
+            if (returnsMeta) run.metadataExports.insert(name);
             if (typeFactory) run.typeExports.insert(name);
             else if (syntax) run.syntaxExports.insert(name);
             if (predicate) run.predicateExports.insert(name);
@@ -2532,6 +2675,11 @@ void Translation::Run::publish(const std::string& name, const I::Module& result,
             continue;
         }
         if (d.is<A::RecordSpecialization>() || d.is<A::LifecycleDecl>()) return syntaxOnly();
+        // Metadata records have no runtime declaration in the typed image.
+        if (d.is<A::StructDecl>() && metaRecords.contains(d.as<A::StructDecl>().name().name())) {
+            residual.push_back(d);
+            continue;
+        }
         if (d.is<A::StructDecl>() || d.is<A::UnionDecl>() || d.is<A::EnumDecl>()) continue;
         if (auto it = this->declarations.find(d.node()); it != this->declarations.end() &&
             !demands.contains(it->second->function)) continue;
@@ -2567,9 +2715,14 @@ void Translation::Run::install(const I::Binary::Image& image) {
     for (auto d : image.runtime->members) {
         if (auto fn = dynamic_cast<const I::FunctionDecl*>(d))
             definitions.emplace(&fn->function, fn);
-        else if (auto record = dynamic_cast<const I::StructDecl*>(d))
-            namedTypes.emplace(record->record.name, &types.record(record->record));
-        else if (auto e = dynamic_cast<const I::EnumDecl*>(d))
+        else if (auto record = dynamic_cast<const I::StructDecl*>(d)) {
+            const auto& type = types.record(record->record);
+            if (record->record.name.starts_with("$record$")) {
+                ShapeKey key;
+                for (auto field : record->fields) key.emplace_back(field->name, field->type.id);
+                registerShape(std::move(key), type, *record);
+            } else namedTypes.emplace(record->record.name, &type);
+        } else if (auto e = dynamic_cast<const I::EnumDecl*>(d))
             namedTypes.emplace(e->symbol.name, &e->type);
     }
     // The evaluator can resolve these bodies, but they are not runtime members.
@@ -3384,6 +3537,11 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
             auto args = syntax.arguments();
             if (auto t = std::get_if<const I::Type*>(&*value)) {
                 auto record = dynamic_cast<const I::StructType*>(*t);
+                // A type generator may have built the layout in a dependency.
+                if (record && record->symbol.name.starts_with("$record$"))
+                    for (auto& [_, unit] : visible.units)
+                        if (auto it = unit->constructors.find(record); it != unit->constructors.end())
+                            return apply(it->second, {args.begin(), args.end()});
                 if (auto it = run.constructors.find(record); it != run.constructors.end())
                     return apply(it->second, {args.begin(), args.end()});
             }
@@ -3966,7 +4124,7 @@ const I::ValueExpr& Translation::read(A::Identifier id) {
 std::optional<std::pair<Translation::Run*, A::MacroDecl>> Translation::probeMacro(const std::string& name) {
     if (run.pass.macros.contains(name)) return {};
     if (auto it = run.macros.find(name); it != run.macros.end()) return std::pair{&run, it->second};
-    if (generator(name) || generator(name, {}, true)) return {};
+    if (generator(name) || generator(name, {}, GeneratorKind::Type)) return {};
     Run* owner = nullptr;
     for (auto& [_, dep] : visible.units) {
         if (!visible.accessible(*dep, name) || !dep->macros.contains(name)) continue;

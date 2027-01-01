@@ -115,3 +115,38 @@ func main() -> Int {
 >>> --run
 exit 42
 #case end
+#case field list snapshots fork without changing earlier layouts
+<<< snapshots
+func extend(fs: Fields, label: String) -> Fields {
+    return fs.append(label, Int);
+}
+func choose() -> Type {
+    let base = fields().append("index", Int);
+    let left = extend(base, "left");
+    let right = extend(base, "right");
+    if (base.length != 1 || left[1].name != "left" || right[1].name != "right") {
+        return Bool;
+    }
+    return recordOf(left);
+}
+let Pair = choose();
+let Same = recordOf("index", Int, "left", Int);
+func read(p: Pair) -> Int { return p.index + p.left; }
+func main() -> Int { return read(Same(20, 22)); }
+>>> --run
+exit 42
+#case end
+#case reflected fields form a prefix and preserve their original order
+<<< prefix
+struct Source { let a: Int; let b: Bool; }
+let Copy = recordOf(fields(Source));
+let Extended = recordOf(fields(Source).append("extra", Int));
+func main() -> Int {
+    let c = Copy(40, true);
+    let e = Extended(c.a, c.b, 2);
+    if (e.b) { return e.a + e.extra; }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
