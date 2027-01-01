@@ -1,4 +1,5 @@
 import compiler.ast.Tree;
+import compiler.ast.Catalog;
 import compiler.package.Loader;
 import compiler.ir.typed.Model;
 import compiler.translater.declarations.Scope;
@@ -217,5 +218,5 @@ func reflectionResult(name: String) -> String {
         name == "isInteger" || name == "isFloat" || name == "isSigned" ||
         name == "isStruct" || name == "isUnion" || name == "isEnum" ||
         name == "isPointer" || name == "isFunction" || name == "isArray") { return "Bool"; }
-    return "";
+    return catalogResult(name);
 }

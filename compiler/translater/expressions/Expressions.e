@@ -1,6 +1,7 @@
 import compiler.translater.declarations.Layout;
 import compiler.translater.declarations.RuleEval;
 import compiler.translater.declarations.Reflection;
+import compiler.ast.Catalog;
 import compiler.typesystem.constraints.Constraints;
 import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
@@ -683,7 +684,20 @@ func typeOperand(s: Scope, id: Int) -> String {
     return body.count;
 }
 
+@private func catalogCall(s: Scope, id: Int, name: String, args: Symbols) -> String {
+    let arity = catalogArity(name);
+    if (args.size() != arity) { return reject(s, id, "Wrong argument count: " + name); }
+    for (let i = 0; i < args.size(); i++) {
+        let arg = args.getOr(i, 0);
+        let target = catalogArgType(name, i);
+        let actual = inferExpected(s, arg, target);
+        requireType(s, arg, actual, target, "Expected " + target + " for " + name);
+    }
+    return catalogResult(name);
+}
+
 @private func reflectionCall(s: Scope, id: Int, name: String, args: Symbols, result: String) -> String {
+    if (catalogResult(name) != "") { return catalogCall(s, id, name, args); }
     let count = args.size();
     let valid = count == 1;
     if (name == "fields") { valid = count <= 1; }

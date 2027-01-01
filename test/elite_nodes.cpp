@@ -8,6 +8,9 @@ using namespace Elite::AST;
 TEST_CASE("EliteNodes.TransformFunction") {
     Registry r;
     registerEliteNodes(r);
+    CHECK(r.kindCount() > 0);
+    CHECK_EQ(r.kindAt(0), "Elite.Identifier");
+    CHECK(r.contains("Elite.FunctionDecl"));
     Identifier x(r, "x");
     NamedType number(r, "Int");
     Parameter p(r, {}, x, number, {});

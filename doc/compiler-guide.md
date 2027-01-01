@@ -126,7 +126,8 @@ build/bin/elite-jit sum.ll
 echo $?  # 42
 ```
 
-A package directory loads all its direct `.e` files. A single file loads only
+A package directory loads all its direct `.e` files. A directory with only
+nested folders is a namespace and does not match. A single file loads only
 that file plus its imports. Imports search the importing file’s directory and the entry package’s parent.
 The nearest ancestor directory containing a regular `.elite-root` file marks the
 project boundary. In a marked project the compiler also searches the project
@@ -657,6 +658,8 @@ compilation and cannot inspect a definition that is still being built.
 
 Import [compiler.model](../library/compiler/README.md) to inspect a quoted
 function, its parameters and body, call arguments and binary expressions.
+The [schema example](../examples/compiler/schema.e) checks
+`Elite.FunctionDecl` and IR `FunctionDecl` through the catalog builtins.
 The [example](../examples/compiler/inspect.e) extracts an argument without
 resolving the callee. Source annotations retain their `Syntax`. Semantic
 descriptions such as `fieldAt(describeRecord(T), 0).valueType` retain the
@@ -696,6 +699,14 @@ change the binding saved by the quote.
 | `s.fieldCount`, `s.fieldName(i)` | Number of declared fields and name by zero-based index |
 | `s.hasField(key)`, `s.fieldSize(key)` | Whether the schema declares the field and how many values are present |
 | `s.fieldType(key)` | `child`, `text`, `integer` or `reference` |
+| `s.fieldCard(key)` | `one`, `optional`, `many` or `oneOrMore` |
+| `s.fieldTarget(key)`, `s.fieldMatch(key)` | Child category or kind, and `category` or `exactKind` |
+| `syntaxKindCount()`, `syntaxKind(i)` | Registered syntax kinds in schema order |
+| `syntaxFieldCount(kind)`, `syntaxFieldName(kind, i)` | Fields of a kind without constructing a node |
+| `syntaxFieldType/Card/Target/Match(kind, key)` | Schema details for one field |
+| `irKindCount()`, `irKind(i)`, `irFieldName(kind, i)` | IR constructor kinds and field names |
+
+The bootstrap compiler answers the same catalog queries from generated schema tables.
 | `s.text(key)`, `s.integer(key)` | A single String or Int64 value |
 | `s.child(key, i)` | Child in a named field |
 | `s.sortedByName(key)` | New tree with a repeated child field sorted stably by identifier spelling |

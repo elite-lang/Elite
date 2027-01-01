@@ -2,7 +2,7 @@
 
 [自举驱动](../doc/design/bootstrap.md#roadmap)能枚举源码文件、定位字节区间、解析源码依赖，链接多模块 SDF3 文法并解析单个输入文件。B6 已接入部分类型推导和语义检查。标量程序可经 B8 SSA 和 LLVM C API 编译为原生程序。构建驱动本身仍需 Stage 0。
 
-[B5 AST 模块](ast/README.md)已支持内建节点构造、校验、遍历和局部改写，已通过 `--ast` 接入驱动，覆盖部分内建构造器。
+[B5 AST 模块](ast/README.md)已支持内建节点构造、校验、遍历和局部改写，已通过 `--ast` 接入驱动，覆盖部分内建构造器。编译期可用与 Stage 0 相同的 `syntaxKindCount`、`syntaxField*`、`irKindCount` 和 `irFieldName` 读取模式目录；语法节点也可查询 `fieldCard`、`fieldTarget` 和 `fieldMatch`。`irOf` 仍待接入。
 
 ## 模块边界
 

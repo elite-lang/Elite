@@ -1,6 +1,7 @@
 import compiler.typesystem.types.Types;
 import compiler.typesystem.inference.Shapes;
 import compiler.ast;
+import compiler.ast.Catalog;
 import compiler.source;
 import compiler.ir.typed.Model;
 import compiler.translater.declarations.Scope;
@@ -25,6 +26,12 @@ struct Expansion {
     let rules: Bool;
 }
 
+@private func declaredFunction(t: AstTree, name: String) -> Bool {
+    for (let i = 1; i <= t.nodes.size(); i++) {
+        if (kindOf(t, i) == "FunctionDecl" && declName(t, i) == name) { return true; }
+    }
+    return false;
+}
 @private func plain(id: Int) -> FragmentValue { return FragmentValue(id, "", ""); }
 @private func fragment(id: Int) -> FragmentValue { return FragmentValue(id, "Syntax", ""); }
 @private func invalidSyntax(message: String) -> FragmentValue { return FragmentValue(0, "", message); }
@@ -255,6 +262,9 @@ struct SyntaxEdit {
     if (spec.target == "Integer") { target = "integer"; }
     if (spec.target == "Reference") { target = "reference"; }
     if (op == "fieldType" && n == 1) { return spelling(t, at, target); }
+    if (op == "fieldCard" && n == 1) { return spelling(t, at, syntaxFieldCardName(spec.count)); }
+    if (op == "fieldTarget" && n == 1) { return spelling(t, at, syntaxFieldTargetName(spec.target)); }
+    if (op == "fieldMatch" && n == 1) { return spelling(t, at, syntaxFieldMatchName(spec.target)); }
     let slot = astGet(t, base.id, key, index);
     if (op == "text" && n == 1 && size == 1 && target == op) { return spelling(t, at, slot.text); }
     if (op == "integer" && n == 1 && size == 1 && target == op) {
@@ -825,6 +835,26 @@ struct SyntaxEdit {
             if (endsWith(kindOf(t, value.id), "Literal")) { return value; }
             return invalidSyntax("expected constant eval result");
         }
+        if (catalogResult(name) != "" && !declaredFunction(t, name)) {
+            let query = makeCatalogArgs();
+            let ready = true;
+            for (let i = 0; i < args.size(); i++) {
+                let arg = args.getOr(i, plain(0));
+                let kind = kindOf(t, arg.id);
+                if (kind == "StringLiteral" && arg.tag != "Syntax") {
+                    query.push(CatalogArg("String", textOf(t, arg.id, "value"), 0));
+                } else if (kind == "IntLiteral" && arg.tag != "Syntax") {
+                    query.push(CatalogArg("Int", "", Int(astGet(t, arg.id, "value").number)));
+                } else { ready = false; }
+            }
+            if (ready) {
+                let value = catalogQuery(name, query);
+                if (value.error != "") { return invalidSyntax(value.error); }
+                if (value.kind == "String") { return spelling(t, id, value.text); }
+                if (value.kind == "Bool") { return truth(t, id, value.number != 0); }
+                return numberValue(t, id, value.number);
+            }
+        }
         if (s.rules && (name == "syntaxIdentifier" || name == "syntaxFresh")) {
             let arg = args.getOr(0, plain(0));
             let label = textOf(t, arg.id, "value");
@@ -975,6 +1005,10 @@ func expandSyntax(a: Analysis, root: Int, files: SourceFiles) -> AstResult {
             let node = astNode(t, i);
             if (node.span.file != program.span.file) { break; }
             if (node.kind == "QuoteExpr" || node.kind == "SpliceExpr") { needed = true; break; }
+            if (node.kind == "CallExpr" && catalogResult(callName(t, childOf(t, i, "callee"))) != "") {
+                needed = true;
+                break;
+            }
         }
         if (!needed) { return AstResult(root, ""); }
     }

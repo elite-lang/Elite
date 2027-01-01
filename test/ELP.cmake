@@ -481,6 +481,8 @@ reject_type("recordOf(fields().append(\"n\", Int)[0].offset)" "Field offset requ
 # survive publication even though they have no runtime StructDecl.
 elite(0 --check "${root}/examples/compiler/inspect.e")
 elite(0 --check "${root}/examples/compiler/imports.e")
+elite(0 --check "${root}/examples/compiler/schema.e")
+elite(0 --check "${root}/examples/compiler/typed.e")
 file(MAKE_DIRECTORY "${work}/compiler")
 elite(0 --lib "${root}/library/compiler/model.e" -o compiler/model.elp)
 configure_file("${root}/examples/compiler/inspect.e" "${work}/client/inspect_code.e" COPYONLY)
@@ -577,7 +579,7 @@ endif()
 
 # Inspect bound code through an Elite library with no source on the import path.
 elite(0 --lib "${root}/library/compiler/ir.e" -o compiler/ir.elp)
-# The source examples qualify library.compiler.ir to avoid the compiler/ir directory.
+# Nested compiler/ir directories are namespaces, so compiler.ir resolves to the library.
 configure_file("${work}/compiler/ir.elp" "${work}/library/compiler/ir.elp" COPYONLY)
 # Ordinary eval opts in through a direct import, including from binary packages.
 elite(0 --lib "${root}/library/compiler/evaluator.e" -o library/compiler/evaluator.elp)
