@@ -2,14 +2,30 @@ import compiler.ir.lowering;
 import compiler.ir.flow;
 import compiler.analysis;
 
-// Independent one-argument interpreter for these fixtures. Read all phis
-// from the predecessor snapshot before evaluating the rest of a block.
+// Read all phis from the predecessor snapshot before executing a block.
 func execute(f: ScalarFlow, arg: Int) -> Int {
+    let args = makeFlowQueue();
+    args.push(arg);
+    let fuel = makeFlowQueue();
+    fuel.push(300);
+    return runBody(scalarProgram(), f, args, fuel, 0);
+}
+
+func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int {
+    let fuel = makeFlowQueue();
+    fuel.push(1000);
+    let entry = program.bodies.getOr(index, scalarFlow());
+    return runBody(program, entry, args, fuel, 0);
+}
+
+@private func runBody(program: ScalarProgram, f: ScalarFlow, args: FlowQueue, fuel: FlowQueue, depth: Int) -> Int {
+    if (depth > 64) { return -1004; }
     let values = makeFlowQueue();
     for (let i = 0; i < f.code.size(); i++) { values.push(0); }
     let block = 0;
     let pred = -1;
-    for (let fuel = 0; fuel < 300; fuel++) {
+    while (fuel.getOr(0, 0) > 0) {
+        fuel.set(0, fuel.getOr(0, 0) - 1);
         let incoming = values.clone();
         for (let i = 0; i < f.code.size(); i++) {
             let inst = f.code.getOr(i, intValue(-1, 0));
@@ -28,13 +44,26 @@ func execute(f: ScalarFlow, arg: Int) -> Int {
                     }
                 }
                 if (!found) { return -1000; }
-            } else if (op == "parameter") { v = arg; }
+            } else if (op == "DirectCall") {
+                let index = signatureIndex(program.signatures, inst.left);
+                if (index < 0) { return -1005; }
+                let callee = program.bodies.getOr(index, scalarFlow());
+                let actuals = makeFlowQueue();
+                for (let j = 0; j < inst.arguments.size(); j++) {
+                    actuals.push(values.getOr(inst.arguments.getOr(j, -1), -1006));
+                }
+                v = runBody(program, callee, actuals, fuel, depth + 1);
+            } else if (op == "parameter") { v = args.getOr(inst.left, -1007); }
             else if (op == "int" || op == "bool") { v = inst.left; }
             else if (op == "Add") { v = x + y; }
             else if (op == "Subtract") { v = x - y; }
             else if (op == "Multiply") { v = x * y; }
             else if (op == "Less") { if (x < y) { v = 1; } }
             else if (op == "Greater") { if (x > y) { v = 1; } }
+            else if (op == "Equal") { if (x == y) { v = 1; } }
+            else if (op == "NotEqual") { if (x != y) { v = 1; } }
+            else if (op == "LessEqual") { if (x <= y) { v = 1; } }
+            else if (op == "GreaterEqual") { if (x >= y) { v = 1; } }
             else { return -1001; }
             values.set(i, v);
         }
