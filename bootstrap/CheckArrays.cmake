@@ -44,3 +44,12 @@ endfunction()
 compare_array_trap("func main() -> Int {let a = [1,2]; let i = 2; return a[i];}")
 compare_array_trap("func main() -> Int {let n = 3; let a = new Int[2,3]; return a[0,n];}")
 compare_array_trap("func main() -> Int {let n = 0-1; let a = new Int[n]; return len(a);}")
+
+# Bounds must trap even if the view is never read. A subview may not
+# access an element that only exists in the original backing array.
+compare_array_trap("func main()->Int{let a=[1,2];let n=0-1;let v=a[n:];return 0;}")
+compare_array_trap("func main()->Int{let a=[1,2];let n=3;let v=a[:n];return 0;}")
+compare_array_trap("func main()->Int{let a=[1,2];let n=2;let v=a[n:1];return 0;}")
+compare_array_trap("func main()->Int{let a=[1,2,3];let v=a[:1];let i=1;return v[i];}")
+compare_array_trap("func main()->Int{let a=[1,2,3];let v=a[1:];let i=0-1;v[i]=10;return 0;}")
+compare_array_trap("func main()->Int{let a=new Int[3];defer delete[] a;let v=a[:1];let i=2;return len(v[:i]);}")

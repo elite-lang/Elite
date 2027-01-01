@@ -171,16 +171,18 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
         if (fileId == 0) { return unit + ": cannot read source"; }
         let text = view(file.text);
         let names = makeSourceNames();
-        let cursor = 0;
-        while (cursor < text.size()) {
-            let dep = nextImport(text, cursor);
-            if (dep.start < 0) { break; }
-            cursor = dep.next;
+        let packages = makeSourceImports();
+        let bad = scanImports(text, packages, makeSyntaxSites());
+        if (bad >= 0) {
+            let at = locate(file, bad);
+            return unit + ":" + toString(at.line) + ":" + toString(at.column) + ": invalid import";
+        }
+        for (let j = 0; j < packages.size(); j++) {
+            let dep = packages.getOr(j, SourceImport("", 0));
             if (seen(names, dep.name)) { continue; }
             if (!names.push(dep.name)) { return "too many imports"; }
             let pos = locate(file, dep.start);
             let origin = unit + ":" + toString(pos.line) + ":" + toString(pos.column) + ": ";
-            if (dep.name == "") { return origin + "invalid import"; }
             let units = makeSourceNames();
             let error = lookup(project, unit, dep.name, units);
             if (error != "") { return origin + error; }

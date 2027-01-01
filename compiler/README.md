@@ -13,6 +13,12 @@
 
 用 `cmake -P bootstrap/CheckCompilerModules.cmake` 检查核心模块之间的直接导入。
 
+### Variant 语法扩展
+
+`import syntax library.variant;` 从分号后到当前块末尾启用变体文法。[示例](../examples/basics/variant.e)可以用 `elite-bootstrap --run examples/basics/variant.e` 运行，退出码为 42。驱动内嵌[文法](../library/variant.sdf3)和[展开规则](../library/variant/src/rules.e)，按文件调用规则入口 `expand(Syntax)`。修改两份源文件后运行 `python3 tools/bootstrap_grammar.py` 更新嵌入文本。
+
+原生后端支持无载荷的分支和由一个或多个 Int 字段组成的载荷。生成的标签和联合体按值传递。联合体中的扁平 Int 记录按声明顺序复用连续的 32 位存储槽，空分支的载荷清零。[对照测试](../bootstrap/CheckVariant.cmake)覆盖构造、模式绑定、重复标签和导入作用域。
+
 ### 枚举与联合体
 
 枚举默认以 `Int` 为底层类型，支持显式整数值、递增和穷尽的 `match`。联合体构造时指定一个字段，写入一个字段后可通过同一存储读取其他字段。[布局计算](translater/declarations/Layout.e) 支持 x86-64 上的 `sizeOf`、`alignOf` 和 `fields(T)[i].offset`，所有联合体字段偏移均为零。通过 [BootstrapEnumUnion](../bootstrap/CheckEnumUnion.cmake) 对照 Stage 0、SSA 解释器和 LLVM 后端。
@@ -186,7 +192,7 @@ ctest --test-dir build -R '^BootstrapElpAst$' --output-on-failure
 
 调用 `loadPackage(entry, files, graph, order)` 时分别传入新建的 `makeSourceFiles()`、`makePackageGraph()`、`makeSourceNames()`。空串表示成功，此时可按 `order` 消费依赖。图节点保留直接导入、导入位置及对应的文件编号，内置模块编号为 0，二进制模块编号为 -1。失败时丢弃这三组输出。
 
-[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。它不执行宏和模板，也不负责完整语法检查。[ELP 清单](elp/Manifest.e)按规范路径缓存，合并同名 `ir/` 和 `ast/` 记录，输出如 `lib.elp/util.e` 的虚拟模块名。包级 `import/` 记录对所有成员可见，从归档所在目录开始解析。未知必需记录和不支持的核心版本在此阶段拒绝。对可解码的归档还会提取 IR 和残留语法中的逐文件导入，无法解码时仅使用清单。增改标准库后执行 `python3 tools/bootstrap_stdlib.py` 更新模块依赖和嵌入声明。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
+[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。`import syntax library.variant;` 指定语法扩展，`--deps` 不会将其列为源码包。`import syntax;` 仍按普通包处理。扫描器不执行宏和模板，也不负责完整语法检查。[ELP 清单](elp/Manifest.e)按规范路径缓存，合并同名 `ir/` 和 `ast/` 记录，输出如 `lib.elp/util.e` 的虚拟模块名。包级 `import/` 记录对所有成员可见，从归档所在目录开始解析。未知必需记录和不支持的核心版本在此阶段拒绝。对可解码的归档还会提取 IR 和残留语法中的逐文件导入，无法解码时仅使用清单。增改标准库后执行 `python3 tools/bootstrap_stdlib.py` 更新模块依赖和嵌入声明。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
 
 ## B6 语义检查
 
@@ -489,17 +495,25 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](translater/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int、Int64、Bool、String、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化和通用对象析构。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0 和 SSA 测试解释器的执行结果。无函数值的程序还对照 LLVM JIT 和原生程序。当前 `--emit-llvm` 不支持函数值和闭包。
+当前支持 Int、Int64、Bool、String、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、前缀和后缀自增自减、整数和 Bool 的 match 表达式、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化和通用对象析构。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0 和 SSA 测试解释器的执行结果。可生成 LLVM IR 的程序还对照 LLVM JIT 和原生程序。
 
 #### 函数值、捕获与作用域退出
 
 源码路径也支持由 Int、Bool 和嵌套函数类型构成的 `Fn`。语义检查按首次使用顺序记录外层声明编号，去重并穿过嵌套 Lambda 转发。Lambda 的参数可遮蔽同名声明。每个 Lambda 生成独立函数，捕获槽排在显式参数前面。`Closure @目标 %捕获值…` 按值保存快照，具名函数使用空环境。`IndirectCall %函数值 %实参…` 先求值被调函数，再从左到右求值实参。验证器检查签名和支配关系。
+
+LLVM 后端将 `Fn` 表示为入口地址和捕获快照指针。入口取出捕获值并调用提升后的函数，`CFn` 仍使用 C 函数指针。当前允许捕获 Int、Int64、Bool、String 和其他 `Fn`。字符串字面量和运行库驻留的不可变字符串具有稳定地址。指针和动态数组不能直接捕获。无捕获时环境指针为空。返回 `Fn` 的函数直接在调用方的分配链表中保存快照，嵌套调用沿用同一链表。返回标量的函数在正常退出时统一释放本次调用拥有的快照，长循环中分配的旧快照会保留到那时。
 
 [测试解释器](../bootstrap/flowtest/Execute.e)让一次执行拥有所有环境。返回、赋值、传参和 phi 复制环境编号，环境不借用调用帧。调用返回标量时回收该帧新建的环境。返回闭包时保留到该快照为止的前缀，包含它引用的所有较早环境。长循环中的旧环境可能保留到所在帧返回。该策略只适用于入口返回标量的测试。
 
 `defer` 的表达式在注册位置绑定，不能让后续语句提前读到尚未初始化的变量。源码 SSA 支持延迟赋值和 `defer delete[]`。块正常结束和跳转时逆序执行离开作用域的动作，循环跳转保留外层动作，返回先保存结果。语义检查也允许 Void 调用，源码 SSA 尚不支持 Void 函数。
 
 #### 数组与下标
+
+[一维数组切片](../examples/basics/slices.e)按左闭右开区间借用原数组。省略的起点和终点分别取 0 和当前视图长度。再次切片时沿用原存储的读写权限。语义检查会拒绝借用临时数组、负边界和已知越界或反向的区间。
+
+原生编译支持局部一维 `Int` 和 `Bool` 数组的切片。边界和下标可以是运行期 `Int` 表达式。创建切片时从左到右各计算一次边界，然后保存起点和长度。`let v = a[1:3]` 使 `len(v)` 为 2，写入 `v[0]` 会更新 `a[1]`。再次切片或访问元素时先检查当前视图的范围，再换算为原数组下标。运行期越界会触发陷阱。
+
+堆数组须由当前函数的局部变量直接用 `new` 分配。借用期间允许按下标读写、取长度和切片。编译器会拒绝复制或重新绑定被借用的堆数组，也会拒绝释放后使用视图。释放语句限函数最外层的 `delete[]` 或 `defer delete[]`。切片变量重绑定、切片逃逸和一般的跨函数借用尚不支持。
 
 定长数组沿用记录的值传递方式，展开后至多包含 1024 个标量。常量下标直接选择对应位置，运行期下标用分支选择。矩形数组按行优先计算偏移，每个坐标单独检查。动态 Int 和 Bool 数组通过指针传递，复制后共享存储。`new Int[n,m]` 分配一块内存，`new Int[n][m]` 分别分配每一行，调用方应先逐行执行 `delete[]`，再释放外层数组。涉及堆分配或下标检查时，原生构建和 JIT 使用同一份文本 IR 和[数组运行时](codegen/Arrays.e)，负长度、长度乘积溢出和越界访问触发 `llvm.trap`。
 

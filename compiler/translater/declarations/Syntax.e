@@ -22,6 +22,7 @@ struct Expansion {
     let depth: Int;
     let parentKind: String;
     let parentField: String;
+    let rules: Bool;
 }
 
 @private func plain(id: Int) -> FragmentValue { return FragmentValue(id, "", ""); }
@@ -98,7 +99,7 @@ struct SyntaxEdit {
     let args = makeFragmentArgs();
     args.push(result);
     for (let i = 2; i < edit.args.size(); i++) { args.push(edit.args.getOr(i, plain(0))); }
-    let scope = Expansion(s.names, s.records, t, s.files, s.locals, s.generators, s.depth, parent, edge);
+    let scope = Expansion(s.names, s.records, t, s.files, s.locals, s.generators, s.depth, parent, edge, s.rules);
     let replacement = invokeSyntax(scope, edit.fn, args);
     if (replacement.error == "" && replacement.tag != "Syntax") { return invalidSyntax("rewrite expects Syntax"); }
     return replacement;
@@ -339,7 +340,7 @@ struct SyntaxEdit {
 @private func invokeSyntax(s: Expansion, fn: Int, args: FragmentArgs) -> FragmentValue {
     let t = s.tree;
     if (s.depth >= 64) { return invalidSyntax("syntax generator recursion limit"); }
-    let scope = Expansion(s.names, s.records, t, s.files, makeFragmentBindings(), s.generators, s.depth + 1, s.parentKind, s.parentField);
+    let scope = Expansion(s.names, s.records, t, s.files, makeFragmentBindings(), s.generators, s.depth + 1, s.parentKind, s.parentField, s.rules);
     let params = parameters(t, fn);
     if (params.size() < args.size()) { return invalidSyntax("wrong syntax generator argument count"); }
     for (let i = 0; i < params.size(); i++) {
@@ -563,18 +564,23 @@ struct SyntaxEdit {
 }
 
 // Each insertion has distinct node IDs for the checker's per-use tables.
-@private func insertFragment(s: Expansion, id: Int) -> FragmentValue {
+@private func insertFragment(s: Expansion, id: Int, unit: Int = 0) -> FragmentValue {
     let t = s.tree;
     let node = astNode(t, id);
     let fields = makeAstValues();
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
         if (item.tag == "Child") {
-            let copy = insertFragment(s, item.child);
+            let copy = insertFragment(s, item.child, unit);
             if (copy.error != "") { return copy; }
             item = astChild(item.field, copy.id);
         }
         fields.push(item);
+    }
+    // Quoted declarations from a syntax rule belong to its importing unit.
+    // Preserve the spans of all nodes that came from the user's own source.
+    if (unit != 0 && node.span.file != unit) {
+        return built(astMake(t, node.kind, AstSpan(unit, 0, 0), fields), "");
     }
     let result = built(astRebuild(t, id, fields), "");
     if (s.names.captures.contains(id)) { s.names.captures.put(result.id, s.names.captures.getOr(id, 0)); }
@@ -807,7 +813,7 @@ struct SyntaxEdit {
             if (kindOf(t, value.id) == "BlockExpr") {
                 let blockId = childOf(t, value.id, "body");
                 let block = astNode(t, blockId);
-                let scope = Expansion(s.names, s.records, t, s.files, makeFragmentBindings(), s.generators, s.depth + 1, "", "");
+                let scope = Expansion(s.names, s.records, t, s.files, makeFragmentBindings(), s.generators, s.depth + 1, "", "", s.rules);
                 for (let j = 0; j < block.count; j++) {
                     let stmt = astAt(t, blockId, j);
                     let step = expandNode(scope, stmt.child, false);
@@ -818,6 +824,18 @@ struct SyntaxEdit {
             }
             if (endsWith(kindOf(t, value.id), "Literal")) { return value; }
             return invalidSyntax("expected constant eval result");
+        }
+        if (s.rules && (name == "syntaxIdentifier" || name == "syntaxFresh")) {
+            let arg = args.getOr(0, plain(0));
+            let label = textOf(t, arg.id, "value");
+            if (args.size() != 1 || kindOf(t, arg.id) != "StringLiteral" || label == "") {
+                return invalidSyntax("Expected a nonempty identifier");
+            }
+            // The syntax arena is append-only, so each fresh name is distinct.
+            if (name == "syntaxFresh") { label = "$" + label + "$" + toString(t.nodes.size()); }
+            let parts = makeAstValues();
+            parts.push(astText("name", label));
+            return built(astMake(t, "Identifier", node.span, parts), "Syntax");
         }
         if (name == "syntaxError" && args.size() == 1 && s.depth > 0) {
             let arg = args.getOr(0, plain(0));
@@ -893,9 +911,45 @@ struct SyntaxEdit {
     return astRebuild(t, root, fields);
 }
 
+// A syntax extension runs its own expand(Syntax) entry point. Its helper
+// functions and privileged identifier constructors never enter user scope.
+func expandRules(a: Analysis, root: Int, rules: Int, files: SourceFiles) -> AstResult {
+    let t = a.tree;
+    let s = Expansion(a.names, makeSymbols(), t, files, makeFragmentBindings(), makeSymbols(), 0, "", "", true);
+    let module = astNode(t, rules);
+    let entry = 0;
+    for (let i = 0; i < module.count; i++) {
+        let stmt = astAt(t, rules, i);
+        if (!generator(s, stmt.child)) { return AstResult(0, "expected syntax rule function"); }
+        s.generators.push(stmt.child);
+        if (declName(t, stmt.child) == "expand") {
+            if (entry != 0) { return AstResult(0, "duplicate syntax rule entry"); }
+            entry = stmt.child;
+        }
+    }
+    if (entry == 0) { return AstResult(0, "missing syntax rule entry"); }
+    let args = makeFragmentArgs();
+    args.push(fragment(root));
+    let result = invokeSyntax(s, entry, args);
+    if (result.error != "") { return AstResult(0, result.error); }
+    if (result.id == root) { return AstResult(root, ""); }
+    let block = astNode(t, result.id);
+    if (result.tag != "Syntax" || (block.kind != "Block" && block.kind != "Program")) {
+        return AstResult(0, "expected syntax rule to return a block or program");
+    }
+    let fields = makeAstValues();
+    for (let i = 0; i < block.count; i++) {
+        let item = astAt(t, result.id, i);
+        let copy = insertFragment(s, item.child, fileOf(t, root));
+        if (copy.error != "") { return AstResult(0, copy.error); }
+        fields.push(astChild("statements", copy.id));
+    }
+    return astRebuild(t, root, fields);
+}
+
 func expandSyntax(a: Analysis, root: Int, files: SourceFiles) -> AstResult {
     let t = a.tree;
-    let s = Expansion(a.names, makeSymbols(), t, files, makeFragmentBindings(), a.names.generators, 0, "", "");
+    let s = Expansion(a.names, makeSymbols(), t, files, makeFragmentBindings(), a.names.generators, 0, "", "", false);
     let program = astNode(t, root);
     for (let i = 0; i < program.count; i++) {
         let stmt = astAt(t, root, i);
