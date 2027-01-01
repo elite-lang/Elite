@@ -4,6 +4,7 @@ import compiler.llvm;
 func elite_ir_member(module: *Void, index: Int) -> *Void;
 func elite_ir_arity(fn: *Void) -> Int;
 func elite_ir_type(node: *Void, index: Int) -> *Void;
+func elite_ir_pointee(node: *Void) -> *Void;
 func elite_ir_c_abi(node: *Void) -> Int;
 func elite_ir_field_count(node: *Void) -> Int;
 func elite_ir_field_index(node: *Void) -> Int;
@@ -55,6 +56,7 @@ struct Handle { let value: *Void; }
     if (typeNode == null) { return null; }
     let kind = elite_ir_op(typeNode);
     if (kind == "ptr") { return LLVMPointerTypeInContext(ctx, 0); }
+    if (kind == "i64") { return LLVMIntTypeInContext(ctx, 64); }
     if (kind == "i32") { return LLVMInt32TypeInContext(ctx); }
     if (kind == "bool") { return LLVMInt1TypeInContext(ctx); }
     if (kind != "record") { return null; }
@@ -179,7 +181,10 @@ struct Handle { let value: *Void; }
 
 // Evaluate once and trap before dereferencing or evaluating callback arguments.
 @private func checkedPointer(e: *Emitter, node: *Void) -> *Void {
-    let ptr = emitValue(e, node);
+    return guardPointer(e, emitValue(e, node));
+}
+
+@private func guardPointer(e: *Emitter, ptr: *Void) -> *Void {
     if (ptr == null) { return null; }
     let valid = LLVMBuildICmp(e.builder, 33, ptr, LLVMConstNull(LLVMTypeOf(ptr)), "nonnull");
     let ok = LLVMAppendBasicBlockInContext(e.ctx, e.fn, "nonnull");
@@ -195,6 +200,32 @@ struct Handle { let value: *Void; }
     LLVMBuildUnreachable(e.builder);
     LLVMPositionBuilderAtEnd(e.builder, ok);
     return ptr;
+}
+
+// Keep the element type even with opaque LLVM pointers. Raw pointers have
+// no bounds, so do not use an inbounds GEP. Widen before negating INT_MIN.
+@private func advancePointer(e: *Emitter, base: *Void, ptr: *Void, offset: *Void, subtract: Bool) -> *Void {
+    let element = storageType(e.ctx, elite_ir_pointee(base));
+    if (element == null || offset == null || guardPointer(e, ptr) == null) { return null; }
+    let wide = LLVMIntTypeInContext(e.ctx, 64);
+    let index = LLVMBuildIntCast2(e.builder, offset, wide, 1, "offset");
+    if (subtract) { index = LLVMBuildSub(e.builder, LLVMConstNull(wide), index, "back"); }
+    return LLVMBuildGEP2(e.builder, element, ptr, &index, 1, "shifted");
+}
+
+@private func updatePointer(e: *Emitter, node: *Void, op: String) -> *Void {
+    let place = elite_ir_place(node);
+    let slot = addressOf(e, place);
+    if (slot == null) { return null; }
+    let old = LLVMBuildLoad2(e.builder, LLVMPointerTypeInContext(e.ctx, 0), slot, "old");
+    let post = op == "postAdvance" || op == "postRetreat";
+    let offset = LLVMConstInt(e.i32, Int64(1), 0);
+    if (!post) { offset = emitValue(e, elite_ir_operand(node, 0)); }
+    let next = advancePointer(e, place, old, offset, op == "postRetreat" || op == "retreatAssign");
+    if (next == null) { return null; }
+    LLVMBuildStore(e.builder, next, slot);
+    if (post) { return old; }
+    return next;
 }
 
 @private func addressOf(e: *Emitter, place: *Void) -> *Void {
@@ -386,7 +417,16 @@ struct Handle { let value: *Void; }
         LLVMBuildStore(e.builder, updated, address);
         return old;
     }
-    if (op == "integer") { return LLVMConstInt(e.i32, elite_ir_integer(node), 0); }
+    if (op == "integer" || op == "signedCast") {
+        let ty = storageType(e.ctx, elite_ir_type(node, 0));
+        if (op == "integer") { return LLVMConstInt(ty, elite_ir_integer(node), 0); }
+        let input = emitValue(e, elite_ir_operand(node, 0));
+        if (input == null) { return null; }
+        return LLVMBuildIntCast2(e.builder, input, ty, 1, "cast");
+    }
+    if (op == "postAdvance" || op == "postRetreat" || op == "advanceAssign" || op == "retreatAssign") {
+        return updatePointer(e, node, op);
+    }
     if (op == "construct") { return emitRecord(e, node); }
     if (op == "conditional") { return emitChoice(e, node); }
     if (op == "block") { return emitValue(e, elite_ir_operand(node, 0)); }
@@ -402,6 +442,16 @@ struct Handle { let value: *Void; }
     if (a == null) { return null; }
     let b = emitValue(e, elite_ir_operand(node, 1));
     if (b == null) { return null; }
+    if (op == "advance" || op == "retreat") {
+        return advancePointer(e, node, a, b, op == "retreat");
+    }
+    if (op == "offsetFirst") { return advancePointer(e, node, b, a, false); }
+    if (op == "distance") {
+        let element = storageType(e.ctx, elite_ir_pointee(elite_ir_operand(node, 0)));
+        if (element == null || guardPointer(e, a) == null || guardPointer(e, b) == null) { return null; }
+        let diff = LLVMBuildPtrDiff2(e.builder, element, a, b, "distance");
+        return LLVMBuildIntCast2(e.builder, diff, LLVMIntTypeInContext(e.ctx, 64), 1, "count");
+    }
     if (op == "add") { return LLVMBuildAdd(e.builder, a, b, "sum"); }
     if (op == "sub") { return LLVMBuildSub(e.builder, a, b, "difference"); }
     if (op == "mul") { return LLVMBuildMul(e.builder, a, b, "product"); }
