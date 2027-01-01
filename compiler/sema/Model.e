@@ -17,7 +17,11 @@ struct Instance { let fn: Int; let actual: TypeArgs; }
 specialize Instances = std.Vector(Instance);
 specialize ImportsByFile = std.Map(Int, Assigned);
 
+struct ReflectedRule { let kind: String; let field: String; let expected: String; let fn: Int; }
+specialize ReflectedRules = std.Map(Int, ReflectedRule);
+
 struct Analysis {
+    let rules: ReflectedRules;
     let instances: Instances;
     let imports: ImportsByFile;
     let policies: Assigned;
@@ -31,7 +35,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
+    return Analysis(makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {
@@ -70,14 +74,16 @@ func typeSyntax(t: AstTree, typeId: Int) -> String {
         if (kindOf(t, base) == "ConstType") { return "*const " + annotation(t, base, "base"); }
         return "*" + typeSyntax(t, base);
     }
-    if (kind == "ApplyType" && textOf(t, typeId, "name") == "Fn") {
+    if (kind == "ApplyType") {
+        let family = textOf(t, typeId, "name");
+        if (family == "Type") { return "Type"; }
         let parts = makeTypeParts();
         let node = astNode(t, typeId);
         for (let i = 0; i < node.count; i++) {
             let arg = astAt(t, typeId, i);
             if (arg.field == "arguments") { parts.push(typeSyntax(t, arg.child)); }
         }
-        return fnName(parts);
+        return appliedName(parts, family);
     }
     if (kindOf(t, typeId) == "ArrayType") {
         let element = childOf(t, typeId, "element");
@@ -87,7 +93,6 @@ func typeSyntax(t: AstTree, typeId: Int) -> String {
         if (!fitsLiteral(length.number, "Int")) { return "<invalid array length>"; }
         return "[" + typeSyntax(t, element) + ";" + toString(Int(length.number)) + "]";
     }
-    if (kindOf(t, typeId) == "ApplyType" && textOf(t, typeId, "name") == "Type") { return "Type"; }
     if (kindOf(t, typeId) != "NamedType") { return "<unsupported type>"; }
     return canonicalType(textOf(t, typeId, "name"));
 }
@@ -109,10 +114,14 @@ func parameters(t: AstTree, id: Int) -> Symbols {
 }
 
 func privateDecl(t: AstTree, id: Int) -> Bool {
+    return hasModifier(t, id, "private");
+}
+
+func hasModifier(t: AstTree, id: Int, modifier: String) -> Bool {
     let node = astNode(t, id);
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
-        if (item.field == "modifiers" && textOf(t, item.child, "name") == "private") { return true; }
+        if (item.field == "modifiers" && textOf(t, item.child, "name") == modifier) { return true; }
     }
     return false;
 }
@@ -129,7 +138,7 @@ func registerUnit(a: Analysis, root: Int) -> Void {
         let stmt = astAt(t, root, i);
         let id = stmt.child;
         let kind = kindOf(t, id);
-        if (kind == "StructDecl") {
+        if (kind == "StructDecl" || kind == "GenericStructDecl") {
             for (let j = 0; j < a.records.size(); j++) {
                 let other = a.records.getOr(j, 0);
                 if (fileOf(t, id) == fileOf(t, other) && declName(t, id) == declName(t, other)) {
@@ -216,19 +225,31 @@ func recordFor(s: Scope, name: String) -> Int {
 }
 
 func knownType(s: Scope, name: String) -> Bool {
+    return knownPattern(s, name, makeTypeArgs());
+}
+
+func knownPattern(s: Scope, name: String, variables: TypeArgs) -> Bool {
+    if (variables.contains(name)) { return true; }
     let element = arrayElement(name);
-    if (element != "") { return element != "Void" && knownType(s, element); }
+    if (element != "") { return element != "Void" && knownPattern(s, element, variables); }
     let base = pointerBase(name);
-    if (base != "") { return knownType(s, base); }
-    let parts = fnParts(name);
+    if (base != "") { return knownPattern(s, base, variables); }
+    let family = familyName(name);
+    let parts = typeParts(name);
+    if (family != "" && family != "Fn") {
+        let record = recordFor(s, family);
+        if (kindOf(s.analysis.tree, record) != "GenericStructDecl") { return false; }
+        let params = parameters(s.analysis.tree, record);
+        if (parts.size() != params.size()) { return false; }
+    }
     if (parts.size() > 0) {
         for (let i = 0; i < parts.size(); i++) {
             let part = parts.getOr(i, "");
-            if (!knownType(s, part) || (part == "Void" && i + 1 < parts.size())) { return false; }
+            if (!knownPattern(s, part, variables) || (part == "Void" && (family != "Fn" || i + 1 < parts.size()))) { return false; }
         }
         return true;
     }
-    return name != "" && (scalarType(name) || recordFor(s, name) != 0);
+    return name != "" && (scalarType(name) || kindOf(s.analysis.tree, recordFor(s, name)) == "StructDecl");
 }
 
 func reject(s: Scope, id: Int, message: String) -> String {

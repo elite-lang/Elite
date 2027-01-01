@@ -58,6 +58,17 @@ struct Implosion {
                 fields.push(astInteger(spec.field, Int64(n.value)));
             } else if (arg.tag == "Child" && spec.target != "Text" && spec.target != "Integer") {
                 let child = astNode(tree, arg.child);
+                // Type-only record families retain the parameter names in the AST.
+                if (kind == "GenericStructDecl" && child.kind == "Parameter") {
+                    let ty = astGet(tree, arg.child, "type");
+                    let label = astGet(tree, ty.child, "name");
+                    let base = astNode(tree, ty.child);
+                    if (child.count != 2 || base.kind != "NamedType" || label.text != "Type") {
+                        return AstResult(0, "unsupported record parameter");
+                    }
+                    arg = astGet(tree, arg.child, "name");
+                    child = astNode(tree, arg.child);
+                }
                 if (kind == "Parameter" && spec.field == "modifiers") {
                     let next = args.getOr(i + 1, astText("", ""));
                     let following = astNode(tree, next.child);
