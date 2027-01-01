@@ -172,6 +172,15 @@ func irBinary(n: IRNode) -> IRBinaryInfo {
     return IRBinaryInfo(n, n.operation, n.left, n.right);
 }
 
+@comptime func isIRScalar(T: Type) -> Bool {
+    return isInteger(T) || isFloat(T) || sameType(T, Bool) || sameType(T, String);
+}
+
+func foldIRScalar(n: IRNode) -> IRNode {
+    if (!n.hasType) { return syntaxError("Expected a typed IR expression"); }
+    return evalIRScalar(n, n.newFrame);
+}
+
 func foldIRInt(n: IRNode) -> IRNode {
     return evalIRInt(n, n.newFrame);
 }
@@ -184,32 +193,60 @@ func evalIRInt(n: IRNode, env: IRFrame) -> IRNode {
 }
 
 func evalIRScalar(n: IRNode, env: IRFrame) -> IRNode {
-    if (!sameType(n.type, Int) && !sameType(n.type, Bool)) {
-        return syntaxError("Expected an Int or Bool expression");
+    let T = n.type;
+    if (!isIRScalar(T)) { return syntaxError("Unsupported scalar type: " + typeName(T)); }
+    if (n.isConstant) { return n; }
+    if (n.kind == "ConversionExpr") {
+        if (n.operation != "Numeric") { return syntaxError("Expected a numeric conversion"); }
+        let source = evalIRScalar(n.operand, env);
+        return irConstant(T(source.value));
     }
-    if (n.kind == "IntegerConstant" || n.kind == "BoolConstant") { return n; }
+    if (n.kind == "SliceExpr") {
+        if (!sameType(T, String)) { return syntaxError("Expected a String slice"); }
+        let text = evalIRScalar(n.object, env).value;
+        // Keep explicit bounds at their original widths, in source order.
+        if (n.hasLower) {
+            let first = evalIRScalar(n.lower, env).value;
+            if (!n.hasUpper) { return irConstant(text[first:]); }
+            let last = evalIRScalar(n.upper, env).value;
+            return irConstant(text[first:last]);
+        }
+        if (!n.hasUpper) { return irConstant(text); }
+        let last = evalIRScalar(n.upper, env).value;
+        return irConstant(text[:last]);
+    }
     if (n.kind == "AssignExpr") { return execIRExpression(n, env); }
     if (n.kind == "PostfixExpr") {
         let old = env.readIR(n[0]);
         if (n.op == "++") {
-            let stored = env.writeIR(n[0], irConstant(old.value + 1));
+            let stored = env.writeIR(n[0], irConstant(old.value + T(1)));
         } else {
-            let stored = env.writeIR(n[0], irConstant(old.value - 1));
+            let stored = env.writeIR(n[0], irConstant(old.value - T(1)));
         }
         return old;
     }
-    if (n.kind == "LoadExpr") { return env.readIR(n[0]); }
+    if (n.kind == "LoadExpr") {
+        let place = n[0];
+        if (place.kind == "IndexExpr") {
+            if (!sameType(place.object.type, String)) { return syntaxError("Expected a String index"); }
+            let text = env.readIR(place.object).value;
+            let index = evalIRScalar(place.index(0), env).value;
+            return irConstant(text[index]);
+        }
+        return env.readIR(place);
+    }
     if (n.kind == "DirectCallExpr") {
         return invokeIRScalar(irFunction(n.callee), irCall(n), env);
     }
     if (sameType(n.type, Bool)) { return evalIRPredicate(n, env); }
     if (n.kind == "UnaryExpr") {
-        let v = evalIRInt(n[0], env).value;
+        let v = evalIRScalar(n.operand, env).value;
+        if (n.operation == "Length") { return irConstant(len(v)); }
         if (n.op == "-") { return irConstant(-v); }
         if (n.op == "~") { return irConstant(~v); }
     }
     if (n.kind != "BinaryExpr") {
-        return syntaxError("Unsupported foldIRInt node: " + n.kind);
+        return syntaxError("Unsupported scalar IR node: " + n.kind);
     }
     let left = evalIRScalar(n[0], env);
     let right = evalIRScalar(n[1], env);
@@ -228,16 +265,16 @@ func evalIRScalar(n: IRNode, env: IRFrame) -> IRNode {
     if (op == ">>") { return irConstant(a >> b); }
     // Power is an optional syntax extension, so use core operators here.
     if (op == "**") {
-        if (b < 0) { return syntaxError("negative integer exponent"); }
-        let result = 1;
-        while (b > 0) {
-            if ((b & 1) != 0) { result = result * a; }
+        if (b < T(0)) { return syntaxError("negative integer exponent"); }
+        let result = T(1);
+        while (b > T(0)) {
+            if ((b & T(1)) != T(0)) { result = result * a; }
             a = a * a;
-            b = b >> 1;
+            b = b >> T(1);
         }
         return irConstant(result);
     }
-    return syntaxError("Unsupported foldIRInt operator: " + op);
+    return syntaxError("Unsupported scalar IR operator: " + op);
 }
 
 func foldIRCondition(n: IRNode) -> IRNode {
@@ -339,8 +376,8 @@ func execIRStmt(stmt: IRNode, env: IRFrame) -> IRFlow {
         return IRFlow("return", evalIRScalar(stmt[0], env));
     }
     if (kind == "VariableDeclStmt") {
-        if (!sameType(stmt.type, Int) && !sameType(stmt.type, Bool)) {
-            return syntaxError("Expected an Int or Bool local");
+        if (!isIRScalar(stmt.type)) {
+            return syntaxError("Expected a scalar local");
         }
         if (stmt.childCount == 0) { return IRFlow("next", env.declareIR(stmt)); }
         let value = evalIRScalar(stmt[0], env);
@@ -368,8 +405,8 @@ func invokeIRScalar(fn: IRFunctionInfo, call: IRCallInfo, caller: IRFrame) -> IR
     if (call.node.kind != "DirectCallExpr" || !call.node.sameBinding(fn.node)) {
         return syntaxError("IR call target does not match function");
     }
-    if ((!sameType(fn.result, Int) && !sameType(fn.result, Bool)) || fn.parameterCount != call.argumentCount) {
-        return syntaxError("Expected an Int or Bool function with matching arguments");
+    if (!isIRScalar(fn.result) || fn.parameterCount != call.argumentCount) {
+        return syntaxError("Expected a scalar function with matching arguments");
     }
     let env = fn.node.newFrame;
     for (let i = 0; i < fn.parameterCount; i++) {

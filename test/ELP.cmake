@@ -585,6 +585,72 @@ if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRInt#")
     message(FATAL_ERROR "Expected a folded Int from packaged compiler.ir: ${log}")
 endif()
 configure_file("${root}/test/fixtures/Power.sdf3" "${work}/Power.sdf3" COPYONLY)
+configure_file("${root}/examples/compiler/fold_scalar.e" "${work}/client/fold_numeric.e" COPYONLY)
+elite(0 --emit-ir client/fold_numeric.e)
+if(NOT log MATCHES "FloatConstant : Float64 42")
+    message(FATAL_ERROR "Expected a Float64 result from String and UInt16 operands: ${log}")
+endif()
+file(WRITE "${work}/client/fold_widths.e" [=[import compiler.ir;
+import syntax Power;
+func bump(x: UInt64) -> UInt64 {
+    let i = x;
+    i++;
+    return i;
+}
+func narrow(x: Int16) -> Int16 { return x + Int16(1); }
+func round(x: Float32) -> Float32 { return (x + Float32(1)) - x; }
+func calculate() -> Int {
+    if (bump(UInt64(18446744073709551615)) != UInt64(0)) { return 1; }
+    if (narrow(Int16(32767)) >= Int16(0)) { return 2; }
+    if (round(Float32(16777216)) != Float32(0)) { return 3; }
+    return Int(UInt8(3) ** UInt8(6)) - 175;
+}
+func invoke() -> Int { return calculate(); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+elite(0 --emit-ir client/fold_widths.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Expected width-preserving integer and Float32 arithmetic: ${log}")
+endif()
+set(string_case [=[import compiler.ir;
+func extract(s: String) -> String {
+    let t: String;
+    t = s[UInt16(1):];
+    if (len(t) == 3 && t[UInt16(0)] == Byte(97)) { return t[:2] + "!"; }
+    return "wrong";
+}
+func compute() -> String { return extract("zabc"); }
+func main() -> String {
+    let fn = irFunction(irOf(compute));
+    return foldIRScalar(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+file(WRITE "${work}/client/fold_string.e" "${string_case}")
+elite(0 --emit-ir client/fold_string.e)
+if(NOT log MATCHES "StringConstant : String \"ab!\"")
+    message(FATAL_ERROR "Expected a folded String slice: ${log}")
+endif()
+string(REPLACE "UInt16(0)" "UInt16(3)" bad_index "${string_case}")
+file(WRITE "${work}/client/fold_bad_index.e" "${bad_index}")
+elite(1 --check client/fold_bad_index.e)
+if(NOT log MATCHES "String index out of bounds")
+    message(FATAL_ERROR "Expected a String bounds diagnostic: ${log}")
+endif()
+file(WRITE "${work}/client/fold_range.e" [=[import compiler.ir;
+func narrow(x: Float64) -> UInt8 { return UInt8(x); }
+func invoke() -> UInt8 { return narrow(300.0); }
+func main() -> UInt8 {
+    let fn = irFunction(irOf(invoke));
+    return foldIRScalar(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+elite(1 --check client/fold_range.e)
+if(NOT log MATCHES "numeric conversion out of range")
+    message(FATAL_ERROR "Expected a numeric conversion diagnostic: ${log}")
+endif()
 file(WRITE "${work}/client/fold_power.e" [=[import compiler.ir;
 import syntax Power;
 func power() -> Int { return 3 ** 20; }

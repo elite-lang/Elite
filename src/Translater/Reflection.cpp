@@ -174,9 +174,8 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                 auto node = nodeAt(0);
                 if (op == "declareIR") {
                     auto decl = dynamic_cast<const I::VariableDeclStmt*>(node);
-                    if (!decl || decl->initializer ||
-                        (decl->variable.type.kind != I::TypeKind::Integer && decl->variable.type.kind != I::TypeKind::Bool))
-                        throw std::invalid_argument("Expected an uninitialized integer or Bool declaration");
+                    if (!decl || decl->initializer)
+                        throw std::invalid_argument("Expected an uninitialized IR declaration");
                     // Re-entering a loop body starts a fresh lifetime for this slot.
                     slots[&decl->variable] = nullptr;
                     return CT::Node{decl};
@@ -199,9 +198,9 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                 return CT::Node{it->second};
             }
             auto value = dynamic_cast<const I::ConstantExpr*>(nodeAt(1));
-            if (!value || &value->type != &key->type ||
-                (key->type.kind != I::TypeKind::Integer && key->type.kind != I::TypeKind::Bool))
-                throw std::invalid_argument("Expected an integer or Bool constant matching the IR variable type");
+            // The Elite evaluator selects supported scalar families. Slots enforce exact IR types.
+            if (!value || &value->type != &key->type)
+                throw std::invalid_argument("Expected a constant matching the IR variable type");
             slots[key] = value;
             return CT::Node{value};
         }
