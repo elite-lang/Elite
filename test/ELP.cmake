@@ -805,6 +805,64 @@ if(NOT log MATCHES "IntegerConstant : Int32 42")
 endif()
 file(WRITE "${work}/producer/otherOps.e" "func increment(n: Int) -> Int { return n + 1; }")
 elite(0 --lib producer/otherOps.e -o otherOps.elp)
+file(WRITE "${work}/client/closure.e" [=[import compiler.ir;
+import typedOps;
+import otherOps;
+func root() -> Int {
+    return typedOps.increment(typedOps.compute()) + otherOps.increment(0);
+}
+func inspected(n: IRNode) -> IRNode {
+    let functions = n.directCallClosure;
+    if (functions.length != 4 || !functions[0].sameBinding(n) ||
+        !functions[1].sameBinding(irOf(typedOps.increment)) ||
+        !functions[2].sameBinding(irOf(typedOps.compute)) ||
+        !functions[3].sameBinding(irOf(otherOps.increment))) {
+        return syntaxError("Unexpected direct call closure");
+    }
+    let body = irBody(irFunction(functions[2]));
+    let nested = irReturnValue(irStatement(body, 0));
+    if (!nested.callee.sameBinding(functions[1])) { return syntaxError("Lost call resolver"); }
+    return foldIRInt(nested);
+}
+func main() -> Int { return inspected(irOf(root)).value; }
+]=])
+elite(0 --emit-ir client/closure.e)
+if(NOT log MATCHES "IntegerConstant : Int32 41")
+    message(FATAL_ERROR "Expected a folded nested ELP dependency: ${log}")
+endif()
+file(WRITE "${work}/client/closure_copy.e" [=[import compiler.ir;
+func loop(n: Int) -> Int {
+    if (n < 1) { return 5; }
+    return loop(n - 1);
+}
+func rewritten(n: IRNode) -> IRNode {
+    let fn = irFunction(n);
+    let branch = irStatement(irBody(fn), 0);
+    let old = irReturnValue(irStatement(branch.thenBranch, 0));
+    let copy = replaceIR(fn, old, irConstant(42));
+    let functions = copy.node.directCallClosure;
+    if (functions.length != 1) { return syntaxError("Duplicate recursive root"); }
+    let first = irStatement(functions[0].body, 0);
+    return irReturnValue(irStatement(first.thenBranch, 0));
+}
+func main() -> Int { return rewritten(irOf(loop)).value; }
+]=])
+elite(0 --emit-ir client/closure_copy.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Expected the rewritten recursive entry: ${log}")
+endif()
+file(WRITE "${work}/client/no_body.e" [=[
+func external(x: Int) -> Int;
+func caller() -> Int { return external(1); }
+func main() -> Int {
+    let functions = irOf(caller).directCallClosure;
+    return functions.length;
+}
+]=])
+elite(1 --check client/no_body.e)
+if(NOT log MATCHES "Missing body in direct call closure: external")
+    message(FATAL_ERROR "Expected an unresolved body diagnostic: ${log}")
+endif()
 file(WRITE "${work}/client/bound.e" [=[import compiler.ir;
 import typedOps;
 import otherOps;

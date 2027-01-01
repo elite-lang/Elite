@@ -1,3 +1,4 @@
+import compiler.sema.Reflection;
 import compiler.ast;
 import compiler.grammar;
 import compiler.parser;
@@ -74,10 +75,12 @@ func analyzeProject(grammar: Grammar, grammarPath: String, entry: String, a: Ana
         if (root == 0) { continue; }
         let visible = makeAssigned();
         for (let j = 0; j < unit.imports.size(); j++) {
-            let dep = unit.imports.getOr(j, Dependency("", ""));
+            let dep = unit.imports.getOr(j, Dependency("", "", ""));
             let imported = graph.getOr(unitIndex(graph, dep.unit), empty);
             visible.add(imported.fileId);
         }
+        bindRequirements(a, root, unit, graph);
+        if (a.issues.size() > 0) { break; }
         checkUnit(a, root, visible);
         if (a.issues.size() > 0) { break; }
     }

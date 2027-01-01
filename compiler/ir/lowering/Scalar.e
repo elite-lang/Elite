@@ -435,3 +435,21 @@ func lowerEvents(streams: EventStreams, program: ScalarProgram) -> FlowCheck {
     }
     return FlowCheck(true, -1, -1, "", reachable);
 }
+
+// Split at function boundaries, then use the same linker and verifier as
+// explicitly supplied projections. The entry is always at index zero.
+func lowerProjected(text: String, program: ScalarProgram) -> FlowCheck {
+    let bytes = view(text);
+    let sources = makeProjections();
+    let start = 0;
+    while (start < bytes.size()) {
+        let end = bytes.find("\n\n", start);
+        if (end < 0) { end = bytes.size() - 1; }
+        if (end <= start || end + 2 == bytes.size() ||
+            !sources.push(toString(bytes.subview(start, end + 1)))) {
+            return FlowCheck(false, -1, -1, "invalid program projection", 0);
+        }
+        start = end + 2;
+    }
+    return lowerProgram(sources, program);
+}
