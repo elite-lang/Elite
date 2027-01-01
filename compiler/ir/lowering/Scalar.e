@@ -322,7 +322,10 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
         }
         if (e.op == "arity") {
             let call = events.getOr(i + 1, missing());
-            if (call.op != "callInt" && call.op != "callBool") { return failure(); }
+            if (!startsWith(call.op, "call")) { return failure(); }
+            let kind = call.op[4:len(call.op)];
+            let width = tupleWidth(kind);
+            if (kind != "Int" && kind != "Bool" && width == 0) { return failure(); }
             if (e.arg < 0 || e.arg > s.stack.size() || call.arg < 0) { return failure(); }
             // Nested calls consume only the top arity values, in source order.
             let args = makeCallArguments();
@@ -331,10 +334,13 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
                 if (!args.push(s.stack.getOr(j, -1))) { return failure(); }
             }
             while (s.stack.size() > first) { popValue(s); }
-            let kind = "Int";
-            if (call.op == "callBool") { kind = "Bool"; }
             let value = emitValue(f, callValue(block, kind, call.arg, args), call.at);
-            if (value < 0 || !s.stack.push(value)) { return failure(); }
+            if (value < 0 || (width == 0 && !s.stack.push(value))) { return failure(); }
+            for (let j = 0; j < width; j++) {
+                let field = extractValue(block, tupleElement(kind, j), value, j);
+                let part = emitValue(f, field, call.at);
+                if (part < 0 || !s.stack.push(part)) { return failure(); }
+            }
             i += 2;
             continue;
         }
@@ -345,7 +351,19 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
             } else if (!capture(paths.repeats, block, s)) { return failure(); }
             block = -1;
         } else if (e.op == "return") {
-            let id = popValue(s);
+            let result = events.getOr(0, missing()).op;
+            let width = tupleWidth(result);
+            let id = -1;
+            if (width == 0) { id = popValue(s); }
+            else {
+                if (s.stack.size() != width) { return failure(); }
+                let fields = makeCallArguments();
+                for (let j = 0; j < width; j++) {
+                    if (!fields.push(s.stack.getOr(j, -1))) { return failure(); }
+                }
+                while (s.stack.size() > 0) { popValue(s); }
+                id = emitValue(f, packValue(block, result, fields), e.at);
+            }
             if (id < 0 || s.stack.size() != 0 || !f.blocks.set(block, returnValueId(id))) { return failure(); }
             block = -1;
         } else if (!emitEvent(f, s, block, e)) { return failure(); }
