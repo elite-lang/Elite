@@ -73,5 +73,19 @@ func main() -> Int {
     fields.set(1, 3);
     packed.set(2, packValue(0, "Tuple:IB", fields));
     if (verifySSA(blocks, packed, "Bool").message != "tuple field unavailable") { return 14; }
+    blocks.set(0, returnValueId(0));
+    code.set(0, binaryValue(0, "string", "String", 1, -1));
+    if (verifyLinkedSSA(blocks, code, "String", program.signatures, 1).message != "invalid string literal") { return 15; }
+    code.set(0, binaryValue(0, "Length", "Int", 1, -1));
+    if (verifySSA(blocks, code, "Int").message != "invalid string length") { return 16; }
+    code.set(0, binaryValue(0, "int64", "Int64", 5, 0));
+    code.set(1, binaryValue(0, "Extend", "Int64", 0, -1));
+    if (verifySSA(blocks, code, "Int64").message != "invalid conversion or array operand") { return 17; }
+    let elements = makeCallArguments();
+    elements.push(0);
+    code.set(1, Instruction(0, "Strings", "[String;2]", -1, -1, makePhiInputs(), elements));
+    if (verifySSA(blocks, code, "Int64").message != "invalid array shape") { return 18; }
+    code.set(1, Instruction(0, "Strings", "[String;1]", -1, -1, makePhiInputs(), elements));
+    if (verifySSA(blocks, code, "Int64").message != "invalid array element") { return 19; }
     return 0;
 }

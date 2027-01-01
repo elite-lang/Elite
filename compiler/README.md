@@ -41,7 +41,15 @@ cc answer.o -o answer
 echo "$?"  # 42
 ```
 
-`--build`、`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。`--emit-llvm` 使用[文本后端](codegen/Scalar.e)输出 IR。`--build` 使用[LLVM C API 后端](backend/Scalar.e)构建并验证模块，再通过运行库调用 llc 和链接器。两条路径都无需 Stage 0 分析输入程序。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int 和 Bool 分别使用 i32 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
+`--build`、`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。`--emit-llvm` 使用[文本后端](codegen/Scalar.e)输出 IR。`--build` 使用[LLVM C API 后端](backend/Scalar.e)构建并验证模块，再通过运行库调用 llc 和链接器。两条路径都无需 Stage 0 分析输入程序。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int、Int64 和 Bool 分别使用 i32、i64 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
+
+含 String、Int64 或字符串数组的程序通过 LLVM C API 解析文本后端生成的 IR，再验证和链接。
+
+String 使用以零结尾的字节串。模块按内容复用字面量，`==` 和 `!=` 按内容比较，`len` 和切片按字节计数。切片采用左闭右开区间，越界时触发陷阱。使用拼接（`+`、`+=`）或切片时需要链接运行库，例如 `c++ answer.o build/lib/libruntime.a -o answer`。
+
+定长 String 数组支持 1 到 1024 个元素，可在函数内构造、复制、整体赋值、用 `len` 取长度或按 Int 下标读取。LLVM 使用定长指针向量，读取前检查下标，越界时触发陷阱。尚不支持数组元素写入、数组参数或数组返回值。
+
+[源码对照测试](../bootstrap/CheckSourceSSA.cmake)编译完整的 [Types.e](sema/Types.e)，验证 `commonType` 的候选遍历和 `fitsLiteral` 在 UInt32 上限两侧的判断。Int 转为 Int64 时做符号扩展，Int64 支持加减乘和有符号比较。
 
 ## B9 基于 Stage 0 类型化 IR 的代码生成实验
 
@@ -317,7 +325,7 @@ let check = buildSSA(blocks, slots, "Int", output, code);
 
 ### 结构体的标量拆分
 
-普通非空结构体可以用作带初值的局部变量、按值参数和返回值。字段可以是 Int、Bool 或同样满足条件的结构体。可执行程序的入口仍须是 `func main() -> Int`。
+普通非空结构体可以用作带初值的局部变量、按值参数和返回值。字段可以是 Int、Int64、Bool、String 或同样满足条件的结构体。可执行程序的入口仍须是 `func main() -> Int`。
 
 ```elite
 struct Point { let x: Int; let y: Int; }
@@ -335,7 +343,7 @@ func main() -> Int {
 
 该表示仅供程序内部调用，不定义 C ABI。当前要求记录类型名称在已加载项目内唯一，不支持泛型记录、指针字段或递归布局。为限制展开开销，单个值最多嵌套 64 层、包含 1024 个标量字段。
 
-返回结构体时，`Pack` 将各字段按声明顺序合成一个值。调用方只执行一次 `DirectCall`，再用 `Extract` 按从零开始的下标取字段。例如 `Tuple:IIB` 表示两个 Int 和一个 Bool，LLVM 类型是 `{ i32, i32, i1 }`。B6 检查源码类型，SSA 验证器检查字段类型、数量、下标及操作数可用性。
+返回结构体时，`Pack` 将各字段按声明顺序合成一个值。调用方只执行一次 `DirectCall`，再用 `Extract` 按从零开始的下标取字段。Int64 字段的标记为 `L`，字符串字段的标记为 `S`，对应 LLVM 的 `ptr`。例如 `Tuple:IIB` 表示两个 Int 和一个 Bool，LLVM 类型是 `{ i32, i32, i1 }`。B6 检查源码类型，SSA 验证器检查字段类型、数量、下标及操作数可用性。
 
 ### 从源码生成 SSA
 
@@ -346,7 +354,7 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](ir/frontend/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int 和 Bool、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、数组和通用对象析构。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0 和 SSA 测试解释器的执行结果。无函数值的程序还对照 LLVM JIT 和原生程序。当前 `--emit-llvm` 不支持函数值和闭包。
+当前支持 Int、Int64、Bool、String、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、动态数组和通用对象析构。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0 和 SSA 测试解释器的执行结果。无函数值的程序还对照 LLVM JIT 和原生程序。当前 `--emit-llvm` 不支持函数值和闭包。
 
 #### 函数值、捕获与作用域退出
 
@@ -400,4 +408,4 @@ let check = lowerProgram(sources, program);
 
 `lowerProgram` 先收集签名，再生成并验证各函数体。`program.bodies` 和 `program.signatures` 的下标与输入顺序一致。仅在 `check.ok` 时使用结果。调用目标按函数绑定编号解析，允许前向引用、自递归和相互递归。单函数的 `lowerScalar` 也可以解析自身。
 
-`DirectCall` 指令的 `left` 保存目标绑定编号，`arguments` 按从左到右的求值顺序保存实参值编号。反射入口的参数和返回值限于 Int 和 Bool。源码入口还支持上文的结构体拆分和元组返回。验证器检查每个实参在调用点是否可用、参数数量与类型以及结果类型。[FlowRecursion.e](../bootstrap/FlowRecursion.e) 和调用测试分别通过 JIT 和原生执行，对照源函数和独立 SSA 解释器的结果。
+`DirectCall` 指令的 `left` 保存目标绑定编号，`arguments` 按从左到右的求值顺序保存实参值编号。反射入口的参数和返回值限于 Int 和 Bool。源码入口还支持 Int64、String 以及上文的结构体拆分和元组返回。验证器检查每个实参在调用点是否可用、参数数量与类型以及结果类型。[FlowRecursion.e](../bootstrap/FlowRecursion.e) 和调用测试分别通过 JIT 和原生执行，对照源函数和独立 SSA 解释器的结果。

@@ -1,3 +1,23 @@
+import std.strings;
+
+// Fixed-size String arrays retain their length in the SSA type.
+func stringCount(kind: String) -> Int {
+    if (!startsWith(kind, "[String;") || len(kind) < 10) { return 0; }
+    let count = parseInt(view(kind).subview(8, len(kind) - 1));
+    if (!count.ok || count.value < 1 || count.value > 1024 ||
+        kind != "[String;" + toString(count.value) + "]") { return 0; }
+    return count.value;
+}
+
+func wideLiteral(inst: Instruction) -> Int64 {
+    return Int64(inst.right) * 4294967296 + Int64(UInt32(inst.left));
+}
+
+func wideText(n: UInt64) -> String {
+    if (n < UInt64(10)) { return toString(Int(n)); }
+    return wideText(n / UInt64(10)) + toString(Int(n % UInt64(10)));
+}
+
 struct PhiInput {
     let predecessor: Int;
     let value: Int;
@@ -68,12 +88,14 @@ func callValue(block: Int, kind: String, target: Int, args: CallArguments) -> In
 }
 
 // Only call results cross SSA boundaries as tuples. B6 checks nominal
-// identity. The internal ABI records flattened Int/Bool leaves in order.
+// identity. The internal ABI records flattened Int/Int64/Bool/String leaves in order.
 func tupleElement(kind: String, index: Int) -> String {
     if (index < 0 || index >= len(kind) - 6 || kind[0:6] != "Tuple:") { return ""; }
     let tag = kind[index + 6:index + 7];
     if (tag == "I") { return "Int"; }
     if (tag == "B") { return "Bool"; }
+    if (tag == "L") { return "Int64"; }
+    if (tag == "S") { return "String"; }
     return "";
 }
 

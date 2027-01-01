@@ -9,6 +9,7 @@ specialize Environments = std.Vector(Environment);
 
 // Packed results are immutable snapshots. All frames in one test share
 // the same index space so a returned value survives its callee.
+specialize WideValues = std.Vector(Int64);
 specialize PackedResults = std.Vector(FlowQueue);
 
 // Read all phis from the predecessor snapshot before executing a block.
@@ -17,17 +18,18 @@ func execute(f: ScalarFlow, arg: Int) -> Int {
     args.push(arg);
     let fuel = makeFlowQueue();
     fuel.push(300);
-    return runBody(scalarProgram(), f, args, fuel, 0, makeEnvironments(), makePackedResults(), makeFlowQueue());
+    return runBody(scalarProgram(), f, args, fuel, 0, makeEnvironments(), makePackedResults(), makeFlowQueue(), makeWideValues());
 }
 
 func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int {
     let fuel = makeFlowQueue();
-    fuel.push(1000);
+    fuel.push(10000);
     let entry = program.bodies.getOr(index, scalarFlow());
-    return runBody(program, entry, args, fuel, 0, makeEnvironments(), makePackedResults(), makeFlowQueue());
+    let session = ScalarProgram(program.signatures, program.bodies, program.literals.clone());
+    return runBody(session, entry, args, fuel, 0, makeEnvironments(), makePackedResults(), makeFlowQueue(), makeWideValues());
 }
 
-@private func runBody(program: ScalarProgram, f: ScalarFlow, args: FlowQueue, fuel: FlowQueue, depth: Int, heap: Environments, results: PackedResults, memory: FlowQueue) -> Int {
+@private func runBody(program: ScalarProgram, f: ScalarFlow, args: FlowQueue, fuel: FlowQueue, depth: Int, heap: Environments, results: PackedResults, memory: FlowQueue, wide: WideValues) -> Int {
     if (depth > 64) { return -1004; }
     let values = makeFlowQueue();
     let frame = memory.size();
@@ -49,6 +51,7 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
             let op = inst.op;
             let x = values.getOr(inst.left, 0);
             let y = values.getOr(inst.right, 0);
+            let lhs = f.code.getOr(inst.left, intValue(-1, 0));
             let v = 0;
             if (op == "Alloca") { continue; }
             if (op == "FieldGEP") { v = x + inst.right; }
@@ -71,7 +74,14 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                     }
                 }
                 if (!found) { return -1000; }
-            } else if (op == "Pack") {
+            } else if (op == "Count") {
+                let elements = results.getOr(x, makeFlowQueue());
+                v = elements.size();
+            } else if (op == "Index") {
+                let elements = results.getOr(x, makeFlowQueue());
+                if (y < 0 || y >= elements.size()) { return -1010; }
+                v = elements.getOr(y, -1);
+            } else if (op == "Pack" || op == "Strings") {
                 let fields = makeFlowQueue();
                 for (let j = 0; j < inst.arguments.size(); j++) {
                     fields.push(values.getOr(inst.arguments.getOr(j, -1), -1008));
@@ -100,14 +110,47 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                     if (index < 0) { return -1005; }
                     let callee = program.bodies.getOr(index, scalarFlow());
                     let keep = heap.size();
-                    v = runBody(program, callee, actuals, fuel, depth + 1, heap, results, memory);
+                    v = runBody(program, callee, actuals, fuel, depth + 1, heap, results, memory, wide);
                     // Immutable captures can only refer to older handles. A returned
                     // closure needs at most the prefix through its own snapshot.
                     if (inst.kind != "Int" && inst.kind != "Bool" && tupleWidth(inst.kind) == 0 && v >= keep) { keep = v + 1; }
                     while (heap.size() > keep) { heap.removeAt(heap.size() - 1); }
                 }
             } else if (op == "parameter") { v = args.getOr(inst.left, -1007); }
-            else if (op == "int" || op == "bool") { v = inst.left; }
+            else if (op == "int" || op == "bool" || op == "string") { v = inst.left; }
+            else if (op == "Length") { v = len(program.literals.getOr(x, "")); }
+            else if (op == "Concat") {
+                v = program.literals.size();
+                program.literals.push(program.literals.getOr(x, "") + program.literals.getOr(y, ""));
+            } else if (op == "Slice") {
+                let src = program.literals.getOr(values.getOr(inst.arguments.getOr(0, -1), -1), "");
+                let lo = values.getOr(inst.arguments.getOr(1, -1), -1);
+                let hi = values.getOr(inst.arguments.getOr(2, -1), -1);
+                if (lo < 0 || lo > hi || hi > len(src)) { return -1008; }
+                v = program.literals.size();
+                program.literals.push(src[lo:hi]);
+            } else if ((op == "Equal" || op == "NotEqual") && lhs.kind == "String") {
+                let same = program.literals.getOr(x, "") == program.literals.getOr(y, "");
+                if (same == (op == "Equal")) { v = 1; }
+            }
+            else if (op == "int64" || op == "Extend") {
+                v = wide.size();
+                if (op == "Extend") { wide.push(Int64(x)); }
+                else { wide.push(wideLiteral(inst)); }
+            } else if (lhs.kind == "Int64") {
+                // The Int register file stores indices shared by all call frames.
+                let a = wide.getOr(x, Int64(0));
+                let b = wide.getOr(y, Int64(0));
+                if (inst.kind == "Int64") {
+                    v = wide.size();
+                    if (op == "Add") { wide.push(a + b); }
+                    else if (op == "Subtract") { wide.push(a - b); }
+                    else if (op == "Multiply") { wide.push(a * b); }
+                    else { return -1001; }
+                } else if ((op == "Equal" && a == b) || (op == "NotEqual" && a != b) ||
+                    (op == "Less" && a < b) || (op == "Greater" && a > b) ||
+                    (op == "LessEqual" && a <= b) || (op == "GreaterEqual" && a >= b)) { v = 1; }
+            }
             else if (op == "Add") { v = x + y; }
             else if (op == "Subtract") { v = x - y; }
             else if (op == "Multiply") { v = x * y; }

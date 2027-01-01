@@ -31,7 +31,7 @@ function(check_llvm entry expected)
     if(CC)
         execute_process(COMMAND "${LLC}" -filetype=obj -relocation-model=pic "${out}.ll" -o "${out}.o"
             COMMAND_ERROR_IS_FATAL ANY)
-        execute_process(COMMAND "${CC}" "${out}.o" -o "${out}" COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND "${CXX}" "${out}.o" "${RUNTIME}" -o "${out}" COMMAND_ERROR_IS_FATAL ANY)
         execute_process(COMMAND "${out}" RESULT_VARIABLE native)
         if(NOT native STREQUAL expected)
             message(FATAL_ERROR "Native program returned ${native}, expected ${expected}")
@@ -308,8 +308,8 @@ reject("func escape() -> *Int { let x = 1; return &x; }" "Pointer results may es
 reject("struct P { let x: Int; } func f(p: *const P) -> Int { p.x = 1; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; return p.x; }" "Field assignment type mismatch")
-reject("struct P { let x: Int64; } func main() -> Int { let p = P(1); return 1; }" "Expected Int, Bool or nonempty plain record")
-reject("func main() -> Int { if (2147483648 > 2147483647) { return 1; } return 0; }" "Expected Int, Bool or nonempty plain record")
+reject("struct P { let x: Float; } func main() -> Int { let p = P(1.0); return 1; }" "Expected Int, Int64, Bool, String or nonempty plain record")
+compare("func main() -> Int { if (2147483648 > Int64(2147483647)) { return 17; } return 0; }" 17 "Int64 = int64" "Extend")
 reject("func main() -> Int { return true; }" "Return type mismatch")
 compare([=[
 func main() -> Int {
@@ -407,3 +407,55 @@ func main() -> Int {
     return f(p.x) + p.y;
 }
 ]=] 42 SSA_ONLY "Tuple:II = Pack" "Extract" "Closure" "IndirectCall")
+
+compare([=[
+struct Word { let s: String; }
+func trim(w: Word) -> String { return w.s[1:]; }
+func main() -> Int {
+    let s = "";
+    for (let i = 0; i < 3; i++) { s += "a"; }
+    let t = trim(Word(s + "中"));
+    if (t[:2] == "aa" && t != "aa") { return len(t); }
+    return 0;
+}
+]=] 5 "String = parameter" "String = phi" "Concat" "Slice" "Length")
+
+# Compile the entire type rules module, including candidate iteration and literal bounds.
+file(READ "${root}/compiler/sema/Types.e" types)
+set(entry [=[
+func main() -> Int {
+    if (commonType("Int8", "Int16", true) != "Int16") { return 1; }
+    if (!fitsLiteral(4294967295, "UInt32") || fitsLiteral(4294967296, "UInt32")) { return 2; }
+    if (fitsLiteral(Int64(-1), "Int")) { return 3; }
+    return numericWidth(binaryType("+", "Int", "Int64", true));
+}
+]=])
+compare("${types}\n${entry}" 64 "Strings" "Count" "Index" "Int64 = phi" "Int64 = Multiply")
+
+compare([=[
+struct P { let x: Int64; }
+func foo(x: Int64) -> Int64 { let y: Int64 = 1; y += 1; return x + y; }
+func main() -> Int { let p = P(1); if (foo(1) == 3 && p.x == 1) { return 7; } return 0; }
+]=] 7 "Extend" "Int64 = DirectCall")
+
+compare([=[
+func main() -> Int {
+    let a = ["x", "y"];
+    let b = a;
+    if (len(a) == 2) { a = ["z", "q"]; }
+    if (a[0] == "z" && b[0] == "x") { return 42; }
+    return 0;
+}
+]=] 42 "phi" "Index")
+
+compare([=[
+struct Token { let text: String; let n: Int; }
+func token(s: String) -> Token { return Token(s[1:4], len(s)); }
+func main() -> Int {
+    let t = token("a\"\\\nb");
+    if (t.text == "\"\\\n" && t.text[1:1] == "") { return t.n; }
+    return 0;
+}
+]=] 5 "Tuple:SI" "Extract")
+reject([=[func main() -> Int { return len("x"[true:]); }]=] "Expected Int slice bounds")
+reject([=[func main() -> Int { let a = ["a", "b"]; a[0] = "c"; return 0; }]=] "Unsupported array element update")

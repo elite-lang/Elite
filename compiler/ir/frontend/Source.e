@@ -4,6 +4,7 @@ import compiler.sema.Model;
 import compiler.source;
 import compiler.ir.lowering;
 import compiler.analysis;
+import compiler.ir.flow;
 import std.strings;
 
 specialize FieldSlots = std.Map(String, Int);
@@ -17,12 +18,15 @@ struct Projection {
     let fields: FieldSlots;
     let memory: FieldSlots;
     let layout: StringBuilder;
+    let literals: SlotTypes;
+    let ids: FieldSlots;
+    let result: String;
 }
 
-@private func emit(p: Projection, id: Int, op: String, arg: Int = 0) -> Void {
+@private func emit(p: Projection, id: Int, op: String, arg: Int = 0, high: Int = 0) -> Void {
     let node = astNode(p.model.tree, id);
     let pos = locate(p.file, node.span.begin);
-    if (!p.events.push(Event(op, arg, FlowLocation(pos.line, pos.column)))) {
+    if (!p.events.push(Event(op, arg, high, FlowLocation(pos.line, pos.column)))) {
         report(p.model, id, "Cannot allocate scalar event");
     }
 }
@@ -67,7 +71,7 @@ struct Projection {
         found = childOf(a.tree, record, "body");
     }
     if (found == 0 || astNode(a.tree, found).count == 0) {
-        report(a, id, "Expected Int, Bool or nonempty plain record, got " + ty);
+        report(a, id, "Expected Int, Int64, Bool, String or nonempty plain record, got " + ty);
     }
     return found;
 }
@@ -140,14 +144,20 @@ struct Projection {
         return 1;
     }
     if (flowValueType(ty)) {
-        if (depth > 0 && ty != "Int" && ty != "Bool") { report(a, id, "Unsupported function field"); return 0; }
+        if (depth > 0 && ty != "Int" && ty != "Bool" && ty != "String" && ty != "Int64") { report(a, id, "Unsupported function field"); return 0; }
         if (op == "param") { emit(p, id, "param" + ty, slot); }
         else if (op == "layout") {
             let tag = "I";
+            if (ty == "Int64") { tag = "L"; }
             if (ty == "Bool") { tag = "B"; }
+            if (ty == "String") { tag = "S"; }
             if (!p.layout.append(tag)) { report(a, id, "Cannot allocate result layout"); }
         }
         else if (op != "width") { emit(p, id, op, slot); }
+        return 1;
+    }
+    if (stringCount(ty) > 0 && (op == "read" || op == "write" || op == "discard")) {
+        emit(p, id, op, slot);
         return 1;
     }
     let body = recordBody(a, id, ty);
@@ -218,6 +228,11 @@ struct Projection {
     return id;
 }
 
+@private func argument(p: Projection, id: Int, expected: String) -> Void {
+    expression(p, id);
+    if (expected == "Int64" && p.model.types.getOr(id, "") == "Int") { emit(p, id, "Extend"); }
+}
+
 @private func expression(p: Projection, id: Int) -> Void {
     let a = p.model;
     if (a.issues.size() != 0) { return; }
@@ -244,12 +259,45 @@ struct Projection {
         else { emit(p, id, "Advance"); }
         return;
     }
-    if (!flowValueType(ty) && pointerBase(ty) == "") {
+    if (!flowValueType(ty) && stringCount(ty) == 0 && pointerBase(ty) == "") {
         if (recordBody(a, id, ty) == 0) { return; }
+    }
+    if (kind == "ListNode" && stringCount(ty) == node.count) {
+        for (let i = 0; i < node.count; i++) { expression(p, astAt(t, id, i).child); }
+        emit(p, id, "Strings", node.count);
+        return;
+    }
+    if (kind == "IndexExpr" && ty == "String") {
+        expression(p, childOf(t, id, "object"));
+        expression(p, childOf(t, id, "indices"));
+        emit(p, id, "Index");
+        return;
+    }
+    if (kind == "StringLiteral") {
+        let text = textOf(t, id, "value");
+        let index = p.ids.getOr(text, -1);
+        if (index < 0) {
+            index = p.literals.size();
+            if (!p.literals.push(text)) { report(a, id, "Cannot allocate string literal"); return; }
+            p.ids.put(text, index);
+        }
+        emit(p, id, "string", index);
+        return;
+    }
+    if (kind == "SliceExpr") {
+        expression(p, childOf(t, id, "object"));
+        let lo = childOf(t, id, "lower");
+        let hi = childOf(t, id, "upper");
+        if (lo == 0) { emit(p, id, "int", 0); } else { expression(p, lo); }
+        if (hi == 0) { emit(p, id, "Slice", 2); }
+        else { expression(p, hi); emit(p, id, "Slice", 3); }
+        return;
     }
     if (kind == "IntLiteral" || kind == "BoolLiteral") {
         let literal = astGet(t, id, "value");
-        if (kind == "IntLiteral") { emit(p, id, "int", Int(literal.number)); }
+        if (ty == "Int64") {
+            emit(p, id, "int64", Int(literal.number), Int(literal.number / 4294967296));
+        } else if (kind == "IntLiteral") { emit(p, id, "int", Int(literal.number)); }
         else { emit(p, id, "bool", Int(literal.number)); }
         return;
     }
@@ -288,6 +336,25 @@ struct Projection {
     if (kind == "CallExpr") {
         let callee = childOf(t, id, "callee");
         let fn = a.bindings.getOr(callee, 0);
+        if (fn == 0 && textOf(t, callee, "name") == "Int64") {
+            let arg = childOf(t, id, "arguments");
+            expression(p, arg);
+            if (a.types.getOr(arg, "") != "Int64") { emit(p, id, "Extend"); }
+            return;
+        }
+        if (fn == 0 && textOf(t, callee, "name") == "len") {
+            let arg = childOf(t, id, "arguments");
+            if (stringCount(a.types.getOr(arg, "")) > 0) {
+                expression(p, arg);
+                emit(p, id, "Count");
+                return;
+            }
+            if (a.types.getOr(arg, "") == "String") {
+                expression(p, arg);
+                emit(p, id, "Length");
+                return;
+            }
+        }
         if (textOf(t, callee, "name") == "Int") {
             for (let i = 0; i < node.count; i++) {
                 let item = astAt(t, id, i);
@@ -308,10 +375,13 @@ struct Projection {
         if (!direct && !constructor) { expression(p, callee); }
         let count = 0;
         let arity = 0;
+        let params = parameters(t, fn);
         for (let i = 0; i < node.count; i++) {
             let item = astAt(t, id, i);
             if (item.field == "arguments") {
-                expression(p, item.child);
+                let formal = params.getOr(count, 0);
+                if (constructor) { formal = astAt(t, childOf(t, fn, "body"), count).child; }
+                argument(p, item.child, a.types.getOr(formal, ""));
                 if (!constructor) {
                     arity += transfer(p, item.child, item.child, a.types.getOr(item.child, ""), "width");
                 }
@@ -319,7 +389,7 @@ struct Projection {
             }
         }
         if (constructor) { return; }
-        if (direct && count != parameters(t, fn).size()) {
+        if (direct && count != params.size()) {
             report(a, id, "Scalar calls require all arguments");
             return;
         }
@@ -330,7 +400,14 @@ struct Projection {
     }
     let op = textOf(t, id, "op");
     let code = operation(op);
+    if (ty == "String" && code == "Add") { code = "Concat"; }
     if (kind == "UnaryExpr" && (op == "!" || op == "-" || op == "+" || op == "~")) {
+        if (ty == "Int64" && op == "-") {
+            emit(p, id, "int64", 0);
+            expression(p, childOf(t, id, "operand"));
+            emit(p, id, "Subtract");
+            return;
+        }
         expression(p, childOf(t, id, "operand"));
         if (op == "-") { emit(p, id, "Negate"); }
         if (op == "!") { emit(p, id, "Not"); }
@@ -338,8 +415,12 @@ struct Projection {
         return;
     }
     if (kind == "BinaryExpr") {
-        expression(p, childOf(t, id, "left"));
+        let left = childOf(t, id, "left");
         let rhs = childOf(t, id, "right");
+        let wide = a.types.getOr(left, "") == "Int64" || a.types.getOr(rhs, "") == "Int64";
+        let expected = "";
+        if (wide) { expected = "Int64"; }
+        argument(p, left, expected);
         if (op == "&&" || op == "||") {
             emit(p, id, "if");
             if (op == "&&") { expression(p, rhs); } else { emit(p, id, "bool", 1); }
@@ -349,20 +430,21 @@ struct Projection {
             return;
         }
         if (code == "") { report(a, id, "Unsupported scalar operator " + op); return; }
-        expression(p, rhs);
+        argument(p, rhs, expected);
         emit(p, id, code);
         return;
     }
     if (kind == "AssignExpr" || kind == "PostfixExpr") {
         let target = childOf(t, id, "target");
         if (kind == "PostfixExpr") { target = childOf(t, id, "operand"); }
+        if (kindOf(t, target) == "IndexExpr") { report(a, id, "Unsupported array element update"); return; }
         let slot = place(p, target);
         if (slot == 0 || (op != "=" && code == "")) { report(a, id, "Unsupported scalar update"); return; }
         // A postfix expression leaves the old value underneath the update.
         if (kind == "PostfixExpr") { transfer(p, id, slot, ty, "read"); }
         if (op != "=") { transfer(p, id, slot, ty, "read"); }
-        if (kind == "PostfixExpr") { emit(p, id, "int", 1); }
-        else { expression(p, childOf(t, id, "value")); }
+        if (kind == "PostfixExpr") { emit(p, id, "int", 1); if (ty == "Int64") { emit(p, id, "Extend"); } }
+        else { argument(p, childOf(t, id, "value"), ty); }
         if (op != "=") { emit(p, id, code); }
         transfer(p, id, slot, ty, "write");
         if (kind == "AssignExpr") { transfer(p, id, slot, ty, "read"); }
@@ -401,7 +483,7 @@ struct Projection {
         let action = childOf(t, id, "action");
         if (!p.actions.push(childOf(t, action, "expression"))) { report(a, id, "Cannot register cleanup"); }
     } else if (kind == "ReturnStmt") {
-        expression(p, childOf(t, id, "value"));
+        argument(p, childOf(t, id, "value"), p.result);
         cleanups(p, 0);
         emit(p, id, "return");
     } else if (kind == "VarDecl" || kind == "ConstDecl") {
@@ -411,7 +493,7 @@ struct Projection {
             emit(p, id, "alloc*" + layout(a, id, a.types.getOr(id, "")));
             emit(p, id, "write", id);
         }
-        expression(p, init);
+        argument(p, init, a.types.getOr(id, ""));
         transfer(p, id, id, a.types.getOr(id, ""), "write");
     } else if (kind == "ExprStmt") {
         let expr = childOf(t, id, "expression");
@@ -451,13 +533,14 @@ func sourceFunction(a: Analysis, index: Int) -> Int {
 
 func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> FlowCheck {
     let streams = makeEventStreams();
+    let ids = makeFieldSlots();
     let t = a.tree;
     let named = a.functions.size();
     for (let i = 0; i < named + a.captures.size() && a.issues.size() == 0; i++) {
         let fn = sourceFunction(a, i);
         let file = files.getOr(fileOf(t, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
-        let p = Projection(a, file, makeEvents(), makeSymbols(), makeFieldSlots(), makeFieldSlots(), stringBuilder());
         let result = annotation(t, fn, "result");
+        let p = Projection(a, file, makeEvents(), makeSymbols(), makeFieldSlots(), makeFieldSlots(), stringBuilder(), program.literals, ids, result);
         let body = childOf(t, fn, "body");
         if (i >= named) {
             let parts = fnParts(a.types.getOr(fn, ""));

@@ -879,6 +879,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         if (!s.checking && expected == "") { s.hints.put(decl, actual); expected = actual; }
     }
     if (op != "=") {
+        if (expected == "Int64" && actual == "Int" && kindOf(t, value) == "IntLiteral") { actual = expected; }
         actual = binaryType(op[0:len(op) - 1], expected, actual, s.inference);
         if (actual == "") { return reject(s, id, "Invalid compound assignment"); }
     }
@@ -935,6 +936,15 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
             return reject(s, id, "Cannot infer array element type");
         }
         return "[" + element + ";" + toString(node.count) + "]";
+    }
+    if (kind == "SliceExpr") {
+        let lo = childOf(t, id, "lower");
+        let hi = childOf(t, id, "upper");
+        if (inferExpr(s, childOf(t, id, "object")) != "String") { return reject(s, id, "Expected String slice"); }
+        if ((lo != 0 && inferExpr(s, lo) != "Int") || (hi != 0 && inferExpr(s, hi) != "Int")) {
+            return reject(s, id, "Expected Int slice bounds");
+        }
+        return "String";
     }
     if (kind == "IndexExpr") {
         let obj = inferExpr(s, childOf(t, id, "object"));

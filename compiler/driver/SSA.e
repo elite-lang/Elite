@@ -24,8 +24,10 @@ import std.strings;
         return text;
     }
     if (inst.op == "Extract") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
-    if (inst.op == "Pack" || inst.op == "DirectCall" || inst.op == "IndirectCall" || inst.op == "Closure") {
-        if (inst.op != "Pack") { text = " @" + toString(inst.left); }
+    if (inst.op == "int64") { return " " + wideText(UInt64(wideLiteral(inst))); }
+    if (inst.op == "Length" || inst.op == "Count" || inst.op == "Extend") { return " %" + toString(inst.left); }
+    if (inst.op == "Strings" || inst.op == "Slice" || inst.op == "Pack" || inst.op == "DirectCall" || inst.op == "IndirectCall" || inst.op == "Closure") {
+        if (inst.op == "DirectCall" || inst.op == "Closure") { text = " @" + toString(inst.left); }
         if (inst.op == "IndirectCall") { text = " %" + toString(inst.left); }
         for (let i = 0; i < inst.arguments.size(); i++) {
             text = text + " %" + toString(inst.arguments.getOr(i, -1));

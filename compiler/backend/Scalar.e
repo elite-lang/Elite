@@ -1,3 +1,4 @@
+import compiler.codegen.Scalar;
 import compiler.analysis;
 import compiler.ir.flow;
 import compiler.ir.lowering;
@@ -161,9 +162,36 @@ struct Backend {
     return true;
 }
 
+// Keep the direct builder for scalar modules. Import the verified textual
+// lowering when globals, runtime helpers or wide values are needed.
+@private func needsText(program: ScalarProgram) -> Bool {
+    for (let i = 0; i < program.bodies.size(); i++) {
+        let f = program.bodies.getOr(i, scalarFlow());
+        for (let j = 0; j < f.code.size(); j++) {
+            let inst = f.code.getOr(j, intValue(-1, 0));
+            if (inst.kind == "String" || inst.kind == "Int64" || inst.op == "Strings") { return true; }
+        }
+    }
+    return false;
+}
+
+@private func importModule(ctx: *Void, ir: String, output: String) -> Int {
+    if (ir == "") { eprintln("Cannot emit scalar IR"); return 1; }
+    let buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(ir, Int64(len(ir)), "scalar");
+    defer LLVMDisposeMemoryBuffer(buffer);
+    let m: *Void = null;
+    let message: *Int8 = null;
+    let invalid = LLVMParseIRInContext2(ctx, buffer, &m, &message) != 0;
+    if (message != null) { LLVMDisposeMessage(message); }
+    if (invalid) { eprintln("Cannot parse scalar IR"); return 1; }
+    defer LLVMDisposeModule(m);
+    return finishModule(m, output);
+}
+
 func compileScalar(program: ScalarProgram, entry: Int, output: String) -> Int {
     let ctx = LLVMContextCreate();
     defer LLVMContextDispose(ctx);
+    if (needsText(program)) { return importModule(ctx, scalarLLVM(program, entry), output); }
     let m = LLVMModuleCreateWithNameInContext("scalar", ctx);
     defer LLVMDisposeModule(m);
     let b = LLVMCreateBuilderInContext(ctx);
@@ -183,6 +211,10 @@ func compileScalar(program: ScalarProgram, entry: Int, output: String) -> Int {
             return 1;
         }
     }
+    return finishModule(m, output);
+}
+
+@private func finishModule(m: *Void, output: String) -> Int {
     let message: *Int8 = null;
     let invalid = LLVMVerifyModule(m, 2, &message) != 0;
     if (message != null) { LLVMDisposeMessage(message); }
