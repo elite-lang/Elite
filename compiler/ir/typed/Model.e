@@ -5,6 +5,8 @@ specialize NodeTypes = std.Map(Int, String);
 specialize NodeRefs = std.Map(Int, Int);
 specialize Symbols = std.Vector(Int);
 specialize Assigned = std.Set(Int);
+specialize FunctionIndex = std.Map(String, Symbols);
+specialize TemplateIds = std.Map(String, Int);
 struct Issue { let node: Int; let message: String; }
 specialize Issues = std.Vector(Issue);
 
@@ -70,6 +72,17 @@ struct Names {
     let functions: NodeTypes;
     let files: NodeTypes;
     let imports: TypeArgs;
+    let overloads: FunctionIndex;
+    let leaves: FunctionIndex;
+    let ranks: NodeRefs;
+    let events: TypeArgs;
+    let policies: TypeArgs;
+    let handlers: Symbols;
+    let lifeIndex: Symbols;
+    let copyCache: TypeArgs;
+    let manageCache: TypeArgs;
+    let recordsByName: FunctionIndex;
+    let hidden: Assigned;
 }
 
 specialize ElementIds = std.Map(String, Int);
@@ -91,10 +104,34 @@ struct Analysis {
     let layouts: RecordLayouts;
     let constants: Symbols;
     let issues: Issues;
+    let clones: Symbols;
+    let owners: Assigned;
+    let lives: Symbols;
+    let revisions: Symbols;
+    let templates: TemplateIds;
+}
+
+func makeRevisions() -> Symbols {
+    let revisions = makeSymbols();
+    revisions.push(0);
+    return revisions;
+}
+
+func typeRevision(a: Analysis) -> Int {
+    return a.revisions.getOr(0, 0);
+}
+
+// Record a type only when it changes, so inference can detect convergence
+// without cloning the whole node-type table on every function.
+func noteType(a: Analysis, id: Int, ty: String) -> Void {
+    if (a.types.contains(id) && a.types.getOr(id, "") == ty) { return; }
+    a.types.put(id, ty);
+    if (a.revisions.size() == 0) { a.revisions.push(0); }
+    a.revisions.set(0, typeRevision(a) + 1);
 }
 
 func analysis(tree: AstTree) -> Analysis {
     let meta = MetaStore(makeMetaUnsigned(), makeMetaFloats(), makeGeneratedArguments(), makeAssigned(), makeFolded(), makeMetaObjects(), makeAssigned(), makeFieldLists(), makeNodeTypes(), makeTypeArgs());
-    let names = Names(makeIntegerValues(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeAssigned(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs());
-    return Analysis(makeElementIds(), makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeNodeRefs(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
+    let names = Names(makeIntegerValues(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeAssigned(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs(), makeFunctionIndex(), makeFunctionIndex(), makeNodeRefs(), makeTypeArgs(), makeTypeArgs(), makeSymbols(), makeSymbols(), makeTypeArgs(), makeTypeArgs(), makeFunctionIndex(), makeAssigned());
+    return Analysis(makeElementIds(), makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeNodeRefs(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues(), makeSymbols(), makeAssigned(), makeSymbols(), makeRevisions(), makeTemplateIds());
 }

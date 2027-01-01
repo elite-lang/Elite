@@ -84,20 +84,58 @@ func callValue(block: Int, kind: String, target: Int, args: CallArguments) -> In
     return Instruction(block, "DirectCall", kind, target, -1, makePhiInputs(), args);
 }
 
+@private func extendedTuple(kind: String) -> Bool {
+    if (kind[0:6] != "Tuple:" || len(kind) <= 6) { return false; }
+    for (let i = 6; i < len(kind); i++) {
+        let ch = kind[i:i + 1];
+        if (ch == "*" || ch == ",") { return true; }
+    }
+    return false;
+}
+
+@private func extendedElement(kind: String, index: Int) -> String {
+    let start = 6;
+    let current = 0;
+    for (let i = 6; i <= len(kind); i++) {
+        if (i == len(kind) || kind[i:i + 1] == ",") {
+            if (current == index) { return kind[start:i]; }
+            current++;
+            start = i + 1;
+        }
+    }
+    return "";
+}
+
 // Only call results cross SSA boundaries as tuples. B6 checks nominal
 // identity. The internal ABI records flattened Int/Int64/Bool/String leaves in order.
+// Pointer leaves keep their address types, written as comma-separated SSA kinds.
 func tupleElement(kind: String, index: Int) -> String {
-    if (index < 0 || index >= len(kind) - 6 || kind[0:6] != "Tuple:") { return ""; }
+    if (index < 0 || len(kind) < 6 || kind[0:6] != "Tuple:") { return ""; }
+    if (extendedTuple(kind)) { return extendedElement(kind, index); }
+    if (index >= len(kind) - 6) { return ""; }
     let tag = kind[index + 6:index + 7];
     if (tag == "I") { return "Int"; }
     if (tag == "P") { return "Array"; }
     if (tag == "B") { return "Bool"; }
     if (tag == "L") { return "Int64"; }
     if (tag == "S") { return "String"; }
+    if (tag == "F") { return "Float"; }
     return "";
 }
 
 func tupleWidth(kind: String) -> Int {
+    if (len(kind) < 6 || kind[0:6] != "Tuple:") { return 0; }
+    if (extendedTuple(kind)) {
+        let width = 1;
+        for (let i = 6; i < len(kind); i++) {
+            if (kind[i:i + 1] == ",") { width++; }
+        }
+        if (width > 1024) { return 0; }
+        for (let i = 0; i < width; i++) {
+            if (tupleElement(kind, i) == "") { return 0; }
+        }
+        return width;
+    }
     let width = len(kind) - 6;
     if (width <= 0 || width > 1024) { return 0; }
     for (let i = 0; i < width; i++) {

@@ -441,7 +441,11 @@ func lowerObjectSource(a: Analysis, files: SourceFiles, program: ScalarProgram) 
     let streams = makeEventStreams();
     let t = a.tree;
     let helpers = makeSignatures();
-    let functions = a.functions.clone();
+    let functions = makeSymbols();
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (!inferencePolicyFunction(a, fn)) { functions.push(fn); }
+    }
     objectSignatures(a, helpers, functions);
     if (helpers.size() > 0) {
         let slot = makeSlotTypes();
@@ -462,7 +466,7 @@ func lowerObjectSource(a: Analysis, files: SourceFiles, program: ScalarProgram) 
             actual = item.actual;
             binding = t.nodes.size() + 1 + index;
             model = Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, item.calls, a.imports, a.policies, t, item.types,
-                             item.bindings, a.functions, a.records, a.layouts, a.constants, a.issues);
+                             item.bindings, a.functions, a.records, a.layouts, a.constants, a.issues, a.clones, a.owners, a.lives, a.revisions, a.templates);
         } else {
             let formals = parameters(t, fn);
             let generic = false;

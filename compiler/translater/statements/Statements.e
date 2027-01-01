@@ -5,6 +5,7 @@ import compiler.translater.declarations.RuleEval;
 import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
 import compiler.translater.expressions.Expressions;
+import compiler.translater.ownership.Check;
 import compiler.ir.typed.Model;
 import compiler.translater.declarations.Scope;
 import compiler.typesystem.types.Types;
@@ -41,7 +42,19 @@ import std.strings;
             }
         }
         declared = arraySyntax(t, typeId, a.bindings, a.types);
-        if (declared == "<invalid array length>") { reject(s, typeId, "Expected a non-negative fixed array length"); }
+        if (declared == "<invalid array length>") {
+            let extent = childOf(t, typeId, "size");
+            let before = a.issues.size();
+            let n = RuleValue("", "", 0);
+            if (kindOf(t, typeId) == "ArrayType") { n = evaluateConstant(s, extent); }
+            if (n.kind == "Int" && n.number >= 0) {
+                let element = typeSyntax(t, childOf(t, typeId, "element"));
+                declared = "[" + element + ";" + toString(n.number) + "]";
+                t.resolved.put(typeId, declared);
+            } else if (a.issues.size() == before) {
+                reject(s, typeId, "Expected a non-negative fixed array length");
+            }
+        }
     } else { declared = typeSyntax(t, typeId); }
     return declared;
 }
@@ -55,8 +68,8 @@ import std.strings;
         if (i < params.size()) { id = childOf(t, params.getOr(i, 0), "type"); }
         if (kindOf(t, id) == "ArrayType" || kindOf(t, id) == "RectArrayType") {
             let ty = resolveType(s, id);
-            s.analysis.types.put(id, ty);
-            if (i == params.size()) { s.analysis.types.put(fn, ty); }
+            noteType(s.analysis, id, ty);
+            if (i == params.size()) { noteType(s.analysis, fn, ty); }
         }
     }
 }
@@ -65,7 +78,7 @@ import std.strings;
     let a = s.analysis;
     let t = a.tree;
     let init = childOf(t, id, "initializer");
-    if (a.meta.folded.size() > 0 && childOf(t, id, "type") != 0) {
+    if (childOf(t, id, "type") != 0) {
         resolveAnnotations(s, childOf(t, id, "type"));
     }
     let typeId = childOf(t, id, "type");
@@ -95,13 +108,34 @@ import std.strings;
     }
     if (ty == "" || ty == "Void") { reject(s, id, "Cannot infer type: " + declName(t, id)); }
     if (init != 0) { requireType(s, init, actual, ty, "Initializer mismatch"); }
+    if (init != 0) { checkCopied(s, init, ty); }
     // Local aliases must be available before checking the next statement.
     // In a generator the same syntax can yield a different type on each call.
     if (ty == "Type" && s.result != "" && !a.meta.deferred.contains(id) && init != 0) {
         let value = evaluateConstant(s, init);
         if (value.kind == "Type") { a.meta.folded.put(id, value); }
     }
+    if (kindOf(t, id) == "ConstDecl" && init != 0 && s.checking) {
+        let value = evaluateConstant(s, init);
+        if (value.kind != "" && value.kind != "error") { a.meta.folded.put(id, value); }
+    }
     declareLocal(s, start, id, ty, init != 0);
+}
+
+@private func moveLocal(s: Scope, id: Int, start: Int) -> Void {
+    let a = s.analysis;
+    let t = a.tree;
+    if (!ownsUnit(a, s.unit) && s.checking) { reject(s, id, "Move requires import ownership"); }
+    let typeId = childOf(t, id, "type");
+    let declared = substitute(s, resolveType(s, typeId));
+    let value = childOf(t, id, "value");
+    let actual = inferExpected(s, value, declared);
+    let ty = declared;
+    if (declared == "") { ty = actual; }
+    else if (!knownType(s, ty)) { reject(s, typeId, "Unknown type: " + ty); }
+    if (ty == "" || ty == "Void") { reject(s, id, "Cannot infer type: " + declName(t, id)); }
+    requireType(s, value, actual, ty, "Initializer mismatch");
+    declareLocal(s, start, id, ty, true);
 }
 
 @private func condition(s: Scope, id: Int) -> Void {
@@ -121,16 +155,61 @@ import std.strings;
     let test = childOf(t, id, "condition");
     let op = textOf(t, test, "op");
     if (s.arguments.size() > 0 && (op == "==" || op == "!=")) {
-        let x = typeOperand(s, childOf(t, test, "left"));
-        let y = typeOperand(s, childOf(t, test, "right"));
+        let left = childOf(t, test, "left");
+        let right = childOf(t, test, "right");
+        let x = typeOperand(s, left);
+        let y = typeOperand(s, right);
         if (x != "" && y != "") {
-            let taken = childOf(t, id, "thenBranch");
-            if ((x == y) != (op == "==")) { taken = childOf(t, id, "elseBranch"); }
-            return taken != 0 && statement(s, taken, s.locals.size());
+            let concrete = !s.arguments.contains(x) && !s.arguments.contains(y);
+            if (concrete) {
+                condition(s, test);
+                let taken = childOf(t, id, "thenBranch");
+                if ((x == y) != (op == "==")) { taken = childOf(t, id, "elseBranch"); }
+                return taken != 0 && statement(s, taken, s.locals.size());
+            }
+            return refineBranches(s, id, test, op, left, right);
         }
     }
     condition(s, test);
     return alternatives(s, test, childOf(t, id, "thenBranch"), childOf(t, id, "elseBranch"));
+}
+
+@private func refined(s: Scope, key: String, ty: String) -> Scope {
+    let args = s.arguments.clone();
+    args.put(key, ty);
+    return Scope(s.analysis, s.unit, s.visible, s.locals, s.assigned.clone(), applyTypes(args, s.result),
+                 s.inference, s.checking, s.loops, args, s.hints);
+}
+
+@private func refineBranches(s: Scope, id: Int, test: Int, op: String, left: Int, right: Int) -> Bool {
+    condition(s, test);
+    let key = "";
+    let ty = "";
+    if (s.arguments.contains(textOf(s.analysis.tree, left, "name"))) {
+        key = textOf(s.analysis.tree, left, "name");
+        ty = typeOperand(s, right);
+    } else if (s.arguments.contains(textOf(s.analysis.tree, right, "name"))) {
+        key = textOf(s.analysis.tree, right, "name");
+        ty = typeOperand(s, left);
+    }
+    let thenScope = s;
+    let elseScope = s;
+    if (key != "" && ty != "" && !s.arguments.contains(ty)) {
+        if (op == "==") { thenScope = refined(s, key, ty); }
+        else { elseScope = refined(s, key, ty); }
+    }
+    let yes = thenScope.assigned.clone();
+    let no = elseScope.assigned.clone();
+    let leftScope = nested(thenScope, yes, s.inference, s.loops);
+    let rightScope = nested(elseScope, no, s.inference, s.loops);
+    let thenStops = statement(leftScope, childOf(s.analysis.tree, id, "thenBranch"), s.locals.size());
+    let other = childOf(s.analysis.tree, id, "elseBranch");
+    let elseStops = false;
+    if (other != 0) { elseStops = statement(rightScope, other, s.locals.size()); }
+    for (let i = 0; i < s.locals.size(); i++) {
+        joinAssigned(s, s.locals.getOr(i, 0), yes, no, thenStops, elseStops);
+    }
+    return thenStops && elseStops;
 }
 
 @private func checkMatch(s: Scope, id: Int) -> Bool {
@@ -174,7 +253,7 @@ import std.strings;
             if (yes == 0) { yes = body; }
             if (no == 0) { no = body; }
         } else if (kindOf(t, pattern) == "BoolLiteral") {
-            if (s.checking) { s.analysis.types.put(pattern, "Bool"); }
+            if (s.checking) { noteType(s.analysis, pattern, "Bool"); }
             let value = astGet(t, pattern, "value");
             if (value.number == Int64(0) && no == 0) { no = body; }
             else if (value.number != Int64(0) && yes == 0) { yes = body; }
@@ -225,10 +304,20 @@ import std.strings;
 @private func statement(s: Scope, id: Int, start: Int) -> Bool {
     let t = s.analysis.tree;
     let kind = kindOf(t, id);
+    if (kind == "VisibleDecl") { return statement(s, bareDecl(t, id), start); }
     if (kind == "Block") { return block(s, id, s.locals.size()); }
     if (kind == "VarDecl" || kind == "ConstDecl") { local(s, id, start); return false; }
     if (kind == "StructDecl" && s.analysis.meta.deferred.contains(id)) {
         declareLocal(s, start, id, "Type", true);
+        return false;
+    }
+    if (kind == "MoveDecl") { moveLocal(s, id, start); return false; }
+    if (kind == "MoveStmt") {
+        let target = childOf(t, id, "target");
+        let value = childOf(t, id, "value");
+        let expected = inferExpr(s, target);
+        let actual = inferExpected(s, value, expected);
+        requireType(s, value, actual, expected, "Move type mismatch");
         return false;
     }
     if (kind == "DeleteArrayStmt") {
@@ -239,12 +328,10 @@ import std.strings;
     if (kind == "DeleteStmt") {
         let target = childOf(t, id, "target");
         let ty = inferExpr(s, target);
-        let decl = s.analysis.bindings.getOr(target, 0);
-        if (kindOf(t, recordFor(s, pointerBase(ty))) != "UnionDecl" &&
-            (pointerBase(ty) == "" || kindOf(t, childOf(t, decl, "initializer")) != "NewExpr")) {
-            reject(s, target, "Expected local allocation");
+        if (pointerBase(ty) == "") { reject(s, target, "delete requires a pointer"); }
+        if (!ownsUnit(s.analysis, s.unit) && kindOf(t, target) == "Identifier") {
+            s.assigned.erase(s.analysis.bindings.getOr(target, 0));
         }
-        if (kindOf(t, target) == "Identifier") { s.assigned.erase(s.analysis.bindings.getOr(target, 0)); }
         return false;
     }
     if (kind == "ExprStmt") { inferExpr(s, childOf(t, id, "expression")); return false; }
@@ -268,8 +355,9 @@ import std.strings;
         if (value == 0) {
             if (s.result != "Void") { reject(s, id, "Return type mismatch: expected " + s.result); }
         } else {
-            let actual = inferExpected(s, value, s.result);
-            requireType(s, value, actual, s.result, "Return type mismatch");
+            let expected = substitute(s, s.result);
+            let actual = inferExpected(s, value, expected);
+            requireType(s, value, actual, expected, "Return type mismatch");
         }
         return true;
     }
@@ -377,13 +465,15 @@ import std.strings;
     let a = s.analysis;
     let t = a.tree;
     let params = parameters(t, fn);
-    if (!knownType(s, s.result)) { reject(s, fn, "Unknown type: " + s.result); }
     let optional = false;
     for (let i = 0; i < params.size(); i++) {
         let param = params.getOr(i, 0);
         let ty = substitute(s, signatureType(a, param, "type"));
-        if (ty == "Type" && !a.names.metadata.contains(fn)) { continue; }
-        if (ty == "Void" || !knownType(s, ty)) { reject(s, param, "Unknown type: " + ty); }
+        if (ty == "Type" && !a.names.metadata.contains(fn)) {
+            declareLocal(s, 0, param, "Type", true);
+            continue;
+        }
+        if (ty == "Void" || !knownType(s, ty)) { reject(s, childOf(t, param, "type"), "Unknown type: " + ty); }
         let init = childOf(t, param, "defaultValue");
         if (init != 0) {
             optional = true;
@@ -396,6 +486,7 @@ import std.strings;
         declareLocal(s, 0, param, ty, true);
     }
     if (s.checking) { checkOperator(s, fn); }
+    if (!knownType(s, s.result)) { reject(s, fn, "Unknown type: " + s.result); }
     let body = childOf(t, fn, "body");
     if (body != 0 && !block(s, body, 0) && s.result != "Void") {
         reject(s, fn, "missing return in " + declName(t, fn));
@@ -404,7 +495,7 @@ import std.strings;
 
 // Widen holes until all assignment constraints stabilize. Only the final
 // walk emits use-before-write and conversion errors, in source order.
-@private func checkFunction(a: Analysis, fn: Int, visible: Assigned, inference: Bool, actual: TypeArgs) -> Void {
+func checkFunction(a: Analysis, fn: Int, visible: Assigned, inference: Bool, actual: TypeArgs) -> Void {
     let t = a.tree;
     let params = parameters(t, fn);
     // Reflected predicates are validated at the constraint use site.
@@ -413,7 +504,8 @@ import std.strings;
     if (hasModifier(t, fn, "comptime") && annotation(t, fn, "result") == "Constraint") { return; }
     let generic = false;
     let result = signatureType(a, fn, "result");
-    if (actual.size() == 0 && !a.names.metadata.contains(fn)) {
+    let bound = actual;
+    if (bound.size() == 0 && !a.names.metadata.contains(fn)) {
         let seen = makeTypeArgs();
         for (let i = 0; i < params.size(); i++) {
             let param = params.getOr(i, 0);
@@ -426,22 +518,24 @@ import std.strings;
             for (let j = 0; j < params.size(); j++) {
                 if (mentions(annotation(t, params.getOr(j, 0), "type"), key, false)) { used = true; }
             }
+            if (!used && mentionsName(t, childOf(t, fn, "body"), key)) { used = true; }
             if (!used) { report(a, fn, "Cannot infer unused type parameter: " + key); return; }
         }
         if (generic) {
             if (inference) { a.policies.add(fn); }
-            return;
+            if (!runtimeGeneric(a, fn)) { return; }
+            bound = identityArgs(a, fn);
         }
     }
-    result = applyTypes(actual, result);
+    result = applyTypes(bound, result);
     let unit = fileOf(t, fn);
     // Evidence belongs to one specialization, even when AST IDs are shared.
     let hints = makeNodeTypes();
     let checking = false;
     for (let pass = 0; pass <= t.nodes.size() + 1; pass++) {
-        let prior = a.types.clone();
+        let before = typeRevision(a);
         let oldHints = hints.clone();
-        let s = Scope(a, unit, visible, makeSymbols(), makeAssigned(), result, inference, checking, loopPaths(false), actual, hints);
+        let s = Scope(a, unit, visible, makeSymbols(), makeAssigned(), result, inference, checking, loopPaths(false), bound, hints);
         let owner = a.bindings.getOr(fn, 0);
         if (objectKind(kindOf(t, owner))) { s.locals.push(owner); }
         visitFunction(s, fn);
@@ -449,14 +543,10 @@ import std.strings;
             foldBody(s, childOf(t, fn, "body"));
         }
         if (checking || a.issues.size() > 0) { return; }
-        checking = prior.size() == a.types.size() && oldHints.size() == hints.size();
+        checking = before == typeRevision(a) && oldHints.size() == hints.size();
         for (let i = 0; checking && i < hints.size(); i++) {
             let key = hints.keyOr(i, 0);
             if (oldHints.getOr(key, "") != hints.getOr(key, "")) { checking = false; }
-        }
-        for (let i = 0; checking && i < prior.size(); i++) {
-            let key = prior.keyOr(i, 0);
-            if (prior.getOr(key, "") != a.types.getOr(key, "")) { checking = false; }
         }
     }
     report(a, fn, "Type inference did not converge");
@@ -588,7 +678,7 @@ func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Quali
             requireType(s, init, inferExpected(s, init, ty), ty, "Field initializer mismatch");
         }
         if (kindOf(t, id) == "UnionDecl") { checkStorage(s, field, ty, makeAssigned()); }
-        if (!s.analysis.layouts.contains(id)) { s.analysis.types.put(field, ty); }
+        if (!s.analysis.layouts.contains(id)) { noteType(s.analysis, field, ty); }
     }
 }
 
@@ -599,13 +689,20 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
     let inference = inherited;
     let globals = makeSymbols();
     let ready = makeAssigned();
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, root, i);
+        if (kindOf(t, bareDecl(t, item.child)) == "ImportDecl" && textOf(t, bareDecl(t, item.child), "path") == "ownership") {
+            a.owners.add(fileOf(t, root));
+        }
+    }
     let moduleScope = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
-        if (kindOf(t, item.child) == "FunctionDecl") {
-            classifyMetadata(moduleScope, item.child);
-            if (a.names.metadata.contains(item.child)) {
-                astWalk(t, childOf(t, item.child, "body"), (id: Int) => a.meta.deferred.add(id));
+        if (kindOf(t, bareDecl(t, item.child)) == "FunctionDecl") {
+            let fn = bareDecl(t, item.child);
+            classifyMetadata(moduleScope, fn);
+            if (a.names.metadata.contains(fn)) {
+                astWalk(t, childOf(t, fn, "body"), (id: Int) => a.meta.deferred.add(id));
             }
         }
     }
@@ -615,7 +712,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
     // Check file-level data before any function uses it.
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
-        let id = item.child;
+        let id = bareDecl(t, item.child);
         let kind = kindOf(t, id);
         let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
         if (objectKind(kind)) { validateObject(s, id); }
@@ -656,39 +753,45 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
     let signatureScope = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
-        if (kindOf(t, item.child) == "FunctionDecl") {
-            resolveAnnotations(moduleScope, item.child);
-            a.types.put(item.child, annotation(t, item.child, "result"));
-            resolveSignature(signatureScope, item.child);
+        if (kindOf(t, bareDecl(t, item.child)) == "FunctionDecl") {
+            let fn = bareDecl(t, item.child);
+            resolveAnnotations(moduleScope, childOf(t, fn, "result"));
+            let params = parameters(t, fn);
+            for (let j = 0; j < params.size(); j++) {
+                resolveAnnotations(moduleScope, childOf(t, params.getOr(j, 0), "type"));
+            }
+            noteType(a, fn, annotation(t, fn, "result"));
+            resolveSignature(signatureScope, fn);
         }
         if (a.issues.size() > 0) { return; }
     }
     inference = inherited;
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
-        let id = item.child;
+        let id = bareDecl(t, item.child);
         let kind = kindOf(t, id);
         if (kind == "ImportDecl") {
             if (textOf(t, id, "path") == "inference") { inference = true; }
+            if (textOf(t, id, "path") == "ownership") { a.owners.add(fileOf(t, root)); }
         } else if (kind == "FunctionDecl") { checkFunction(a, id, visible, inference, makeTypeArgs()); }
         else if (objectKind(kind)) {
             let body = childOf(t, id, "body");
             let members = astNode(t, body);
             for (let j = 0; j < members.count; j++) {
-                let member = astAt(t, body, j);
-                if (kindOf(t, member.child) == "FunctionDecl") {
-                    checkFunction(a, member.child, visible, inference, makeTypeArgs());
+                let member = bareDecl(t, astAt(t, body, j).child);
+                if (kindOf(t, member) == "FunctionDecl") {
+                    checkFunction(a, member, visible, inference, makeTypeArgs());
                 } else {
-                    let init = childOf(t, member.child, "initializer");
+                    let init = childOf(t, member, "initializer");
                     if (init != 0) {
-                        let ty = annotation(t, member.child, "type");
+                        let ty = annotation(t, member, "type");
                         requireType(moduleScope, init, inferExpected(moduleScope, init, ty), ty, "Field type mismatch");
                     }
                 }
             }
         }
         else if (kind == "NamespaceDecl") { checkUnit(a, childOf(t, id, "body"), visible, inference); }
-        else if (kind != "EnumDecl" && kind != "UnionDecl" && kind != "StructDecl" && kind != "GenericStructDecl" && kind != "RecordSpecialization" && kind != "ConstDecl" && kind != "VarDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
+        else if (kind != "EnumDecl" && kind != "UnionDecl" && kind != "StructDecl" && kind != "GenericStructDecl" && kind != "RecordSpecialization" && kind != "ConstDecl" && kind != "VarDecl" && kind != "MacroDecl" && kind != "LifecycleDecl" && kind != "TemplateDecl" && kind != "AnnotationDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
         if (a.issues.size() > 0) { return; }
     }
 }
@@ -711,7 +814,7 @@ func checkInstances(a: Analysis) -> Void {
             if (objectKind(kindOf(a.tree, target))) { instance.bindings.put(id, target); }
         }
         let isolated = Analysis(local.cells, local.captures, a.meta, a.names, a.rules, a.instances, instance.calls, a.imports, a.policies, a.tree, instance.types, instance.bindings,
-                                a.functions, a.records, a.layouts, a.constants, a.issues);
+                                a.functions, a.records, a.layouts, a.constants, a.issues, a.clones, a.owners, a.lives, makeRevisions(), a.templates);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }
     }
@@ -786,10 +889,11 @@ func checkInstances(a: Analysis) -> Void {
     if (path.contains(record)) { reject(s, field, "Recursive value type: " + ty); return; }
     path.add(record);
     let t = s.analysis.tree;
-    let body = childOf(t, record, "body");
+    let layout = recordLayout(s.analysis, record);
+    let body = layout.body;
     let node = astNode(t, body);
     for (let i = 0; i < node.count; i++) {
-        checkStorage(s, field, annotation(t, astAt(t, body, i).child, "type"), path);
+        checkStorage(s, field, recordField(t, layout, astAt(t, body, i).child), path);
     }
     path.erase(record);
 }

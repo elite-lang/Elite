@@ -190,7 +190,10 @@ func lowerProduction(scope: SdfScope, t: SdfTable, m: SdfModule, line: SdfLine, 
 }
 
 func sdfRuleAt(rules: SdfRules, i: Int) -> SdfRule {
-    return rules.getOr(i, SdfRule("", "", SdfOrigin("", 0, 0), makeSdfSymbols(), false, "", "", false, ""));
+    if (i < 0 || i >= rules.size()) {
+        return SdfRule("", "", SdfOrigin("", 0, 0), makeSdfSymbols(), false, "", "", false, "");
+    }
+    return rules.state.slots[i].box.value;
 }
 
 @private func requiredSymbols(rhs: SdfSymbols, nullable: SdfNames) -> Int {

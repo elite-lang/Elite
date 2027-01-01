@@ -48,7 +48,7 @@ func expandAnnotations(t: AstTree, root: Int) -> AstResult {
     let program = astNode(t, root);
     let rules = makeElementIds();
     for (let i = 0; i < program.count; i++) {
-        let id = astAt(t, root, i).child;
+        let id = bareDecl(t, astAt(t, root, i).child);
         if (kindOf(t, id) != "AnnotationDecl") { continue; }
         let tag = declName(t, id);
         if (tag == "c" || tag == "$variadic" || tag == "public" || tag == "private" || tag == "comptime") {
@@ -65,7 +65,7 @@ func expandAnnotations(t: AstTree, root: Int) -> AstResult {
         let name = textOf(t, childOf(t, rules.getOr(tag, 0), "handler"), "name");
         let handler = 0;
         for (let j = 0; j < program.count; j++) {
-            let fn = astAt(t, root, j).child;
+            let fn = bareDecl(t, astAt(t, root, j).child);
             if (kindOf(t, fn) != "FunctionDecl" || declName(t, fn) != name) { continue; }
             if (handler != 0) { handler = 0; break; }
             handler = fn;
@@ -81,11 +81,20 @@ func expandAnnotations(t: AstTree, root: Int) -> AstResult {
     let output = makeAstValues();
     for (let i = 0; i < program.count; i++) {
         let item = astAt(t, root, i);
-        if (kindOf(t, item.child) == "AnnotationDecl") { continue; }
-        if (kindOf(t, item.child) == "FunctionDecl") {
-            let fn = annotatedBody(t, item.child, rules);
+        if (kindOf(t, bareDecl(t, item.child)) == "AnnotationDecl") { continue; }
+        if (kindOf(t, bareDecl(t, item.child)) == "FunctionDecl") {
+            let fn = annotatedBody(t, bareDecl(t, item.child), rules);
             if (fn.error != "") { return fn; }
-            item = astChild(item.field, fn.id);
+            if (kindOf(t, item.child) == "VisibleDecl") {
+                let fields = makeAstValues();
+                fields.push(astAt(t, item.child, 0));
+                fields.push(astChild("declaration", fn.id));
+                let wrapped = astMake(t, "VisibleDecl", astNode(t, item.child).span, fields);
+                if (wrapped.error != "") { return wrapped; }
+                item = astChild(item.field, wrapped.id);
+            } else {
+                item = astChild(item.field, fn.id);
+            }
         }
         output.push(item);
     }

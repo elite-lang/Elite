@@ -16,12 +16,47 @@ struct Backend {
     let builder: *Void;
     let functions: [Ref;];
     let signatures: Signatures;
+    let literals: SlotTypes;
+}
+
+@private func callPartCount(kind: String) -> Int {
+    if (!startsWith(kind, "Fn(") && !startsWith(kind, "CFn(")) { return 0; }
+    let family = 2;
+    if (startsWith(kind, "CFn(")) { family = 3; }
+    let depth = 0;
+    let count = 1;
+    for (let i = family + 1; i < len(kind); i++) {
+        let ch = view(kind).byteAt(i);
+        if (depth == 0 && ch == 44) { count++; }
+        else if (ch == 40 || ch == 91) { depth++; }
+        else if (ch == 41 || ch == 93) { depth--; }
+    }
+    return count;
+}
+
+@private func callPart(kind: String, index: Int) -> String {
+    let family = 2;
+    if (startsWith(kind, "CFn(")) { family = 3; }
+    let depth = 0;
+    let start = family + 1;
+    let current = 0;
+    for (let i = start; i < len(kind); i++) {
+        let ch = view(kind).byteAt(i);
+        if (depth == 0 && (ch == 44 || ch == 41)) {
+            if (current == index) { return kind[start:i]; }
+            current++;
+            start = i + 1;
+        } else if (ch == 40 || ch == 91) { depth++; }
+        else if (ch == 41 || ch == 93) { depth--; }
+    }
+    return "Int";
 }
 
 @private func scalarType(ctx: *Void, kind: String) -> *Void {
     if (startsWith(kind, "*")) { return LLVMPointerTypeInContext(ctx, 0); }
     if (kind == "Void") { return LLVMVoidTypeInContext(ctx); }
     if (kind == "Bool") { return LLVMInt1TypeInContext(ctx); }
+    if (kind == "Float") { return LLVMDoubleTypeInContext(ctx); }
     let width = tupleWidth(kind);
     if (width == 0) { return LLVMInt32TypeInContext(ctx); }
     let fields = new Ref[width];
@@ -45,6 +80,10 @@ struct Backend {
 
 // Each flattened addressable field occupies one i32 cell, including Bool.
 @private func storage(ctx: *Void, kind: String) -> *Void {
+    if (startsWith(kind, "Fn(") || startsWith(kind, "CFn(") || startsWith(kind, "*")) {
+        return LLVMPointerTypeInContext(ctx, 0);
+    }
+    if (kind == "Float") { return LLVMDoubleTypeInContext(ctx); }
     return LLVMArrayType2(LLVMInt32TypeInContext(ctx), Int64(len(kind) - 1));
 }
 
@@ -56,6 +95,9 @@ struct Backend {
         return LLVMConstInt(scalarType(e.ctx, inst.kind), Int64(inst.left), 0);
     }
     if (op == "null") { return LLVMConstNull(LLVMPointerTypeInContext(e.ctx, 0)); }
+    if (op == "double") {
+        return LLVMConstRealOfString(LLVMDoubleTypeInContext(e.ctx), e.literals.getOr(inst.left, "0.0"));
+    }
     if (op == "phi") { return LLVMBuildPhi(b, scalarType(e.ctx, inst.kind), ""); }
     if (op == "Pack") {
         let record = LLVMGetUndef(scalarType(e.ctx, inst.kind));
@@ -80,10 +122,50 @@ struct Backend {
         }
         return LLVMBuildCall2(b, LLVMGlobalGetValueType(target), target, &args[0].value, count, "");
     }
-    // Closure operands are bindings, not binary register indices.
-    if (op == "Closure" || op == "IndirectCall") { return null; }
+    if (op == "Closure") {
+        if (inst.arguments.size() != 0) { return null; }
+        let index = signatureIndex(e.signatures, inst.left);
+        if (index < 0) { return null; }
+        return e.functions[index].value;
+    }
+    if (op == "IndirectCall") {
+        let callee = values[inst.left].value;
+        let calleeInst = f.code.getOr(inst.left, intValue(-1, 0));
+        let parts = callPartCount(calleeInst.kind);
+        if (parts == 0) { return null; }
+        let count = inst.arguments.size();
+        let types = new Ref[count + 1];
+        defer delete[] types;
+        for (let i = 0; i < count; i++) {
+            types[i].value = scalarType(e.ctx, callPart(calleeInst.kind, i));
+        }
+        let args = new Ref[count + 1];
+        defer delete[] args;
+        for (let i = 0; i < count; i++) {
+            args[i].value = values[inst.arguments.getOr(i, -1)].value;
+        }
+        let result = scalarType(e.ctx, callPart(calleeInst.kind, parts - 1));
+        return LLVMBuildCall2(b, LLVMFunctionType(result, &types[0].value, count, 0), callee, &args[0].value, count, "");
+    }
     let x = values[inst.left].value;
-    if (op == "Negate") { return LLVMBuildNeg(b, x, ""); }
+    if (op == "floatLo" || op == "floatHi") {
+        let bits = LLVMBuildBitCast(b, x, LLVMIntTypeInContext(e.ctx, 64), "");
+        if (op == "floatLo") { return LLVMBuildTrunc(b, bits, LLVMInt32TypeInContext(e.ctx), ""); }
+        let high = LLVMBuildLShr(b, bits, LLVMConstInt(LLVMIntTypeInContext(e.ctx, 64), 32, 0), "");
+        return LLVMBuildTrunc(b, high, LLVMInt32TypeInContext(e.ctx), "");
+    }
+    if (op == "joinFloat") {
+        let wide = LLVMIntTypeInContext(e.ctx, 64);
+        let lo = LLVMBuildZExt(b, x, wide, "");
+        let hi = LLVMBuildZExt(b, values[inst.right].value, wide, "");
+        let shifted = LLVMBuildShl(b, hi, LLVMConstInt(wide, 32, 0), "");
+        let bits = LLVMBuildOr(b, lo, shifted, "");
+        return LLVMBuildBitCast(b, bits, LLVMDoubleTypeInContext(e.ctx), "");
+    }
+    if (op == "Negate") {
+        if (inst.kind == "Float") { return LLVMBuildFNeg(b, x, ""); }
+        return LLVMBuildNeg(b, x, "");
+    }
     if (op == "Not" || op == "Complement") { return LLVMBuildNot(b, x, ""); }
     if (op == "Load") { return LLVMBuildLoad2(b, scalarType(e.ctx, inst.kind), x, ""); }
     if (op == "Store") { return LLVMBuildStore(b, values[inst.right].value, x); }
@@ -104,6 +186,20 @@ struct Backend {
         return LLVMBuildIntCast2(b, diff, LLVMInt32TypeInContext(e.ctx), 1, "");
     }
     let y = values[inst.right].value;
+    let leftInst = f.code.getOr(inst.left, intValue(-1, 0));
+    if (inst.kind == "Float" || leftInst.kind == "Float") {
+        if (op == "Add") { return LLVMBuildFAdd(b, x, y, ""); }
+        if (op == "Subtract") { return LLVMBuildFSub(b, x, y, ""); }
+        if (op == "Multiply") { return LLVMBuildFMul(b, x, y, ""); }
+        if (op == "Divide") { return LLVMBuildFDiv(b, x, y, ""); }
+        if (op == "Equal") { return LLVMBuildFCmp(b, 1, x, y, ""); }
+        if (op == "NotEqual") { return LLVMBuildFCmp(b, 6, x, y, ""); }
+        if (op == "Greater") { return LLVMBuildFCmp(b, 2, x, y, ""); }
+        if (op == "GreaterEqual") { return LLVMBuildFCmp(b, 3, x, y, ""); }
+        if (op == "Less") { return LLVMBuildFCmp(b, 4, x, y, ""); }
+        if (op == "LessEqual") { return LLVMBuildFCmp(b, 5, x, y, ""); }
+        return null;
+    }
     if (op == "Add") { return LLVMBuildAdd(b, x, y, ""); }
     if (op == "Subtract") { return LLVMBuildSub(b, x, y, ""); }
     if (op == "Multiply") { return LLVMBuildMul(b, x, y, ""); }
@@ -229,7 +325,7 @@ func compileScalar(program: ScalarProgram, entry: Int, options: ScalarOptions) -
     defer LLVMDisposeBuilder(b);
     let functions = new Ref[program.signatures.size()];
     defer delete[] functions;
-    let e = Backend(ctx, b, functions, program.signatures);
+    let e = Backend(ctx, b, functions, program.signatures, program.literals);
     for (let i = 0; i < program.signatures.size(); i++) {
         let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
         let name = "elite.fn." + toString(sig.binding);

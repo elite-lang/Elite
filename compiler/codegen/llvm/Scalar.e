@@ -185,6 +185,13 @@ func scalarFunctionPointer(kind: String) -> Bool {
         return out.append("  " + result + " = getelementptr i32, ptr " + value(f, inst.left) +
             ", i64 " + toString(inst.right) + "\n");
     }
+    if (inst.op == "HeapGEP") {
+        return out.append("  " + result + " = getelementptr i64, ptr " + value(f, inst.left) +
+            ", i64 " + toString(inst.right) + "\n");
+    }
+    if (inst.op == "HeapAlloc") {
+        return out.append("  " + result + " = call ptr @elite.RecordAlloc(" + typed(f, inst.arguments.getOr(0, -1)) + ")\n");
+    }
     if (inst.op == "GEP" || inst.op == "BackGEP") {
         let stride = len(inst.kind) - 1;
         if (inst.kind == "*P") { stride = 2; }
@@ -286,7 +293,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
             typed(f, args.getOr(1, -1)) + ", " + typed(f, args.getOr(2, -1)) + ")\n");
     }
     // Runtime helpers have no source declaration or function binding.
-    if (arraySignature(inst.op) != "") {
+    if (inst.op == "RecordFree" || inst.op == "ArrayLoadPtr" || inst.op == "ArrayStorePtr" || arraySignature(inst.op) != "") {
         if (!out.append(dest + "call " + llvmType(inst.kind) + " @elite." + inst.op + "(")) { return false; }
         for (let i = 0; i < inst.arguments.size(); i++) {
             if (i > 0 && !out.append(", ")) { return false; }
@@ -363,9 +370,26 @@ func scalarFunctionPointer(kind: String) -> Bool {
         }
         return out.append(")\n");
     }
-    if (inst.op == "Negate") { return out.append("sub i32 0, " + value(f, inst.left) + "\n"); }
+    if (inst.op == "Negate") {
+        if (inst.kind == "Float") { return out.append("fneg double " + value(f, inst.left) + "\n"); }
+        return out.append("sub i32 0, " + value(f, inst.left) + "\n");
+    }
     if (inst.op == "Complement" || inst.op == "Not") {
         return out.append("xor " + typed(f, inst.left) + ", -1\n");
+    }
+    if (lhs.kind == "Float") {
+        let op = "";
+        if (inst.op == "Add") { op = "fadd"; }
+        if (inst.op == "Subtract") { op = "fsub"; }
+        if (inst.op == "Multiply") { op = "fmul"; }
+        if (inst.op == "Divide") { op = "fdiv"; }
+        if (inst.op == "Equal") { op = "fcmp oeq"; }
+        if (inst.op == "NotEqual") { op = "fcmp one"; }
+        if (inst.op == "Greater") { op = "fcmp ogt"; }
+        if (inst.op == "GreaterEqual") { op = "fcmp oge"; }
+        if (inst.op == "Less") { op = "fcmp olt"; }
+        if (inst.op == "LessEqual") { op = "fcmp ole"; }
+        return op != "" && out.append(op + " " + typed(f, inst.left) + ", " + value(f, inst.right) + "\n");
     }
     let op = opcode(inst.op);
     if (addressType(lhs.kind) && startsWith(op, "icmp s")) { op = "icmp u" + op[6:]; }

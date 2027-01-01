@@ -43,15 +43,16 @@ func nativeLayout(s: Scope, ty: String, index: Int = 0, depth: Int = 0) -> Layou
         if (base == "") { base = "Int"; }
         return nativeLayout(s, base, -1, depth + 1);
     }
-    if (kind != "StructDecl" && kind != "UnionDecl") { return invalid; }
-    let body = childOf(t, decl, "body");
+    if (kind != "StructDecl" && kind != "UnionDecl" && kind != "RecordSpecialization") { return invalid; }
+    let layout = recordLayout(s.analysis, decl);
+    let body = layout.body;
     let node = astNode(t, body);
     let bytes = Int64(0);
     let alignment = 1;
     let offset = -1;
     for (let i = 0; i < node.count; i++) {
         let field = astAt(t, body, i).child;
-        let part = nativeLayout(s, annotation(t, field, "type"), -1, depth + 1);
+        let part = nativeLayout(s, recordField(t, layout, field), -1, depth + 1);
         if (part.alignment == 0) { return invalid; }
         if (part.alignment > alignment) { alignment = part.alignment; }
         let start = Int64(0);

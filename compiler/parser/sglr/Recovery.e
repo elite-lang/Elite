@@ -89,7 +89,8 @@ func repairReport(result: ParseResult, repairsOnly: Bool = false) -> String {
             if (out.size() > 0) { out.append("\n"); }
             out.append(toString(n.begin) + "-" + toString(n.end) + " " + rule.expected);
         }
-        let path = n.alternatives.getOr(0, makeIds());
+        if (n.alternatives.size() == 0) { continue; }
+        let path = n.alternatives.state.slots[0].box.value;
         for (let i = path.size() - 1; i >= 0; i--) { pending.push(path.getOr(i, -1)); }
     }
     return out.toString();

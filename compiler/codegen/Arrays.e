@@ -7,7 +7,9 @@ func usesArrays(program: ScalarProgram) -> Bool {
         let body = program.bodies.getOr(i, scalarFlow());
         for (let j = 0; j < body.code.size(); j++) {
             let inst = body.code.getOr(j, intValue(-1, 0));
-            if (inst.kind == "Array" || arraySignature(inst.op) != "") { return true; }
+            if (inst.kind == "Array" || arraySignature(inst.op) != "" || inst.op == "HeapAlloc" ||
+                inst.op == "HeapGEP" || inst.op == "RecordFree" || inst.op == "ArrayLoadPtr" ||
+                inst.op == "ArrayStorePtr") { return true; }
         }
     }
     return false;
@@ -97,6 +99,35 @@ func arrayRuntime() -> String {
     ir.append("\n");
     // Scalar cells and dimension headers are contiguous i32 words. Row
     // references retain their separate pointer-width indexing below.
+    ir.append("define internal ptr @elite.RecordAlloc(i32 %n) {\n");
+    ir.append("  %w = zext i32 %n to i64\n");
+    ir.append("  %p = call ptr @calloc(i64 %w, i64 8)\n");
+    ir.append("  %ok = icmp ne ptr %p, null\n");
+    ir.append("  br i1 %ok, label %valid, label %bad\n");
+    ir.append("bad:\n");
+    ir.append("  call void @llvm.trap()\n");
+    ir.append("  unreachable\n");
+    ir.append("valid:\n");
+    ir.append("  ret ptr %p\n");
+    ir.append("}\n");
+    ir.append("\n");
+    ir.append("define internal i32 @elite.RecordFree(ptr %p) {\n");
+    ir.append("  call void @free(ptr %p)\n");
+    ir.append("  ret i32 0\n");
+    ir.append("}\n");
+    ir.append("\n");
+    ir.append("define internal ptr @elite.ArrayLoadPtr(ptr %a, i32 %i) {\n");
+    ir.append("  %p = getelementptr i64, ptr %a, i32 %i\n");
+    ir.append("  %v = load ptr, ptr %p\n");
+    ir.append("  ret ptr %v\n");
+    ir.append("}\n");
+    ir.append("\n");
+    ir.append("define internal ptr @elite.ArrayStorePtr(ptr %a, i32 %i, ptr %v) {\n");
+    ir.append("  %p = getelementptr i64, ptr %a, i32 %i\n");
+    ir.append("  store ptr %v, ptr %p\n");
+    ir.append("  ret ptr %v\n");
+    ir.append("}\n");
+    ir.append("\n");
     ir.append("define internal i32 @elite.ArrayLoad(ptr %a, i32 %i) {\n");
     ir.append("  %p = getelementptr i32, ptr %a, i32 %i\n");
     ir.append("  %v = load i32, ptr %p\n");

@@ -41,12 +41,13 @@ struct MacroExpansion {
     let unit = fileOf(t, id);
     let name = textOf(t, id, "name");
     let owner = 0;
-    for (let i = 0; i < a.functions.size(); i++) {
-        let fn = a.functions.getOr(i, 0);
+    let named = namedFunctions(a, name);
+    for (let i = 0; i < named.size(); i++) {
+        let fn = named.getOr(i, 0);
         if (a.names.functions.getOr(fn, "") != name) { continue; }
         let file = fileOf(t, fn);
         if (file == unit) { return AstResult(id, ""); }
-        if (privateDecl(t, fn) || !imported(a, unit, file)) { continue; }
+        if (privateDecl(a, fn) || !imported(a, unit, file)) { continue; }
         if (owner != 0 && owner != file) { return AstResult(0, "Ambiguous macro function: " + name); }
         owner = file;
     }
@@ -94,7 +95,7 @@ struct MacroExpansion {
     let fields = makeAstValues();
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
-        if (node.kind == "Program" && kindOf(t, item.child) == "MacroDecl") { changed = true; continue; }
+        if (node.kind == "Program" && kindOf(t, bareDecl(t, item.child)) == "MacroDecl") { changed = true; continue; }
         if (item.child != 0) {
             let next = expand(s, item.child, frame, depth, item.field);
             if (next.error != "") { return next; }
@@ -113,7 +114,7 @@ func expandMacros(a: Analysis, root: Int, macros: Symbols) -> AstResult {
     let t = a.tree;
     let node = astNode(t, root);
     for (let i = 0; i < node.count; i++) {
-        let decl = astAt(t, root, i).child;
+        let decl = bareDecl(t, astAt(t, root, i).child);
         if (kindOf(t, decl) != "MacroDecl") { continue; }
         let name = declName(t, decl);
         let params = parameters(t, decl);

@@ -24,20 +24,20 @@ func resolveType(m: TypedModule, a: Analysis, site: Int, name: String) -> Int {
     }
     let base = pointerBase(ty);
     let kind = "ptr";
-    let size = 0;
+    let extent = 0;
     if (startsWith(ty, "*const ")) { kind = "constptr"; }
     if (base == "") {
         base = arrayElement(ty);
         if (base != "") {
             kind = "array";
-            size = fixedLength(arrayShape(ty));
+            extent = fixedLength(arrayShape(ty));
         }
     }
     if (base != "") {
         let element = resolveType(m, a, site, base);
         if (element == 0) { return 0; }
         let key = kind + ":" + toString(element) + ":" + ty;
-        return intern(m, key, TypeInfo(kind, ty, 0, element, size, makeIRFields()));
+        return intern(m, key, TypeInfo(kind, ty, 0, element, extent, makeIRFields()));
     }
     let unit = fileOf(a.tree, site);
     let visible = a.imports.getOr(unit, makeAssigned());
@@ -46,6 +46,16 @@ func resolveType(m: TypedModule, a: Analysis, site: Int, name: String) -> Int {
     if (a.names.metadata.contains(decl)) {
         report(a, site, "Compile-time record used at runtime: " + ty);
         return 0;
+    }
+    if (decl == 0) {
+        for (let i = 0; i < a.records.size(); i++) {
+            let id = a.records.getOr(i, 0);
+            if (kindOf(a.tree, id) != "GenericStructDecl" && declName(a.tree, id) == ty) {
+                if (decl != 0) { decl = -1; break; }
+                decl = id;
+            }
+        }
+        if (decl < 0) { decl = 0; }
     }
     if (decl != 0) { return m.symbols.getOr(decl, 0); }
     // A generic declaration may feed several layouts. Intern the concrete

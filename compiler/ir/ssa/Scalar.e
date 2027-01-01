@@ -71,6 +71,49 @@ struct State { let locals: Registers; let stack: FlowQueue; }
 }
 
 @private func emitEvent(f: ScalarFlow, s: State, block: Int, e: Event) -> Bool {
+    if (startsWith(e.op, "heapAlloc*")) {
+        let count = popValue(s);
+        if (count < 0) { return false; }
+        let args = makeCallArguments();
+        if (!args.push(count)) { return false; }
+        let ty = e.op[9:len(e.op)];
+        let ref = emitValue(f, Instruction(block, "HeapAlloc", ty, -1, -1, makePhiInputs(), args), e.at);
+        return ref >= 0 && s.stack.push(ref);
+    }
+    if (startsWith(e.op, "heapField*")) {
+        let base = popValue(s);
+        if (base < 0) { return false; }
+        let ty = e.op[9:len(e.op)];
+        let ref = emitValue(f, binaryValue(block, "HeapGEP", ty, base, e.arg), e.at);
+        return ref >= 0 && s.stack.push(ref);
+    }
+    if (startsWith(e.op, "ArrayLoadPtr*")) {
+        let index = popValue(s);
+        let array = popValue(s);
+        if (index < 0 || array < 0) { return false; }
+        let args = makeCallArguments();
+        if (!args.push(array) || !args.push(index)) { return false; }
+        let ty = e.op[13:len(e.op)];
+        let ref = emitValue(f, Instruction(block, "ArrayLoadPtr", ty, -1, -1, makePhiInputs(), args), e.at);
+        return ref >= 0 && s.stack.push(ref);
+    }
+    if (e.op == "ArrayStorePtr" || e.op == "RecordFree") {
+        let args = makeCallArguments();
+        if (e.op == "RecordFree") {
+            let ptr = popValue(s);
+            if (ptr < 0 || !args.push(ptr)) { return false; }
+        } else {
+            let value = popValue(s);
+            let index = popValue(s);
+            let array = popValue(s);
+            if (value < 0 || index < 0 || array < 0) { return false; }
+            if (!args.push(array) || !args.push(index) || !args.push(value)) { return false; }
+        }
+        let kind = "Int";
+        if (e.op == "ArrayStorePtr") { kind = valueType(f, args.getOr(2, -1)); }
+        let ref = emitValue(f, Instruction(block, e.op, kind, -1, -1, makePhiInputs(), args), e.at);
+        return ref >= 0 && s.stack.push(ref);
+    }
     if (startsWith(e.op, "alloc*") || startsWith(e.op, "field*")) {
         let op = "Alloca";
         let base = -1;
@@ -83,7 +126,7 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         let ref = emitValue(f, binaryValue(block, op, ty, base, e.arg), e.at);
         return ref >= 0 && s.stack.push(ref);
     }
-    if (e.op == "Load" || startsWith(e.op, "Load*") || e.op == "Store") {
+    if (e.op == "Load" || e.op == "LoadArray" || startsWith(e.op, "Load*") || e.op == "Store") {
         let ptr = popValue(s);
         if (ptr < 0) { return false; }
         if (e.op == "Store") {
@@ -91,7 +134,8 @@ struct State { let locals: Registers; let stack: FlowQueue; }
             return input >= 0 && emitValue(f, binaryValue(block, "Store", "Void", ptr, input), e.at) >= 0;
         }
         let ty = "Int";
-        if (startsWith(e.op, "Load*")) { ty = e.op[4:len(e.op)]; }
+        if (e.op == "LoadArray") { ty = "Array"; }
+        else if (startsWith(e.op, "Load*")) { ty = e.op[4:len(e.op)]; }
         else if (valueType(f, ptr) == "*B") { ty = "Bool"; }
         let result = emitValue(f, binaryValue(block, "Load", ty, ptr, -1), e.at);
         return result >= 0 && s.stack.push(result);
@@ -185,6 +229,9 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         let operand = popValue(s);
         if (operand < 0) { return false; }
         inst = unaryValue(block, e.op, operand);
+        if (e.op == "Negate" && valueType(f, operand) == "Float") {
+            inst = Instruction(block, "Negate", "Float", operand, -1, makePhiInputs(), makeCallArguments());
+        }
     } else if (e.op != "int") {
         let right = popValue(s);
         let left = popValue(s);
