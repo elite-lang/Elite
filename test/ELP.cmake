@@ -1037,6 +1037,73 @@ elite(0 --emit-ir client/fold_loop.e)
 if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "IRFrame|::@execIRStmt#")
     message(FATAL_ERROR "Expected folded loops and nested calls: ${log}")
 endif()
+# Distinct IR nodes for the same parameter share one slot. Identically named
+# parameters from different functions must never alias, even in a shared frame.
+file(WRITE "${work}/client/frame_slots.e" [=[import library.compiler.ir;
+func first(x: Int) -> Int { return x; }
+func second(x: Int) -> Int { return x; }
+func main() -> Int {
+    let a = irOf(first);
+    let b = irOf(second);
+    let frame = a.newFrame;
+    let one = bindIRSlot(frame, a.parameterRef(0), irConstant(10));
+    let two = bindIRSlot(frame, b.parameterRef(0), irConstant(22));
+    let update = bindIRSlot(frame, a.parameterRef(0), irConstant(20));
+    let left = evalIRInt(irReturnValue(irBody(irFunction(a))[0]), frame);
+    let right = evalIRInt(irReturnValue(irBody(irFunction(b))[0]), frame);
+    return eval(left.value + right.value);
+}
+]=])
+elite(0 --emit-ir client/frame_slots.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Unexpected frame slots result: ${log}")
+endif()
+file(WRITE "${work}/client/frame_run.e" [=[import library.compiler.evaluator;
+func combine(x: Int, y: Int) -> Int {
+    let result = x;
+    for (let i = 0; i < 3; i++) {
+        let x = i + y;
+        result += x;
+    }
+    return result + x;
+}
+func test() -> Int {
+    let n = 7;
+    let r = combine(n++, n++);
+    return r + n - 8;
+}
+func main() -> Int { return eval(test()); }
+]=])
+elite(0 --emit-ir client/frame_run.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Unexpected frame run result: ${log}")
+endif()
+file(WRITE "${work}/client/frame_type.e" [=[import library.compiler.ir;
+func first(x: Int) -> Int { return x; }
+func main() -> Int {
+    let a = irOf(first);
+    let frame = a.newFrame;
+    let bad = bindIRSlot(frame, a.parameterRef(0), irConstant(true));
+    return 0;
+}
+]=])
+elite(1 --check client/frame_type.e)
+if(NOT log MATCHES "Expected a value matching the IR variable type")
+    message(FATAL_ERROR "Expected frame type diagnostic: ${log}")
+endif()
+file(WRITE "${work}/client/frame_unbound.e" [=[import library.compiler.ir;
+func first(x: Int) -> Int { return x; }
+func main() -> Int {
+    let a = irOf(first);
+    let frame = a.newFrame;
+    let bad = evalIRInt(irReturnValue(irBody(irFunction(a))[0]), frame);
+    return 0;
+}
+]=])
+elite(1 --check client/frame_unbound.e)
+if(NOT log MATCHES "Unbound IR variable: x")
+    message(FATAL_ERROR "Expected frame unbound diagnostic: ${log}")
+endif()
 file(WRITE "${work}/client/fold_recursive.e" [=[import compiler.ir;
 func rec(n: Int) -> Int {
     let saved: Int; saved = n;

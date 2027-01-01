@@ -219,18 +219,65 @@ func resolveIRPlace(p: IRNode, env: IRFrame) -> IRNode {
     return p;
 }
 
-// A place returned by peekIR denotes a hole, never a value. Only the
-// requested subobject has to be initialized when traversing a partial root.
+// Each activation owns alternating symbol witnesses and values. Compare
+// bindings, not spelling or node identity: every use is a distinct IR node.
+@comptime func findIRSlot(env: IRFrame, key: IRNode) -> Int {
+    let count = env.nodeCountIR();
+    let i = 0;
+    while (i < count) {
+        let witness = env.nodeAtIR(i);
+        if (witness.sameBinding(key)) { return i + 1; }
+        i = i + 2;
+    }
+    return -1;
+}
+
+// Parameters and declarations create slots. Replaying a declaration replaces
+// its old value in place; the declaration itself marks an uninitialized slot.
+func bindIRSlot(env: IRFrame, key: IRNode, value: IRNode) -> IRNode {
+    if (key.kind != "VariableDeclStmt" && key.kind != "ParameterRefExpr") {
+        return syntaxError("Expected an IR declaration or parameter");
+    }
+    if (value.kind == "VariableDeclStmt") {
+        if (key.kind != "VariableDeclStmt" || key.childCount != 0 || !key.sameBinding(value)) {
+            return syntaxError("Invalid uninitialized IR declaration");
+        }
+        // The host still tracks sparse subobjects of incomplete aggregates.
+        if (isArray(key.type) || isStruct(key.type)) {
+            let reset = env.resetPartsIR(key);
+        }
+    } else if (!value.isConstant && value.kind != "ArrayExpr" && value.kind != "ConstructExpr") {
+        return syntaxError("Expected a scalar or aggregate IR value");
+    } else if (!sameType(key.type, value.type)) {
+        return syntaxError("Expected a value matching the IR variable type");
+    }
+    let slot = findIRSlot(env, key);
+    if (slot < 0) {
+        let end = env.nodeCountIR();
+        let added = env.putNodeIR(end, key);
+        return env.putNodeIR(end + 1, value);
+    }
+    return env.putNodeIR(slot, value);
+}
+
+// A place returned here denotes a hole, never a value. Only the requested
+// subobject has to be initialized when traversing a partial root.
 func peekIRPlace(p: IRNode, env: IRFrame) -> IRNode {
     if (p.kind == "MaterializeExpr") { return p.storedValue; }
-    if (p.kind == "LocalRefExpr") { return env.peekIR(p); }
+    if (p.kind == "LocalRefExpr" || p.kind == "ParameterRefExpr") {
+        let slot = findIRSlot(env, p);
+        if (slot < 0) { return syntaxError("Unbound IR variable: " + p.name); }
+        let value = env.nodeAtIR(slot);
+        if (value.kind == "VariableDeclStmt") { return p; }
+        return value;
+    }
     if (p.kind == "FieldRefExpr" || p.kind == "IndexExpr") {
         let parent = peekIRPlace(p.object, env);
         if (parent.isPlace) { return env.peekIR(p); }
         if (p.kind == "FieldRefExpr") { return parent.element(p.fieldIndex); }
         return parent.element(p.index(0).value);
     }
-    return env.readIR(p);
+    return syntaxError("Unsupported IR place: " + p.kind);
 }
 
 func loadIRPlace(p: IRNode, env: IRFrame) -> IRNode {
@@ -258,7 +305,11 @@ func storeIRPlace(p: IRNode, value: IRNode, env: IRFrame) -> IRNode {
         let stored = storeIRPlace(p.object, copy, env);
         return value;
     }
-    return env.writeIR(p, value);
+    if (p.kind != "LocalRefExpr") { return syntaxError("Invalid IR local assignment"); }
+    let slot = findIRSlot(env, p);
+    if (slot < 0) { return syntaxError("Unbound IR variable: " + p.name); }
+    if (!sameType(p.type, value.type)) { return syntaxError("Expected a value matching the IR variable type"); }
+    return env.putNodeIR(slot, value);
 }
 
 // Compound assignments lower to a temporary address shared by the load and store.
@@ -645,9 +696,9 @@ func execIRStmt(stmt: IRNode, env: IRFrame) -> IRFlow {
         if (!isIRValueType(stmt.type)) {
             return syntaxError("Unsupported IR local type");
         }
-        if (stmt.childCount == 0) { return IRFlow("next", env.declareIR(stmt)); }
+        if (stmt.childCount == 0) { return IRFlow("next", bindIRSlot(env, stmt, stmt)); }
         let value = evalIRValue(stmt[0], env);
-        return IRFlow("next", env.writeIR(stmt, value));
+        return IRFlow("next", bindIRSlot(env, stmt, value));
     }
     if (kind == "ExprStmt") { return IRFlow("next", execIRExpression(stmt[0], env)); }
     if (kind == "IfStmt") {
@@ -684,7 +735,7 @@ func execIRCall(fn: IRFunctionInfo, call: IRCallInfo, caller: IRFrame) -> IRFlow
     let env = fn.node.newFrame;
     for (let i = 0; i < fn.parameterCount; i++) {
         let arg = evalIRValue(irArgument(call, i), caller);
-        let bound = env.bindIR(i, arg);
+        let bound = bindIRSlot(env, fn.node.parameterRef(i), arg);
     }
     return execIRStmt(irBody(fn), env);
 }

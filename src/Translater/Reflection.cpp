@@ -148,14 +148,37 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             "child", "children", "withChild", "appendChild", "withoutChild", "instantiate", "rewrite",
             "symbolCount", "symbol", "sameTree", "sortedByName"
         };
-        if (op == "readIR" || op == "writeIR" || op == "bindIR" || op == "declareIR" ||
-            op == "appendIR" || op == "peekIR" || op == "initPartIR") {
+        if (op == "nodeCountIR" || op == "nodeAtIR" || op == "putNodeIR") {
             auto base = object(member.object());
             auto frame = base ? std::get_if<CT::FrameRef>(&*base) : nullptr;
             if (!frame) return {};
             chargeIR();
             auto args = call.arguments();
-            bool unary = op == "readIR" || op == "peekIR" || op == "declareIR" || op == "appendIR";
+            if (args.size() != (op == "nodeCountIR" ? 0u : op == "nodeAtIR" ? 1u : 2u))
+                throw std::invalid_argument("Wrong argument count for IRFrame." + op);
+            auto& nodes = (*frame)->nodes;
+            if (args.empty()) return number(nodes.size());
+            auto index = indexOf(args.front());
+            if (op == "nodeAtIR") {
+                if (index >= nodes.size()) throw std::invalid_argument("IR frame index out of bounds");
+                return nodes[index];
+            }
+            auto value = evaluate(args[1]);
+            auto node = value ? std::get_if<CT::Node>(&*value) : nullptr;
+            if (!node) throw std::invalid_argument("Expected IRNode in " + op);
+            if (index > nodes.size()) throw std::invalid_argument("IR frame index out of bounds");
+            if (index == nodes.size()) nodes.push_back(*node);
+            else nodes[index] = *node;
+            return *node;
+        }
+        if (op == "readIR" || op == "writeIR" || op == "bindIR" || op == "declareIR" ||
+            op == "appendIR" || op == "peekIR" || op == "initPartIR" || op == "resetPartsIR") {
+            auto base = object(member.object());
+            auto frame = base ? std::get_if<CT::FrameRef>(&*base) : nullptr;
+            if (!frame) return {};
+            chargeIR();
+            auto args = call.arguments();
+            bool unary = op == "readIR" || op == "peekIR" || op == "declareIR" || op == "appendIR" || op == "resetPartsIR";
             if (args.size() != (unary ? 1u : 2u))
                 throw std::invalid_argument("Wrong argument count for IRFrame." + op);
             auto nodeAt = [&](size_t i) {
@@ -175,6 +198,13 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                 auto value = valueAt(0);
                 (*frame)->elements.push_back(value);
                 return CT::Node{value};
+            }
+            if (op == "resetPartsIR") {
+                auto decl = dynamic_cast<const I::VariableDeclStmt*>(nodeAt(0));
+                if (!decl || decl->initializer)
+                    throw std::invalid_argument("Expected an uninitialized IR declaration");
+                (*frame)->partial[&decl->variable].clear();
+                return CT::Node{decl};
             }
             auto& slots = (*frame)->slots;
             if (op == "peekIR" || op == "initPartIR") {
@@ -213,15 +243,17 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                     }
                 }
                 auto local = dynamic_cast<const I::LocalRefExpr*>(root);
-                if (!local || !slots.contains(&local->variable))
+                if (!local || (!slots.contains(&local->variable) && !(*frame)->partial.contains(&local->variable)))
                     throw std::invalid_argument("Expected a declared IR local");
                 auto key = &local->variable;
+                auto legacy = slots.find(key);
                 if (!parent) {
-                    if (op != "peekIR") throw std::invalid_argument("Expected an aggregate element");
-                    if (auto value = slots.at(key)) return CT::Node{value};
+                    if (op != "peekIR" || legacy == slots.end()) throw std::invalid_argument("Expected an aggregate element");
+                    if (auto value = legacy->second) return CT::Node{value};
                     return CT::Node{place};
                 }
-                if (slots.at(key)) throw std::invalid_argument("Expected a partially initialized local");
+                if (legacy != slots.end() && legacy->second)
+                    throw std::invalid_argument("Expected a partially initialized local");
                 auto index = path.front();
                 std::reverse(path.begin(), path.end());
                 path.pop_back();
@@ -298,7 +330,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         }
         static const std::set<std::string> irMethods{
             "materialized", "withElements", "withElement", "fieldOf", "indexOf", "flatIndexOf", "arrayExtent",
-            "replacingParameterLoads", "replacingLocalLoads", "argument", "sameBinding", "replacing", "parameterName", "parameterType",
+            "replacingParameterLoads", "replacingLocalLoads", "argument", "sameBinding", "replacing", "parameterName", "parameterType", "parameterRef",
             "caseBody", "casePattern", "isDefaultCase", "statement", "cleanup",
             "index", "dimension", "typeArgument", "element", "operand"
         };

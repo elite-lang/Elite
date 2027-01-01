@@ -476,11 +476,13 @@ Translation::Meta Translation::irMethod(CT::Node handle, const std::string& op, 
         auto b = binding(argument(0));
         return &context.create<I::BoolConstant>(n.origin, builder.types.primitive(I::TypeKind::Bool), a && a == b);
     }
-    if (op != "parameterType" && op != "parameterName" && op != "replacing" && !parameter && !local)
+    if (op != "parameterRef" && op != "parameterType" && op != "parameterName" && op != "replacing" && !parameter && !local)
         throw std::invalid_argument("Unavailable IR method " + op + " on " + std::string(I::nodeName(I::kindOf(n))));
     auto fn = dynamic_cast<const I::FunctionDecl*>(&n);
     if (!fn) throw std::invalid_argument("Expected an IR function declaration");
     auto parameterAt = [&] { return fn->parameters[checkedIndex(fn->parameters.size(), "parameter")]; };
+    if (op == "parameterRef")
+        return CT::Node{&context.create<I::ParameterRefExpr>(n.origin, *parameterAt())};
     if (op == "replacing" || parameter || local) {
         const I::IRNode* old = parameter ? nullptr : &argument(0);
         const I::VariableSymbol* variable = nullptr;

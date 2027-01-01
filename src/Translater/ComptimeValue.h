@@ -22,7 +22,9 @@ struct Node {
 // A frame is shared by statement helpers within one interpreted invocation.
 struct IRFrame {
     const IR::FunctionDecl* function;
-    // Values are immutable arena nodes. Copies share nodes until a path is rebuilt.
+    // Untyped node buffer. The Elite evaluator owns its layout and lookup policy.
+    std::vector<Node> nodes;
+    // Compatibility for compiler.ir packages using the original symbol-keyed API.
     std::map<const IR::VariableSymbol*, const IR::ValueExpr*> slots;
     // Incomplete aggregates never become IR expressions. Each entry holds
     // only initialized children of one parent, keyed by its resolved path.
