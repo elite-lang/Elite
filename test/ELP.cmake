@@ -585,6 +585,72 @@ if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRInt#")
     message(FATAL_ERROR "Expected a folded Int from packaged compiler.ir: ${log}")
 endif()
 configure_file("${root}/test/fixtures/Power.sdf3" "${work}/Power.sdf3" COPYONLY)
+configure_file("${root}/examples/compiler/fold_match.e" "${work}/client/fold_match.e" COPYONLY)
+file(WRITE "${work}/client/fold_once.e" [=[import compiler.ir;
+func f() -> Int {
+    let i = 1;
+    let x = match i++ { 0 => 0, 1 => 40, _ => 1 };
+    return x + i;
+}
+func invoke() -> Int { return f(); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+file(WRITE "${work}/client/fold_jump.e" [=[import compiler.ir;
+func f() -> Int {
+    let sum = 0;
+    for (let i = 0; i < 4; i++) {
+        defer sum = sum * 2;
+        {
+            defer sum = sum + 1;
+            match i {
+                0 => { continue; },
+                1 => { break; },
+                _ => { sum = 100; }
+            }
+        }
+    }
+    return sum * 7;
+}
+func invoke() -> Int { return f(); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+set(cleanup_case [=[import compiler.ir;
+func check(x: Int) -> Void {
+    if (x > 0) { return; }
+    let bad = 1 / x;
+}
+func work(x: Int) -> Int {
+    let n = 0;
+    defer check(n);
+    let b = if (x == 0) { defer n = 2; n + 40 } else { 1 / x };
+    return b + n;
+}
+func invoke() -> Int { return work(0); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+file(WRITE "${work}/client/fold_void.e" "${cleanup_case}")
+foreach(case match once jump void)
+    elite(0 --emit-ir client/fold_${case}.e)
+    if(NOT log MATCHES "IntegerConstant : Int32 42")
+        message(FATAL_ERROR "Expected folded control flow in ${case}: ${log}")
+    endif()
+endforeach()
+# Computing the result must not skip a failing deferred call on the return edge.
+string(REPLACE "defer check(n);" "defer check(0);" bad_cleanup "${cleanup_case}")
+file(WRITE "${work}/client/fold_bad_cleanup.e" "${bad_cleanup}")
+elite(1 --check client/fold_bad_cleanup.e)
+if(NOT log MATCHES "division by zero")
+    message(FATAL_ERROR "Expected a deferred call diagnostic: ${log}")
+endif()
 configure_file("${root}/examples/compiler/fold_aggregate.e" "${work}/client/fold_aggregate.e" COPYONLY)
 # A sibling write on the RHS must survive, and the target index must run exactly once.
 file(WRITE "${work}/client/fold_path.e" [=[import compiler.ir;

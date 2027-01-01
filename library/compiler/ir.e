@@ -282,9 +282,36 @@ func evalIRScalar(n: IRNode, env: IRFrame) -> IRNode {
     return evalIRValue(n, env);
 }
 
+// Evaluate the subject once. Patternless arms have no casePattern property.
+func selectIRArm(n: IRNode, env: IRFrame) -> IRNode {
+    let subject = evalIRScalar(n.subject, env);
+    for (let i = 0; i < n.caseCount; i++) {
+        let arm = irCase(n, i);
+        if (arm.isDefault) { return arm.body; }
+        let pattern = evalIRScalar(irPattern(arm), env);
+        if (pattern.value == subject.value) { return arm.body; }
+    }
+    return syntaxError("No matching IR arm");
+}
+
 func evalIRValue(n: IRNode, env: IRFrame) -> IRNode {
     let T = n.type;
     if (!isIRValueType(T)) { return syntaxError("Unsupported IR type: " + typeName(T)); }
+    if (n.kind == "MatchExpr") {
+        let selected = selectIRArm(n, env);
+        return evalIRValue(selected, env);
+    }
+    if (n.kind == "ConditionalExpr") {
+        let condition = evalIRCondition(n.condition, env);
+        if (condition.value) { return evalIRValue(n.thenValue, env); }
+        return evalIRValue(n.elseValue, env);
+    }
+    if (n.kind == "BlockExpr") {
+        let flow = execIRSequence(n.body, env);
+        if (flow.action != "next") { return syntaxError("IR block terminated before its result"); }
+        let value = evalIRValue(n.result, env);
+        return finishIRExit(n.body, env, value);
+    }
     if (n.kind == "ArrayExpr" || n.kind == "ConstructExpr") {
         let parts = n.newFrame;
         for (let i = 0; i < n.elementCount; i++) {
@@ -434,6 +461,13 @@ struct IRFlow {
 
 // Statement assignments may have Void type. Discard the result after the write.
 func execIRExpression(expr: IRNode, env: IRFrame) -> IRNode {
+    if (expr.kind == "DirectCallExpr" && sameType(expr.type, Void)) {
+        let flow = execIRCall(irFunction(expr.callee), irCall(expr), env);
+        if (flow.action != "next" && flow.action != "return") {
+            return syntaxError("Unexpected jump from a Void call");
+        }
+        return expr;
+    }
     if (expr.kind == "AssignExpr") {
         let target = resolveIRPlace(expr.target, env);
         let value = evalIRValue(expr.storedValue, env);
@@ -474,19 +508,41 @@ func execIRLoop(loop: IRNode, env: IRFrame) -> IRFlow {
     return IRFlow("next", loop);
 }
 
+// CleanupStmt marks registration. The IR already lists the actions for each
+// exit in execution order, including the scopes crossed by a jump.
+func finishIRExit(exitNode: IRNode, env: IRFrame, saved: IRNode) -> IRNode {
+    for (let i = 0; i < exitNode.cleanupCount; i++) {
+        let cleanup = irCleanup(exitNode, i);
+        let flow = execIRStmt(cleanup.action, env);
+        if (flow.action != "next") { return syntaxError("Unexpected control transfer in IR cleanup"); }
+    }
+    return saved;
+}
+
+func execIRSequence(block: IRNode, env: IRFrame) -> IRFlow {
+    for (let i = 0; i < block.statementCount; i++) {
+        let flow = execIRStmt(irStatement(block, i), env);
+        if (flow.action != "next") { return flow; }
+    }
+    return IRFlow("next", block);
+}
+
 func execIRStmt(stmt: IRNode, env: IRFrame) -> IRFlow {
     let kind = stmt.kind;
+    if (kind == "CleanupStmt") { return IRFlow("next", stmt); }
     if (kind == "BlockStmt") {
-        let count = stmt.childCount;
-        for (let i = 0; i < count; i++) {
-            let flow = execIRStmt(stmt[i], env);
-            if (flow.action != "next") { return flow; }
-        }
-        return IRFlow("next", stmt);
+        let flow = execIRSequence(stmt, env);
+        if (flow.action != "next") { return flow; }
+        return IRFlow("next", finishIRExit(stmt, env, stmt));
     }
     if (kind == "ReturnStmt") {
-        if (stmt.childCount != 1 || !stmt.hasResult) { return syntaxError("Expected a value return without cleanup"); }
-        return IRFlow("return", evalIRValue(stmt[0], env));
+        if (!stmt.hasResult) { return IRFlow("return", finishIRExit(stmt, env, stmt)); }
+        let result = evalIRValue(irReturnValue(stmt), env);
+        return IRFlow("return", finishIRExit(stmt, env, result));
+    }
+    if (kind == "MatchStmt") {
+        let selected = selectIRArm(stmt, env);
+        return execIRStmt(selected, env);
     }
     if (kind == "VariableDeclStmt") {
         if (!isIRValueType(stmt.type)) {
@@ -504,8 +560,8 @@ func execIRStmt(stmt: IRNode, env: IRFrame) -> IRFlow {
         return IRFlow("next", stmt);
     }
     if (kind == "ForStmt" || kind == "WhileStmt") { return execIRLoop(stmt, env); }
-    if (kind == "BreakStmt" && stmt.childCount == 0) { return IRFlow("break", stmt); }
-    if (kind == "ContinueStmt" && stmt.childCount == 0) { return IRFlow("continue", stmt); }
+    if (kind == "BreakStmt") { return IRFlow("break", finishIRExit(stmt, env, stmt)); }
+    if (kind == "ContinueStmt") { return IRFlow("continue", finishIRExit(stmt, env, stmt)); }
     return syntaxError("Unsupported foldIRCallInt statement: " + kind);
 }
 
@@ -515,18 +571,23 @@ func foldIRCallInt(fn: IRFunctionInfo, call: IRCallInfo) -> IRNode {
 }
 
 func invokeIRValue(fn: IRFunctionInfo, call: IRCallInfo, caller: IRFrame) -> IRNode {
+    if (!isIRValueType(fn.result)) { return syntaxError("Unsupported IR return type"); }
+    let result = execIRCall(fn, call, caller);
+    if (result.action == "return") { return result.payload; }
+    return syntaxError("Expected a value return");
+}
+
+func execIRCall(fn: IRFunctionInfo, call: IRCallInfo, caller: IRFrame) -> IRFlow {
     if (call.node.kind != "DirectCallExpr" || !call.node.sameBinding(fn.node)) {
         return syntaxError("IR call target does not match function");
     }
-    if (!isIRValueType(fn.result) || fn.parameterCount != call.argumentCount) {
-        return syntaxError("Expected a supported function with matching arguments");
+    if (fn.parameterCount != call.argumentCount) {
+        return syntaxError("IR call argument count mismatch");
     }
     let env = fn.node.newFrame;
     for (let i = 0; i < fn.parameterCount; i++) {
         let arg = evalIRValue(irArgument(call, i), caller);
         let bound = env.bindIR(i, arg);
     }
-    let result = execIRStmt(irBody(fn), env);
-    if (result.action == "return") { return result.payload; }
-    return syntaxError("Expected a value return");
+    return execIRStmt(irBody(fn), env);
 }
