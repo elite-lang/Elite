@@ -152,7 +152,7 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
             let error = lookup(project, archive, name, targets);
             if (error != "") { return origin + error; }
             for (let j = 0; j < targets.size(); j++) {
-                if (!imports.push(Dependency(targets.getOr(j, ""), origin))) { return "too many imports"; }
+                if (!imports.push(Dependency(targets.getOr(j, ""), origin, name))) { return "too many imports"; }
             }
         }
     } else if (startsWith(unit, "@std.")) {
