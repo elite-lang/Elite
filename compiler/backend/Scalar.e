@@ -10,6 +10,7 @@ func elite_build_executable(ir: *Int8, path: String) -> Int;
 struct Ref { let value: *Void; }
 struct Backend {
     let ctx: *Void;
+    let module: *Void;
     let builder: *Void;
     let functions: [Ref;];
     let signatures: Signatures;
@@ -112,6 +113,15 @@ struct Backend {
         LLVMPositionBuilderAtEnd(e.builder, blocks[i].value);
         let t = f.blocks.getOr(i, jump(noStore(), -1));
         if (t.op == "return") { LLVMBuildRet(e.builder, values[t.operand].value); }
+        else if (t.op == "trap") {
+            let trap = LLVMGetNamedFunction(e.module, "llvm.trap");
+            if (trap == null) {
+                let ty = LLVMFunctionType(LLVMVoidTypeInContext(e.ctx), null, 0, 0);
+                trap = LLVMAddFunction(e.module, "llvm.trap", ty);
+            }
+            LLVMBuildCall2(e.builder, LLVMGlobalGetValueType(trap), trap, null, 0, "");
+            LLVMBuildUnreachable(e.builder);
+        }
         else if (t.op == "jump") { LLVMBuildBr(e.builder, blocks[t.first].value); }
         else { LLVMBuildCondBr(e.builder, values[t.operand].value, blocks[t.first].value, blocks[t.second].value); }
     }
@@ -127,7 +137,7 @@ func compileScalar(program: ScalarProgram, entry: Int, output: String) -> Int {
     defer LLVMDisposeBuilder(b);
     let functions = new Ref[program.signatures.size()];
     defer delete[] functions;
-    let e = Backend(ctx, b, functions, program.signatures);
+    let e = Backend(ctx, m, b, functions, program.signatures);
     for (let i = 0; i < program.signatures.size(); i++) {
         let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
         let name = "elite.fn." + toString(sig.binding);

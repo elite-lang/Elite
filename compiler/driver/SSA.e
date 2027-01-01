@@ -56,10 +56,10 @@ import std.strings;
     return 0;
 }
 
-func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, output: String) -> Int {
+func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, output: String, base: SourceFile) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
-    if (analyzeProject(grammar, bindings, path, a, files) != 0) { return 1; }
+    if (analyzeProject(grammar, bindings, path, a, files, base) != 0) { return 1; }
     let program = scalarProgram();
     let check = lowerSource(a, files, program);
     if (!check.ok) {

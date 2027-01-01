@@ -127,6 +127,16 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         # Includes Stage 0 checking the entire bootstrap compiler, now including ELP ASTs.
         set_tests_properties(BootstrapPackages PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         set_tests_properties(BootstrapSema PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        add_test(NAME BootstrapSyntax COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DJIT=$<TARGET_FILE:elite-jit>
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSyntax.cmake")
+        set_tests_properties(BootstrapSyntax PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME BootstrapSyntaxGoldens COMMAND "${Python3_EXECUTABLE}"
+                "${PROJECT_SOURCE_DIR}/bootstrap/CheckSyntax.py" $<TARGET_FILE:elite_cli>
+                $<TARGET_FILE:elite_bootstrap> $<TARGET_FILE:elite-jit>)
+            set_tests_properties(BootstrapSyntaxGoldens PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        endif()
         add_test(NAME BootstrapSourceSSA COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DCC=${ELITE_CC} -DJIT=$<TARGET_FILE:elite-jit>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap

@@ -23,6 +23,9 @@ specialize ReflectedRules = std.Map(Int, ReflectedRule);
 // Shared by overload probes and generic instances. A package qualifier
 // is valid only for a direct import in the file containing the use.
 struct Names {
+    // A spliced use can refer to a local shadowed at the insertion site.
+    let captures: NodeRefs;
+    let generators: Symbols;
     let functions: NodeTypes;
     let files: NodeTypes;
     let imports: TypeArgs;
@@ -44,7 +47,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
+    return Analysis(Names(makeNodeRefs(), makeSymbols(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {

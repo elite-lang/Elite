@@ -1,3 +1,4 @@
+import compiler.sema.Shapes;
 import compiler.ast.Tree;
 import compiler.sema.Model;
 import compiler.source;
@@ -121,6 +122,21 @@ struct Projection {
     return id;
 }
 
+// Read a local fixed-size array without duplicating the subscript expression.
+// A balanced decision tree keeps control-flow nesting logarithmic.
+@private func selectElement(p: Projection, id: Int, decl: Int, first: Int, end: Int) -> Void {
+    if (end == first + 1) { emit(p, id, "read", fieldSlot(p, decl, first)); return; }
+    let middle = (first + end) / 2;
+    emit(p, id, "read", id);
+    emit(p, id, "int", middle);
+    emit(p, id, "Less");
+    emit(p, id, "if");
+    selectElement(p, id, decl, first, middle);
+    emit(p, id, "else");
+    selectElement(p, id, decl, middle, end);
+    emit(p, id, "end");
+}
+
 @private func expression(p: Projection, id: Int) -> Void {
     let a = p.model;
     if (a.issues.size() != 0) { return; }
@@ -130,6 +146,33 @@ struct Projection {
     let ty = a.types.getOr(id, "");
     if (ty != "Int" && ty != "Bool") {
         if (recordBody(a, id, ty) == 0) { return; }
+    }
+    if (kind == "IndexExpr") {
+        let object = childOf(t, id, "object");
+        let decl = a.bindings.getOr(object, 0);
+        let list = astNode(t, childOf(t, decl, "initializer"));
+        if (list.kind != "ListNode" || list.count < 1 || list.count > 256) {
+            report(a, id, "Expected a local array of 1 to 256 scalars");
+            return;
+        }
+        expression(p, childOf(t, id, "indices"));
+        emit(p, id, "write", id);
+        for (let i = 0; i < 2; i++) {
+            emit(p, id, "read", id);
+            if (i == 0) { emit(p, id, "int", 0); emit(p, id, "Less"); }
+            else { emit(p, id, "int", list.count); emit(p, id, "GreaterEqual"); }
+            emit(p, id, "if");
+            emit(p, id, "trap");
+            emit(p, id, "else");
+            emit(p, id, "end");
+        }
+        selectElement(p, id, decl, 0, list.count);
+        return;
+    }
+    if (kind == "BlockExpr") {
+        statement(p, childOf(t, id, "body"), 0);
+        expression(p, childOf(t, id, "result"));
+        return;
     }
     if (kind == "IntLiteral" || kind == "BoolLiteral") {
         let literal = astGet(t, id, "value");
@@ -144,6 +187,22 @@ struct Projection {
     if (kind == "CallExpr") {
         let callee = childOf(t, id, "callee");
         let fn = a.bindings.getOr(callee, 0);
+        let lambda = childOf(t, fn, "initializer");
+        if (kindOf(t, lambda) == "LambdaExpr") {
+            // A directly called local lambda shares its enclosing SSA slots.
+            // Evaluate all arguments before assigning parameters, including f(f(x)).
+            let params = parameters(t, lambda);
+            for (let i = 0; i < params.size(); i++) {
+                let arg = astGet(t, id, "arguments", i);
+                expression(p, arg.child);
+            }
+            for (let i = params.size() - 1; i >= 0; i--) {
+                let param = params.getOr(i, 0);
+                transfer(p, param, param, a.types.getOr(param, ""), "write");
+            }
+            expression(p, childOf(t, lambda, "body"));
+            return;
+        }
         let constructor = kindOf(t, fn) == "StructDecl";
         if (fn == 0 || (!constructor && kindOf(t, fn) != "FunctionDecl")) {
             report(a, id, "Expected a direct call or plain record constructor");
@@ -172,6 +231,15 @@ struct Projection {
     }
     let op = textOf(t, id, "op");
     let code = operation(op);
+    if (kind == "UnaryExpr" && op == "*") {
+        let decl = a.bindings.getOr(childOf(t, id, "operand"), 0);
+        if (kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") {
+            report(a, id, "Expected a local scalar allocation");
+            return;
+        }
+        transfer(p, id, decl, ty, "read");
+        return;
+    }
     if (kind == "UnaryExpr" && (op == "!" || op == "-" || op == "+")) {
         if (op == "-") { emit(p, id, "int", 0); }
         expression(p, childOf(t, id, "operand"));
@@ -182,6 +250,16 @@ struct Projection {
     if (kind == "BinaryExpr") {
         expression(p, childOf(t, id, "left"));
         let rhs = childOf(t, id, "right");
+        let overload = a.bindings.getOr(id, 0);
+        if (overload != 0) {
+            let lhs = childOf(t, id, "left");
+            expression(p, rhs);
+            let width = transfer(p, lhs, lhs, a.types.getOr(lhs, ""), "width");
+            width += transfer(p, rhs, rhs, a.types.getOr(rhs, ""), "width");
+            emit(p, id, "arity", width);
+            emit(p, id, "call" + resultKind(p, id, ty), overload);
+            return;
+        }
         if (op == "&&" || op == "||") {
             emit(p, id, "if");
             if (op == "&&") { expression(p, rhs); } else { emit(p, id, "bool", 1); }
@@ -230,8 +308,37 @@ struct Projection {
     } else if (kind == "VarDecl" || kind == "ConstDecl") {
         let init = childOf(t, id, "initializer");
         if (init == 0) { report(a, id, "Scalar locals require an initializer"); return; }
+        if (kindOf(t, init) == "LambdaExpr") { return; }
+        if (kindOf(t, init) == "ListNode") {
+            let list = astNode(t, init);
+            let element = arrayElement(a.types.getOr(id, ""));
+            if (list.count > 256 || (element != "Int" && element != "Bool")) {
+                report(a, id, "Expected a local array of at most 256 scalars");
+                return;
+            }
+            for (let i = 0; i < list.count; i++) {
+                let item = astAt(t, init, i);
+                expression(p, item.child);
+                emit(p, id, "write", fieldSlot(p, id, i));
+            }
+            return;
+        }
+        // A pointer value itself cannot be lowered by the scalar backend.
+        // Non-escaping allocations can live in a local until block exit.
+        if (kindOf(t, init) == "NewExpr") {
+            let value = childOf(t, init, "arguments");
+            expression(p, value);
+            transfer(p, id, id, annotation(t, init, "type"), "write");
+            return;
+        }
         expression(p, init);
         transfer(p, id, id, a.types.getOr(id, ""), "write");
+    } else if (kind == "DeferStmt") {
+        let action = childOf(t, id, "action");
+        let decl = a.bindings.getOr(childOf(t, action, "target"), 0);
+        if (kindOf(t, action) != "DeleteStmt" || kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") {
+            report(a, id, "Expected deferred deletion of a local allocation");
+        }
     } else if (kind == "ExprStmt") {
         let expr = childOf(t, id, "expression");
         expression(p, expr);

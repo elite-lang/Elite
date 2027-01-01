@@ -115,11 +115,11 @@ func runDriver() -> Int {
         let error = loadSyntax(grammar, table, bindings);
         if (error != "") { return failure(grammar.path, error); }
         let lr = buildLR(table, bitSet(0));
-        if (build) { return processSSA(lr, bindings, entry, cmd, argument(4).text); }
+        if (build) { return processSSA(lr, bindings, entry, cmd, argument(4).text, grammar); }
         if (cmd == "--ssa" || cmd == "--emit-llvm") {
-            return processSSA(lr, bindings, entry, cmd, "");
+            return processSSA(lr, bindings, entry, cmd, "", grammar);
         }
-        return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3));
+        return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3), grammar);
     }
     if (count == 1 && cmd == "--help") {
         if (!println(usage())) { return 1; }

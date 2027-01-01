@@ -151,6 +151,33 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 
 当前范围不含嵌入式标准库、ELP、用户自定义推导策略、带值参数的结构体和通用编译期函数求值。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
 
+### Syntax 编译期操作
+
+[展开器](sema/Syntax.e)在收集当前文件的运行时声明前处理 `quote`、`$(...)` 和本文件或直接导入的 Syntax 生成器。引用的片段可以含有未解析的名称，只有插入运行时代码的部分才进入后续检查。每次插入使用独立的节点编号，引用局部变量时保留原声明的绑定。
+
+```elite
+func last(parts: [Syntax; 2]) -> Syntax {
+    return parts[parts.length - 1];
+}
+
+func main() -> Int {
+    let parts: [Syntax; 2] = [quote { unused() }, quote { 40 + 2 }];
+    return $(last(parts));
+}
+```
+
+- `kind`、`line`、`column`、`childCount`、`fieldCount` 和下标访问可用于检查片段。`fieldName`、`fieldSize`、`fieldType` 和 `hasField` 按节点模式查询字段，包括空列表和缺省字段。
+- `text`、`integer`、`child` 和 `children` 读取字段。`children` 返回 Sequence 片段，和使用 `length` 的定长语法数组分开处理。`symbolCount` 和 `symbol` 只查找直接子节点。`sameTree` 比较不含位置的树结构。
+- `withChild`、`appendChild`、`withoutChild` 和 `sortedByName` 返回新树。`instantiate` 同时替换多个占位符。`rewrite` 自底向上访问匹配的节点，回调可读取 `parentKind` 和 `parentField`。回调产生的新片段不会再次进入本轮访问。
+
+生成器可以使用默认参数、局部绑定、赋值、条件返回、`for` 和 `while`。定长语法数组可以和类型、整数一起保存在记录中。写入嵌套字段或数组元素时，展开器沿路径生成新值，保留先前的快照。递归深度上限为 64，每个循环最多检查 10000 次条件。当前解释器只计算所支持的常量表达式，不能运行任意 Elite 函数。
+
+导入带有 SDF3 文法的源码包时，编译器为使用扩展的文件单独构建解析表。`@ir` 的 `macro` 绑定传递未求值参数，`declarations` 先生成声明，再由 `module` 读取展开后的单元。引用的私有辅助函数在生成器定义文件中解析。
+
+标量后端可直接调用局部 Lambda、消除不逃逸的单值分配，并对至多 256 个 Int 或 Bool 元素的局部定长数组进行有界下标读取。它仍不支持通用闭包逃逸和任意指针运算。
+
+运行 `ctest --test-dir build -R BootstrapSyntax --output-on-failure` 检查操作和错误位置。安装 Python 3 时，`BootstrapSyntaxGoldens` 还会读取 Stage 0 的全部 `syntax_values` 及其余五组中的 Syntax 用例，分别运行 Stage 0、由自举驱动生成的 LLVM IR 和原生程序，并与 Golden 中的预期退出码比较。
+
 ## SDF3 文法读取
 
 `--sdf FILE` 读取单个模块，先输出模块名、去重排序的导入、按声明顺序排列的起始符号和按名称排序的非重复文法符号（sort），再按原文顺序输出声明。例如 `lex` 表示词法产生式，`syntax` 表示上下文无关产生式，`restrictions` 和 `priorities` 分别表示后继限制和优先级。每条声明以半开字节区间开头，随后是节名和逐个带字节长度的词元，保留引号、字符类和转义。
@@ -224,7 +251,7 @@ build/bin/elite-bootstrap --parse build/sum.sdf3 build/sum.txt
 
 `--tree`、`--ast`、`--recover` 和 `--parse` 使用同一个[解析器](parser/Sglr.e)和解析森林。前三个命令在根文法目录中按模块名加载依赖，`--parse` 接受显式提供的依赖文件。`--ast` 允许自定义文法按 Schema 中的节点名直接绑定构造器，模块内的显式绑定优先。`--parse … --ast` 对无绑定的扩展保留完整构造器名。
 
-语义检查与 `--ssa` 也使用同一条解析路径。[loadSyntax](implode/Syntax.e) 加载文法和构造器绑定，驱动为整个包创建一张 LR 表。[analyzeProject](sema/Project.e) 为各文件构造 AST 并生成共享的语义模型，SSA 直接使用其中的声明编号与重载绑定。
+语义检查与 `--ssa` 也使用同一条解析路径。[loadSyntax](implode/Syntax.e) 加载文法和构造器绑定，没有导入文法扩展的文件共享基础 LR 表。[analyzeProject](sema/Project.e) 为各文件构造 AST 并生成共享的语义模型，SSA 直接使用其中的声明编号与重载绑定。
 
 在仓库根目录用完整文法解析自举入口，或用菱形导入样例检查构造器树。
 
