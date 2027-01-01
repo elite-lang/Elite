@@ -120,6 +120,8 @@ struct State { let locals: Registers; let stack: FlowQueue; }
     let inst = intValue(block, e.arg);
     if (e.op == "int64") {
         inst = binaryValue(block, "int64", "Int64", e.arg, e.high);
+    } else if (e.op == "double") {
+        inst = binaryValue(block, "double", "Float", e.arg, -1);
     } else if (e.op == "Extend") {
         inst = binaryValue(block, "Extend", "Int64", popValue(s), -1);
     } else if (e.op == "Count") {
@@ -162,7 +164,7 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         let kind = "Bool";
         if (e.op == "Concat" || e.op == "Index") { kind = "String"; }
         if (integerBinary(e.op)) { kind = valueType(f, left); }
-        if (e.op == "Distance") { kind = "Int"; }
+        if (e.op == "Distance" || e.op == "ByteAt") { kind = "Int"; }
         if (e.op == "OffsetFirst") { let swap = left; left = right; right = swap; }
         if (e.op == "Advance" || e.op == "OffsetFirst" || e.op == "Retreat") {
             let op = "GEP";
@@ -483,8 +485,8 @@ func lowerScalar(text: String, f: ScalarFlow) -> FlowCheck {
 specialize Projections = std.Vector(String);
 specialize EventStreams = std.Vector(Events);
 specialize ScalarBodies = std.Vector(ScalarFlow);
-struct ScalarProgram { let signatures: Signatures; let bodies: ScalarBodies; let literals: SlotTypes; }
-func scalarProgram() -> ScalarProgram { return ScalarProgram(makeSignatures(), makeScalarBodies(), makeSlotTypes()); }
+struct ScalarProgram { let signatures: Signatures; let bodies: ScalarBodies; let literals: SlotTypes; let externals: SlotTypes; }
+func scalarProgram() -> ScalarProgram { return ScalarProgram(makeSignatures(), makeScalarBodies(), makeSlotTypes(), makeSlotTypes()); }
 
 
 // All bodies have passed structural verification. Grow the origin sets to
@@ -552,6 +554,11 @@ func lowerEvents(streams: EventStreams, program: ScalarProgram) -> FlowCheck {
     for (let i = 0; i < streams.size(); i++) {
         let events = streams.getOr(i, makeEvents());
         let f = scalarFlow();
+        // Keep declaration indices aligned with the semantic function table.
+        if (program.externals.getOr(i, "") != "") {
+            if (!program.bodies.push(f)) { return FlowCheck(false, -1, i, "body allocation failed", 0); }
+            continue;
+        }
         let check = lowerBody(events, f, program.signatures, program.literals.size(), true);
         if (!check.ok) { return check; }
         if (!program.bodies.push(f)) { return FlowCheck(false, -1, i, "body allocation failed", 0); }

@@ -23,6 +23,8 @@ specialize ReflectedRules = std.Map(Int, ReflectedRule);
 
 specialize CaptureLayouts = std.Map(Int, Symbols);
 
+specialize IntegerValues = std.Map(Int, Int64);
+
 // Aggregate snapshots use arena indices. Assignment copies only the
 // modified path, leaving earlier results and argument values unchanged.
 struct RuleValue { let kind: String; let text: String; let number: Int; }
@@ -43,6 +45,8 @@ struct MetaStore {
 
 // A package qualifier is valid only for a direct import in this file.
 struct Names {
+    let numbers: IntegerValues;
+    let sizes: NodeRefs;
     let captures: NodeRefs;
     let generators: Symbols;
     let metadata: Assigned;
@@ -71,6 +75,6 @@ struct Analysis {
 
 func analysis(tree: AstTree) -> Analysis {
     let meta = MetaStore(makeAssigned(), makeFolded(), makeMetaObjects(), makeAssigned(), makeFieldLists(), makeNodeTypes(), makeTypeArgs());
-    let names = Names(makeNodeRefs(), makeSymbols(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs());
+    let names = Names(makeIntegerValues(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs());
     return Analysis(makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }

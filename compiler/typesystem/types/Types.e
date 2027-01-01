@@ -2,6 +2,7 @@
 // names here, not the Stage 0 compile-time Type handles.
 func canonicalType(name: String) -> String {
     if (name == "Byte") { return "UInt8"; }
+    if (name == "string") { return "String"; }
     if (name == "Int32") { return "Int"; }
     if (name == "Float64") { return "Float"; }
     return name;

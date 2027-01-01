@@ -269,6 +269,9 @@ struct RuleFrame {
     let steps = f.budget.getOr(0, 0);
     if (steps >= 100000) { return invalid(f, id, "Compile-time evaluation limit exceeded"); }
     f.budget.put(0, steps+1);
+    if (kind == "CallExpr" && a.names.numbers.contains(id)) {
+        return RuleValue(a.types.getOr(id, ""), "", Int(a.names.numbers.getOr(id, Int64(0))));
+    }
     if (kind == "Identifier") {
         let name = textOf(t, id, "name");
         if (f.locals.contains(name)) { return f.locals.getOr(name, RuleValue("", "", 0)); }

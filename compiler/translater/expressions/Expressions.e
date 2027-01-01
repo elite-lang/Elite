@@ -1,3 +1,4 @@
+import compiler.translater.declarations.Layout;
 import compiler.translater.declarations.RuleEval;
 import compiler.translater.declarations.Reflection;
 import compiler.typesystem.constraints.Constraints;
@@ -104,6 +105,7 @@ import std.strings;
         if ((op == "+" || op == "-") && y == "Int") { return x; }
     }
     if (op == "+" && x == "Int" && pointerBase(y) != "" && pointerBase(y) != "Void") { return y; }
+    if (x == y && (op == "==" || op == "!=") && kindOf(s.analysis.tree, recordFor(s, x)) == "EnumDecl") { return "Bool"; }
     let builtin = binaryType(op, x, y, s.inference && id != 0);
     if (builtin != "") { return builtin; }
     if (x == y && (x == "String" || pointerBase(x) != "") &&
@@ -207,9 +209,13 @@ import std.strings;
         for (let i = 0; i < start; i++) { outer.add(s.locals.getOr(i, 0)); }
         let slots = makeSymbols();
         collectCaptures(s, body, outer, makeAssigned(), slots);
+        if (familyName(expected) == "CFn" && slots.size() != 0) {
+            return reject(s, id, "C function pointer cannot capture local variables");
+        }
         s.analysis.captures.put(id, slots);
     }
     parts.push(result);
+    if (familyName(expected) == "CFn") { return appliedName(parts, "CFn"); }
     return appliedName(parts, "Fn");
 }
 
@@ -311,6 +317,14 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
             defaults++;
         }
     }
+    if (childOf(t, fn, "body") == 0 && hasModifier(t, fn, "$variadic")) {
+        while (targets.size() < args.size()) {
+            let arg = args.getOr(targets.size(), 0);
+            let ty = a.types.getOr(arg, "");
+            if (!cScalar(ty) && !cSignature(ty) && kindOf(t, arg) != "FloatLiteral") { return bad; }
+            targets.push(ty);
+        }
+    }
     if (explicit.size() > bound.size() || targets.size() != args.size()) { return bad; }
 
     // Fix nested and nonliteral occurrences first. An integer literal can
@@ -375,7 +389,8 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     for (let i = 0; i < args.size(); i++) {
         let arg = args.getOr(i, 0);
         let target = applyTypes(bound, targets.getOr(i, ""));
-        if (kindOf(t, arg) == "LambdaExpr") {
+        if (kindOf(t, arg) == "LambdaExpr" ||
+            (cSignature(target) && kindOf(t, arg) == "Identifier" && localId(s, textOf(t, arg, "name"), 0) == 0)) {
             if (tryArgument(s, arg, target) != target) { return bad; }
             continue;
         }
@@ -780,7 +795,63 @@ func typeOperand(s: Scope, id: Int) -> String {
             if (fileOf(t, fn) == owner && a.names.functions.getOr(fn, "") == name) { overloads.push(fn); }
         } else if (matchesFunction(s, fn, name)) { overloads.push(fn); }
     }
+    if (overloads.size() == 0 && args.size() == 1 && (name == "sizeOf" || name == "alignOf" || name == "bitWidth")) {
+        let arg = args.getOr(0, 0);
+        let ty = typeOperand(s, arg);
+        if (callName(t, childOf(t, arg, "callee")) == "underlyingType") {
+            let decl = recordFor(s, typeOperand(s, singleArgument(t, arg)));
+            if (kindOf(t, decl) != "EnumDecl") { return reject(s, arg, "Expected enum type"); }
+            ty = annotation(t, decl, "underlying");
+            if (ty == "") { ty = "Int"; }
+        }
+        if (ty != "") {
+            let shape = nativeLayout(s, ty);
+            if (shape.alignment == 0) { return reject(s, id, "Unsupported type layout"); }
+            if (name == "sizeOf") { return layoutNumber(s, id, shape.bytes); }
+            if (name == "alignOf") { return layoutNumber(s, id, shape.alignment); }
+            if (numericWidth(ty) > 0) { return layoutNumber(s, id, numericWidth(ty)); }
+        }
+    }
+    if (overloads.size() == 0 && args.size() == 1 && (name == "isEnum" || name == "isUnion" || name == "isStruct")) {
+        let arg = args.getOr(0, 0);
+        let ty = typeOperand(s, arg);
+        if (ty != "") {
+            let kind = kindOf(t, recordFor(s, ty));
+            let yes = (name == "isEnum" && kind == "EnumDecl") || (name == "isUnion" && kind == "UnionDecl") ||
+                (name == "isStruct" && (kind == "StructDecl" || kind == "RecordSpecialization"));
+            if (s.checking) {
+                let bit = Int64(0);
+                if (yes) { bit = Int64(1); }
+                a.names.numbers.put(id, bit);
+            }
+            a.types.put(arg, "Type");
+            a.bindings.put(arg, recordFor(s, ty));
+            return "Bool";
+        }
+    }
+    if (kindOf(t, record) == "EnumDecl") { return reject(s, id, "Cannot construct enum: " + name); }
+    if (kindOf(t, record) == "UnionDecl") {
+        a.bindings.put(callee, record);
+        return unionInit(s, id, name, args.getOr(0, 0), args.size());
+    }
     let found = overloads.size();
+    // Keep the concrete name for lowering. Type-valued expressions go through reflectionCall.
+    if (found == 0 && record == 0 && name == "typeName" && args.size() == 1) {
+        let arg = args.getOr(0, 0);
+        if (kindOf(t, arg) == "Identifier") {
+            let label = textOf(t, arg, "name");
+            let local = localId(s, label, 0);
+            if (local == 0) {
+                let ty = typeOperand(s, arg);
+                if (ty == "") { return reject(s, arg, "Unknown type: " + label); }
+                a.types.put(arg, ty);
+                return "String";
+            }
+            if (a.types.getOr(local, "") != "Type") {
+                return reject(s, arg, "Expected a type, use typeOf(" + label + ") for a value");
+            }
+        }
+    }
     if (found == 0 && record == 0 && name != "len" && numericWidth(canonicalType(name)) == 0) {
         let reflected = reflectionResult(name);
         if (reflected != "") { return reflectionCall(s, id, name, args, reflected); }
@@ -818,7 +889,9 @@ func typeOperand(s: Scope, id: Int) -> String {
         else { inferArgument(s, arg); }
     }
     if (numericWidth(canonicalType(name)) > 0 && args.size() == 1) {
-        if (numericWidth(a.types.getOr(args.getOr(0, 0), "")) == 0) { return reject(s, id, "Invalid conversion"); }
+        let src = a.types.getOr(args.getOr(0, 0), "");
+        if (kindOf(t, recordFor(s, src)) == "EnumDecl" && !floating(canonicalType(name))) { return canonicalType(name); }
+        if (numericWidth(src) == 0) { return reject(s, id, "Invalid conversion"); }
         return canonicalType(name);
     }
     if (name == "len" && args.size() == 1) {
@@ -896,7 +969,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         let formal = annotation(t, selectedParams.getOr(i, 0), "type");
         if (formal == "Type" && !a.names.metadata.contains(selected)) { continue; }
         let arg = selectedArgs.getOr(used, 0);
-        if (kindOf(t, arg) == "LambdaExpr" || pendingCall(a, arg)) { inferExpected(s, arg, applyTypes(instance, formal)); }
+        if (kindOf(t, arg) == "LambdaExpr" || cSignature(formal) || pendingCall(a, arg)) { inferExpected(s, arg, applyTypes(instance, formal)); }
         used++;
     }
     return bindFunction(s, callee, selected, instance, result);
@@ -933,7 +1006,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     let target = childOf(t, id, "target");
     let op = textOf(t, id, "op");
     let value = childOf(t, id, "value");
-    if (kindOf(t, target) == "IndexExpr") {
+    if (kindOf(t, target) == "IndexExpr" && kindOf(t, childOf(t, target, "object")) != "MemberExpr") {
         let element = inferExpr(s, target);
         let base = childOf(t, target, "object");
         while (kindOf(t, base) == "IndexExpr" || kindOf(t, base) == "MemberExpr") {
@@ -950,11 +1023,23 @@ func typeOperand(s: Scope, id: Int) -> String {
         }
         return assignElement(s, id, element, op, value);
     }
-    if (kindOf(t, target) == "MemberExpr") {
-        // Reading the base checks definite initialization. A field store
-        // cannot initialize an otherwise unassigned record.
-        let fieldTypeName = inferExpr(s, target);
-        let base = target;
+    let projection = target;
+    let indexed = kindOf(t, target) == "IndexExpr" && op == "=";
+    if (indexed) { projection = childOf(t, target, "object"); }
+    if (kindOf(t, projection) == "MemberExpr") {
+        // A direct union store initializes the shared slot after checking the RHS.
+        let object = childOf(t, projection, "object");
+        let local = localId(s, textOf(t, object, "name"), 0);
+        let ty = a.types.getOr(local, "");
+        let fieldTypeName = "";
+        if (op == "=" && kindOf(t, object) == "Identifier" && kindOf(t, recordFor(s, ty)) == "UnionDecl") {
+            let member = childOf(t, projection, "member");
+            a.bindings.put(object, local);
+            a.types.put(object, ty);
+            fieldTypeName = fieldType(s, member, ty, textOf(t, member, "name"));
+            a.types.put(projection, fieldTypeName);
+        } else { fieldTypeName = inferExpr(s, projection); }
+        let base = projection;
         while (kindOf(t, base) == "MemberExpr") {
             let member = childOf(t, base, "member");
             let field = a.bindings.getOr(member, 0);
@@ -970,10 +1055,19 @@ func typeOperand(s: Scope, id: Int) -> String {
              kindOf(t, childOf(t, owner, "type")) == "ConstType"))) {
             return reject(s, base, "Field assignment requires a mutable local");
         }
+        if (indexed) {
+            fieldTypeName = arrayElement(fieldTypeName);
+            let index = childOf(t, target, "indices");
+            if (fieldTypeName == "" || astNode(t, target).count != 2 || inferExpr(s, index) != "Int") {
+                return reject(s, target, "Invalid array index");
+            }
+            a.types.put(target, fieldTypeName);
+        }
         let rhs = inferExpected(s, value, fieldTypeName);
         if (op != "=") { rhs = binaryType(op[0:len(op) - 1], fieldTypeName, rhs, s.inference); }
         if (rhs == "") { return reject(s, id, "Invalid field assignment"); }
         requireType(s, value, rhs, fieldTypeName, "Field assignment type mismatch");
+        s.assigned.add(owner);
         return fieldTypeName;
     }
     if (kindOf(t, target) == "UnaryExpr" && textOf(t, target, "op") == "*") {
@@ -1026,15 +1120,20 @@ func typeOperand(s: Scope, id: Int) -> String {
 @private func expressionType(s: Scope, id: Int, expected: String) -> String {
     let t = s.analysis.tree;
     let kind = kindOf(t, id);
-    if (kind == "NewExpr") {
-        let ty = annotation(t, id, "type");
-        let init = childOf(t, id, "arguments");
-        let extra = astGet(t, id, "arguments", 1);
-        if (init == 0 || extra.child != 0 || childOf(t, id, "dimensions") != 0 || !knownType(s, ty)) {
-            return reject(s, id, "Expected single value allocation");
+    if (kind == "MatchExpr") {
+        let subject = inferExpr(s, childOf(t, id, "subject"));
+        if (!enumPatterns(s, id, subject)) { return ""; }
+        let result = expected;
+        let node = astNode(t, id);
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(t, id, i);
+            if (item.field != "arms") { continue; }
+            let expr = childOf(t, item.child, "result");
+            let actual = inferExpected(conditionalScope(s), expr, result);
+            if (result == "") { result = actual; }
+            else { requireType(s, expr, actual, result, "Match result type mismatch"); }
         }
-        requireType(s, init, inferExpected(s, init, ty), ty, "Allocation type mismatch");
-        return "*" + ty;
+        return result;
     }
     if (kind == "LambdaExpr") { return lambdaType(s, id, expected); }
     if (kind == "Identifier") { return identifier(s, id, true, expected); }
@@ -1046,7 +1145,28 @@ func typeOperand(s: Scope, id: Int) -> String {
     if (kind == "WideIntLiteral") { return "UInt64"; }
     if (kind == "BoolLiteral") { return "Bool"; }
     if (kind == "StringLiteral") { return "String"; }
-    if (kind == "FloatLiteral") { return "Float"; }
+    if (kind == "FloatLiteral") {
+        if (expected == "Float32") { return expected; }
+        return "Float";
+    }
+    if (kind == "NewExpr") {
+        let ty = annotation(t, id, "type");
+        if (kindOf(t, recordFor(s, ty)) != "UnionDecl") {
+            let init = childOf(t, id, "arguments");
+            let extra = astGet(t, id, "arguments", 1);
+            if (init == 0 || extra.child != 0 || childOf(t, id, "dimensions") != 0 || !knownType(s, ty)) {
+                return reject(s, id, "Expected single value allocation");
+            }
+            requireType(s, init, inferExpected(s, init, ty), ty, "Allocation type mismatch");
+            return "*" + ty;
+        }
+        if (childOf(t, id, "dimensions") != 0) {
+            return reject(s, id, "Expected single union allocation");
+        }
+        let result = unionInit(s, id, ty, childOf(t, id, "arguments"), astNode(t, id).count - 1);
+        if (result == "") { return ""; }
+        return "*" + ty;
+    }
     if (kind == "ListNode") {
         let node = astNode(t, id);
         let element = arrayElement(expected);
@@ -1162,9 +1282,36 @@ func typeOperand(s: Scope, id: Int) -> String {
         return result;
     }
     if (kind == "MemberExpr") {
-        let owner = inferExpr(s, childOf(t, id, "object"));
-        if (pointerBase(owner) != "") { owner = pointerBase(owner); }
+        let object = childOf(t, id, "object");
+        let name = textOf(t, object, "name");
+        let decl = recordFor(s, name);
+        if (kindOf(t, object) == "Identifier" && localId(s, name, 0) == 0 && kindOf(t, decl) == "EnumDecl") {
+            let key = textOf(t, childOf(t, id, "member"), "name");
+            let node = astNode(t, decl);
+            for (let i = 0; i < node.count; i++) {
+                let item = astAt(t, decl, i);
+                if (item.field == "variants" && declName(t, item.child) == key) {
+                    s.analysis.bindings.put(id, item.child);
+                    return name;
+                }
+            }
+            return reject(s, id, "Unknown enum variant: " + key);
+        }
         let member = childOf(t, id, "member");
+        if (kindOf(t, object) == "IndexExpr" && textOf(t, member, "name") == "offset") {
+            let fields = childOf(t, object, "object");
+            let index = childOf(t, object, "indices");
+            if (callName(t, childOf(t, fields, "callee")) == "fields" && kindOf(t, index) == "IntLiteral" && astNode(t, object).count == 2) {
+                let ty = typeOperand(s, singleArgument(t, fields));
+                let n = astGet(t, index, "value").number;
+                if (!fitsLiteral(n, "Int")) { return reject(s, index, "Invalid field index"); }
+                let shape = nativeLayout(s, ty, Int(n));
+                if (shape.offset < 0) { return reject(s, index, "Field index out of bounds"); }
+                return layoutNumber(s, id, shape.offset);
+            }
+        }
+        let owner = inferExpr(s, object);
+        if (pointerBase(owner) != "") { owner = pointerBase(owner); }
         return fieldType(s, member, owner, textOf(t, member, "name"));
     }
     if (kind == "CallExpr") { return callType(s, id, expected); }
@@ -1199,7 +1346,9 @@ func typeOperand(s: Scope, id: Int) -> String {
     }
     if (kind == "UnaryExpr" || kind == "PostfixExpr") {
         let operand = childOf(t, id, "operand");
-        let ty = inferExpr(s, operand);
+        let hint = "";
+        if ((op == "-" || op == "+") && expected == "Float32") { hint = expected; }
+        let ty = inferExpected(s, operand, hint);
         if (op == "*" && pointerBase(ty) != "") { return pointerBase(ty); }
         if (op == "&" && kindOf(t, operand) == "MemberExpr" && ty != "") {
             let root = operand;
@@ -1279,6 +1428,10 @@ func inferExpected(s: Scope, id: Int, expected: String) -> String {
         }
         parts.push(annotation(t, fn, "result"));
         let signature = appliedName(parts, "Fn");
+        if (familyName(expected) == "CFn") {
+            if (hasModifier(t, fn, "$variadic")) { continue; }
+            signature = appliedName(parts, "CFn");
+        }
         if (expected != "" && !matchShape(bound, signature, expected)) { continue; }
         let valid = true;
         for (let j = 0; j < params.size(); j++) {
@@ -1302,4 +1455,58 @@ func inferExpected(s: Scope, id: Int, expected: String) -> String {
     if (selected == 0) { return reject(s, id, "No overload matches Fn type: " + name); }
     if (tied) { return reject(s, id, "Ambiguous function reference: " + name); }
     return bindFunction(s, id, selected, instance, result);
+}
+
+func enumPatterns(s: Scope, id: Int, subject: String) -> Bool {
+    let a = s.analysis;
+    let t = a.tree;
+    let decl = recordFor(s, subject);
+    if (kindOf(t, decl) != "EnumDecl") { reject(s, id, "Expected enum subject"); return false; }
+    let seen = makeAssigned();
+    let wildcard = false;
+    let node = astNode(t, id);
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field != "arms") { continue; }
+        let pattern = childOf(t, item.child, "pattern");
+        if (wildcard) { reject(s, pattern, "Unreachable match arm"); return false; }
+        if (kindOf(t, pattern) == "Identifier" && textOf(t, pattern, "name") == "_") {
+            wildcard = true;
+            continue;
+        }
+        let ty = inferExpr(conditionalScope(s), pattern);
+        let variant = a.bindings.getOr(pattern, 0);
+        if (ty != subject || kindOf(t, variant) != "EnumCase") { reject(s, pattern, "Expected enum pattern: " + subject); return false; }
+        if (seen.contains(variant)) { reject(s, pattern, "Duplicate match pattern"); return false; }
+        seen.add(variant);
+    }
+    let variants = astNode(t, decl);
+    for (let i = 0; i < variants.count && !wildcard; i++) {
+        let item = astAt(t, decl, i);
+        if (item.field == "variants" && !seen.contains(item.child)) {
+            reject(s, id, "Non-exhaustive match, missing " + declName(t, item.child)); return false;
+        }
+    }
+    return true;
+}
+
+@private func unionInit(s: Scope, id: Int, name: String, arg: Int, count: Int) -> String {
+    let t = s.analysis.tree;
+    if (count != 1 || kindOf(t, arg) != "NamedArg") { return reject(s, id, "Union requires exactly one named field"); }
+    let ty = fieldType(s, arg, name, textOf(t, arg, "name"));
+    let value = childOf(t, arg, "value");
+    let actual = inferExpected(s, value, ty);
+    requireType(s, value, actual, ty, "Field type mismatch");
+    return name;
+}
+
+@private func layoutNumber(s: Scope, id: Int, value: Int) -> String {
+    if (value < 0) { return reject(s, id, "Invalid layout query"); }
+    if (s.checking) { s.analysis.names.numbers.put(id, Int64(value)); }
+    return "Int";
+}
+
+@private func singleArgument(t: AstTree, id: Int) -> Int {
+    if (kindOf(t, id) != "CallExpr" || astNode(t, id).count != 2) { return 0; }
+    return childOf(t, id, "arguments");
 }
