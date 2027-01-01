@@ -210,6 +210,13 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         set_tests_properties(BootstrapSema BootstrapRuleSema BootstrapInferenceSema BootstrapStandardSema BootstrapArchiveSema BootstrapRecordSema PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         # Includes Stage 0 checking the entire bootstrap compiler, now including ELP ASTs.
         set_tests_properties(BootstrapPackages PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        foreach(suite IN ITEMS OOValidation Interfaces)
+            add_test(NAME Bootstrap${suite} COMMAND ${CMAKE_COMMAND}
+                -DELITE=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+                -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DSOURCE=${PROJECT_SOURCE_DIR}
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/${suite}.cmake")
+            set_tests_properties(Bootstrap${suite} PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        endforeach()
         add_test(NAME BootstrapSyntax COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DJIT=$<TARGET_FILE:elite-jit>
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSyntax.cmake")

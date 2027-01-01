@@ -124,6 +124,24 @@ String 使用以零结尾的字节串。`Int(s[i])` 检查下标并将单个无�
 
 [源码对照测试](../bootstrap/CheckSourceSSA.cmake)编译完整的 [Types.e](typesystem/types/Types.e)，验证 `commonType` 的候选遍历和 `fitsLiteral` 在 UInt32 上限两侧的判断。Int 转为 Int64 时做符号扩展，Int64 支持加减乘和有符号比较。
 
+## 类、接口和单继承
+
+在同一源文件导入 `import syntax library.oo;` 和 `import library.oo.views;` 后，可以声明类和接口。把同一继承体系的声明放在一起，声明顺序不限。其他文件可以导入并使用这些类型。以下示例通过接口修改状态，再通过基类调用派生实现，预期退出码为 42。
+
+```sh
+build/bin/elite-bootstrap --check examples/oo/interfaces.e
+build/bin/elite-bootstrap --build src/Parser/Elite.sdf3 examples/oo/interfaces.e -o interfaces
+./interfaces
+echo $?
+ctest --test-dir build -R '^Bootstrap(OOValidation|Interfaces)$' --output-on-failure
+```
+
+[语义检查](translater/declarations/Objects.e)解析继承关系，按方法名、参数的类型和顺序、返回类型检查接口和显式 `@override`。构造器从基类到派生类按声明顺序接收字段，支持默认值和命名实参。只有声明的接口和基类可用于隐式向上转换。泛型约束支持 `Implements(I)`、`Method(get, Fn(Int))` 及简单的 `hasMethod` 反射谓词。
+
+[源码转换器](translater/ObjectSource.e)把同一对象的各个视图表示成共享的存储偏移。方法调用按运行时类标记分派，`super` 则从方法定义所在类的父类查找。复制视图时增加引用计数，替换绑定或离开作用域时释放引用。最后一个引用释放时递归释放对象字段，并将槽位归还给该类的空闲链表。底层存储在程序退出时统一归还。仅支持单线程，引用计数无法回收环。
+
+[LLVM 后端](codegen/Objects.e)直接生成构造器、字段访问、分派和引用计数函数。`--build` 对 `--emit-llvm` 使用的同一份 IR 做解析和校验。当前原生路径支持 Int、Bool、类和接口类型的字段、参数和返回值，方法还可返回 Void。驱动要求标准的 `library/oo/views.e`，更新它后需运行 `python3 tools/bootstrap_grammar.py` 并核对生成的生命周期操作。含 OO 声明的程序通过专用路径生成 SSA，尚未接入通用 `--typed-ir` 和 Variant、Result 的组合展开。
+
 ## B9 基于 Stage 0 类型化 IR 的代码生成实验
 
 在启用测试和 LLVM 23 的 Linux 本机构建中，[Elite 翻译器](codegen/llvm/Lower.e)通过[只读适配器](../bootstrap/TypedIR.cpp)读取 Stage 0 的类型化 IR，使用 [LLVM C API](codegen/llvm/api/Core.e) 生成代码。独立入口接受一个源文件，入口函数为 `func main() -> Int`。其他公开函数的参数和返回值支持 Int、Bool、裸指针、`CFn` 函数指针以及由它们组成的非空嵌套结构体。支持结构体构造、按值复制、字段读写、局部变量、赋值、整数后缀自增自减、加减乘、整数比较、布尔取反和短路求值、直接调用、递归及条件表达式。语句支持 if、for、while、do-while、do-until、break、continue、return 和 defer。清理动作只能使用已支持的语句和表达式。失败时向标准错误报告原因，不输出部分 IR。

@@ -1,3 +1,4 @@
+import compiler.translater.ObjectViews;
 import compiler.translater.Namespaces;
 import compiler.translater.Annotations;
 import compiler.translater.Macros;
@@ -52,7 +53,7 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
 
 // Directly imported source packages may extend the grammar for this file.
 // Build a fresh table and bindings so sibling files do not inherit extensions.
-@private func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFile, fileId: Int, sites: SyntaxSites, style: String) -> AstResult {
+func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFile, fileId: Int, sites: SyntaxSites, style: String) -> AstResult {
     let scope = makeScope();
     let core = readSdf(base);
     let error = registerSdf(scope, core);
@@ -73,11 +74,13 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
     let ranges = makeSyntaxScopes();
     for (let i = 0; i < sites.size(); i++) {
         let site = sites.getOr(i, SyntaxSite("", 0, 0, 0, 0));
-        if (site.name != "library.variant") {
+        if (site.name != "library.variant" && site.name != "library.oo") {
             return AstResult(0, formatLocation(file, locate(file, site.start)) + ": unsupported syntax module: " + site.name);
         }
         if (!scope.modules.contains(site.name)) {
-            let ext = readSdf(indexSource("library/variant.sdf3", variantGrammar()));
+            let syntax = variantGrammar();
+            if (site.name == "library.oo") { syntax = objectGrammar(); }
+            let ext = readSdf(indexSource(site.name + ".sdf3", syntax));
             error = registerSdf(scope, ext);
             if (error != "") { return AstResult(0, error); }
             imports = imports + " " + ext.name;
@@ -142,6 +145,14 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             }
             continue;
         }
+        // The generated retain/release operations implement the standard view hooks.
+        if (endsWith(file.path, "/library/oo/views.e") && file.path != canonicalPath(entry).path) {
+            if (file.text != objectViewPolicy()) {
+                eprintln(file.path + ": unsupported custom object view policy");
+                return 1;
+            }
+            continue;
+        }
         let paths = makeSdfNames();
         for (let j = 0; j < unit.imports.size(); j++) {
             let dep = unit.imports.getOr(j, Dependency("", "", ""));
@@ -171,7 +182,31 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             result = loadAst(a, grammar, bindings, file, unit.fileId, makeSyntaxScopes(), style);
         } else { result = loadExtended(a, base, paths, file, unit.fileId, sites, style); }
         if (result.error != "") { eprintln(result.error); return 1; }
-        if (sites.size() > 0) {
+        let objects = false;
+        let variants = false;
+        for (let j = 0; j < sites.size(); j++) {
+            let site = sites.getOr(j, SyntaxSite("", 0, 0, 0, 0));
+            if (site.name == "library.oo") { objects = true; }
+            if (site.name == "library.variant") { variants = true; }
+        }
+        if (objects) {
+            let views = false;
+            for (let j = 0; j < unit.imports.size(); j++) {
+                let dep = unit.imports.getOr(j, Dependency("", "", ""));
+                if (dep.qualifier == "library.oo.views") { views = true; }
+            }
+            if (!views) {
+                let program = astNode(a.tree, result.id);
+                for (let j = 0; j < program.count; j++) {
+                    let item = astAt(a.tree, result.id, j);
+                    if (objectKind(kindOf(a.tree, item.child))) {
+                        eprintln(locationOf(a, files, item.child) + ": Unknown package: library.oo.views");
+                        return 1;
+                    }
+                }
+            }
+        }
+        if (variants) {
             let source = indexSource("@library.variant", variantRules());
             let rulesId = addSource(files, source);
             if (rulesId == 0) { eprintln("Cannot register variant rules"); return 1; }

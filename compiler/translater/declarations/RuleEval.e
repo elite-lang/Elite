@@ -155,6 +155,15 @@ struct RuleFrame {
         if (result.error != "") { return invalid(f, id, result.error); }
         return RuleValue(result.kind, result.text, result.number);
     }
+    if (name == "Fn" && count > 0) {
+        let parts = makeTypeParts();
+        for (let i = 0; i < count; i++) {
+            let part = expression(f, astGet(t, id, "arguments", i).child);
+            if (part.kind != "Type") { return invalid(f, id, "Expected function signature type"); }
+            parts.push(part.text);
+        }
+        return RuleValue("Type", appliedName(parts, "Fn"), 0);
+    }
     if (name == "fields" && count == 0) { return describeFields(f.scope, id, ""); }
     if (name == "typeOf" && count == 1 && a.types.contains(arg)) {
         return RuleValue("Type", a.types.getOr(arg, ""), 0);
@@ -278,6 +287,13 @@ struct RuleFrame {
         let second = astGet(t, id, "arguments", 1);
         let y = expression(f, second.child);
         if (name == "sameType" && count == 2 && y.kind == "Type") { return truth(x.text == y.text); }
+        if (name == "hasMethod" && y.kind == "String") {
+            let signature = methodSignature(f.scope, x.text, y.text);
+            if (count == 2) { return truth(signature != ""); }
+            let third = astGet(t, id, "arguments", 2);
+            let expected = expression(f, third.child);
+            if (expected.kind == "Type") { return truth(signature == expected.text); }
+        }
         if (name == "hasField" && y.kind == "String") {
             let field = fieldAt(f, id, x.text, -1, y.text);
             if (count == 2) { return truth(field != ""); }

@@ -202,11 +202,12 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
             registerUnit(a, childOf(t, id, "body"), prefix + space);
             continue;
         }
-        if (kind == "EnumDecl" || kind == "UnionDecl" || kind == "StructDecl" || kind == "GenericStructDecl" || kind == "RecordSpecialization") {
+        if (objectKind(kind) || kind == "EnumDecl" || kind == "UnionDecl" || kind == "StructDecl" || kind == "GenericStructDecl" || kind == "RecordSpecialization") {
             for (let j = 0; j < a.records.size(); j++) {
                 let other = a.records.getOr(j, 0);
                 if (fileOf(t, id) == fileOf(t, other) && declName(t, id) == declName(t, other)) {
-                    report(a, id, "Duplicate type: " + declName(t, id));
+                    if (objectKind(kind)) { report(a, id, "Duplicate OO type: " + declName(t, id)); }
+                    else { report(a, id, "Duplicate type: " + declName(t, id)); }
                 }
             }
             a.records.push(id);
@@ -402,7 +403,7 @@ func reject(s: Scope, id: Int, message: String) -> String {
 func localId(s: Scope, name: String, start: Int) -> Int {
     for (let i = s.locals.size() - 1; i >= start; i--) {
         let id = s.locals.getOr(i, 0);
-        if (declName(s.analysis.tree, id) == name) { return id; }
+        if (!objectKind(kindOf(s.analysis.tree, id)) && declName(s.analysis.tree, id) == name) { return id; }
     }
     return 0;
 }
@@ -424,6 +425,8 @@ func declareLocal(s: Scope, start: Int, id: Int, typeName: String, ready: Bool) 
 
 func argumentCost(s: Scope, id: Int, src: String, dst: String) -> Int {
     if (src == dst) { return 0; }
+    let owner = recordFor(s, src);
+    if (objectKind(kindOf(s.analysis.tree, owner)) && projectsTo(s.analysis, owner, recordFor(s, dst))) { return 1; }
     if (startsWith(dst, "*const ") && src == "*" + pointerBase(dst)) { return 1; }
     let t = s.analysis.tree;
     if (kindOf(t, id) == "IntLiteral") {
@@ -489,4 +492,111 @@ func layoutForType(s: Scope, id: Int, owner: String) -> RecordLayout {
         layout = RecordLayout(childOf(t, template, "body"), bound);
     }
     return layout;
+}
+
+func objectKind(kind: String) -> Bool {
+    return kind == "OOClassDecl" || kind == "OOInterfaceDecl";
+}
+
+func parentOf(a: Analysis, owner: Int) -> Int {
+    return a.bindings.getOr(childOf(a.tree, owner, "parent"), 0);
+}
+
+func projectsTo(a: Analysis, source: Int, target: Int) -> Bool {
+    if (target == 0) { return false; }
+    let owner = source;
+    while (owner != 0) {
+        if (owner == target) { return true; }
+        let node = astNode(a.tree, owner);
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(a.tree, owner, i);
+            if (item.field == "contracts" && a.bindings.getOr(item.child, 0) == target) { return true; }
+        }
+        owner = parentOf(a, owner);
+    }
+    return false;
+}
+
+func objectMember(a: Analysis, owner: Int, name: String) -> Int {
+    let current = owner;
+    while (current != 0) {
+        let body = childOf(a.tree, current, "body");
+        let node = astNode(a.tree, body);
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(a.tree, body, i);
+            if (declName(a.tree, item.child) == name) { return item.child; }
+        }
+        current = parentOf(a, current);
+    }
+    return 0;
+}
+
+func objectFields(a: Analysis, owner: Int) -> Symbols {
+    let chain = makeSymbols();
+    let current = owner;
+    while (current != 0) {
+        chain.push(current);
+        current = parentOf(a, current);
+    }
+    let fields = makeSymbols();
+    for (let i = chain.size() - 1; i >= 0; i--) {
+        let body = childOf(a.tree, chain.getOr(i, 0), "body");
+        let node = astNode(a.tree, body);
+        for (let j = 0; j < node.count; j++) {
+            let item = astAt(a.tree, body, j);
+            if (kindOf(a.tree, item.child) == "VarDecl") { fields.push(item.child); }
+        }
+    }
+    return fields;
+}
+
+// Align positional and named constructor arguments with the inherited layout.
+// Zero slots denote fields whose initializer supplies the value.
+func constructorValues(a: Analysis, call: Int, fields: Symbols) -> Symbols {
+    let t = a.tree;
+    let values = makeSymbols();
+    for (let i = 0; i < fields.size(); i++) { values.push(0); }
+    let node = astNode(t, call);
+    let positional = 0;
+    let named = false;
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, call, i);
+        if (item.field != "arguments") { continue; }
+        let arg = item.child;
+        let slot = positional;
+        if (kindOf(t, arg) == "NamedArg") {
+            named = true;
+            let name = textOf(t, arg, "name");
+            slot = 0;
+            while (slot < fields.size() && declName(t, fields.getOr(slot, 0)) != name) { slot++; }
+            arg = childOf(t, arg, "value");
+        } else {
+            if (named) { return makeSymbols(); }
+            positional++;
+        }
+        if (values.getOr(slot, -1) != 0) { return makeSymbols(); }
+        values.set(slot, arg);
+    }
+    return values;
+}
+
+func methodSignature(s: Scope, ty: String, name: String) -> String {
+    let a = s.analysis;
+    let t = a.tree;
+    let owner = recordFor(s, ty);
+    if (!objectKind(kindOf(t, owner))) { return ""; }
+    let method = objectMember(a, owner, name);
+    if (kindOf(t, method) != "FunctionDecl") { return ""; }
+    let parts = makeTypeParts();
+    let params = parameters(t, method);
+    for (let i = 0; i < params.size(); i++) { parts.push(annotation(t, params.getOr(i, 0), "type")); }
+    parts.push(annotation(t, method, "result"));
+    return appliedName(parts, "Fn");
+}
+
+func hasObjects(a: Analysis) -> Bool {
+    for (let i = 0; i < a.records.size(); i++) {
+        if (objectKind(kindOf(a.tree, a.records.getOr(i, 0)))) { return true; }
+    }
+    return false;
 }

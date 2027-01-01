@@ -1,3 +1,6 @@
+import compiler.typesystem.inference.Shapes;
+import compiler.translater.ObjectSource;
+import compiler.codegen.Objects;
 import compiler.driver.Typed;
 import compiler.analysis.dataflow;
 import compiler.codegen.llvm.Native;
@@ -61,6 +64,14 @@ import std.strings;
         entry = fn;
     }
     if (entry == 0) { eprintln(path + ": missing func main() -> Int"); return 1; }
+    if (hasObjects(a)) {
+        let bodies = scalarLLVM(program, -1);
+        if (bodies == "") { eprintln(path + ": cannot emit object bodies"); return 1; }
+        let moduleText = bodies + objectLLVM(objectIR(a), program, entry);
+        if (options.command != "--emit-llvm") { return compileText(moduleText, options); }
+        if (!print(moduleText)) { return 1; }
+        return 0;
+    }
     if (options.command != "--emit-llvm") { return compileScalar(program, entry, options); }
     let ir = scalarLLVM(program, entry);
     if (ir == "" || !print(ir)) { eprintln(path + ": cannot emit LLVM IR"); return 1; }
@@ -91,7 +102,7 @@ import std.strings;
         let fn = work.getOr(i, 0);
         collectRuntime(a, childOf(a.tree, fn, "body"), live, work);
     }
-    return Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
+    return Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.calls, a.imports, a.policies, a.tree, a.types,
                     a.bindings, work, a.records, a.layouts, a.constants, a.issues);
 }
 
@@ -102,9 +113,12 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOp
     if (options.command == "--run") { style = "plain"; }
     if (analyzeProject(grammar, bindings, path, a, files, base, style) != 0) { return 1; }
     if (options.command == "--typed-ir") { return dumpTypedIR(a, files, path); }
-    if (options.command != "--ssa" && a.meta.folded.size() > 0) { a = executableAnalysis(a); }
+    let objects = hasObjects(a);
+    if (!objects && options.command != "--ssa" && a.meta.folded.size() > 0) { a = executableAnalysis(a); }
     let program = scalarProgram();
-    let check = lowerSource(a, files, program);
+    let check = FlowCheck(false, -1, -1, "", 0);
+    if (objects) { check = lowerObjectSource(a, files, program); }
+    else { check = lowerSource(a, files, program); }
     if (!check.ok) {
         let issue = a.issues.getOr(0, Issue(0, ""));
         if (issue.node != 0) { eprintln(locationOf(a, files, issue.node) + ": " + issue.message); }
@@ -114,11 +128,18 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOp
     if (options.command != "--ssa") { return emitModule(a, files, program, path, options); }
     for (let i = 0; i < program.bodies.size(); i++) {
         let id = sourceFunction(a, i);
+        let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
+        if (objects) {
+            id = sig.binding;
+            if (id > a.tree.nodes.size()) {
+                let instance = a.instances.getOr(id - a.tree.nodes.size() - 1, specialization(0, makeTypeArgs()));
+                id = instance.fn;
+            }
+        }
         let f = program.bodies.getOr(i, scalarFlow());
         let name = "lambda";
         if (kindOf(a.tree, id) == "FunctionDecl") { name = declName(a.tree, id); }
-        let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
-        println("func @" + toString(id) + " " + name + " -> " + sig.result);
+        println("func @" + toString(sig.binding) + " " + name + " -> " + sig.result);
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
             println("  b" + toString(inst.block) + " %" + toString(j) + " " + inst.kind +

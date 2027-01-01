@@ -211,6 +211,13 @@ struct ScalarOptions {
     return finishModule(m, shared, options);
 }
 
+func compileText(ir: String, options: ScalarOptions) -> Int {
+    let ctx = LLVMContextCreate();
+    let shared = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(ctx);
+    defer LLVMOrcDisposeThreadSafeContext(shared);
+    return importModule(ctx, shared, ir, options);
+}
+
 func compileScalar(program: ScalarProgram, entry: Int, options: ScalarOptions) -> Int {
     let ctx = LLVMContextCreate();
     let shared = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(ctx);

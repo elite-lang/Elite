@@ -1,3 +1,4 @@
+import compiler.translater.declarations.Objects;
 import compiler.translater.declarations.Layout;
 import compiler.translater.declarations.Reflection;
 import compiler.translater.declarations.RuleEval;
@@ -441,6 +442,8 @@ import std.strings;
         let prior = a.types.clone();
         let oldHints = hints.clone();
         let s = Scope(a, unit, visible, makeSymbols(), makeAssigned(), result, inference, checking, loopPaths(false), actual, hints);
+        let owner = a.bindings.getOr(fn, 0);
+        if (objectKind(kindOf(t, owner))) { s.locals.push(owner); }
         visitFunction(s, fn);
         if (checking && a.issues.size() == 0 && !a.names.metadata.contains(fn)) {
             foldBody(s, childOf(t, fn, "body"));
@@ -607,12 +610,15 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
         }
     }
     let done = makeTypeArgs();
+    linkObjects(moduleScope);
+    if (a.issues.size() != 0) { return; }
     // Check file-level data before any function uses it.
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
         let id = item.child;
         let kind = kindOf(t, id);
         let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
+        if (objectKind(kind)) { validateObject(s, id); }
         if (kind == "ImportDecl" && textOf(t, id, "path") == "inference") { inference = true; }
         if (kind == "VarDecl" || kind == "ConstDecl") {
             local(s, id, 0);
@@ -665,6 +671,22 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
         if (kind == "ImportDecl") {
             if (textOf(t, id, "path") == "inference") { inference = true; }
         } else if (kind == "FunctionDecl") { checkFunction(a, id, visible, inference, makeTypeArgs()); }
+        else if (objectKind(kind)) {
+            let body = childOf(t, id, "body");
+            let members = astNode(t, body);
+            for (let j = 0; j < members.count; j++) {
+                let member = astAt(t, body, j);
+                if (kindOf(t, member.child) == "FunctionDecl") {
+                    checkFunction(a, member.child, visible, inference, makeTypeArgs());
+                } else {
+                    let init = childOf(t, member.child, "initializer");
+                    if (init != 0) {
+                        let ty = annotation(t, member.child, "type");
+                        requireType(moduleScope, init, inferExpected(moduleScope, init, ty), ty, "Field type mismatch");
+                    }
+                }
+            }
+        }
         else if (kind == "NamespaceDecl") { checkUnit(a, childOf(t, id, "body"), visible, inference); }
         else if (kind != "EnumDecl" && kind != "UnionDecl" && kind != "StructDecl" && kind != "GenericStructDecl" && kind != "RecordSpecialization" && kind != "ConstDecl" && kind != "VarDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
         if (a.issues.size() > 0) { return; }
@@ -675,15 +697,20 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
 // Nested generic calls may append work, including recursive references.
 func checkInstances(a: Analysis) -> Void {
     for (let i = 0; i < a.instances.size(); i++) {
-        let instance = a.instances.getOr(i, Instance(0, makeTypeArgs()));
+        let instance = a.instances.getOr(i, specialization(0, makeTypeArgs()));
         let unit = fileOf(a.tree, instance.fn);
         let visible = a.imports.getOr(unit, makeAssigned());
         let local = analysis(a.tree);
         for (let j = 0; j < a.constants.size(); j++) {
             let id = a.constants.getOr(j, 0);
-            local.types.put(id, a.types.getOr(id, ""));
+            instance.types.put(id, a.types.getOr(id, ""));
         }
-        let isolated = Analysis(local.cells, local.captures, a.meta, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
+        for (let j = 0; j < a.bindings.size(); j++) {
+            let id = a.bindings.keyOr(j, 0);
+            let target = a.bindings.getOr(id, 0);
+            if (objectKind(kindOf(a.tree, target))) { instance.bindings.put(id, target); }
+        }
+        let isolated = Analysis(local.cells, local.captures, a.meta, a.names, a.rules, a.instances, instance.calls, a.imports, a.policies, a.tree, instance.types, instance.bindings,
                                 a.functions, a.records, a.layouts, a.constants, a.issues);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }

@@ -68,6 +68,25 @@ struct Predicate { let key: String; let matches: Bool; let error: String; }
         // The default acceptType policy returns false for an unknown rule.
         return Predicate(op, satisfies(op, actual), "");
     }
+    if (op == "Method" || op == "Implements") {
+        let arg = astGet(t, id, "arguments");
+        let name = astGet(t, arg.child, "name");
+        let labelNode = astNode(t, arg.child);
+        if (labelNode.kind != "NamedType" || name.text == "" || node.count < 2 || node.count > 3 || (op == "Implements" && node.count != 2)) {
+            return invalidPredicate("Invalid " + op + " constraint");
+        }
+        let key = op + "(" + name.text;
+        if (node.count == 3) {
+            let sig = astGet(t, id, "arguments", 1);
+            let family = astGet(t, sig.child, "name");
+            let target = astNode(t, sig.child);
+            if (family.text != "Fn" || target.kind != "ApplyType" || target.count < 2) {
+                return invalidPredicate("Method requires a Fn signature");
+            }
+            key = key + "," + argumentKey(t, sig.child);
+        }
+        return Predicate(key + ")", actual != "" && lookup(id, op, name.text) == "true", "");
+    }
     if (op == "Operator" || op == "Member") { return structural(t, id, op, actual, lookup); }
     let outer = op == "Type";
     if (outer) { op = "AllOf"; }

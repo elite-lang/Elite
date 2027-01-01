@@ -599,6 +599,10 @@ func lowerProgram(sources: Projections, program: ScalarProgram) -> FlowCheck {
 
 // Source analysis already has typed events and does not need the text bridge.
 func lowerEvents(streams: EventStreams, program: ScalarProgram) -> FlowCheck {
+    return linkEvents(streams, program, makeSignatures());
+}
+
+func linkEvents(streams: EventStreams, program: ScalarProgram, helpers: Signatures) -> FlowCheck {
     if (streams.size() == 0 || program.signatures.size() != 0 || program.bodies.size() != 0) {
         return FlowCheck(false, -1, -1, "expected events and empty program", 0);
     }
@@ -609,6 +613,12 @@ func lowerEvents(streams: EventStreams, program: ScalarProgram) -> FlowCheck {
             return FlowCheck(false, -1, i, "invalid or duplicate function binding", 0);
         }
         if (!program.signatures.push(sig)) { return FlowCheck(false, -1, i, "signature allocation failed", 0); }
+    }
+    for (let i = 0; i < helpers.size(); i++) {
+        let sig = helpers.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
+        if (signatureIndex(program.signatures, sig.binding) >= 0 || !program.signatures.push(sig)) {
+            return FlowCheck(false, -1, i, "invalid helper signature", 0);
+        }
     }
     let reachable = 0;
     for (let i = 0; i < streams.size(); i++) {

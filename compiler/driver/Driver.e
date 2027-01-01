@@ -1,3 +1,4 @@
+import compiler.ir.typed.Model;
 import compiler.driver.CHeader;
 import compiler.codegen.llvm.Native;
 import compiler.elp.AstCodec;
@@ -64,9 +65,19 @@ import std.strings;
     return 0;
 }
 
-@private func parseFile(table: SdfTable, path: String, budget: Int, tree: Bool, ast: Bool, bindings: Bindings, ranges: SyntaxScopes, repairsOnly: Bool) -> Int {
+@private func parseFile(table: SdfTable, path: String, budget: Int, tree: Bool, ast: Bool, bindings: Bindings, ranges: SyntaxScopes, repairsOnly: Bool, base: String) -> Int {
     let file = loadSource(path);
     if (!file.ok) { return failure(path, "cannot read source"); }
+    if (ast && base != "" && find(view(file.text), "syntax") >= 0) {
+        let sites = makeSyntaxSites();
+        if (scanImports(view(file.text), makeSourceImports(), sites) < 0 && sites.size() > 0) {
+            let a = analysis(astTree());
+            let result = loadExtended(a, indexSource("Elite.sdf3", base), makeSdfNames(), file, 0, sites, "");
+            if (result.error != "") { return failure(path, result.error); }
+            if (!println(astPrint(a.tree, result.id))) { return 1; }
+            return 0;
+        }
+    }
     let parsed = parseScoped(buildLR(table, bitSet(0)), file.text, budget, ranges);
     if (parsed.roots.size() == 0) {
         return failure(formatLocation(file, locate(file, parsed.offset)), "unexpected input");
@@ -249,7 +260,9 @@ func runDriver() -> Int {
                 error = extensionBindings(bindings, scope, root, table, standalone);
                 if (error != "") { eprintln(error); return 1; }
             }
-            return parseFile(table, argument(2).text, budget, tree, ast, bindings, ranges, cmd == "--recover");
+            let base = "";
+            if (standalone && root.name == "Elite") { base = rootFile.text; }
+            return parseFile(table, argument(2).text, budget, tree, ast, bindings, ranges, cmd == "--recover", base);
         }
         if (cmd == "--lr") {
             if (!println(dumpLR(buildLR(table, bitSet(0))))) { return 1; }

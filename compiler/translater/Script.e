@@ -27,7 +27,7 @@ func scriptEntry(t: AstTree, root: Int) -> AstResult {
     for (let i = 0; i < program.count; i++) {
         let item = astAt(t, root, i);
         let kind = kindOf(t, item.child);
-        if (kind == "NamespaceDecl" || kind == "VisibleDecl" || kind == "ExpansionDecl" ||
+        if (objectKind(kind) || kind == "NamespaceDecl" || kind == "VisibleDecl" || kind == "ExpansionDecl" ||
             kind == "GenericStructDecl" || kind == "RecordSpecialization" || kind == "FunctionDecl" ||
             kind == "UnionDecl" || kind == "StructDecl" || kind == "EnumDecl") {
             return AstResult(root, "");

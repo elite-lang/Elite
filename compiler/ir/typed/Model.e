@@ -10,7 +10,16 @@ specialize Issues = std.Vector(Issue);
 
 // IDs refer to one shared AST arena. Bindings map each use to a declaration,
 // including the selected overload, without modifying the source tree.
-struct Instance { let fn: Int; let actual: TypeArgs; }
+struct Instance {
+    let fn: Int;
+    let actual: TypeArgs;
+    let types: NodeTypes;
+    let bindings: NodeRefs;
+    let calls: NodeRefs;
+}
+func specialization(fn: Int, actual: TypeArgs) -> Instance {
+    return Instance(fn, actual, makeNodeTypes(), makeNodeRefs(), makeNodeRefs());
+}
 specialize Instances = std.Vector(Instance);
 specialize ImportsByFile = std.Map(Int, Assigned);
 
@@ -71,6 +80,7 @@ struct Analysis {
     let names: Names;
     let rules: ReflectedRules;
     let instances: Instances;
+    let calls: NodeRefs;
     let imports: ImportsByFile;
     let policies: Assigned;
     let tree: AstTree;
@@ -86,5 +96,5 @@ struct Analysis {
 func analysis(tree: AstTree) -> Analysis {
     let meta = MetaStore(makeMetaUnsigned(), makeMetaFloats(), makeGeneratedArguments(), makeAssigned(), makeFolded(), makeMetaObjects(), makeAssigned(), makeFieldLists(), makeNodeTypes(), makeTypeArgs());
     let names = Names(makeIntegerValues(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeAssigned(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs());
-    return Analysis(makeElementIds(), makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
+    return Analysis(makeElementIds(), makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeNodeRefs(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }

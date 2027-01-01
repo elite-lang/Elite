@@ -34,6 +34,14 @@ import std.strings;
 @private func identifier(s: Scope, id: Int, read: Bool, expected: String = "") -> String {
     let a = s.analysis;
     let name = textOf(a.tree, id, "name");
+    let receiver = s.locals.getOr(0, 0);
+    if ((name == "self" || name == "super") && kindOf(a.tree, receiver) == "OOClassDecl") {
+        a.bindings.put(id, receiver);
+        if (name == "self") { return declName(a.tree, receiver); }
+        let parent = parentOf(a, receiver);
+        if (parent == 0) { return reject(s, id, "No superclass: " + declName(a.tree, receiver)); }
+        return declName(a.tree, parent);
+    }
     let decl = localId(s, name, 0);
     let captured = a.names.captures.getOr(id, 0);
     if (captured != 0 && decl != captured) {
@@ -85,6 +93,14 @@ import std.strings;
     }
     if (id != 0 && owner == "Field") { return reject(s, id, "Unknown field property: " + name); }
     if (id != 0 && owner == "Fields") { return reject(s, id, "Unknown field list property: " + name); }
+    let record = recordFor(s, owner);
+    if (objectKind(kindOf(t, record))) {
+        if (id == 0) { return ""; }
+        let field = objectMember(a, record, name);
+        if (kindOf(t, field) != "VarDecl") { return reject(s, id, "Unknown field " + owner + "." + name); }
+        a.bindings.put(id, field);
+        return annotation(t, field, "type");
+    }
     let layout = layoutForType(s, id, owner);
     let body = layout.body;
     let node = astNode(t, body);
@@ -140,6 +156,18 @@ import std.strings;
 @private func capability(s: Scope, ty: String, id: Int, kind: String, name: String) -> String {
     if (kind == "Operator") { return binaryResult(s, 0, name, ty, ty); }
     if (kind == "Member") { return fieldType(s, 0, ty, name); }
+    if (kind == "Implements") {
+        let target = recordFor(s, name);
+        if (kindOf(s.analysis.tree, target) == "OOInterfaceDecl" && projectsTo(s.analysis, recordFor(s, ty), target)) { return "true"; }
+        return "false";
+    }
+    if (kind == "Method") {
+        let signature = astGet(s.analysis.tree, id, "arguments", 1);
+        let expected = typeSyntax(s.analysis.tree, signature.child);
+        let actual = methodSignature(s, ty, name);
+        if (actual != "" && (expected == "" || actual == expected)) { return "true"; }
+        return "false";
+    }
     let rule = s.analysis.rules.getOr(id, ReflectedRule("", 0));
     if (rule.kind == "facts" && matchesFacts(s.analysis.tree, rule.fn, ty)) { return "true"; }
     if (rule.kind == "body" && runRule(s, id, rule.fn, ty,
@@ -241,7 +269,7 @@ import std.strings;
 // Speculation must not publish bindings, diagnostics or nested instances.
 @private func tryArgument(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
-    let trial = Analysis(a.cells, makeCaptureLayouts(), a.meta, a.names, a.rules, makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
+    let trial = Analysis(a.cells, makeCaptureLayouts(), a.meta, a.names, a.rules, makeInstances(), makeNodeRefs(), a.imports, a.policies, a.tree, a.types.clone(),
                          a.bindings.clone(), a.functions, a.records, a.layouts, a.constants, makeIssues());
     let probe = Scope(trial, s.unit, s.visible, s.locals.clone(), s.assigned.clone(), s.result, s.inference, true, s.loops, s.arguments, s.hints.clone());
     let ty = inferExpected(probe, id, expected);
@@ -256,7 +284,7 @@ import std.strings;
     let kind = kindOf(a.tree, arg);
     if (kind == "LambdaExpr" || kind == "NullLiteral") { return; }
     if (kind != "CallExpr" || !s.inference) { inferExpr(s, arg); return; }
-    let nested = Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
+    let nested = Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.calls, a.imports, a.policies, a.tree, a.types,
                           a.bindings, a.functions, a.records, a.layouts, a.constants, makeIssues());
     let inner = Scope(nested, s.unit, s.visible, s.locals, s.assigned, s.result,
                       s.inference, s.checking, s.loops, s.arguments, s.hints);
@@ -860,7 +888,8 @@ func typeOperand(s: Scope, id: Int) -> String {
         let object = childOf(t, callee, "object");
         let base = object;
         while (kindOf(t, base) == "MemberExpr") { base = childOf(t, base, "object"); }
-        if (kindOf(t, base) != "Identifier" || localId(s, textOf(t, base, "name"), 0) != 0) {
+        let key = textOf(t, base, "name");
+        if (kindOf(t, base) != "Identifier" || localId(s, key, 0) != 0 || key == "self" || key == "super") {
             // Only desugar calls with a visible free function. A callable
             // field still uses the indirect-call path; packages are not values.
             name = "";
@@ -870,6 +899,8 @@ func typeOperand(s: Scope, id: Int) -> String {
                 let ty = inferExpr(s, object);
                 if (pointerBase(ty) != "") { ty = pointerBase(ty); }
                 if (fieldType(s, 0, ty, member) != "") { break; }
+                let owner = recordFor(s, ty);
+                if (objectKind(kindOf(t, owner)) && kindOf(t, objectMember(a, owner, member)) == "FunctionDecl") { break; }
                 receiver = object;
                 args.push(receiver);
                 name = member;
@@ -881,6 +912,25 @@ func typeOperand(s: Scope, id: Int) -> String {
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
         if (item.field == "arguments") { args.push(item.child); }
+    }
+    if (name == "" && kindOf(t, callee) == "MemberExpr") {
+        let ty = inferExpr(s, childOf(t, callee, "object"));
+        let owner = recordFor(s, ty);
+        if (objectKind(kindOf(t, owner))) {
+            let member = childOf(t, callee, "member");
+            let key = textOf(t, member, "name");
+            let method = objectMember(a, owner, key);
+            if (kindOf(t, method) != "FunctionDecl") { return reject(s, member, "Unknown method: " + ty + "." + key); }
+            let params = parameters(t, method);
+            if (params.size() != args.size()) { return reject(s, id, "Wrong argument count"); }
+            for (let i = 0; i < args.size(); i++) {
+                let arg = args.getOr(i, 0);
+                let target = annotation(t, params.getOr(i, 0), "type");
+                requireType(s, arg, inferExpected(s, arg, target), target, "Argument type mismatch");
+            }
+            a.bindings.put(callee, method);
+            return annotation(t, method, "result");
+        }
     }
     if (kindOf(t, callee) == "CallExpr") {
         let family = textOf(t, childOf(t, callee, "callee"), "name");
@@ -962,6 +1012,24 @@ func typeOperand(s: Scope, id: Int) -> String {
         }
     }
     let record = recordFor(s, name);
+    if (objectKind(kindOf(t, record))) {
+        if (kindOf(t, record) != "OOClassDecl") { return reject(s, id, "Expected class: " + name); }
+        let fields = objectFields(a, record);
+        if (args.size() > fields.size()) { return reject(s, id, "Wrong field count: " + name); }
+        let values = constructorValues(a, id, fields);
+        if (values.size() != fields.size()) { return reject(s, id, "Invalid constructor arguments: " + name); }
+        for (let i = 0; i < fields.size(); i++) {
+            let field = fields.getOr(i, 0);
+            let arg = values.getOr(i, 0);
+            if (arg != 0) {
+                let target = annotation(t, field, "type");
+                requireType(s, arg, inferExpected(s, arg, target), target, "Field type mismatch");
+            }
+            else if (childOf(t, field, "initializer") == 0) { return reject(s, id, "Missing field: " + declName(t, field)); }
+        }
+        a.bindings.put(callee, record);
+        return name;
+    }
     let overloads = makeSymbols();
     for (let i = 0; i < a.functions.size(); i++) {
         let fn = a.functions.getOr(i, 0);
@@ -1156,12 +1224,13 @@ func typeOperand(s: Scope, id: Int) -> String {
     if (instance.size() > 0 && s.checking) {
         let seen = false;
         for (let i = 0; i < a.instances.size(); i++) {
-            let old = a.instances.getOr(i, Instance(0, makeTypeArgs()));
-            if (old.fn == selected && sameTypes(old.actual, instance)) { seen = true; break; }
+            let old = a.instances.getOr(i, specialization(0, makeTypeArgs()));
+            if (old.fn == selected && sameTypes(old.actual, instance)) { a.calls.put(id, i); seen = true; break; }
         }
         if (!seen) {
             if (a.instances.size() >= 1024) { return reject(s, id, "Generic specialization limit exceeded"); }
-            a.instances.push(Instance(selected, instance));
+            a.calls.put(id, a.instances.size());
+            a.instances.push(specialization(selected, instance));
         }
     }
     a.bindings.put(id, selected);
@@ -1417,6 +1486,9 @@ func typeOperand(s: Scope, id: Int) -> String {
             fieldTypeName = fieldType(s, member, ty, textOf(t, member, "name"));
             a.types.put(projection, fieldTypeName);
         } else { fieldTypeName = inferExpr(s, projection); }
+        if (objectKind(kindOf(t, recordFor(s, fieldTypeName)))) {
+            return reject(s, target, "Managed reassignment requires owned local storage");
+        }
         let base = projection;
         while (kindOf(t, base) == "MemberExpr") {
             let member = childOf(t, base, "member");
@@ -1433,7 +1505,7 @@ func typeOperand(s: Scope, id: Int) -> String {
             return reject(s, base, "Invalid assignment");
         }
         if (startsWith(baseType, "*const ") || (pointerBase(baseType) == "" &&
-            (kindOf(t, base) != "Identifier" || kindOf(t, owner) != "VarDecl"))) {
+            (kindOf(t, base) != "Identifier" || (kindOf(t, owner) != "VarDecl" && kindOf(t, owner) != "OOClassDecl")))) {
             return reject(s, base, "Field assignment requires a mutable local");
         }
         if (indexed) {
@@ -1685,6 +1757,9 @@ func typeOperand(s: Scope, id: Int) -> String {
         }
         let owner = inferExpr(s, object);
         if (pointerBase(owner) != "") { owner = pointerBase(owner); }
+        if (objectKind(kindOf(t, recordFor(s, owner))) && textOf(t, childOf(t, id, "object"), "name") != "self") {
+            return reject(s, member, "Unknown field: " + owner + "." + textOf(t, member, "name"));
+        }
         return fieldType(s, member, owner, textOf(t, member, "name"));
     }
     if (kind == "CallExpr") { return callType(s, id, expected); }
@@ -1792,6 +1867,7 @@ func typeOperand(s: Scope, id: Int) -> String {
                     root = childOf(t, root, "object");
                 }
                 let decl = s.analysis.bindings.getOr(root, 0);
+                if (kind == "PostfixExpr" && kindOf(t, decl) == "OOClassDecl" && root != operand) { return ty; }
                 if (kindOf(t, decl) == "VarDecl" && kindOf(t, childOf(t, decl, "type")) != "ConstType") { return ty; }
             }
         }
