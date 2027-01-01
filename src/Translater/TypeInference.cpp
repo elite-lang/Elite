@@ -493,6 +493,8 @@ const IR::Type* Translation::solveBounds(const IR::Types& bounds, const Requirem
     };
     return ConstraintSolver::common(builder.types, bounds, [&](auto& from, auto& to) {
         return implicitCost(from, to);
+    }, [&](auto& target, int64_t total) {
+        return promotionRank(target, total);
     }, accepts, diagnose);
 }
 }

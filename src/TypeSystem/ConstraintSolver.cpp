@@ -100,7 +100,7 @@ Types ConstraintSolver::inputs(size_t i) const {
 }
 
 const Type* ConstraintSolver::common(TypeContext& types, const Types& bounds, const Cost& implicitCost,
-                                     const Accept& accepts, bool diagnose) {
+                                     const Rank& rank, const Accept& accepts, bool diagnose) {
     if (bounds.empty()) return nullptr;
     if (bounds.size() == 1) return accepts(*bounds.front()) ? bounds.front() : nullptr;
     for (auto* t : bounds) if (!numeric(*t)) return nullptr;
@@ -121,8 +121,10 @@ const Type* ConstraintSolver::common(TypeContext& types, const Types& bounds, co
             if (cost < 0) { score = -1; break; }
             score += cost;
         }
+        if (score < 0) continue;
+        score = rank(*target, score);
         if (score < 0 || score > minimum || !accepts(*target)) continue;
-        tie = score == minimum;
+        tie = best && score == minimum;
         minimum = score;
         best = target;
     }

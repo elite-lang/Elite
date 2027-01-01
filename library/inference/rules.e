@@ -1,15 +1,27 @@
-// Numeric families: 0 signed, 1 unsigned, 2 floating point.
-// A negative cost forbids conversion. Prefer the smallest lossless widening
-// within a family, then signed widening, then exact floating conversion.
-func implicitCost(src: Int, bits: Int, dst: Int, width: Int) -> Int {
-    if (src == dst && width >= bits) { return width - bits; }
-    if (src == 1 && dst == 0 && width > bits) { return 100 + width - bits; }
-    if (src != 2 && dst == 2) {
-        let precision = 24;
-        if (width == 64) { precision = 53; }
-        if (bits <= precision) { return 200 + width; }
+// Prefer widening within a family, then signed widening, then exact floating conversion.
+@comptime func implicitCost(src: Type, dst: Type) -> Int {
+    let bits = bitWidth(src);
+    let width = bitWidth(dst);
+    if (isFloat(src)) {
+        if (isFloat(dst) && width >= bits) { return width - bits; }
+        return -1;
+    }
+    if (isInteger(dst)) {
+        if (isSigned(src) == isSigned(dst) && width >= bits) { return width - bits; }
+        if (!isSigned(src) && isSigned(dst) && width > bits) { return 100 + width - bits; }
+        return -1;
+    }
+    if (isFloat(dst)) {
+        if (width == 32 && bits <= 24) { return 200 + width; }
+        if (width == 64 && bits <= 53) { return 200 + width; }
     }
     return -1;
+}
+
+// Rank a common numeric type after all distinct inputs can widen to it.
+// A negative rank excludes this target without changing direct conversions.
+@comptime func promotionRank(total: Int64, target: Type) -> Int64 {
+    return total;
 }
 
 // Lower is better. Equal ranks are ambiguous, negative ranks reject a call.
@@ -18,13 +30,12 @@ func overloadRank(cost: Int, converted: Int, defaults: Int) -> Int {
     return (cost + converted + defaults) * 3;
 }
 
-// Family 3 covers non-numeric types. Projects may add constraints by name.
-func acceptType(rule: String, family: Int, bits: Int, name: String) -> Bool {
-    if (rule == "Numeric") { return family < 3; }
-    if (rule == "Integer") { return family < 2; }
-    if (rule == "Signed") { return family == 0; }
-    if (rule == "Unsigned") { return family == 1; }
-    if (rule == "Floating") { return family == 2; }
+@comptime func acceptType(rule: String, T: Type) -> Bool {
+    if (rule == "Numeric") { return isInteger(T) || isFloat(T); }
+    if (rule == "Integer") { return isInteger(T); }
+    if (rule == "Signed") { return isInteger(T) && isSigned(T); }
+    if (rule == "Unsigned") { return isInteger(T) && !isSigned(T); }
+    if (rule == "Floating") { return isFloat(T); }
     return false;
 }
 
@@ -40,6 +51,10 @@ func operatorToken(rule: String) -> String {
     if (rule == "Multiply") { return "*"; }
     if (rule == "Divide") { return "/"; }
     if (rule == "Equal") { return "=="; }
+    if (rule == "NotEqual") { return "!="; }
+    if (rule == "Greater") { return ">"; }
+    if (rule == "GreaterEqual") { return ">="; }
+    if (rule == "LessEqual") { return "<="; }
     if (rule == "Less") { return "<"; }
     return "";
 }
@@ -70,4 +85,10 @@ func operatorToken(rule: String) -> String {
 
 @comptime func Not(T: Type, rule: Constraint) -> Bool {
     return !rule(T);
+}
+
+// Without an explicit result, require Bool for comparisons and T otherwise.
+func operatorReturnsBool(token: String) -> Bool {
+    return token == "==" || token == "!=" || token == "<" ||
+           token == "<=" || token == ">" || token == ">=";
 }

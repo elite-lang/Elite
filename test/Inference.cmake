@@ -108,6 +108,35 @@ check_case(equal "${use} func f(a: Int, b: Int64) -> Int { return 0; }
 check_case(visibility "${use} ${picks} @private func pick(x: Bool) -> Int { return 0; }" ok)
 check_case(fwd "${use} func test() -> Int { return pick(2); } ${picks}" ok)
 file(READ "${PACKAGE}/rules.e" rules)
+string(REPLACE "let bits = bitWidth(src);" "if (sameType(src, UInt16)) { return -1; } let bits = bitWidth(src);" custom "${rules}")
+file(WRITE "${root}/inference/rules.e" "${custom}")
+check_case(reflect_deny "${use} func f(x: UInt16) -> Int { return x; }" "No implicit conversion")
+check_case(reflect_allow "${use} func f(x: Int16) -> Int { return x; }" ok)
+check_case(reflect_float "${use} func f(x: Float32) -> Float64 { return x; }" ok)
+check_case(reflect_int_float "${use} func f(x: Int16) -> Float32 { return x; }" ok)
+check_case(unsigned_accept "${use} func id(T: Type(Unsigned), x: T) -> T { return x; }
+    func f(x: UInt32) -> UInt32 { return id(x); }" ok)
+check_case(unsigned_reject "${use} func id(T: Type(Unsigned), x: T) -> T { return x; }
+    func f(x: Bool) -> Bool { return id(x); }" "No matching overload")
+check_case(floating_accept "${use} func id(T: Type(Floating), x: T) -> T { return x; }
+    func f(x: Float32) -> Float32 { return id(x); }" ok)
+# Change only promotion ranking. The same safe direct conversions remain available.
+string(REPLACE "return total;" "if (sameType(target, Int64)) { return cast(Int64, 0); } return total;" custom "${rules}")
+file(WRITE "${root}/inference/rules.e" "${custom}")
+check_case(promote_wide "${use} func f(x: UInt16, y: Int16) -> Int { return x+y; }" "No implicit conversion from Int64 to Int32")
+check_case(promote_reverse "${use} func f(x: UInt16, y: Int16) -> Int { return y+x; }" "No implicit conversion from Int64 to Int32")
+check_case(promote_direct "${use} func f(x: UInt16) -> Int { return x; }" ok)
+check_case(promote_generic "${use} func pick(T: Type, a: T, b: T) -> T { return a; }
+    func f(x: UInt16, y: Int16) -> Int { return pick(x,y); }" "No implicit conversion from Int64 to Int32")
+string(REPLACE "return total;" "return cast(Int64, -1);" custom "${rules}")
+file(WRITE "${root}/inference/rules.e" "${custom}")
+check_case(promote_reject "${use} func f(x: UInt16, y: Int16) -> Int { return x+y; }" "No lossless common type")
+check_case(promote_same "${use} func f(x: Int) -> Int { return x+x; }" ok)
+string(REPLACE "total: Int64, target: Type" "total: Int, target: Type" custom "${rules}")
+file(WRITE "${root}/inference/rules.e" "${custom}")
+check_case(promote_signature "${use} func f(x: UInt16, y: Int16) -> Int { return x+y; }" "Expected inference.promotionRank")
+file(WRITE "${root}/inference/rules.e" "${rules}")
+
 string(REPLACE "Numeric" "ProjectNumber" custom "${rules}")
 string(REPLACE "return base + kind;" "return base;" custom "${custom}")
 file(WRITE "${root}/inference/rules.e" "${custom}")
@@ -132,6 +161,13 @@ file(WRITE "${root}/inference/rules.e" "${rule} { if (w == 64 && d == 0) { retur
 check_case(rank "${use} func f(x: UInt16, y: Int16) -> Int { return x + y; }" "No implicit conversion from Int64 to Int32")
 file(WRITE "${root}/inference/rules.e" "func implicitCost() -> Bool { return false; }")
 check_case(signature "${use} func f(x: Int) -> Int64 { return x; }" "Expected inference.implicitCost")
+
+file(WRITE "${root}/inference/rules.e" "${rule} { return 1; }
+    func promotionRank(total: Int64, family: Int, bits: Int) -> Int64 {
+        if (family == 0 && bits == 32) { return cast(Int64, 0); }
+        return total;
+    }")
+check_case(legacy_promotion "${use} func f(x: UInt16, y: Int16) -> Int { return x+y; }" ok)
 
 file(READ "${PACKAGE}/rules.e" rules)
 file(WRITE "${root}/inference/rules.e" "${rules}")
@@ -165,6 +201,15 @@ check_case(operator_policy "${use} func sum(T: Type(Operator(Combine)), x: T) ->
 file(WRITE "${root}/inference/rules.e" "${rules}")
 check_case(operator_compare "${use} func less(T: Type(Operator(Less)), a: T, b: T) -> Bool { return a < b; }
     func test() -> Bool { return less(1, 2); }" ok)
+check_case(operator_greater_equal "${use} func ge(T: Type(Operator(GreaterEqual)), a: T, b: T) -> Bool { return a >= b; }
+    func test() -> Bool { return ge(2, 1); }" ok)
+string(REPLACE "return token ==" "return token == \"+\" || token ==" custom "${rules}")
+file(WRITE "${root}/inference/rules.e" "${custom}")
+check_case(operator_custom_result "${use} func sum(T: Type(Operator(Add)), x: T) -> T { return x+x; }
+    func test() -> Int { return sum(21); }" "No matching overload: sum")
+check_case(operator_override_result "${use} func sum(T: Type(Operator(Add, Int)), x: T) -> T { return x+x; }
+    func test() -> Int { return sum(21); }" ok)
+file(WRITE "${root}/inference/rules.e" "${rules}")
 check_case(body_generic "${use}
     func run(U: Type, f: Fn(Int, U)) -> U { return f(41); }
     func run(f: Fn(Bool, Bool)) -> Bool { return f(true); }

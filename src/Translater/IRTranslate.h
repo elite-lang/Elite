@@ -168,6 +168,8 @@ private:
     IR::Values snapshots;
     const IR::ValueExpr& lambda(AST::LambdaExpr, const IR::Type*, const IR::Types& hints = {});
     bool inference() const;
+    Run* reflectedPolicy(const std::string&, IR::Types, const IR::Type&);
+    int64_t promotionRank(const IR::Type&, int64_t);
     int conversionCost(const IR::Type&, const IR::Type&);
     const IR::ValueExpr& coerce(const IR::ValueExpr&, const IR::Type&);
     const IR::ValueExpr& checkedExpression(AST::Expr, const IR::Type&);
@@ -248,7 +250,7 @@ private:
     bool satisfies(const IR::Type&, const TypeSystem::Requirement&);
     TypeSystem::Requirement requirement(AST::TypeExpr);
     TypeSystem::Requirements requirements(const std::vector<AST::TypeExpr>&);
-    std::string operatorToken(const std::string&);
+    const IR::ValueExpr& operatorPolicy(const std::string&, const std::string&, IR::TypeKind);
     const IR::Type* binaryResult(const std::string&, const IR::Type&, const IR::Type&);
     bool lambdaCompatible(AST::LambdaExpr, const IR::FunctionType&);
     struct ConstraintFailure {

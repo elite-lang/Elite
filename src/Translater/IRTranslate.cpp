@@ -108,7 +108,7 @@ struct Translation::Run {
     std::map<std::string, const I::Type*> namedTypes;
     std::map<std::string, A::MacroDecl> macros;
     std::map<std::string, A::FunctionDecl> generators;
-    std::set<std::string> syntaxExports, typeExports, predicateExports, metadataExports;
+    std::set<std::string> syntaxExports, typeExports, predicateExports, metadataExports, comptimeExports;
     // ELP must partition the declarations we actually lowered. Replaying
     // expansion requests alongside restored IR would define symbols twice.
     std::vector<A::Decl> expanded;
@@ -1971,18 +1971,17 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
     return symbol;
 }
 
-std::string Translation::operatorToken(const std::string& name) {
-    auto& policy = visible.imported("operatorToken", &Run::exports, "operator policy", "inference");
-    const auto& rules = policy.exports.at("operatorToken");
+const I::ValueExpr& Translation::operatorPolicy(const std::string& hook, const std::string& input,
+                                                I::TypeKind result) {
+    auto& policy = visible.imported(hook, &Run::exports, "operator policy", "inference");
+    const auto& rules = policy.exports.at(hook);
     auto fn = rules.size() == 1 ? rules.front()->function : nullptr;
     auto& string = builder.types.primitive(I::TypeKind::String);
-    if (!fn || fn->signature.parameters != I::Types{&string} || &fn->signature.result != &string)
-        throw std::invalid_argument("Expected inference.operatorToken(String) -> String");
-    auto& tag = context.create<I::StringConstant>(builder.source(), string, name);
-    auto& result = fold(builder.call(*fn, {&tag}));
-    auto token = dynamic_cast<const I::StringConstant&>(result).value;
-    if (!isOperator(token)) throw std::invalid_argument("Unknown operator constraint: " + name);
-    return token;
+    if (!fn || fn->signature.parameters != I::Types{&string} || fn->signature.result.kind != result)
+        throw std::invalid_argument("Expected inference." + hook + "(String) -> " +
+                                    I::typeName(builder.types.primitive(result)));
+    auto& tag = context.create<I::StringConstant>(builder.source(), string, input);
+    return fold(builder.call(*fn, {&tag}));
 }
 
 bool Translation::hasTypePredicate(const std::string& package, const std::string& name) const {
@@ -2028,6 +2027,35 @@ TypeSystem::Requirement Translation::reflectedRequirement(const std::string& pac
         }
     }
     return result;
+}
+
+// A null parameter denotes a Type value, which has no runtime IR type.
+Translation::Run* Translation::reflectedPolicy(const std::string& name, I::Types params, const I::Type& result) {
+    if (!inference() || !std::ranges::any_of(visible.units, [&](const auto& entry) {
+        auto& [path, dep] = entry;
+        return visible.qualifiers.at("inference").contains(path) && dep->comptimeExports.contains(name) &&
+               visible.accessible(*dep, name);
+    })) return nullptr;
+    auto& owner = visible.imported(name, &Run::comptimeExports, "inference policy", "inference");
+    Translation scope(owner);
+    auto fn = owner.generators.at(name);
+    auto args = fn.parameters();
+    bool valid = args.size() == params.size() && !scope.metadata(fn.result()) && &scope.type(fn.result()) == &result;
+    for (size_t i = 0; valid && i < params.size(); ++i) {
+        auto annotation = args[i].type();
+        valid = params[i] ? !scope.metadata(annotation) && &scope.type(annotation) == params[i]
+                          : metaType(annotation, false);
+    }
+    if (!valid) throw std::invalid_argument("Expected inference." + name + " with matching compile-time signature");
+    return &owner;
+}
+
+static void appendLegacyTypeFacts(I::IRBuilder& builder, I::Values& args, const I::Type& type) {
+    auto& integer = builder.types.integer(32);
+    auto i = dynamic_cast<const I::IntegerType*>(&type);
+    auto f = dynamic_cast<const I::FloatType*>(&type);
+    args.push_back(&builder.integer(integer, i ? (i->isSigned ? 0 : 1) : f ? 2 : 3));
+    args.push_back(&builder.integer(integer, i ? i->bits : f ? f->bits : 0));
 }
 
 bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rule) {
@@ -2100,6 +2128,17 @@ bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rul
     auto& constraint = rule.name;
     auto fn = rule.predicate;
     if (!fn) {
+        auto& string = builder.types.primitive(I::TypeKind::String);
+        auto& boolean = builder.types.primitive(I::TypeKind::Bool);
+        if (auto owner = reflectedPolicy("acceptType", {&string, nullptr}, boolean)) {
+            auto key = std::tuple{owner->module->id, t.id, constraint};
+            if (auto it = run.constraintResults.find(key); it != run.constraintResults.end()) return it->second;
+            auto& tag = context.create<I::StringConstant>(builder.source(), string, constraint);
+            auto value = Translation(*owner).invoke("acceptType", {&tag, &t});
+            bool accepted = dynamic_cast<const I::BoolConstant&>(*std::get<const I::ValueExpr*>(value)).value;
+            run.constraintResults.emplace(key, accepted);
+            return accepted;
+        }
         auto& policy = visible.imported("acceptType", &Run::exports, "type constraint", "inference");
         fn = policy.exports.at("acceptType").front()->function;
         if (!fn) throw std::invalid_argument("Expected inference.acceptType function");
@@ -2107,15 +2146,10 @@ bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rul
     auto key = std::tuple{fn->id, t.id, constraint};
     if (auto it = run.constraintResults.find(key); it != run.constraintResults.end()) return it->second;
     auto& string = builder.types.primitive(I::TypeKind::String);
-    auto& integer = builder.types.integer(32);
-    auto i = dynamic_cast<const I::IntegerType*>(&t);
-    auto f = dynamic_cast<const I::FloatType*>(&t);
-    auto& family = builder.integer(integer, i ? (i->isSigned ? 0 : 1) : f ? 2 : 3);
-    auto& width = builder.integer(integer, i ? i->bits : f ? f->bits : 0);
-    auto& type = context.create<I::StringConstant>(builder.source(), string, I::typeName(t));
     I::Values args;
     if (!rule.predicate) args.push_back(&context.create<I::StringConstant>(builder.source(), string, constraint));
-    args.insert(args.end(), {&family, &width, &type});
+    appendLegacyTypeFacts(builder, args, t);
+    args.push_back(&context.create<I::StringConstant>(builder.source(), string, I::typeName(t)));
     auto* valid = dynamic_cast<const I::BoolConstant*>(&fold(builder.call(*fn, std::move(args))));
     if (!valid) throw std::invalid_argument("Expected Bool from type constraint: " + constraint);
     run.constraintResults.emplace(key, valid->value);
@@ -2128,6 +2162,15 @@ bool Translation::inference() const {
 
 int Translation::conversionCost(const I::Type& from, const I::Type& to) {
     if (&from == &to) return 0;
+    if (auto owner = reflectedPolicy("implicitCost", {nullptr, nullptr}, builder.types.integer(32))) {
+        auto key = std::tuple{owner->module->id, from.id, to.id};
+        auto& cache = run.conversionCosts;
+        if (auto it = cache.find(key); it != cache.end()) return it->second;
+        auto value = Translation(*owner).invoke("implicitCost", {&from, &to});
+        int cost = dynamic_cast<const I::IntegerConstant&>(*std::get<const I::ValueExpr*>(value)).value;
+        cache.emplace(key, cost);
+        return cost;
+    }
     auto& policy = visible.imported("implicitCost", &Run::exports, "conversion policy", "inference");
     auto fn = policy.exports.at("implicitCost").front()->function;
     if (!fn) throw std::invalid_argument("Expected inference.implicitCost function");
@@ -2139,17 +2182,35 @@ int Translation::conversionCost(const I::Type& from, const I::Type& to) {
     if (&fn->signature.result != &integer || fn->signature.parameters != I::Types(4, &integer))
         throw std::invalid_argument("Expected inference.implicitCost(Int, Int, Int, Int) -> Int");
     I::Values args;
-    for (auto t : {&from, &to}) {
-        auto i = dynamic_cast<const I::IntegerType*>(t);
-        auto f = dynamic_cast<const I::FloatType*>(t);
-        if (!i && !f) return -1;
-        args.push_back(&builder.integer(integer, f ? 2 : (i->isSigned ? 0 : 1)));
-        args.push_back(&builder.integer(integer, f ? f->bits : i->bits));
-    }
+    appendLegacyTypeFacts(builder, args, from);
+    appendLegacyTypeFacts(builder, args, to);
     const auto& result = fold(builder.call(*fn, std::move(args)));
     int cost = dynamic_cast<const I::IntegerConstant&>(result).value;
     cache.emplace(key, cost);
     return cost;
+}
+
+int64_t Translation::promotionRank(const I::Type& target, int64_t total) {
+    auto& wide = builder.types.integer(64);
+    if (auto owner = reflectedPolicy("promotionRank", {&wide, nullptr}, wide)) {
+        auto value = Translation(*owner).invoke("promotionRank", {&builder.integer(wide, total), &target});
+        return dynamic_cast<const I::IntegerConstant&>(*std::get<const I::ValueExpr*>(value)).value;
+    }
+    // Older inference packages only provide implicitCost.
+    if (!inference() || !std::ranges::any_of(visible.units, [&](const auto& entry) {
+        auto& [path, dep] = entry;
+        return visible.qualifiers.at("inference").contains(path) && dep->exports.contains("promotionRank") &&
+               visible.accessible(*dep, "promotionRank");
+    })) return total;
+    auto& policy = visible.imported("promotionRank", &Run::exports, "promotion policy", "inference");
+    const auto& rules = policy.exports.at("promotionRank");
+    auto fn = rules.size() == 1 ? rules.front()->function : nullptr;
+    auto& integer = builder.types.integer(32);
+    if (!fn || fn->signature.parameters != I::Types{&wide, &integer, &integer} || &fn->signature.result != &wide)
+        throw std::invalid_argument("Expected inference.promotionRank(Int64, Int, Int) -> Int64");
+    I::Values args{&builder.integer(wide, total)};
+    appendLegacyTypeFacts(builder, args, target);
+    return dynamic_cast<const I::IntegerConstant&>(fold(builder.call(*fn, std::move(args)))).value;
 }
 
 int Translation::overloadRank(int cost, int converted, int defaults, int generic) {
@@ -2509,6 +2570,8 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
             if (typeFactory) run.typeExports.insert(name);
             else if (syntax) run.syntaxExports.insert(name);
             if (predicate) run.predicateExports.insert(name);
+            if (compileTime)
+                run.comptimeExports.insert(name);
         }
     }
     for (auto d : runtime) {

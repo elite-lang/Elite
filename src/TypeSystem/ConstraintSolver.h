@@ -33,7 +33,8 @@ public:
     IR::Types inputs(size_t) const;
 
     using Cost = std::function<int(const IR::Type&, const IR::Type&)>;
+    using Rank = std::function<int64_t(const IR::Type&, int64_t)>;
     using Accept = std::function<bool(const IR::Type&)>;
-    static const IR::Type* common(IR::TypeContext&, const IR::Types&, const Cost&, const Accept&, bool diagnose);
+    static const IR::Type* common(IR::TypeContext&, const IR::Types&, const Cost&, const Rank&, const Accept&, bool diagnose);
 };
 }

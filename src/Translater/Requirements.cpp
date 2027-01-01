@@ -1,4 +1,5 @@
 #include "IRTranslate.h"
+#include "Overload.h"
 #include "TypeSystem/ConstraintSolver.h"
 #include <algorithm>
 
@@ -80,9 +81,14 @@ Requirement Translation::requirement(A::TypeExpr expr) {
     auto name = args.front().as<A::NamedType>().name();
     const auto* expected = args.size() == 2 ? &type(args[1]) : nullptr;
     if (kind == "Operator") {
-        auto op = operatorToken(name);
-        if (!expected && (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">="))
-            expected = &builder.types.primitive(K::Bool);
+        auto& token = operatorPolicy("operatorToken", name, K::String);
+        const auto& op = dynamic_cast<const I::StringConstant&>(token).value;
+        if (!isOperator(op)) throw std::invalid_argument("Unknown operator constraint: " + name);
+        if (!expected) {
+            auto& policy = operatorPolicy("operatorReturnsBool", op, K::Bool);
+            if (dynamic_cast<const I::BoolConstant&>(policy).value)
+                expected = &builder.types.primitive(K::Bool);
+        }
         return {Kind::Operator, op, expected};
     }
     if (kind == "Method" && expected && expected->kind != K::Function)
