@@ -109,6 +109,8 @@ private:
     void appendLocal(IR::Statements&, const IR::Stmt&);
     const IR::Stmt& registerOwner(const IR::VariableDeclStmt&);
     const IR::Stmt& releaseOwner(const IR::PlaceExpr&);
+    template<class Update>
+    const IR::ValueExpr& updatePlace(const IR::PlaceExpr&, Update);
     const IR::ValueExpr& replace(const IR::PlaceExpr&, const IR::ValueExpr&, bool move);
     using Event = Lifecycle::Event;
     bool managed(const IR::Type&, std::optional<Event> = {}) const;

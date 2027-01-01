@@ -146,6 +146,21 @@ boundary(managed_self "${managedBox}" "let a = Box(Int)(x); a := a; return 0;" "
 boundary(managed_branch "${managedBox}" "let a = Box(Int)(x); if (x > 0) { let b := a; } return a.value;" "inconsistent ownership")
 boundary(managed_restore "${managedBox}" "let a = Box(Int)(x); { let b := a; a = Box(Int)(b.value); } return a.value;" ok)
 
+set(managedSlots "${managedBox}
+struct Slot { let item: Box(Int); }")
+boundary(moved_parent "${managedSlots}" "let a = Slot(Box(x)); let b := a; a.item = Box(0); return 0;" "use after move for a")
+boundary(borrowed_parent "${managedSlots}" "let a = Slot(Box(x)); let r = ref a; a.item = Box(0); return r.item.value;" "conflicting borrow for a")
+boundary(noncopyable_field "${managedSlots}" "let a = Slot(Box(x)); a.item = a.item; return 0;" "requires onBindingCopied")
+boundary(moved_element "${managedSlots}" "let a = [Box(x)]; let b = Box(1); a[0] := b; return b.value;" "use after move for b")
+boundary(replace_after_move "${managedSlots}" "let a = Slot(Box(x)); let b := a; let old = replace(a.item, Box(0)); return 0;" "use after move for a")
+boundary(replace_borrowed "${managedSlots}" "let a = Slot(Box(x)); let r = ref a; replace(a.item, Box(0)); return r.item.value;" "conflicting borrow for a")
+boundary(replace_alias "${managedSlots}" "let a = Slot(Box(x)); replace(a.item, a.item); return 0;" "requires onBindingCopied")
+boundary(replace_wrong_type "${managedSlots}" "let a = Slot(Box(x)); replace(a.item, Box(true)); return 0;" "Replacement type mismatch")
+boundary(replace_shadow "${managedSlots}
+func replace(n: Int) -> Int { return n; }" "return replace(x);" ok)
+boundary(borrowed_parameter "${managedSlots}
+func change(a: Slot) -> Void { a.item = Box(1); }" "return 0;" "owned local storage|read-only access")
+
 # Replacing the rule in the copied Elite package must change the decision.
 file(READ "${root}/ownership/check.e" rules)
 string(REPLACE "func moveOut(s: Int) -> Int {" "func moveOut(s: Int) -> Int { if (s == 0) { return -3; }" rules "${rules}")

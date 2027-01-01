@@ -381,10 +381,23 @@ are compile errors. The priority never changes the order of different objects.
 - Fields and fixed array elements participate recursively. The record's drop
   hook runs before its fields are released in reverse order. Bind a managed
   temporary to a local before projecting a field or element.
-- Managed locals require initialization. Managed assignment currently targets
-  whole locals only. With `import ownership;`, `let dst := src;` transfers
-  ownership without copying. `dst := src;` also drops the previous live value
-  of the destination. Reinitializing a moved local restores its exit action.
+- Managed locals require initialization. You can replace a writable local,
+  its fields and its fixed array elements. For `slots[i++].value = next;`,
+  the index is evaluated once. The incoming value is retained before the
+  old field is dropped. Other fields keep their existing cleanup actions.
+- With `import ownership;`, `let dst := src;` transfers ownership without
+  copying. The destination can also be a field or fixed array element, as
+  in [this example](../examples/ownership/managed/main.e). The source must
+  be a whole owned local. Reinitialize a moved local in full before writing
+  its fields. Managed replacement through pointers or borrowed parameters
+  is unsupported.
+- To take an owned value out of a field, use `import ownership;` and
+  `let old = replace(slots[i++].item, Buffer(new Int(42)));`. The destination
+  is evaluated once. The replacement is acquired before the old value moves
+  to the caller. Discarding the result drops it immediately. A borrowed
+  replacement still requires the usual copy permission. See the
+  [heap example](../test/fixtures/ownership_cases/replace.e).
+
   See the [trace example](../packages/managed_example/main.e). Cycle collection
   and unwinding after a trap are outside this protocol.
 

@@ -8,3 +8,45 @@ exit 42
 >>> --run {root}/examples/ownership/interop/main.e
 exit 42
 #case end
+#case retain before self-replacement, evaluate each index once and drop in reverse order
+<<< managed
+>>> --run {root}/examples/ownership/managed/main.e
+exit 42
+stdout:
++AA>BDC
+#case end
+#case overloaded compound update drops the replaced element and preserves its neighbors
+<<< managed_operator
+func putchar(n: Int) -> Int;
+func newline() -> Void { putchar(10); }
+struct Tag { let n: Int; }
+lifecycle @drop = onScopeExit(exclusive, 0);
+@drop func release(tag: Tag) -> Void { putchar(tag.n); }
+operator +(tag: Tag, delta: Int) -> Tag { return Tag(tag.n + delta); }
+func main() -> Int {
+    defer newline();
+    let a = [Tag(65), Tag(66)];
+    let i = 0;
+    a[i++] += 2;
+    if (i != 1) { return 0; }
+    return a[0].n - 25;
+}
+>>> --run
+exit 42
+stdout:
+ABC
+#case end
+#case five allocations released once across moves, reuse and array replacement
+<<< heap_owner
+>>> --run {root}/test/fixtures/ownership_cases/heap_owner.e
+exit 42
+stdout:
+ABDEC
+#case end
+#case replace transfers a noncopyable field and releases discarded results
+<<< replace
+>>> --run {root}/test/fixtures/ownership_cases/replace.e
+exit 42
+stdout:
+>>CABD
+#case end

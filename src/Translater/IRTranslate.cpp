@@ -2223,17 +2223,46 @@ void Translation::appendLocal(I::Statements& stmts, const I::Stmt& stmt) {
     stmts.push_back(&stmt);
 }
 
+// Fixed arrays and fields share their enclosing storage. Heap elements
+// and dereferences refer to separately managed storage.
+static const I::PlaceExpr& storageRoot(const I::PlaceExpr& place) {
+    if (auto field = dynamic_cast<const I::FieldRefExpr*>(&place)) return storageRoot(field->object);
+    if (auto item = dynamic_cast<const I::IndexExpr*>(&place);
+        item && (item->object.type.kind == I::TypeKind::Array || item->object.type.kind == I::TypeKind::Slice)) return storageRoot(item->object);
+    return place;
+}
+
+template<class Update>
+const I::ValueExpr& Translation::updatePlace(const I::PlaceExpr& target, Update update) {
+    if (managed(target.type)) {
+        auto root = dynamic_cast<const I::LocalRefExpr*>(&storageRoot(target));
+        auto scope = this;
+        while (scope && (!root || !scope->owners.contains(&root->variable))) scope = scope->parent;
+        if (!scope) throw std::invalid_argument("Managed reassignment requires owned local storage");
+        if (!target.writable) throw std::invalid_argument("Invalid assignment");
+    }
+    if (dynamic_cast<const I::LocalRefExpr*>(&target) || dynamic_cast<const I::ParameterRefExpr*>(&target))
+        return update(target);
+
+    // Capture the destination before the RHS. Drop and store must use exactly
+    // the same element even if computing its index has visible side effects.
+    auto& address = builder.addressOf(target);
+    auto& temp = context.create<I::LocalSymbol>(target.origin, "$slot", address.type, false, localOwner);
+    auto& slot = context.create<I::DereferenceExpr>(target.origin, target.type, target.writable,
+                                                    builder.load(builder.local(temp)));
+    return builder.let(temp, address, update(slot));
+}
+
 const I::ValueExpr& Translation::replace(const I::PlaceExpr& target, const I::ValueExpr& rhs, bool move) {
     if (!managed(target.type)) return builder.assign(target, rhs);
     if (!function && localOwner) throw std::invalid_argument("Cannot defer managed reassignment");
     auto local = dynamic_cast<const I::LocalRefExpr*>(&target);
-    if (!local) throw std::invalid_argument("Managed reassignment requires a local variable");
     if (&rhs.type != &target.type) throw std::invalid_argument("Invalid assignment");
     // Evaluate and retain the incoming value before releasing the old one.
     const auto& tmp = context.create<I::LocalSymbol>(target.origin, "replacement", target.type, false, localOwner);
     I::Statements actions;
     if (managed(target.type, Event::Exit)) actions.push_back(&releaseOwner(target));
-    if (auto flag = liveFlag(local->variable)) {
+    if (auto flag = local ? liveFlag(local->variable) : nullptr) {
         auto& yes = context.create<I::BoolConstant>(target.origin, flag->type, true);
         actions.push_back(&context.create<I::ExprStmt>(target.origin, builder.assign(builder.local(*flag), yes)));
     }
@@ -2624,6 +2653,30 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     if (callee.is<A::Identifier>()) {
         auto name = identifier(callee);
         indirect = lookup(name) || run.globals.contains(name) || run.pending.contains(name);
+        if (name == "replace" && !run.ownershipProvider.empty() && !shadowsBuiltin(name)) {
+            auto args = syntax.arguments();
+            if (args.size() != 2 || args[0].is<A::NamedArg>() || args[1].is<A::NamedArg>())
+                throw std::invalid_argument("replace expects a destination and a replacement value");
+            if (!function && localOwner) throw std::invalid_argument("Cannot defer managed replacement");
+            auto& target = place(args[0]);
+            if (!managed(target.type))
+                throw std::invalid_argument("replace requires a managed destination");
+            return updatePlace(target, [&](const I::PlaceExpr& slot) -> const I::ValueExpr& {
+                // Keep the owner fully initialized. Acquire the incoming value
+                // before moving out the old one, even when it aliases the slot.
+                auto& incoming = checkedExpression(args[1], slot.type);
+                if (&incoming.type != &slot.type) throw std::invalid_argument("Replacement type mismatch");
+                auto at = source(syntax);
+                auto& next = context.create<I::LocalSymbol>(at, "$next", slot.type, false, localOwner);
+                auto& old = context.create<I::LocalSymbol>(at, "$old", slot.type, false, localOwner);
+                auto& take = notifyBinding(builder.load(slot), Event::Moved);
+                auto& store = builder.assign(slot, builder.load(builder.local(next)));
+                auto& stmt = context.create<I::ExprStmt>(at, store);
+                auto& body = context.create<I::BlockStmt>(at, I::Statements{&stmt});
+                auto& result = context.create<I::BlockExpr>(at, body, builder.load(builder.local(old)));
+                return builder.let(next, own(incoming), builder.let(old, take, result));
+            });
+        }
         if (name == "len" && !shadowsBuiltin(name)) {
             auto args = syntax.arguments();
             if (args.size() != 1) throw std::invalid_argument("Expected one argument to len");
@@ -3442,15 +3495,6 @@ static const Match& lowerMatch(Translation& t, A::Expr input, const Arms& arms, 
     return t.context.create<Match>(t.builder.source(), subject, std::move(cases));
 }
 
-// Fixed arrays and fields share their enclosing storage. Heap elements
-// and dereferences refer to separately managed storage.
-static const I::PlaceExpr& storageRoot(const I::PlaceExpr& place) {
-    if (auto field = dynamic_cast<const I::FieldRefExpr*>(&place)) return storageRoot(field->object);
-    if (auto item = dynamic_cast<const I::IndexExpr*>(&place);
-        item && (item->object.type.kind == I::TypeKind::Array || item->object.type.kind == I::TypeKind::Slice)) return storageRoot(item->object);
-    return place;
-}
-
 static const I::AddressOfExpr* addressOrigin(const I::ValueExpr& value) {
     if (auto cast = dynamic_cast<const I::ConversionExpr*>(&value)) return addressOrigin(cast->operand);
     if (auto op = dynamic_cast<const I::PointerExpr*>(&value); op && op->operation != I::PointerOp::Difference)
@@ -3671,7 +3715,13 @@ IRTranslate::IRTranslate() {
         if (target.type.kind == I::TypeKind::Pointer && (a.op() == "+=" || a.op() == "-="))
             return t.context.create<I::PointerUpdateExpr>(source(e), t.builder.types.primitive(I::TypeKind::Void),
                                                            target, t.expression(a.value()), a.op() == "-=");
-        if (a.op() == "=") return t.replace(target, t.checkedExpression(a.value(), target.type), false);
+        if (a.op() == "=") {
+            auto& rhs = t.checkedExpression(a.value(), target.type);
+            if (!t.managed(target.type)) return t.builder.assign(target, rhs);
+            return t.updatePlace(target, [&](const I::PlaceExpr& slot) -> const I::ValueExpr& {
+                return t.replace(slot, rhs, false);
+            });
+        }
         static const std::map<std::string, I::BinaryOp> operations{
             {"+=", I::BinaryOp::Add}, {"-=", I::BinaryOp::Subtract}, {"*=", I::BinaryOp::Multiply},
             {"/=", I::BinaryOp::Divide}, {"%=", I::BinaryOp::Remainder}
@@ -3687,16 +3737,9 @@ IRTranslate::IRTranslate() {
             auto& value = t.checkedExpression(a.value(), slot.type);
             return t.builder.assign(slot, t.builder.binary(op->second, old, value));
         };
-        // A subscript, field base or dereference may have observable effects.
-        // Bind its address once, before both the old value and the RHS.
-        if (dynamic_cast<const I::LocalRefExpr*>(&target) || dynamic_cast<const I::ParameterRefExpr*>(&target) ||
-            (a.target().is<A::Identifier>() && dynamic_cast<const I::DereferenceExpr*>(&target)))
-            return update(target);
-        auto& address = t.builder.addressOf(target);
-        auto& temp = t.context.create<I::LocalSymbol>(source(e), "$slot", address.type, false, t.localOwner);
-        auto& slot = t.context.create<I::DereferenceExpr>(source(e), target.type, target.writable,
-                                                         t.builder.load(t.builder.local(temp)));
-        return t.builder.let(temp, address, update(slot));
+        if (a.target().is<A::Identifier>() && dynamic_cast<const I::DereferenceExpr*>(&target) &&
+            !t.managed(target.type)) return update(target);
+        return t.updatePlace(target, update);
     });
     onExpr(A::CastExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto cast = e.as<A::CastExpr>();
@@ -3828,12 +3871,15 @@ IRTranslate::IRTranslate() {
         if (!fresh) {
             const auto& target = t.place(s.as<A::MoveStmt>().target());
             if (managed) {
-                auto dest = dynamic_cast<const I::LocalRefExpr*>(&target);
+                auto dest = dynamic_cast<const I::LocalRefExpr*>(&storageRoot(target));
                 if (!dest) throw std::invalid_argument("Managed move requires a local destination");
                 if (&dest->variable == &dynamic_cast<const I::LocalRefExpr&>(value.place).variable)
                     throw std::invalid_argument("overlapping move");
             }
-            return t.context.create<I::ExprStmt>(source(s), t.replace(target, *incoming, true));
+            auto& store = managed ? t.updatePlace(target, [&](const I::PlaceExpr& slot) -> const I::ValueExpr& {
+                return t.replace(slot, *incoming, true);
+            }) : t.builder.assign(target, *incoming);
+            return t.context.create<I::ExprStmt>(source(s), store);
         }
         auto decl = s.as<A::MoveDecl>();
         auto name = decl.name().name();
