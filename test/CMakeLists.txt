@@ -163,6 +163,12 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -DCXX=${CMAKE_CXX_COMPILER} -DRUNTIME=$<TARGET_FILE:runtime>
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSourceSSA.cmake")
         set_tests_properties(BootstrapSourceSSA PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        add_test(NAME BootstrapEnumUnion COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DCC=${ELITE_CC} -DJIT=$<TARGET_FILE:elite-jit>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -DCXX=${CMAKE_CXX_COMPILER} -DRUNTIME=$<TARGET_FILE:runtime>
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckEnumUnion.cmake")
+        set_tests_properties(BootstrapEnumUnion PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapGoldenAst COMMAND ${CMAKE_COMMAND} -DGOLDEN=$<TARGET_FILE:golden_test>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckGoldenAst.cmake")

@@ -1,3 +1,5 @@
+import compiler.translater.declarations.Layout;
+import compiler.typesystem.types.Types;
 import compiler.translater.typed.Build;
 import compiler.ir.typed.Module;
 import compiler.translater.typed.Types;
@@ -66,6 +68,70 @@ struct Projection {
     return slot;
 }
 
+// Low word first. The first word aliases the parent slot. Additional
+// words use negative field keys, disjoint from declaration IDs.
+@private func wordSlot(p: Projection, parent: Int, index: Int) -> Int {
+    if (index == 0) { return parent; }
+    return fieldSlot(p, parent, -index);
+}
+
+@private func words(ty: String) -> Int {
+    if (!startsWith(ty, "#")) { return 0; }
+    return parseInt(ty[1:len(ty)]).value;
+}
+
+@private func storage(p: Projection, id: Int, ty: String, known: Int = 0) -> String {
+    let a = p.model;
+    if (ty == "Int" || ty == "Bool" || startsWith(ty, "#")) { return ty; }
+    if (numericWidth(ty) > 0 && numericWidth(ty) <= 32) { return "Int"; }
+    if (ty == "Float") { return "#2"; }
+    let t = a.tree;
+    if (flowValueType(ty) || pointerBase(ty) != "" || stringCount(ty) > 0) { return ty; }
+    let key = known;
+    if (key == 0) { key = resolveType(p.module, a, id, ty); }
+    let nominal = typeAt(p.module, key);
+    let found = nominal.decl;
+    if (kindOf(t, found) == "EnumDecl") {
+        let base = annotation(t, found, "underlying");
+        if (base == "Int64" || base == "UInt64") { return "#2"; }
+        return "Int";
+    }
+    if (kindOf(t, found) == "UnionDecl") {
+        let bytes = a.names.sizes.getOr(found, 0);
+        if (bytes <= 0 || bytes > 4096) { report(a, id, "Unsupported scalar union size"); return ""; }
+        let body = childOf(t, found, "body");
+        let node = astNode(t, body);
+        for (let i = 0; i < node.count; i++) {
+            let field = astAt(t, body, i).child;
+            let member = a.types.getOr(field, "");
+            let element = arrayElement(member);
+            if (element != "") { member = element; }
+            if (member == "Bool" || floating(member) ||
+                (numericWidth(member) > 0 && numericWidth(member) <= 32)) { continue; }
+            let nominal = typeAt(p.module, resolveType(p.module, a, field, member));
+            if (kindOf(t, nominal.decl) != "EnumDecl") {
+                report(a, id, "Unsupported scalar union field: " + member);
+                return "";
+            }
+        }
+        if (bytes <= 4) { return "Int"; }
+        return "#" + toString((bytes + 3) / 4);
+    }
+    return ty;
+}
+
+// Reinterpret the host literal bytes; numeric conversion would lose the
+// representation shared by the floating and integer members of a union.
+union SingleBits { real: Float32; raw: Int; }
+union DoubleBits { real: Float; raw: Int64; }
+@private func strtof(text: String, end: *Void) -> Float32;
+@private func strtod(text: String, end: *Void) -> Float;
+
+@private func emitWide(p: Projection, id: Int, value: Int64) -> Void {
+    emit(p, id, "int", Int(value));
+    emit(p, id, "int", Int(UInt64(value) >> UInt64(32)));
+}
+
 // Resolve the nominal identity in the use site's import scope. Nested
 // projections already carry their field type ID from the declaration.
 @private func recordInfo(p: Projection, site: Int, name: String, known: Int = 0) -> TypeInfo {
@@ -112,7 +178,8 @@ struct Projection {
 
 // Constructors leave all leaves on the stack in declaration order. Store
 // in reverse order so that the entire RHS is evaluated before any mutation.
-@private func transfer(p: Projection, id: Int, slot: Int, ty: String, op: String, depth: Int = 0, known: Int = 0) -> Int {
+@private func transfer(p: Projection, id: Int, slot: Int, sourceType: String, op: String, depth: Int = 0, known: Int = 0) -> Int {
+    let ty = storage(p, id, sourceType, known);
     let a = p.model;
     if (a.issues.size() != 0) { return 0; }
     if ((op == "read" || op == "write") && p.memory.contains(toString(slot))) {
@@ -141,6 +208,15 @@ struct Projection {
         emit(p, id, op, slot);
         return 1;
     }
+    let width = words(ty);
+    if (width > 0) {
+        for (let i = 0; i < width; i++) {
+            let index = i;
+            if (op == "write") { index = width - 1 - i; }
+            transfer(p, id, wordSlot(p, slot, index), "Int", op);
+        }
+        return width;
+    }
     let info = recordInfo(p, id, ty, known);
     if (a.issues.size() != 0) { return 0; }
     if (depth >= a.records.size() || depth >= 64) {
@@ -162,7 +238,8 @@ struct Projection {
     return count;
 }
 
-@private func resultKind(p: Projection, id: Int, ty: String) -> String {
+@private func resultKind(p: Projection, id: Int, sourceType: String) -> String {
+    let ty = storage(p, id, sourceType);
     if (pointerBase(ty) != "") { return "*" + layout(p, id, pointerBase(ty)); }
     if (flowValueType(ty)) { return ty; }
     p.layout.clear();
@@ -180,10 +257,21 @@ struct Projection {
         transfer(p, id, id, ty.name, "write", 0, loc.ty);
         return id;
     }
+    if (loc.kind == "deref" && ty.kind == "union") {
+        let input = valueAt(p.module, loc.input);
+        let root = placeAt(p.module, input.place);
+        if (input.op != "load" || root.kind != "local" || kindOf(p.model.tree, childOf(p.model.tree, root.decl, "initializer")) != "NewExpr") {
+            report(p.model, id, "Expected local union allocation");
+            return 0;
+        }
+        return root.decl;
+    }
     if (loc.kind == "deref") {
         expression(p, loc.input);
     } else if (loc.kind == "field") {
         let parent = place(p, loc.base);
+        let ownerInfo = typeAt(p.module, placeAt(p.module, loc.base).ty);
+        if (ownerInfo.kind == "union") { return parent; }
         if (!p.memory.contains(toString(parent))) { return fieldSlot(p, parent, loc.decl); }
         emit(p, id, "read", parent);
         let base = placeAt(p.module, loc.base);
@@ -201,6 +289,298 @@ struct Projection {
     return id;
 }
 
+// Two operands are already on the stack. Compare every word, including
+// the high half of tags that have identical low bits.
+@private func equality(p: Projection, id: Int, ty: String, op: String) -> Void {
+    let count = words(ty);
+    if (count == 0) { emit(p, id, op); return; }
+    let left = fieldSlot(p, id, -1);
+    let right = fieldSlot(p, id, -2);
+    transfer(p, id, right, ty, "write");
+    transfer(p, id, left, ty, "write");
+    for (let i = 0; i < count; i++) {
+        emit(p, id, "read", wordSlot(p, left, i));
+        emit(p, id, "read", wordSlot(p, right, i));
+        emit(p, id, "BitXor");
+        if (i != 0) { emit(p, id, "BitOr"); }
+    }
+    emit(p, id, "int", 0);
+    emit(p, id, op);
+}
+
+@private func elementBits(p: Projection, id: Int, element: String) -> Int {
+    let a = p.model;
+    let t = a.tree;
+    let bits = numericWidth(element);
+    let nominal = typeAt(p.module, resolveType(p.module, a, id, element));
+    let decl = nominal.decl;
+    if (kindOf(t, decl) == "EnumDecl") {
+        let underlying = annotation(t, decl, "underlying");
+        bits = numericWidth(underlying);
+        if (underlying == "") { bits = 32; }
+    }
+    if (element == "Bool") { bits = 8; }
+    return bits;
+}
+
+// An indexed union access operates on the original words. Evaluate the
+// index and RHS before dispatch so side effects occur exactly once.
+struct ArrayAccess {
+    let id: Int;
+    let parent: Int;
+    let stride: Int;
+    let shift: Int;
+    let base: String;
+    let perWord: Int;
+    let writing: Bool;
+}
+
+@private func guardIndex(p: Projection, id: Int, limit: Int, op: String) -> Void {
+    emit(p, id, "read", id);
+    emit(p, id, "int", limit);
+    emit(p, id, op);
+    emit(p, id, "if");
+    emit(p, id, "trap");
+    emit(p, id, "else");
+    emit(p, id, "end");
+}
+
+// A balanced split limits control-flow depth to log2(number of words).
+// Each write leaves the assigned value on the expression stack.
+@private func selectWord(p: Projection, access: ArrayAccess, lo: Int, hi: Int) -> Void {
+    let id = access.id;
+    if (hi - lo > 1) {
+        let mid = (lo + hi) / 2;
+        emit(p, id, "read", id);
+        emit(p, id, "int", mid * access.perWord);
+        emit(p, id, "Less");
+        emit(p, id, "if");
+        selectWord(p, access, lo, mid);
+        emit(p, id, "else");
+        selectWord(p, access, mid, hi);
+        emit(p, id, "end");
+        return;
+    }
+    let slot = wordSlot(p, access.parent, lo * access.stride);
+    if (access.stride == 2) {
+        let high = wordSlot(p, access.parent, lo * 2 + 1);
+        if (access.writing) {
+            emit(p, id, "write", high);
+            emit(p, id, "write", slot);
+        }
+        emit(p, id, "read", slot);
+        emit(p, id, "read", high);
+        return;
+    }
+    if (access.base == "") {
+        if (access.writing) { emit(p, id, "write", slot); }
+        emit(p, id, "read", slot);
+    } else if (access.writing) {
+        writeNarrow(p, id, slot, access.shift, access.base);
+    } else {
+        readNarrow(p, id, slot, access.shift, access.base);
+    }
+}
+
+@private func indexedAccess(p: Projection, loc: Place, rhs: Int) -> Void {
+    let a = p.model;
+    let id = loc.source;
+    let object = placeAt(p.module, loc.base);
+    let array = typeAt(p.module, object.ty);
+    let owner = typeAt(p.module, placeAt(p.module, object.base).ty);
+    let count = array.extent;
+    let fieldInfo = typeAt(p.module, array.element);
+    let element = fieldInfo.name;
+    let bits = elementBits(p, id, element);
+    if (object.kind != "field" || owner.kind != "union" || count <= 0 || bits == 0) {
+        report(a, id, "Expected fixed scalar array in a union");
+        return;
+    }
+    let parent = place(p, loc.base);
+    if (a.issues.size() != 0) { return; }
+    let index = loc.input;
+    let input = valueAt(p.module, index);
+    let perWord = 32 / bits;
+    let stride = 1;
+    if (bits == 64) { perWord = 1; stride = 2; }
+    let base = narrowBase(p, id, element);
+    let first = 0;
+    let end = (count + perWord - 1) / perWord;
+    let shift = 0;
+    if (input.op == "literal") {
+        let n = input.literal;
+        if (n < Int64(0) || n >= Int64(count)) { report(a, id, "Array index out of bounds"); return; }
+        first = Int(n) / perWord;
+        end = first + 1;
+        shift = (Int(n) % perWord) * bits;
+    } else {
+        expression(p, index);
+        emit(p, id, "write", id);
+        guardIndex(p, id, 0, "Less");
+        guardIndex(p, id, count, "GreaterEqual");
+        if (perWord > 1) {
+            let offset = fieldSlot(p, id, 0);
+            emit(p, id, "read", id);
+            emit(p, id, "int", perWord - 1);
+            emit(p, id, "BitAnd");
+            emit(p, id, "int", bits);
+            emit(p, id, "Multiply");
+            emit(p, id, "write", offset);
+            // Negative shifts name a slot, positive shifts are constants.
+            shift = -offset;
+        }
+    }
+    if (rhs != 0) { expression(p, rhs); }
+    selectWord(p, ArrayAccess(id, parent, stride, shift, base, perWord, rhs != 0), first, end);
+}
+
+// Only union projections need masking. Ordinary record fields already
+// have independent slots, including Bool slots of SSA type i1.
+@private func narrowField(p: Projection, loc: Place) -> String {
+    let ownerInfo = typeAt(p.module, placeAt(p.module, loc.base).ty);
+    if (loc.kind != "field" || ownerInfo.kind != "union") { return ""; }
+    let fieldInfo = typeAt(p.module, loc.ty);
+    return narrowBase(p, loc.source, fieldInfo.name);
+}
+
+@private func narrowBase(p: Projection, id: Int, ty: String) -> String {
+    let a = p.model;
+    if (ty == "Bool") { return ty; }
+    let base = ty;
+    let nominal = typeAt(p.module, resolveType(p.module, a, id, ty));
+    let decl = nominal.decl;
+    if (kindOf(a.tree, decl) == "EnumDecl") { base = annotation(a.tree, decl, "underlying"); }
+    let width = numericWidth(base);
+    if (width == 8 || width == 16) { return base; }
+    return "";
+}
+
+@private func fieldMask(base: String) -> Int {
+    if (numericWidth(base) == 16) { return 65535; }
+    return 255;
+}
+
+@private func packNarrow(p: Projection, id: Int, base: String) -> Void {
+    if (base == "Bool") {
+        emit(p, id, "if");
+        emit(p, id, "int", 1);
+        emit(p, id, "else");
+        emit(p, id, "int", 0);
+        emit(p, id, "end");
+    } else {
+        emit(p, id, "int", fieldMask(base));
+        emit(p, id, "BitAnd");
+    }
+}
+
+@private func readNarrow(p: Projection, id: Int, slot: Int, shift: Int, base: String) -> Void {
+    emit(p, id, "read", slot);
+    if (shift < 0) { emit(p, id, "read", -shift); emit(p, id, "ShiftRight"); }
+    if (shift > 0) { emit(p, id, "int", shift); emit(p, id, "ShiftRight"); }
+    emit(p, id, "int", fieldMask(base));
+    emit(p, id, "BitAnd");
+    if (base == "Bool") {
+        emit(p, id, "int", 0);
+        emit(p, id, "NotEqual");
+    } else if (!unsignedInteger(base)) {
+        let sign = (fieldMask(base) + 1) / 2;
+        emit(p, id, "int", sign);
+        emit(p, id, "BitXor");
+        emit(p, id, "int", sign);
+        emit(p, id, "Subtract");
+    }
+}
+
+@private func writeNarrow(p: Projection, id: Int, slot: Int, shift: Int, base: String) -> Void {
+    packNarrow(p, id, base);
+    if (shift < 0) {
+        emit(p, id, "read", -shift);
+        emit(p, id, "ShiftLeft");
+        emit(p, id, "read", slot);
+        emit(p, id, "int", fieldMask(base));
+        emit(p, id, "read", -shift);
+        emit(p, id, "ShiftLeft");
+        emit(p, id, "int", -1);
+        emit(p, id, "BitXor");
+    } else {
+        emit(p, id, "int", shift);
+        emit(p, id, "ShiftLeft");
+        emit(p, id, "read", slot);
+        emit(p, id, "int", (fieldMask(base) << shift) ^ -1);
+    }
+    emit(p, id, "BitAnd");
+    emit(p, id, "BitOr");
+    emit(p, id, "write", slot);
+    readNarrow(p, id, slot, shift, base);
+}
+
+@private func lowerMatch(p: Projection, v: Value, blocks: Bool, loop: Int, loopBase: Int) -> Void {
+    let id = v.source;
+    let args = v.operands;
+    let subject = args.getOr(0, 0);
+    let input = valueAt(p.module, subject);
+    let fieldInfo = typeAt(p.module, input.ty);
+    let ty = storage(p, id, fieldInfo.name, input.ty);
+    expression(p, subject);
+    transfer(p, id, id, ty, "write");
+    let branches = 0;
+    let i = 1;
+    while (i < args.size()) {
+        if (i + 1 < args.size()) {
+            transfer(p, id, id, ty, "read");
+            let pattern = args.getOr(i, 0);
+            expression(p, pattern);
+            let patternValue = valueAt(p.module, pattern);
+            equality(p, patternValue.source, ty, "Equal");
+            emit(p, id, "if");
+            branches++;
+            i++;
+        }
+        if (blocks) { statement(p, args.getOr(i, 0), loop, loopBase); }
+        else { expression(p, args.getOr(i, 0)); }
+        i++;
+        if (i < args.size()) { emit(p, id, "else"); }
+    }
+    while (branches > 0) { emit(p, id, "end"); branches--; }
+}
+
+@private func constructUnion(p: Projection, v: Value, ty: String) -> Void {
+    let a = p.model;
+    let id = v.source;
+    let fieldInfo = typeAt(p.module, p.module.symbols.getOr(v.decl, 0));
+    let source = fieldInfo.name;
+    let value = v.operands.getOr(0, 0);
+    let node = valueAt(p.module, value);
+    let element = arrayElement(source);
+    let used = 0;
+    if (element != "") {
+        if (node.op != "array") { report(a, id, "Expected union array literal"); return; }
+        let bits = elementBits(p, id, element);
+        let narrow = narrowBase(p, id, element);
+        let items = node.operands;
+        // Pack in source order. A partially filled last word is zero extended.
+        for (let i = 0; i < items.size(); i++) {
+            expression(p, items.getOr(i, 0));
+            if (narrow == "") { continue; }
+            packNarrow(p, id, narrow);
+            let shift = (i * bits) % 32;
+            if (shift != 0) {
+                emit(p, id, "int", shift);
+                emit(p, id, "ShiftLeft");
+                emit(p, id, "BitOr");
+            }
+        }
+        used = (items.size() * bits + 31) / 32;
+    } else {
+        expression(p, value);
+        let narrow = narrowBase(p, id, source);
+        if (narrow != "") { packNarrow(p, id, narrow); }
+        used = words(storage(p, id, source));
+        if (used == 0) { used = 1; }
+    }
+    for (let i = used; i < words(ty); i++) { emit(p, id, "int", 0); }
+}
+
 // A compound update shares its destination with the left load only.
 @private func expression(p: Projection, key: Int, shared: Int = 0, slot: Int = 0) -> Void {
     let a = p.model;
@@ -213,6 +593,30 @@ struct Projection {
     let args = v.operands;
     let first = args.getOr(0, 0);
     let second = args.getOr(1, 0);
+    if (op == "unionValue") { constructUnion(p, v, storage(p, id, ty, v.ty)); return; }
+    if (op == "match") { lowerMatch(p, v, false, 0, 0); return; }
+    if (op == "tagInt") {
+        let input = valueAt(p.module, first);
+        expression(p, first);
+        let fieldInfo = typeAt(p.module, input.ty);
+        if (words(storage(p, id, fieldInfo.name, input.ty)) == 2) { emit(p, id, "discard"); }
+        return;
+    }
+    if (op == "float") {
+        let text = p.module.strings.getOr(Int(v.literal), "");
+        if (ty == "Float32") {
+            let bits = SingleBits(real: strtof(text, null));
+            emit(p, id, "int", bits.raw);
+        } else {
+            let bits = DoubleBits(real: strtod(text, null));
+            emitWide(p, id, bits.raw);
+        }
+        return;
+    }
+    if (op == "literal" && info.kind == "enum" && words(storage(p, id, ty, v.ty)) == 2) {
+        emitWide(p, id, v.literal);
+        return;
+    }
     if (op == "literal") {
         if (ty == "Int64") { emit(p, id, "int64", Int(v.literal), Int(v.literal / 4294967296)); }
         else if (ty == "Bool") { emit(p, id, "bool", Int(v.literal)); }
@@ -240,8 +644,11 @@ struct Projection {
             emit(p, id, "Index");
             return;
         }
+        if (op == "load" && loc.kind == "index") { indexedAccess(p, loc, 0); return; }
         let src = slot;
         if (shared != v.place) { src = place(p, v.place); }
+        let narrow = narrowField(p, loc);
+        if (op == "load" && narrow != "") { readNarrow(p, id, src, 0, narrow); return; }
         if (op == "addressOf") {
             if (!p.memory.contains(toString(src))) { report(a, id, "Expected addressable local"); return; }
             emit(p, id, "read", src);
@@ -249,7 +656,19 @@ struct Projection {
         return;
     }
     if (op == "store" || op == "postStore") {
+        let loc = placeAt(p.module, v.place);
+        if (loc.kind == "index") {
+            if (ty == "String") { report(a, id, "Unsupported array element update"); return; }
+            indexedAccess(p, loc, first);
+            return;
+        }
         let dest = place(p, v.place);
+        let narrow = narrowField(p, loc);
+        if (narrow != "") {
+            expression(p, first, v.place, dest);
+            writeNarrow(p, id, dest, 0, narrow);
+            return;
+        }
         if (op == "postStore") { transfer(p, id, dest, ty, "read", 0, v.ty); }
         expression(p, first, v.place, dest);
         transfer(p, id, dest, ty, "write", 0, v.ty);
@@ -260,6 +679,8 @@ struct Projection {
         let input = valueAt(p.module, first);
         let from = typeAt(p.module, input.ty);
         expression(p, first);
+        if (numericWidth(from.name) > 0 && numericWidth(from.name) <= 32 && numericWidth(ty) > 0 &&
+            numericWidth(ty) <= 32 && !floating(from.name) && !floating(ty)) { return; }
         if (from.name == "Int" && ty == "Int64") { emit(p, id, "Extend"); }
         else if (from.kind != "ptr" || info.kind != "constptr") { report(a, id, "Unsupported scalar conversion"); }
         return;
@@ -296,6 +717,20 @@ struct Projection {
         emit(p, id, "arity", arity);
         if (op == "call") { emit(p, id, "call" + resultKind(p, id, ty), v.decl); }
         else { emit(p, id, op + ty, v.decl); }
+        return;
+    }
+    let left = valueAt(p.module, first);
+    let lhs = typeAt(p.module, left.ty);
+    if (floating(lhs.name)) {
+        if (op != "unary-" && op != "unary+") { report(a, id, "Unsupported scalar floating operation"); return; }
+        expression(p, first);
+        if (op == "unary-") { emit(p, id, "int", 1 << 31); emit(p, id, "BitXor"); }
+        return;
+    }
+    if ((op == "==" || op == "!=") && lhs.kind == "enum") {
+        expression(p, first);
+        expression(p, second);
+        equality(p, id, storage(p, id, lhs.name, left.ty), operation(op));
         return;
     }
     if (ty == "Int64" && op == "unary-") { emit(p, id, "int64", 0); }
@@ -335,6 +770,7 @@ struct Projection {
     let kind = v.op;
     let args = v.operands;
     let first = args.getOr(0, 0);
+    if (kind == "match") { lowerMatch(p, v, true, loop, loopBase); return; }
     if (kind == "block") {
         let base = p.actions.size();
         for (let i = 0; i < args.size(); i++) { statement(p, args.getOr(i, 0), loop, loopBase); }
@@ -356,8 +792,20 @@ struct Projection {
             emit(p, id, "alloc*" + layout(p, id, ty.name, 0, v.ty));
             emit(p, id, "write", id);
         }
-        expression(p, first);
-        transfer(p, id, id, ty.name, "write", 0, v.ty);
+        if (first == 0) {
+            let shape = storage(p, id, ty.name, v.ty);
+            if (shape == "Bool") { emit(p, id, "bool", 0); }
+            else if (shape == "Int64") { emit(p, id, "int64", 0); }
+            else if (shape == "Int" || words(shape) > 0) {
+                emit(p, id, "int", 0);
+                for (let i = 1; i < words(shape); i++) { emit(p, id, "int", 0); }
+            } else { report(a, id, "Unsupported uninitialized aggregate"); return; }
+        } else { expression(p, first); }
+        let initializer = valueAt(p.module, first);
+        if (ty.kind == "ptr" && initializer.op == "unionValue") {
+            let fieldInfo = typeAt(p.module, ty.element);
+            transfer(p, id, id, fieldInfo.name, "write", 0, ty.element);
+        } else { transfer(p, id, id, ty.name, "write", 0, v.ty); }
     } else if (kind == "discard") { discard(p, first); }
     else if (kind == "IfStmt") {
         expression(p, first);

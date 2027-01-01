@@ -13,6 +13,27 @@
 
 用 `cmake -P bootstrap/CheckCompilerModules.cmake` 检查核心模块之间的直接导入。
 
+### 枚举与联合体
+
+枚举默认以 `Int` 为底层类型，支持显式整数值、递增和穷尽的 `match`。联合体构造时指定一个字段，写入一个字段后可通过同一存储读取其他字段。[布局计算](translater/declarations/Layout.e) 支持 x86-64 上的 `sizeOf`、`alignOf` 和 `fields(T)[i].offset`，所有联合体字段偏移均为零。通过 [BootstrapEnumUnion](../bootstrap/CheckEnumUnion.cmake) 对照 Stage 0、SSA 解释器和 LLVM 后端。
+
+源码 SSA 使用一个 32 位槽保存窄枚举，用低位在前的两个槽保存 64 位枚举。按值传参、返回、相等比较和 `match` 均保留完整标签。被匹配表达式只求值一次。支持引用以枚举成员直接初始化的全局常量。
+
+联合体按 32 位分块，同一实例的字段共享存储，按值复制会复制所有分块。当前最多支持 4096 字节，字段可以是 `Bool`、不超过 32 位的整数、枚举、浮点数或这些类型的一维定长数组。窄字段写入保留相邻字节。浮点支持字面量和存储位重解释，暂不支持通用浮点运算。局部 `new U(field: value)` 仅支持不逃逸的字段访问及 `delete`，编译器将这类分配消除为局部槽。通用堆指针和外部 C ABI 仍未覆盖。
+
+联合体数组字段支持用数组字面量构造，支持通过 `Int` 表达式读取和写入单个元素。下标只求值一次。整数直接量越界时编译失败，动态下标越界时触发 `llvm.trap`。边界取数组声明长度，不计入联合体的对齐填充。动态访问按存储块二分选择，生成的代码量随数组长度线性增长。
+
+下例返回 42。
+
+```elite
+enum Flag { Off, On = 42 }
+union Word { flag: Flag; raw: Int; }
+func main() -> Int {
+    let word = Word(flag: Flag.On);
+    return match word.flag { Flag.Off => 0, Flag.On => word.raw };
+}
+```
+
 ### 检查 Typed IR
 
 ```sh

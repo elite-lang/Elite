@@ -162,6 +162,7 @@ import std.strings;
 }
 
 @private func terminator(out: StringBuilder, f: ScalarFlow, block: Block) -> Bool {
+    if (block.op == "trap") { return out.append("  call void @llvm.trap()\n  unreachable\n"); }
     if (block.op == "return") { return out.append("  ret " + typed(f, block.operand) + "\n"); }
     if (block.op == "jump") { return out.append("  br label %b" + toString(block.first) + "\n"); }
     return block.op == "branch" && out.append("  br " + typed(f, block.operand) +
@@ -258,7 +259,7 @@ func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
         }
         if (!functionIR(out, f, sig, entry)) { return ""; }
     }
-    if ((sliceUsed || indexUsed) && !out.append("declare void @llvm.trap()\n")) { return ""; }
+    if (!out.append("declare void @llvm.trap()\n")) { return ""; }
     if (indexUsed && !out.append("define internal void @elite.bounds(i32 %i, i32 %n) {\n" +
         "  %ok = icmp ult i32 %i, %n\n  br i1 %ok, label %valid, label %bad\n" +
         "bad:\n  call void @llvm.trap()\n  unreachable\nvalid:\n  ret void\n}\n")) { return ""; }
