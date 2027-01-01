@@ -60,7 +60,7 @@ build/stage2/elite --build compiler -o build/stage3/elite
 
 按[贡献流程](../../CONTRIBUTING.md)，以 `master` 为唯一长期开发主线。新旧实现通过目录和构建目标共存。长期维护另一条自举分支会让文法、标准库和测试各自演进，增加对照成本。
 
-禁止直接推送、强制推送或删除 `master`。从最新主线切出短期分支，向 `master` 提交 PR。合并前同步最新主线，解决所有审查对话，等待 GitHub Actions 的 `build` 检查通过。使用 Squash and merge，合并后清理源分支。暂不强制人工批准或提交签名。
+在工作分支上开发，向 `master` 提交 PR。`build` 通过并解决评审讨论后，可选择 Merge、Squash 或 Rebase。
 
 | 用途 | 建议命名 | 合并或保留方式 |
 |---|---|---|

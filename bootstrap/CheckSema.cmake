@@ -216,6 +216,36 @@ compare("func f() -> Int {let xs = [1,2,3]; let first = xs[0]; return first;}" o
 compare("func f() -> Int {let xs: [Int; 2] = [1,2]; return len(xs);}" ok)
 compare("func f() -> Int {let xs = [1,true]; return xs[0];}" "Array element type mismatch")
 
+# Rectangular and nested arrays, heap allocation and constant extents.
+compare("func f(i: Int) -> Int {let a: [Int;2,3] = [[1,2,3],[4,5,6]]; a[i,1] = 9; return a[4];}" ok)
+compare("func f(a: [Int;2,2,2]) -> Int {return a[1,0,1];}" ok)
+compare("func f() -> Int {let a = [[1,2],[3,4]]; a[1][0] = 9; return a[1,0];}" ok)
+compare("func f(n: Int) -> [Int;] {return new Int[n];}" ok)
+compare("func f(n: Int) -> Int {let a = new Int[n,3]; a[0,1] = 42; let x = a[1]; delete[] a; return x;}" ok)
+compare("func f(n: Int) -> Void {let a = new Int[n][2]; a[0][1] = 1; delete[] a[0]; delete[] a;}" ok)
+compare("func f() -> Int {const n = 2; let a: [Int;n*2-1] = [1,2,3]; return len(a);}" ok)
+compare("func f() -> Int {const a = [1,2]; let b: [Int;len(a)+1] = [1,2,3]; return b[2];}" ok)
+compare("func f() -> Int {let a: [Int;2,2] = [[1],[2,3]]; return 0;}" "Array length mismatch")
+compare("func f(a: [Int;2,3]) -> Int {return a[0,3];}" "Array index out of bounds")
+compare("func f(a: [Int;2,3]) -> Int {return a[6];}" "Array index out of bounds")
+compare("func f(n: Int) -> Void {let a = new Int[n,2]; a[0,1,2] = 0;}" "rank mismatch")
+compare("func f() -> Void {let a = new Int[-1];}" "Negative array length")
+compare("func f() -> Void {let a = new Int[true];}" "integer array length")
+compare("func f() -> Void {delete[] [1,2];}" "requires a heap array")
+compare("func f(n: Int) -> Void {let a: [Int;n];}" "cannot access runtime storage" "non-negative fixed array length")
+compare("func f() -> Int {let a = [1,2]; let b: [Int;len(a)]; return 0;}" "cannot access runtime storage" "non-negative fixed array length")
+compare("func f() -> Void {let a: [Int;1-2];}" "non-negative fixed array length")
+compare("func f(a: [Int;]) -> Int {return a[false];}" "integer index")
+compare("func f() -> Int {let a: [Int;2*3] = [1,2,3,4,5,6]; return a[5];}" ok)
+compare("func f() -> Int {let a: [Int;2,2]; a[1,0] = 42; return a[2];}" ok)
+compare("func f() -> Int {let a: [Int;2,2]; a[1,0] = 42; return a[1];}" "possibly uninitialized")
+compare("func f(i:Int) -> Int {let a: [Int;2,2]; a[i,0] = 42; return a[i,0];}" "possibly uninitialized")
+compare("func f(i:Int) -> Int {let a: [Int;2]; if (i>0) {a[0]=1;} return a[0];}" "possibly uninitialized")
+compare("func f() -> Int {let a: [Int;2]; a[0] = a[0]+1; return a[0];}" "possibly uninitialized")
+compare("func f() -> Void {let a: [Int;1+1,2];}" "non-negative fixed array length")
+compare("const N = 2; func f(a: [Int;N]) -> [Int;N] {return a;}" ok)
+
+
 # Check real bootstrap code using the new semantic pass, not only fixtures.
 set(self "${root}/compiler/typesystem/types/Types.e")
 execute_process(COMMAND "${ELITE}" --check "${self}" WORKING_DIRECTORY "/"

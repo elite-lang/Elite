@@ -1,3 +1,4 @@
+import compiler.codegen.Arrays;
 // Textual LLVM IR for verified B8 programs. Numeric binding IDs keep overloads and files distinct.
 import compiler.analysis.dataflow;
 import compiler.ir.flow;
@@ -11,7 +12,7 @@ import std.strings;
     if (kind == "Int64") { return "i64"; }
     let count = stringCount(kind);
     if (count > 0) { return "<" + toString(count) + " x ptr>"; }
-    if (kind == "String") { return "ptr"; }
+    if (kind == "String" || kind == "Array") { return "ptr"; }
     if (kind == "Bool") { return "i1"; }
     let width = tupleWidth(kind);
     if (width == 0) { return "i32"; }
@@ -149,6 +150,15 @@ import std.strings;
         let args = inst.arguments;
         return out.append(dest + "call ptr @elite.slice(" + typed(f, args.getOr(0, -1)) + ", " +
             typed(f, args.getOr(1, -1)) + ", " + typed(f, args.getOr(2, -1)) + ")\n");
+    }
+    // Runtime helpers have no source declaration or function binding.
+    if (arraySignature(inst.op) != "") {
+        if (!out.append(dest + "call " + llvmType(inst.kind) + " @elite." + inst.op + "(")) { return false; }
+        for (let i = 0; i < inst.arguments.size(); i++) {
+            if (i > 0 && !out.append(", ")) { return false; }
+            if (!out.append(typed(f, inst.arguments.getOr(i, -1)))) { return false; }
+        }
+        return out.append(")\n");
     }
     if (inst.op == "Pack" || inst.op == "Strings") {
         let insert = "insertvalue ";
@@ -301,6 +311,7 @@ specialize BlockValues = std.Vector(FlowQueue);
 // Call only after lowerSource succeeds. Publish the module as a single string.
 func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
     let out = stringBuilder();
+    if (usesArrays(program)) { out.append(arrayRuntime()); }
     if (!stringGlobals(out, program)) { return ""; }
     let trapUsed = false;
     let sliceUsed = false;
@@ -323,7 +334,7 @@ func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
             if (!out.append("declare " + llvmType(sig.result) + " @" + external + cParameters(sig) + "\n")) { return ""; }
         } else if (!functionIR(out, f, sig, entry, program)) { return ""; }
     }
-    if ((trapUsed || sliceUsed || indexUsed) && !out.append("declare void @llvm.trap()\n")) { return ""; }
+    if ((trapUsed || sliceUsed || indexUsed) && !usesArrays(program) && !out.append("declare void @llvm.trap()\n")) { return ""; }
     if (indexUsed && !out.append("define internal void @elite.bounds(i32 %i, i32 %n) {\n" +
         "  %ok = icmp ult i32 %i, %n\n  br i1 %ok, label %valid, label %bad\n" +
         "bad:\n  call void @llvm.trap()\n  unreachable\nvalid:\n  ret void\n}\n")) { return ""; }

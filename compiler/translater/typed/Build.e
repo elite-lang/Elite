@@ -1,3 +1,4 @@
+import std.strings;
 import compiler.ir.typed.Module;
 import compiler.translater.typed.Types;
 import compiler.ir.typed.Model;
@@ -188,7 +189,7 @@ import compiler.ast.Tree;
     let t = b.a.tree;
     if (kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") { return false; }
     let info = typeAt(b.m, b.m.symbols.getOr(decl, 0));
-    return info.kind != "ptr";
+    return info.kind != "ptr" && info.kind != "array";
 }
 
 @private func location(b: Builder, id: Int) -> Int {
@@ -229,15 +230,17 @@ import compiler.ast.Tree;
         let parent = placeAt(b.m, base);
         let info = typeAt(b.m, parent.ty);
         if (kind == "IndexExpr") {
+            if (info.kind != "array") { return fail(b, id, "Expected typed array"); }
+            let coords = makeIRIds();
             let node = astNode(t, id);
-            for (let i = 0; i < node.count-1; i++) {
-                if (info.kind != "array") { return fail(b, id, "Expected typed array"); }
-                let index = expression(b, astGet(t, id, "indices", i).child);
-                if (index == 0) { return 0; }
-                base = addPlace(b, Place("index", info.element, id, parent.writable, 0, base, index, 0));
-                info = typeAt(b.m, info.element);
+            for (let i = 0; i < node.count; i++) {
+                let item = astAt(t, id, i);
+                if (item.field == "indices") { coords.push(expression(b, item.child)); }
             }
-            return base;
+            let index = coords.getOr(0, 0);
+            if (coords.size() > 1) { index = emit(b, id, "coordinates", resolveType(b.m, a, id, "Int"), 0, coords); }
+            let result = resolveType(b.m, a, id, a.types.getOr(id, ""));
+            return addPlace(b, Place("index", result, id, parent.writable || heapArray(info.name), 0, base, index, 0));
         }
         let decl = a.bindings.getOr(childOf(t, id, "member"), 0);
         for (let i = 0; i < info.fields.size(); i++) {
@@ -383,6 +386,14 @@ import compiler.ast.Tree;
         return emit(b, id, "closure", resolveType(b.m, a, id, a.types.getOr(id, "")), binding, args);
     }
     if (kind == "CallExpr") { return call(b, id); }
+    if (kind == "NewExpr" || kind == "NewRows") {
+        let node = astNode(t, id);
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(t, id, i);
+            if (item.field != "type") { args.push(expression(b, item.child)); }
+        }
+        return emit(b, id, kind, resolveType(b.m, a, id, a.types.getOr(id, "")), 0, args);
+    }
     if (kind == "AssignExpr" || kind == "PostfixExpr") { return update(b, id, kind == "PostfixExpr"); }
     if (kind == "MemberExpr" || kind == "IndexExpr" || kind == "Identifier" ||
         (kind == "UnaryExpr" && textOf(t, id, "op") == "*")) {
@@ -410,12 +421,15 @@ import compiler.ast.Tree;
     if (kind == "ListNode") {
         let array = typeAt(b.m, ty);
         let node = astNode(t, id);
-        if (array.kind != "array" || node.count != array.extent) {
+        let dims = axes(arrayShape(array.name));
+        if (array.kind != "array" || toString(node.count) != dims.getOr(0, "")) {
             return fail(b, id, "Invalid array shape");
         }
         for (let i = 0; i < node.count; i++) {
             let item = astAt(t, id, i);
-            let element = operand(b, item.child, array.element);
+            let element = 0;
+            if (dims.size() > 1) { element = expression(b, item.child); }
+            else { element = operand(b, item.child, array.element); }
             if (element == 0 || !args.push(element)) { return 0; }
         }
         return emit(b, id, "array", ty, 0, args);
@@ -501,7 +515,7 @@ import compiler.ast.Tree;
 
 @private func signature(b: Builder, id: Int) -> Bool {
     let t = b.a.tree;
-    let name = annotation(t, id, "result");
+    let name = signatureType(b.a, id, "result");
     if (kindOf(t, id) == "LambdaExpr") {
         let parts = fnParts(b.a.types.getOr(id, ""));
         name = parts.getOr(parts.size() - 1, "");
@@ -545,6 +559,17 @@ import compiler.ast.Tree;
     let t = b.a.tree;
     let kind = kindOf(t, id);
     let args = makeIRIds();
+    let action = id;
+    if (kind == "DeferStmt") { action = childOf(t, id, "action"); }
+    if (kindOf(t, action) == "DeleteArrayStmt") {
+        args.push(expression(b, childOf(t, action, "target")));
+        let freed = emit(b, action, "freeArray", resolveType(b.m, b.a, action, "Int"), 0, args);
+        let cleanup = makeIRIds();
+        cleanup.push(freed);
+        let op = "discard";
+        if (kind == "DeferStmt") { op = "defer"; }
+        return emit(b, id, op, resolveType(b.m, b.a, id, "Void"), 0, cleanup);
+    }
     if (kind == "MatchStmt") { return matchValue(b, fn, id, true); }
     if (kind == "DeleteStmt") {
         let decl = b.a.bindings.getOr(childOf(t, id, "target"), 0);
@@ -601,9 +626,14 @@ import compiler.ast.Tree;
 
         let ty = resolveType(b.m, b.a, id, b.a.types.getOr(id, ""));
         if (ty == 0) { return 0; }
-        if (init != 0) {
+        if (init == 0 && trackedLength(b.a.types.getOr(id, "")) > 0) {
+            let info = typeAt(b.m, ty);
+            let element = arrayElement(info.name);
+            if (element != "Int" && element != "Bool") { return fail(b, id, "Unsupported uninitialized array"); }
+            args.push(emit(b, id, "emptyArray", ty, 0, makeIRIds()));
+        } else if (init != 0) {
             let v = 0;
-            if (kindOf(t, init) == "NewExpr") {
+            if (kindOf(t, init) == "NewExpr" && childOf(t, init, "dimensions") == 0) {
                 let ptr = typeAt(b.m, ty);
                 let element = typeAt(b.m, ptr.element);
                 if (element.kind == "union") {

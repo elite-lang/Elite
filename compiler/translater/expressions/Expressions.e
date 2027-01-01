@@ -188,7 +188,7 @@ import std.strings;
     let start = s.locals.size();
     for (let i = 0; i < params.size(); i++) {
         let param = params.getOr(i, 0);
-        let ty = substitute(s, annotation(t, param, "type"));
+        let ty = substitute(s, signatureType(s.analysis, param, "type"));
         let hint = context.getOr(i, "");
         if (ty == "_") { ty = hint; }
         if (ty == "" || ty == "_") { return reject(s, param, "Cannot infer lambda parameter"); }
@@ -231,7 +231,7 @@ import std.strings;
 // Speculation must not publish bindings, diagnostics or nested instances.
 @private func tryArgument(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
-    let trial = Analysis(makeCaptureLayouts(), a.meta, a.names, a.rules, makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
+    let trial = Analysis(a.cells, makeCaptureLayouts(), a.meta, a.names, a.rules, makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
                          a.bindings.clone(), a.functions, a.records, a.layouts, a.constants, makeIssues());
     let probe = Scope(trial, s.unit, s.visible, s.locals.clone(), s.assigned.clone(), s.result, s.inference, true, s.loops, s.arguments, s.hints.clone());
     let ty = inferExpected(probe, id, expected);
@@ -246,7 +246,7 @@ import std.strings;
     let kind = kindOf(a.tree, arg);
     if (kind == "LambdaExpr") { return; }
     if (kind != "CallExpr" || !s.inference) { inferExpr(s, arg); return; }
-    let nested = Analysis(a.captures, a.meta, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
+    let nested = Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
                           a.bindings, a.functions, a.records, a.layouts, a.constants, makeIssues());
     let inner = Scope(nested, s.unit, s.visible, s.locals, s.assigned, s.result,
                       s.inference, s.checking, s.loops, s.arguments, s.hints);
@@ -296,11 +296,11 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     let fixed = makeTypeArgs();
     let defaults = 0;
     let bad = Candidate(-1, "", makeTypeArgs());
-    let result = annotation(t, fn, "result");
+    let result = signatureType(a, fn, "result");
     let penalty = 0;
     for (let i = 0; i < params.size(); i++) {
         let param = params.getOr(i, 0);
-        let target = annotation(t, param, "type");
+        let target = signatureType(a, param, "type");
         if (target == "Type" && !a.names.metadata.contains(fn)) {
             let key = declName(t, param);
             let rule = constraintName(t, param);
@@ -949,7 +949,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (params.size() == args.size()) {
             for (let i = 0; i < args.size(); i++) {
                 let arg = args.getOr(i, 0);
-                let target = annotation(t, params.getOr(i, 0), "type");
+                let target = signatureType(a, params.getOr(i, 0), "type");
                 if (kindOf(t, arg) == "IntLiteral" && numericWidth(target) > 0 && !floating(target)
                     && argumentCost(s, arg, a.types.getOr(arg, ""), target) < 0) {
                     return reject(s, id, "Integer literal out of range");
@@ -966,7 +966,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     let selectedParams = parameters(t, selected);
     let used = 0;
     for (let i = 0; i < selectedParams.size() && used < selectedArgs.size(); i++) {
-        let formal = annotation(t, selectedParams.getOr(i, 0), "type");
+        let formal = signatureType(a, selectedParams.getOr(i, 0), "type");
         if (formal == "Type" && !a.names.metadata.contains(selected)) { continue; }
         let arg = selectedArgs.getOr(used, 0);
         if (kindOf(t, arg) == "LambdaExpr" || cSignature(formal) || pendingCall(a, arg)) { inferExpected(s, arg, applyTypes(instance, formal)); }
@@ -992,6 +992,140 @@ func typeOperand(s: Scope, id: Int) -> String {
     return result;
 }
 
+@private func allocationType(s: Scope, id: Int) -> String {
+    let a = s.analysis;
+    let t = a.tree;
+    let element = substitute(s, annotation(t, id, "type"));
+    if (element == "Void" || !knownType(s, element)) { return reject(s, id, "Invalid array element type"); }
+    let node = astNode(t, id);
+    let rank = 0;
+    let shape = "";
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field == "type") { continue; }
+        if (item.field == "arguments") { return reject(s, id, "Expected array allocation"); }
+        let ty = inferExpr(s, item.child);
+        if (numericWidth(ty) == 0 || floating(ty)) { return reject(s, item.child, "Expected integer array length"); }
+        let n = constantInt(t, item.child, a.bindings, a.types);
+        if (n.ok && n.value < 0) { return reject(s, item.child, "Negative array length"); }
+        if (rank > 0) { shape = shape + ","; }
+        rank++;
+    }
+    if (rank == 0) { return reject(s, id, "Expected array allocation"); }
+    if (node.kind == "NewRows") { return "[[" + element + ";];]"; }
+    return "[" + element + ";" + shape + "]";
+}
+
+@private func cellOffset(a: Analysis, id: Int, shape: String) -> Int {
+    let t = a.tree;
+    let node = astNode(t, id);
+    let dims = axes(shape);
+    let offset = 0;
+    let axis = 0;
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field != "indices") { continue; }
+        let index = constantInt(t, item.child, a.bindings, a.types);
+        if (!index.ok || index.value < 0) { return -1; }
+        offset = offset * fixedLength(dims.getOr(axis, "")) + index.value;
+        axis++;
+    }
+    return offset;
+}
+
+@private func markCell(s: Scope, id: Int) -> Void {
+    let a = s.analysis;
+    let obj = childOf(a.tree, id, "object");
+    let decl = a.bindings.getOr(obj, 0);
+    if (!s.checking || decl == 0 || s.assigned.contains(decl)) { return; }
+    let ty = a.types.getOr(decl, "");
+    let n = trackedLength(ty);
+    if (n <= 0) { return; }
+    let offset = cellOffset(a, id, arrayShape(ty));
+    if (offset < 0 || offset >= n) { return; }
+    s.assigned.add(elementId(a, decl, offset));
+    for (let i = 0; i < n; i++) {
+        if (!s.assigned.contains(elementId(a, decl, i))) { return; }
+    }
+    s.assigned.add(decl);
+}
+
+@private func indexType(s: Scope, id: Int, writing: Bool = false) -> String {
+    let a = s.analysis;
+    let t = a.tree;
+    let base = childOf(t, id, "object");
+    let decl = localId(s, textOf(t, base, "name"), 0);
+    let partial = kindOf(t, base) == "Identifier" && decl != 0 && !s.assigned.contains(decl)
+        && trackedLength(a.types.getOr(decl, "")) > 0;
+    let obj = "";
+    if (partial) {
+        obj = identifier(s, base, false);
+        a.types.put(base, obj);
+    } else { obj = inferExpr(s, base); }
+    let node = astNode(t, id);
+    let count = node.count - 1;
+    let element = arrayElement(obj);
+    if (obj == "String" || obj == "Fields") {
+        let pos = childOf(t, id, "indices");
+        let index = inferExpr(s, pos);
+        if (count != 1 || numericWidth(index) == 0 || floating(index)) { return reject(s, id, "Expected integer index"); }
+        if (obj == "Fields") {
+            if (outsideBounds(t, pos, fieldExtent(s, base))) { return reject(s, pos, "Field index out of bounds"); }
+            return "Field";
+        }
+        let size = -1;
+        if (kindOf(t, base) == "StringLiteral") { size = len(textOf(t, base, "value")); }
+        if (outsideBounds(t, pos, size)) { return reject(s, id, "String index out of bounds"); }
+        return "UInt8";
+    }
+    if (element == "") { return reject(s, id, "Expected array"); }
+    let shape = arrayShape(obj);
+    let dims = axes(shape);
+    let nested = count > 1 && dims.size() == 1 && arrayElement(element) != "";
+    if (!nested && count != 1 && count != dims.size()) { return reject(s, id, "Array index rank mismatch"); }
+    let axis = 0;
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field != "indices") { continue; }
+        let ty = inferExpr(s, item.child);
+        if (numericWidth(ty) == 0 || floating(ty)) { return reject(s, item.child, "Expected integer index"); }
+        let index = constantInt(t, item.child, a.bindings, a.types);
+        let limit = fixedLength(shape);
+        if (!nested && count > 1) { limit = fixedLength(dims.getOr(axis, "")); }
+        if (index.ok && (index.value < 0 || (limit >= 0 && index.value >= limit))) {
+            return reject(s, id, "Array index out of bounds");
+        }
+        axis++;
+        if (nested && axis < count) {
+            shape = arrayShape(element);
+            element = arrayElement(element);
+            if (element == "") { return reject(s, id, "Array index rank mismatch"); }
+        }
+    }
+    if (s.checking && partial && !writing && !s.assigned.contains(decl)) {
+        let offset = cellOffset(a, id, shape);
+        if (offset < 0 || !s.assigned.contains(elementId(a, decl, offset))) {
+            return reject(s, id, "possibly uninitialized read of " + declName(t, decl));
+        }
+    }
+    return element;
+}
+
+@private func writableIndex(s: Scope, target: Int) -> Bool {
+    let a = s.analysis;
+    let t = a.tree;
+    let root = target;
+    while (kindOf(t, root) == "IndexExpr") {
+        root = childOf(t, root, "object");
+        let owner = a.types.getOr(root, "");
+        if (owner == "String") { return false; }
+        if (heapArray(owner)) { return true; }
+    }
+    let decl = a.bindings.getOr(root, 0);
+    return kindOf(t, root) == "Identifier" && kindOf(t, decl) == "VarDecl"
+        && kindOf(t, childOf(t, decl, "type")) != "ConstType";
+}
+
 @private func assignElement(s: Scope, id: Int, element: String, op: String, value: Int) -> String {
     let assigned = inferExpected(s, value, element);
     if (op != "=") { assigned = binaryType(op[0:len(op) - 1], element, assigned, s.inference); }
@@ -1007,21 +1141,15 @@ func typeOperand(s: Scope, id: Int) -> String {
     let op = textOf(t, id, "op");
     let value = childOf(t, id, "value");
     if (kindOf(t, target) == "IndexExpr" && kindOf(t, childOf(t, target, "object")) != "MemberExpr") {
-        let element = inferExpr(s, target);
-        let base = childOf(t, target, "object");
-        while (kindOf(t, base) == "IndexExpr" || kindOf(t, base) == "MemberExpr") {
-            if (kindOf(t, base) == "MemberExpr") {
-                let field = a.bindings.getOr(childOf(t, base, "member"), 0);
-                if (field == 0 || kindOf(t, childOf(t, field, "type")) == "ConstType") { return reject(s, base, "Invalid assignment"); }
-            }
-            base = childOf(t, base, "object");
-        }
-        let decl = a.bindings.getOr(base, 0);
-        if (kindOf(t, base) != "Identifier" || kindOf(t, decl) != "VarDecl"
-            || arrayElement(a.types.getOr(childOf(t, target, "object"), "")) == "") {
-            return reject(s, target, "Invalid assignment");
-        }
-        return assignElement(s, id, element, op, value);
+        let itemType = indexType(s, target, op == "=");
+        a.types.put(target, itemType);
+        if (!writableIndex(s, target)) { return reject(s, target, "Invalid assignment"); }
+        let right = inferExpected(s, value, itemType);
+        if (op != "=") { right = binaryType(op[0:len(op) - 1], itemType, right, s.inference); }
+        if (right == "") { return reject(s, id, "Invalid assignment"); }
+        requireType(s, value, right, itemType, "Invalid assignment");
+        markCell(s, target);
+        return itemType;
     }
     let projection = target;
     let indexed = kindOf(t, target) == "IndexExpr" && op == "=";
@@ -1149,7 +1277,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (expected == "Float32") { return expected; }
         return "Float";
     }
-    if (kind == "NewExpr") {
+    if (kind == "NewExpr" && childOf(t, id, "dimensions") == 0) {
         let ty = annotation(t, id, "type");
         if (kindOf(t, recordFor(s, ty)) != "UnionDecl") {
             let init = childOf(t, id, "arguments");
@@ -1170,18 +1298,33 @@ func typeOperand(s: Scope, id: Int) -> String {
     if (kind == "ListNode") {
         let node = astNode(t, id);
         let element = arrayElement(expected);
+        let fixed = element != "" && !heapArray(expected);
+        let rectangular = false;
+        if (fixed) {
+            let shape = arrayShape(expected);
+            let dims = axes(shape);
+            let first = dims.getOr(0, "");
+            if (first != toString(node.count)) {
+                if (mentions(expected, "_")) { return reject(s, id, "Partial type mismatch"); }
+                return reject(s, id, "Array length mismatch");
+            }
+            rectangular = dims.size() > 1;
+            if (rectangular) { element = "[" + element + ";" + shape[len(first) + 1:len(shape)] + "]"; }
+        }
         if (element == "_") { element = ""; }
         for (let i = 0; i < node.count; i++) {
             let item = astAt(t, id, i);
+            if (rectangular && kindOf(t, item.child) != "ListNode") { return reject(s, item.child, "Expected nested array"); }
             let actual = inferExpected(s, item.child, element);
-            if (element == "") { element = actual; }
+            if (element == "" || (mentions(element, "_") && matchShape(makeTypeArgs(), element, actual))) { element = actual; }
             else if (argumentCost(s, item.child, actual, element) < 0) {
                 return reject(s, item.child, "Array element type mismatch");
             }
         }
-        if (element == "" || element == "Void" || (arrayElement(element) != "" && arrayElement(expected) == "")) {
+        if (element == "" || element == "Void") {
             return reject(s, id, "Cannot infer array element type");
         }
+        if (rectangular) { return "[" + arrayElement(element) + ";" + arrayShape(expected) + "]"; }
         return "[" + element + ";" + toString(node.count) + "]";
     }
     if (kind == "SliceExpr") {
@@ -1193,50 +1336,8 @@ func typeOperand(s: Scope, id: Int) -> String {
         }
         return "String";
     }
-    if (kind == "IndexExpr") {
-        let obj = inferExpr(s, childOf(t, id, "object"));
-        let pos = childOf(t, id, "indices");
-        let index = inferExpr(s, pos);
-        let node = astNode(t, id);
-        if (node.count > 2 && arrayElement(obj) != "") {
-            let ty = obj;
-            for (let i = 0; i < node.count-1; i++) {
-                let key = astGet(t, id, "indices", i).child;
-                let element = arrayElement(ty);
-                if (element == "") { return reject(s, key, "Wrong array rank"); }
-                if (i > 0) { index = inferExpr(s, key); }
-                if (numericWidth(index) == 0 || floating(index)) { return reject(s, key, "Expected integer index"); }
-                let length = parseInt(ty[len(element)+2:len(ty)-1]);
-                if (length.ok && outsideBounds(t, key, length.value)) { return reject(s, key, "Array index out of bounds"); }
-                ty = element;
-            }
-            return ty;
-        }
-        if (node.count != 2 || numericWidth(index) == 0 || floating(index)) { return reject(s, id, "Expected integer index"); }
-        let base = childOf(t, id, "object");
-        if (obj == "String") {
-            let size = -1;
-            if (kindOf(t, base) == "StringLiteral") { size = len(textOf(t, base, "value")); }
-            if (outsideBounds(t, pos, size)) { return reject(s, id, "String index out of bounds"); }
-            return "UInt8";
-        }
-        if (obj == "Fields") {
-            if (outsideBounds(t, pos, fieldExtent(s, base))) { return reject(s, pos, "Field index out of bounds"); }
-            return "Field";
-        }
-        let element = arrayElement(obj);
-        if (element == "") { return reject(s, id, "Expected array"); }
-        if (arrayElement(element) != "") {
-            // A single index into a rectangular array is a flat offset.
-            while (arrayElement(element) != "") { element = arrayElement(element); }
-            return element;
-        }
-        let length = parseInt(obj[len(element) + 2:len(obj) - 1]);
-        if (length.ok && outsideBounds(t, pos, length.value)) {
-            return reject(s, id, "Array index out of bounds");
-        }
-        return element;
-    }
+    if (kind == "IndexExpr") { return indexType(s, id); }
+    if (kind == "NewExpr" || kind == "NewRows") { return allocationType(s, id); }
     if (kind == "IfExpr") {
         let test = childOf(t, id, "condition");
         if (inferExpr(s, test) != "Bool") { return reject(s, test, "Expected Bool"); }
@@ -1246,7 +1347,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         let no = inferExpected(right, childOf(t, id, "elseValue"), expected);
         for (let i = 0; i < s.locals.size(); i++) {
             let decl = s.locals.getOr(i, 0);
-            if (left.assigned.contains(decl) && right.assigned.contains(decl)) { s.assigned.add(decl); }
+            joinAssigned(s, decl, left.assigned, right.assigned, false, false);
         }
         let joined = commonType(yes, no, s.inference);
         if (joined == "") { return reject(s, id, "Incompatible branch types"); }
@@ -1422,11 +1523,11 @@ func inferExpected(s: Scope, id: Int, expected: String) -> String {
         let bound = makeTypeArgs();
         for (let j = 0; j < params.size(); j++) {
             let p = params.getOr(j, 0);
-            let ty = annotation(t, p, "type");
+            let ty = signatureType(a, p, "type");
             if (ty == "Type" && !a.names.metadata.contains(fn)) { bound.put(declName(t, p), ""); }
             else { parts.push(ty); }
         }
-        parts.push(annotation(t, fn, "result"));
+        parts.push(signatureType(a, fn, "result"));
         let signature = appliedName(parts, "Fn");
         if (familyName(expected) == "CFn") {
             if (hasModifier(t, fn, "$variadic")) { continue; }

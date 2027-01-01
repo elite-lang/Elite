@@ -1,4 +1,5 @@
 import compiler.codegen.llvm.Run;
+import compiler.codegen.Arrays;
 import compiler.codegen.llvm.Scalar;
 import compiler.analysis.dataflow;
 import compiler.ir.flow;
@@ -173,6 +174,7 @@ struct ScalarOptions {
 // Keep the direct builder for scalar modules. Import the verified textual
 // lowering when globals, runtime helpers or wide values are needed.
 @private func needsText(program: ScalarProgram) -> Bool {
+    if (usesArrays(program)) { return true; }
     for (let i = 0; i < program.bodies.size(); i++) {
         if (program.externals.getOr(i, "") != "") { return true; }
         let f = program.bodies.getOr(i, scalarFlow());

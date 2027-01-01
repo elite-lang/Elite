@@ -55,7 +55,9 @@ struct Names {
     let imports: TypeArgs;
 }
 
+specialize ElementIds = std.Map(String, Int);
 struct Analysis {
+    let cells: ElementIds;
     let captures: CaptureLayouts;
     let meta: MetaStore;
     let names: Names;
@@ -76,5 +78,5 @@ struct Analysis {
 func analysis(tree: AstTree) -> Analysis {
     let meta = MetaStore(makeAssigned(), makeFolded(), makeMetaObjects(), makeAssigned(), makeFieldLists(), makeNodeTypes(), makeTypeArgs());
     let names = Names(makeIntegerValues(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs());
-    return Analysis(makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
+    return Analysis(makeElementIds(), makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }

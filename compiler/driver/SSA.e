@@ -28,7 +28,7 @@ import std.strings;
     if (inst.op == "Extract") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
     if (inst.op == "int64") { return " " + wideText(UInt64(wideLiteral(inst))); }
     if (inst.op == "Length" || inst.op == "Count" || inst.op == "Extend") { return " %" + toString(inst.left); }
-    if (inst.op == "Strings" || inst.op == "Slice" || inst.op == "Pack" || inst.op == "DirectCall" || inst.op == "IndirectCall" || inst.op == "Closure") {
+    if (arraySignature(inst.op) != "" || inst.op == "Strings" || inst.op == "Slice" || inst.op == "Pack" || inst.op == "DirectCall" || inst.op == "IndirectCall" || inst.op == "Closure") {
         if (inst.op == "DirectCall" || inst.op == "Closure") { text = " @" + toString(inst.left); }
         if (inst.op == "IndirectCall") { text = " %" + toString(inst.left); }
         for (let i = 0; i < inst.arguments.size(); i++) {
@@ -53,7 +53,7 @@ import std.strings;
         if (declName(a.tree, fn) != "main") { continue; }
         let file = files.getOr(fileOf(a.tree, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
         if (file.path != root && !(directory && parentPath(file.path) == root)) { continue; }
-        if (entry != 0 || parameters(a.tree, fn).size() != 0 || annotation(a.tree, fn, "result") != "Int") {
+        if (entry != 0 || parameters(a.tree, fn).size() != 0 || signatureType(a, fn, "result") != "Int") {
             eprintln(locationOf(a, files, fn) + ": expected one func main() -> Int");
             return 1;
         }
@@ -90,7 +90,7 @@ import std.strings;
         let fn = work.getOr(i, 0);
         collectRuntime(a, childOf(a.tree, fn, "body"), live, work);
     }
-    return Analysis(a.captures, a.meta, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
+    return Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
                     a.bindings, work, a.records, a.layouts, a.constants, a.issues);
 }
 

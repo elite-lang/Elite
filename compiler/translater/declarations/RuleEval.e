@@ -500,6 +500,14 @@ struct RuleFrame {
         } else if (kind == "VarDecl" || kind == "ConstDecl") {
             let value = expression(f, childOf(t, id, "initializer"));
             let ty = annotation(t, id, "type");
+            // The evaluator stores rectangular literals as nested rows in a flat arena.
+            if (value.text == "array" && kindOf(t, childOf(t, id, "type")) == "RectArrayType") {
+                let dims = axes(arrayShape(ty));
+                ty = arrayElement(ty);
+                for (let i = dims.size()-1; i >= 0; i--) {
+                    ty = "[" + ty + ";" + dims.getOr(i, "") + "]";
+                }
+            }
             if (ty != "" && ty != value.kind) { return invalid(f, id, "Predicate initializer mismatch"); }
             f.locals.put(declName(t, id), value);
         } else if (kind == "IfStmt") {
@@ -624,7 +632,7 @@ func resolveAnnotations(s: Scope, root: Int) -> Void {
             break;
         }
     }
-    if (kind == "ArrayType") {
+    if (kind == "ArrayType" && a.meta.folded.size() > 0) {
         let size = childOf(t, id, "size");
         if (kindOf(t, size) != "IntLiteral" && size != 0) {
             let n = evaluateConstant(s, size);
