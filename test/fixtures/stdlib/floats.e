@@ -12,5 +12,9 @@ func main() -> Int {
     if (!again.ok || again.value != parsed.value) { return 6; }
     let third = parseFloat(toString(0.1));
     if (!third.ok || third.value != 0.1) { return 7; }
+    if (!isFinite(1.5) || isNaN(1.5) || isInf(1.5)) { return 8; }
+    let nan = 0.0 / 0.0;
+    let inf = 1.0 / 0.0;
+    if (!isNaN(nan) || isFinite(nan) || !isInf(inf) || isFinite(inf)) { return 9; }
     return 42;
 }

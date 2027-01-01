@@ -58,5 +58,20 @@ func main() -> Int {
     let vacant = readFileBytes("empty-bytes");
     let vacantBytes = vacant.bytes;
     if (!vacant.ok || vacantBytes.size() != 0) { return 24; }
+
+    let text = fromString("A");
+    if (text.size() != 1 || text.get(0) != 65) { return 25; }
+    let decoded = toString(text);
+    if (!decoded.ok || decoded.text != "A") { return 26; }
+    let withNul = bytes();
+    if (!withNul.append(65) || !withNul.append(0) || toString(withNul).ok) { return 27; }
+    if (toHex(text) != "41" || toHex(bytes()) != "") { return 28; }
+    let parsed = parseHexBytes("00ff");
+    let parsedBytes = parsed.value;
+    if (!parsed.ok || parsedBytes.size() != 2 || parsedBytes.get(0) != 0 || parsedBytes.get(1) != 255) { return 29; }
+    let odd = parseHexBytes("abc");
+    if (odd.ok || odd.error != 2) { return 30; }
+    let bad = parseHexBytes("zz");
+    if (bad.ok || bad.error != 2 || bad.position != 0) { return 31; }
     return 42;
 }

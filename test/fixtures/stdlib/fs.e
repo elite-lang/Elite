@@ -35,5 +35,24 @@ func main() -> Int {
     let empty = listDirectory(src);
     if (!empty.ok || empty.count != 0 || snapshot.entryName(2) != "z.test.e") { return 14; }
     if (!removePath(src).ok || removePath(src).ok || fileInfo(file).ok || fileSize(file).ok) { return 15; }
+    if (exists("tree")) {
+        if (!removeTree("tree").ok) { return 21; }
+    }
+    let tree = joinPath("tree", "sub");
+    if (!createDirectories(tree).ok || !writeFile(joinPath(tree, "a"), "x")) { return 22; }
+    if (!removeTree("tree").ok || exists("tree") || removeTree("tree").ok) { return 23; }
+    let hostTemp = tempDir();
+    if (!hostTemp.ok || hostTemp.path == "") { return 24; }
+    let scratch = createTempDirectory("elite-fs-");
+    if (!scratch.ok || !isDirectory(scratch.path)) { return 25; }
+    if (!writeFile(joinPath(scratch.path, "m"), "t") || !removeTree(scratch.path).ok || exists(scratch.path)) { return 26; }
+    if (createTempDirectory("a/b").ok) { return 27; }
+    let stamp = modifiedTime("pkg");
+    if (!stamp.ok || stamp.seconds <= Int64(0) || modifiedTime("missing-mtime").ok) { return 28; }
+    let origin = currentDir();
+    if (!origin.ok || !createDirectories("cwd-probe").ok || !changeCurrentDir("cwd-probe").ok) { return 29; }
+    if (!currentDir().ok || fileName(currentDir().path) != "cwd-probe") { return 30; }
+    if (!changeCurrentDir(origin.path).ok || fileName(currentDir().path) == "cwd-probe") { return 31; }
+    if (!removeTree("cwd-probe").ok) { return 32; }
     return 42;
 }

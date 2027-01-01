@@ -47,6 +47,15 @@ func main() -> Int {
     let over64 = parseInt64("9223372036854775808");
     if (over64.ok || over64.error != 3) { return 28; }
     if (parseInt64("+42").value != Int64(42) || parseInt64("-").ok) { return 29; }
+    let detail = parseIntDetail("12x");
+    if (detail.ok || detail.error != 2 || detail.position != 2) { return 41; }
+    if (parseIntDetail("").error != 1 || parseIntDetail("2147483648").error != 3) { return 47; }
+    if (!parseIntDetail("-7").ok || parseIntDetail("-7").value != -7) { return 43; }
+    let formatted = stringList();
+    if (!formatted.push("Elite") || !formatted.push("42") || format("{} {}", formatted) != "Elite 42") { return 44; }
+    if (format("{{{}}}", formatted) != "") { return 45; }
+    let one = stringList();
+    if (!one.push("ok") || format("{{{}}}", one) != "{ok}") { return 46; }
 
     let maxu = parseUInt64("18446744073709551615");
     if (!maxu.ok || maxu.value != UInt64(18446744073709551615)) { return 30; }

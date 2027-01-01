@@ -97,6 +97,16 @@ template Deque(T: Type) {
         return copy;
     }
 
+    func cloneWith(q: Self, copyValue: Fn(T, T)) -> Self {
+        let snapshot = clone(q);
+        let copy = makeSelf();
+        reserve(copy, size(snapshot));
+        for (let i = 0; i < size(snapshot); i++) {
+            pushBack(copy, copyValue(snapshot.state.slots[__index(snapshot, i)].box.value));
+        }
+        return copy;
+    }
+
     lifecycle @__retain = onBindingCopied(exclusive, 0);
     lifecycle @__release = onScopeExit(exclusive, 0);
     @__retain func __share(q: Self) -> Void { q.state.refs += 1; }

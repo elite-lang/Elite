@@ -28,8 +28,10 @@ func main() -> Int {
 | [std.math](../library/std/modules/math.e) | `min(a, b)`、`max(a, b)`、`clamp(x, low, high)` | Int 与 Float 各有重载。调用者保证 low ≤ high。Float 比较遵循 IEEE：与 NaN 比较为假 |
 | std.math | `abs(x)`、`gcd(a, b)` | Int 的 abs 与 gcd 返回非负 Int64，可表示最小 Int 的绝对值。gcd(0, 0) 为 0。Float 的 abs 返回 Float |
 | std.math | `parseFloat(s)`、`toString(x)` | 解析十进制或科学计数 Float，拒绝空串、首尾空白和多余字符。读取前检查 `.ok`。`toString(Float)` 使用可往返的最短格式 |
+| std.math | `isFinite(x)`、`isNaN(x)`、`isInf(x)` | 判断 Float 是否有限、是否为 NaN、是否为无穷 |
 | [std.strings](../library/std/modules/strings.e) | `startsWith(s, prefix)`、`endsWith(s, suffix)`、`trim(s)` | 前后缀按字节比较，trim 去除两端 ASCII 空白 |
-| std.strings | `parseInt(s)`、`toString(n)` | 有符号十进制 Int。解析允许一个前导正负号，拒绝空串、空白、溢出和多余字符。读取结果前检查 `.ok`，成功时取 `.value` |
+| std.strings | `parseInt(s)`、`parseIntDetail(s)`、`toString(n)` | 有符号十进制 Int。解析允许一个前导正负号，拒绝空串、空白、溢出和多余字符。`parseInt` 读取前检查 `.ok`。`parseIntDetail` 失败时 `.error` 为 1 空串、2 非法、3 溢出，`.position` 为字节位置 |
+| std.strings | `format(pattern, values)` | 按顺序把 `{}` 换成 StringList 中的值。`{{` 与 `}}` 输出单个花括号。占位符数量不匹配时返回空串 |
 | std.strings | `isDigit`、`isAlpha`、`isAlnum`、`isSpace`、`isHexDigit`、`isIdentStart`、`isIdentContinue`、`hexDigit` | 按 ASCII 字节分类。`hexDigit` 返回 0–15，非法字节返回 -1。标识符以字母或 `_` 开头，后续还可含数字 |
 | std.strings | `contains`、`find`、`rfind`、`compare` | 按字节搜索和比较。`find`/`rfind` 找不到时返回 -1。空模式匹配起始位置。`compare` 按字典序返回负、零或正 |
 | std.strings | `split(s, sep)`、`join(parts, sep)`、`replace(s, from, to)` | `split` 返回 `StringList`，用 `size()` 和 `getOr(i, fallback)` 读取。空分隔符得到原串。`replace` 替换全部匹配，空 `from` 保持原串 |
@@ -66,7 +68,8 @@ func main() -> Int {
 
 **StringBuilder**　`stringBuilder()` 创建可增长字节缓冲区。赋值共享状态，`clone()` 复制当前内容并独立管理。最后一个持有者离开作用域时释放缓冲区。
 
-- `append(text)`、`append(v)`、`appendByte(n)`、`appendInt(n)`、`appendInt64(n)` 成功返回 true。拒绝无效视图、长度溢出和 1 至 255 以外的字节值。整数以十进制直接写入缓冲区。二进制数据请使用文件字节接口。
+- `append(text)`、`append(v)`、`appendByte(n)`、`appendInt(n)`、`appendInt64(n)` 成功返回 true。`appendByte` 接受 0 至 255。拒绝无效视图、长度溢出和范围外的字节。整数以十进制直接写入缓冲区。
+- 缓冲区含 NUL 时 `toString()` 返回空串。`builderText(b)` 在不含 NUL 时得到文本，含 NUL 时 `.ok` 为 false。二进制数据请使用 `Bytes`。
 - `size()` 返回已用字节数，`capacity()` 返回容量，`reserve(n)` 按需扩容，负数返回 false。`clear()` 保留容量。
 - `toString()` 得到不可变快照，后续修改不影响它。字符串仍会驻留到进程退出，建议在完成拼接时才取快照。要浏览快照可调用 `view(b.toString())`。
 
@@ -95,6 +98,8 @@ func main() -> Int {
 - `get(i)` 返回 0 至 255，越界返回 -1。`set(i, byte)` 要求下标有效且字节在 0 至 255。
 - `append(byte)` 允许 0。`append(other)` 追加另一段字节。失败返回 false。
 - `copy()` 复制全部内容。`copy(start, end)` 与 `slice(start, end)` 复制左闭右开区间，非法区间得到空缓冲区。切片是独立副本，不借用可变存储。
+- `fromString(text)` 按字节复制字符串。`toString(b)` 在缓冲区不含 NUL 时得到 TextBytes；含 NUL 时 `ok` 为 false。
+- `toHex(b)` 输出小写十六进制。`parseHexBytes(text)` 要求偶数个十六进制数字，成功时 `value` 为 Bytes。奇数长度或非法字符时 `error` 为 2，并给出字节 `position`。
 - 文件读写见 `std.io` 的 `readBytes`、`writeBytes`、`readFileBytes` 和 `writeFileBytes`。不要把可能含 NUL 的数据放进 String。
 
 ## 文件系统
@@ -110,8 +115,12 @@ func main() -> Int {
 | `exists(path)`、`isFile(path)`、`isDirectory(path)`、`isSymlink(path)` | 前三者跟随链接，最后一项也能识别失效链接。查询失败返回 false |
 | `fileInfo(path, follow = true)`、`fileSize(path)` | 文件信息包含 regular、directory、symlink。大小以 Int64 字节数 bytes 表示 |
 | `listDirectory(path)` | 只列一层，按文件名字节序排序。检查 ok 后用 size() 和 entryName(i) 读取，越界返回空串。快照包含链接与目录，创建后不随磁盘变化 |
-| `walkDirectory(path)` | 递归列出相对路径，按字节序排序。不跟随目录符号链接。一层快照仍用 listDirectory |
+| `walkDirectory(path)` | 递归列出相对路径，按字节序排序。不跟随目录符号链接。不可读的子目录会跳过。一层快照仍用 listDirectory |
+| `modifiedTime(path)` | 返回 FileTime。成功时 `seconds` 为 Unix 纪元以来的修改时间秒数 |
 | `createDirectories(path)`、`removePath(path)` | 递归创建目录，已有目录也成功。删除仅作用于单个文件、链接或空目录，目标不存在时失败 |
+| `removeTree(path)` | 递归删除文件、链接或目录。目标不存在或路径为空时失败。删除符号链接时去掉链接本身 |
+| `tempDir()`、`createTempDirectory(prefix)` | 返回宿主临时目录，或在其中创建唯一目录。空前缀使用 `elite-`。前缀不能包含路径分隔符 |
+| `changeCurrentDir(path)` | 改变当前工作目录。失败时返回宿主错误码 |
 | `copyFile(source, target)`、`renamePath(source, target)` | 复制不会覆盖已有目标。重命名遵循宿主规则，在部分平台会替换目标 |
 
 文件操作的结果记录提供 `.ok` 与 `.code`。成功时 code 为 0，失败时为宿主错误码，不应假定不同平台的错误码一致。目录快照共享所有权并自动释放。路径使用通用分隔符 `/`。根目录检查只反映查询时的文件系统状态，不能防止检查后符号链接被替换。
@@ -182,11 +191,12 @@ func main() -> Int {
 
 | 声明右侧 | 假设左侧名为 X，如何构造 | 操作 |
 |---|---|---|
-| `std.Vector(T)` | `makeX()` | size、capacity、reserve、push、pop、insert、set、getOr、frontOr、backOr、removeAt、eraseIf、clear、clone、cloneWith |
+| `std.Vector(T)` | `makeX()` | size、capacity、reserve、push、pop、insert、set、getOr、frontOr、backOr、removeAt、eraseIf、any、all、filter、clear、clone、cloneWith |
 | `std.HashMap(K, V)` | `makeX()` | size、capacity、reserve、put、getOr、keyOr、valueOr、contains、erase、clear、clone、cloneWith |
-| `std.HashSet(K)` | `makeX()` | size、capacity、reserve、add、getOr、contains、erase、clear、clone |
+| `std.HashSet(K)` | `makeX()` | size、capacity、reserve、add、getOr、contains、erase、unionWith、intersectWith、differenceWith、clear、clone、cloneWith |
 | `std.Map(K, V)` | `makeX()` | size、put、getOr、keyOr、valueOr、contains、erase、clear、clone、cloneWith |
-| `std.Set(K)` | `makeX()` | size、add、getOr、contains、erase、clear、clone |
+| `std.Set(K)` | `makeX()` | size、add、getOr、contains、erase、unionWith、intersectWith、differenceWith、clear、clone |
+| `std.PriorityQueue(T)` | `makeX()` | push、pop、topOr、size、clear、clone |
 | `std.Pair(T, U)` | `X(first, second)` | 读取字段 first 和 second |
 | `std.Option(T)` | `someX(value)`、`noneX()` | isSome、getOr |
 | `std.Result(T, U)` | `okX(value)`、`errX(error)` | isOk、isError、valueOr、errorOr |
@@ -237,7 +247,11 @@ func main() -> Int {
 
 `getEnv(name)` 返回 EnvValue。缺失的名字 `ok` 为 false；已设置的空值 `ok` 为 true 且 `value` 为空串。
 
-`run(program)` 按 PATH 查找并启动进程，等待结束后返回 ProcessStatus。`command(program)` 创建参数列表，`addArg` 追加 argv 项，再 `run(command)`。不经过 shell，参数按原样传递。成功启动并等到退出时 `ok` 为 true，`status` 为退出码；被信号终止时 `status` 为 128 加信号编号。启动失败时 `ok` 为 false，`code` 为宿主错误码。子进程继承标准输入、输出和错误。Command 赋值共享状态。
+`run(program)` 按 PATH 查找并启动进程，等待结束后返回 ProcessStatus。`command(program)` 创建参数列表，`addArg` 追加 argv 项，再 `run(command)`。不经过 shell，参数按原样传递。成功启动并等到退出时 `ok` 为 true，`status` 为退出码；被信号终止时 `status` 为 128 加信号编号。启动失败时 `ok` 为 false，`code` 为宿主错误码。`run` 让子进程继承标准输入、输出和错误。Command 赋值共享状态。
+
+`capture(command)` 或 `capture(program)` 同样等待子进程结束，并把标准输出和标准错误读入 CaptureResult 的 `stdout` 与 `stderr`（均为 `Bytes`，可含 NUL）。成功启动时 `ok` 为 true，即使退出码非零。启动或读取失败时 `ok` 为 false。
+
+`setCwd(command, path)` 设置子进程工作目录。`setEnv(command, name, value)` 覆盖一个环境变量，`unsetEnv(command, name)` 从子进程环境中去掉该名字。`setInput(command, data)` 把 `Bytes` 写入子进程标准输入，写完后关闭该管道。未设置时，工作目录、环境和标准输入都继承父进程。
 
 `eprint(text)` 和 `eprintln(text)` 写入并刷新标准错误流，后者追加换行。两者返回 Bool。
 
@@ -361,7 +375,7 @@ specialize Names = std.HashSet(String);
 用 `specialize Pending = std.Deque(Int);` 声明类型，`makePending()` 创建空队列。[环形缓冲区](../library/std/templates/Deque.e)支持两端摊销常数时间插入，逻辑索引 0 始终指向队首。
 
 - `pushFront(x)`、`pushBack(x)` 插入元素。`popFront()`、`popBack()` 删除元素并返回是否成功。读取后再删除可用 `frontOr(fallback)` 或 `backOr(fallback)`。
-- `getOr(i, fallback)` 按逻辑位置读取，越界返回备用值。`set(i, x)` 替换已有元素，越界返回 false。还支持 size、capacity、reserve、clear 和 clone。赋值共享队列，clone 独立复制队列结构，嵌套元素遵循自身复制规则。
+- `getOr(i, fallback)` 按逻辑位置读取，越界返回备用值。`set(i, x)` 替换已有元素，越界返回 false。还支持 size、capacity、reserve、clear、clone 和 `cloneWith(fn)`。赋值共享队列，clone 独立复制队列结构，嵌套元素遵循自身复制规则。
 
 ### Vector 算法
 
@@ -374,9 +388,13 @@ specialize Names = std.HashSet(String);
 | `findIf(predicate)` | 首个匹配项的下标，未找到返回 -1 |
 | `countIf(predicate)` | 匹配项数量 |
 | `eraseIf(predicate)` | 删除匹配项并返回删除个数，保留其余元素的相对顺序 |
+| `any(predicate)`、`all(predicate)` | 是否存在匹配项，或是否全部匹配。空向量的 `all` 为 true |
+| `filter(predicate)` | 返回只含匹配项的新向量，原向量不变 |
 | `lowerBound(key, less)`、`upperBound(key, less)` | 在按同一严格弱序排好的向量上二分查找，分别给出等价区间的起点和排他终点，结果可等于 size() |
 
 比较器签名为 `Fn(T, T, Bool)`，谓词签名为 `Fn(T, Bool)`。
+
+`Set` 与 `HashSet` 的 `unionWith`、`intersectWith`、`differenceWith` 返回新集合，不修改原集合。`PriorityQueue` 是按 `<` 排列的最小堆，`topOr` 读取堆顶，`pop` 删除堆顶。元素类型须支持 `<`。
 
 ## 时间
 
