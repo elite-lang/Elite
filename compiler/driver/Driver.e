@@ -133,9 +133,9 @@ func runDriver() -> Int {
             if (run && count > input + 1) { first = input + 2; }
             let output = "";
             if (build) { output = argument(4).text; }
-            return processSSA(lr, bindings, entry, ScalarOptions(cmd, output, library, first));
+            return processSSA(lr, bindings, entry, ScalarOptions(cmd, output, library, first), grammar);
         }
-        return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3));
+        return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3), grammar);
     }
     if (count == 1 && cmd == "--help") {
         if (!println(usage())) { return 1; }

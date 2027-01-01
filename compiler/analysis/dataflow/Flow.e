@@ -28,7 +28,7 @@ func invalidFlow(id: Int, slot: Int, message: String) -> FlowCheck {
         if (w.kind == "Bool" && w.value != 0 && w.value != 1) { return "invalid Bool literal"; }
     }
     if (b.op == "trap") {
-        if (b.operand != -1 || b.first != -1 || b.second != -1) { return "invalid trap"; }
+        if (b.first != -1 || b.second != -1 || b.operand != -1) { return "invalid trap"; }
         return "";
     }
     if (b.op == "return") {

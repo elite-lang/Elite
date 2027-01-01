@@ -582,6 +582,21 @@ struct ArrayAccess {
 }
 
 // A compound update shares its destination with the left load only.
+// Read a local fixed-size array without duplicating the subscript expression.
+// A balanced decision tree keeps control-flow nesting logarithmic.
+@private func selectElement(p: Projection, id: Int, decl: Int, first: Int, end: Int) -> Void {
+    if (end == first + 1) { emit(p, id, "read", fieldSlot(p, decl, first)); return; }
+    let middle = (first + end) / 2;
+    emit(p, id, "read", id);
+    emit(p, id, "int", middle);
+    emit(p, id, "Less");
+    emit(p, id, "if");
+    selectElement(p, id, decl, first, middle);
+    emit(p, id, "else");
+    selectElement(p, id, decl, middle, end);
+    emit(p, id, "end");
+}
+
 @private func expression(p: Projection, key: Int, shared: Int = 0, slot: Int = 0) -> Void {
     let a = p.model;
     if (a.issues.size() != 0) { return; }
@@ -617,6 +632,11 @@ struct ArrayAccess {
         emitWide(p, id, v.literal);
         return;
     }
+    if (op == "valueBlock") {
+        for (let i = 0; i < args.size() - 1; i++) { statement(p, args.getOr(i, 0), 0, p.actions.size()); }
+        expression(p, args.getOr(args.size() - 1, 0));
+        return;
+    }
     if (op == "literal") {
         if (ty == "Int64") { emit(p, id, "int64", Int(v.literal), Int(v.literal / 4294967296)); }
         else if (ty == "Bool") { emit(p, id, "bool", Int(v.literal)); }
@@ -636,6 +656,27 @@ struct ArrayAccess {
     }
     if (op == "load" || op == "addressOf") {
         let loc = placeAt(p.module, v.place);
+        if (op == "load" && loc.kind == "index" && placeAt(p.module, loc.base).kind == "local" && (ty == "Int" || ty == "Bool")) {
+            let base = placeAt(p.module, loc.base);
+            let array = typeAt(p.module, base.ty);
+            if (base.kind != "local" || array.extent < 1 || array.extent > 256) {
+                report(a, id, "Expected a local array of 1 to 256 scalars");
+                return;
+            }
+            expression(p, loc.input);
+            emit(p, id, "write", id);
+            for (let i = 0; i < 2; i++) {
+                emit(p, id, "read", id);
+                if (i == 0) { emit(p, id, "int", 0); emit(p, id, "Less"); }
+                else { emit(p, id, "int", array.extent); emit(p, id, "GreaterEqual"); }
+                emit(p, id, "if");
+                emit(p, id, "trap");
+                emit(p, id, "else");
+                emit(p, id, "end");
+            }
+            selectElement(p, id, base.source, 0, array.extent);
+            return;
+        }
         if (op == "load" && loc.kind == "index" && ty == "String") {
             let base = placeAt(p.module, loc.base);
             let array = typeAt(p.module, base.ty);
@@ -698,7 +739,25 @@ struct ArrayAccess {
     }
     if (op == "array" || op == "Slice" || op == "construct" || op == "call" || op == "indirect" || op == "closure") {
         let arity = 0;
-        for (let i = 0; i < args.size(); i++) {
+        let start = 0;
+        let target = v.decl;
+        if (op == "indirect") {
+            let callee = valueAt(p.module, first);
+            let local = placeAt(p.module, callee.place);
+            let direct = p.fields.getOr("lambda:" + toString(local.decl), 0);
+            if (direct != 0 && callee.op == "load") {
+                target = direct;
+                start = 1;
+                let captures = a.captures.getOr(target, makeSymbols());
+                for (let i = 0; i < captures.size(); i++) {
+                    let slot = captures.getOr(i, 0);
+                    let typeId = p.module.symbols.getOr(slot, 0);
+                    let capture = typeAt(p.module, typeId);
+                    arity += transfer(p, id, fieldSlot(p, local.decl, slot), capture.name, "read", 0, typeId);
+                }
+            }
+        }
+        for (let i = start; i < args.size(); i++) {
             let arg = args.getOr(i, 0);
             expression(p, arg);
             if (op == "call" || op == "closure" || (op == "indirect" && i > 0)) {
@@ -715,7 +774,7 @@ struct ArrayAccess {
             return;
         }
         emit(p, id, "arity", arity);
-        if (op == "call") { emit(p, id, "call" + resultKind(p, id, ty), v.decl); }
+        if (op == "call" || start == 1) { emit(p, id, "call" + resultKind(p, id, ty), target); }
         else { emit(p, id, op + ty, v.decl); }
         return;
     }
@@ -788,6 +847,35 @@ struct ArrayAccess {
         emit(p, id, "return");
     } else if (kind == "init") {
         let ty = typeAt(p.module, v.ty);
+        // Expanded lambdas can capture records. Snapshot each capture at the
+        // declaration, then pass those slots to the generated direct call.
+        let init = valueAt(p.module, first);
+        let origin = astNode(a.tree, init.decl);
+        if (init.op == "closure" && origin.kind == "LambdaExpr" && origin.previous != 0) {
+            let captures = a.captures.getOr(init.decl, makeSymbols());
+            p.fields.put("lambda:" + toString(id), init.decl);
+            for (let i = 0; i < captures.size(); i++) {
+                let slot = captures.getOr(i, 0);
+                let typeId = p.module.symbols.getOr(slot, 0);
+                let capture = typeAt(p.module, typeId);
+                expression(p, init.operands.getOr(i, 0));
+                transfer(p, id, fieldSlot(p, id, slot), capture.name, "write", 0, typeId);
+            }
+            return;
+        }
+        if (ty.kind == "array" && stringCount(ty.name) == 0) {
+            let list = valueAt(p.module, first);
+            let element = typeAt(p.module, ty.element);
+            if (list.op != "array" || ty.extent > 256 || (element.name != "Int" && element.name != "Bool")) {
+                report(a, id, "Expected local scalar array");
+                return;
+            }
+            for (let i = 0; i < list.operands.size(); i++) {
+                expression(p, list.operands.getOr(i, 0));
+                emit(p, id, "write", fieldSlot(p, id, i));
+            }
+            return;
+        }
         if (p.memory.contains(toString(id))) {
             emit(p, id, "alloc*" + layout(p, id, ty.name, 0, v.ty));
             emit(p, id, "write", id);
@@ -872,8 +960,7 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
             let slot = slots.getOr(j, 0);
             let capture = typeAt(module, module.symbols.getOr(slot, 0));
             let ty = capture.name;
-            if (!flowValueType(ty)) { report(a, fn, "Unsupported capture type: " + ty); break; }
-            emit(p, fn, "param" + ty, slot);
+            transfer(p, fn, slot, ty, "param", 0, module.symbols.getOr(slot, 0));
         }
         for (let j = 0; j < item.params.size(); j++) {
             let param = item.params.getOr(j, IRField(0, "", 0));

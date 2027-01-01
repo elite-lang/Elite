@@ -136,18 +136,31 @@ import compiler.ast.Tree;
     return p;
 }
 
+@private func promotedAllocation(b: Builder, decl: Int) -> Bool {
+    let t = b.a.tree;
+    if (kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") { return false; }
+    let info = typeAt(b.m, b.m.symbols.getOr(decl, 0));
+    return info.kind != "ptr";
+}
+
 @private func location(b: Builder, id: Int) -> Int {
     let a = b.a;
     let t = a.tree;
     let kind = kindOf(t, id);
     if (kind == "Identifier") {
         let decl = a.bindings.getOr(id, 0);
+        if (promotedAllocation(b, decl)) {
+            return fail(b, id, "Escaping local allocation");
+        }
         let root = b.m.roots.getOr(decl, 0);
         if (root == 0) { return fail(b, id, "Unbound typed local"); }
         return root;
     }
     if (kind == "UnaryExpr" && textOf(t, id, "op") == "*") {
-        let input = expression(b, childOf(t, id, "operand"));
+        let target = childOf(t, id, "operand");
+        let decl = a.bindings.getOr(target, 0);
+        if (promotedAllocation(b, decl)) { return b.m.roots.getOr(decl, 0); }
+        let input = expression(b, target);
         if (input == 0) { return 0; }
         let pointer = valueAt(b.m, input);
         let ptr = typeAt(b.m, pointer.ty);
@@ -221,7 +234,31 @@ import compiler.ast.Tree;
     let t = a.tree;
     let kind = kindOf(t, id);
     let args = makeIRIds();
-    if (kind == "BlockExpr") { return expression(b, childOf(t, id, "result")); }
+    if (kind == "BlockExpr") {
+        let body = childOf(t, id, "body");
+        let block = astNode(t, body);
+        let fn = Function(0, "", 0, makeIRFields(), makeIRIds());
+        for (let i = 0; i < block.count; i++) {
+            let item = astAt(t, body, i);
+            let stmt = item.child;
+            if (kindOf(t, stmt) == "DeferStmt") {
+                let target = childOf(t, childOf(t, stmt, "action"), "target");
+                let decl = a.bindings.getOr(target, 0);
+                if (kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") {
+                    return fail(b, stmt, "Expected deferred deletion of a local allocation");
+                }
+                continue;
+            }
+            let v = statement(b, fn, stmt);
+            if (v == 0) { return 0; }
+            args.push(v);
+        }
+        let result = expression(b, childOf(t, id, "result"));
+        if (args.size() == 0 || result == 0) { return result; }
+        args.push(result);
+        let last = valueAt(b.m, result);
+        return emit(b, id, "valueBlock", last.ty, 0, args);
+    }
     let binding = a.bindings.getOr(id, 0);
     if (a.names.numbers.contains(id) || kindOf(t, binding) == "EnumCase") {
         let source = id;
@@ -323,6 +360,11 @@ import compiler.ast.Tree;
         let left = childOf(t, id, "left");
         let right = childOf(t, id, "right");
         let op = textOf(t, id, "op");
+        if (kindOf(t, binding) == "FunctionDecl") {
+            args.push(expression(b, left));
+            args.push(expression(b, right));
+            return emit(b, id, "call", ty, binding, args);
+        }
         if (pointerBase(a.types.getOr(id, "")) != "") {
             args.push(expression(b, left));
             args.push(expression(b, right));
@@ -468,7 +510,13 @@ import compiler.ast.Tree;
             let v = 0;
             if (kindOf(t, init) == "NewExpr") {
                 let ptr = typeAt(b.m, ty);
-                v = unionValue(b, init, ptr.element);
+                let element = typeAt(b.m, ptr.element);
+                if (element.kind == "union") {
+                    v = unionValue(b, init, ptr.element);
+                } else {
+                    ty = ptr.element;
+                    v = operand(b, childOf(t, init, "arguments"), ty);
+                }
             } else { v = operand(b, init, ty); }
             if (v == 0 || !args.push(v)) { return 0; }
         }

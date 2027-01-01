@@ -13,7 +13,6 @@ struct Ref { let value: *Void; }
 struct Backend {
     let ctx: *Void;
     let builder: *Void;
-    let trap: *Void;
     let functions: [Ref;];
     let signatures: Signatures;
 }
@@ -158,10 +157,6 @@ struct Backend {
         LLVMPositionBuilderAtEnd(e.builder, blocks[i].value);
         let t = f.blocks.getOr(i, jump(noStore(), -1));
         if (t.op == "return") { LLVMBuildRet(e.builder, values[t.operand].value); }
-        else if (t.op == "trap") {
-            LLVMBuildCall2(e.builder, LLVMGlobalGetValueType(e.trap), e.trap, null, 0, "");
-            LLVMBuildUnreachable(e.builder);
-        }
         else if (t.op == "jump") { LLVMBuildBr(e.builder, blocks[t.first].value); }
         else { LLVMBuildCondBr(e.builder, values[t.operand].value, blocks[t.first].value, blocks[t.second].value); }
     }
@@ -180,6 +175,10 @@ struct ScalarOptions {
 @private func needsText(program: ScalarProgram) -> Bool {
     for (let i = 0; i < program.bodies.size(); i++) {
         let f = program.bodies.getOr(i, scalarFlow());
+        for (let j = 0; j < f.blocks.size(); j++) {
+            let term = f.blocks.getOr(j, jump(noStore(), -1));
+            if (term.op == "trap") { return true; }
+        }
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
             if (inst.kind == "String" || inst.kind == "Int64" || inst.op == "Strings") { return true; }
@@ -212,9 +211,7 @@ func compileScalar(program: ScalarProgram, entry: Int, options: ScalarOptions) -
     defer LLVMDisposeBuilder(b);
     let functions = new Ref[program.signatures.size()];
     defer delete[] functions;
-    let trap = LLVMAddFunction(m, "llvm.trap", LLVMFunctionType(LLVMVoidTypeInContext(ctx), null, 0, 0));
-    let e = Backend(ctx, b, trap, functions, program.signatures);
-
+    let e = Backend(ctx, b, functions, program.signatures);
     for (let i = 0; i < program.signatures.size(); i++) {
         let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
         let name = "elite.fn." + toString(sig.binding);

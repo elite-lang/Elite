@@ -240,3 +240,9 @@ func astReplace(tree: AstTree, root: Int, path: AstIds, replacement: AstValue) -
     }
     return AstResult(id, "");
 }
+
+// Validate a new field list while retaining the source and rewrite chain.
+func astRebuild(tree: AstTree, id: Int, fields: AstValues) -> AstResult {
+    let node = astNode(tree, id);
+    return storeNode(tree, node.kind, node.span, fields, id);
+}
