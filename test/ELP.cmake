@@ -182,6 +182,16 @@ if(jit)
     endif()
 endif()
 
+# Descriptor inference must work with no AST for the generic declaration.
+file(WRITE "${work}/client/inferred.e" [=[
+import base;
+func main() -> Int { return base.identity(21) + base.identity(Int, 21); }
+]=])
+elite(0 --check client/inferred.e)
+if(jit)
+    elite(42 --run client/inferred.e)
+endif()
+
 # Even when its name is unchanged, a dependency with a new signature cannot
 # silently bind an existing call to a different ABI.
 file(WRITE "${work}/producer/base.e" [=[
@@ -636,4 +646,23 @@ if(native)
     if(NOT status EQUAL 42)
         message(FATAL_ERROR "Typed IR executable returned ${status}")
     endif()
+endif()
+
+# A record produced inside the package and the same application in the
+# consumer must use one nominal type even with different constant expressions.
+file(WRITE "${work}/producer/buffers.e" [=[
+struct Buffer(T: Type, n: Int) { let data: [T; n]; }
+func read(x: Buffer(Int, 2)) -> Int { return x.data[1]; }
+]=])
+elite(0 --lib producer/buffers.e -o buffers.elp)
+file(WRITE "${work}/client/buffer_user.e" [=[
+import buffers;
+func main() -> Int {
+    let b = buffers.Buffer(Int, 1+1)([0,42]);
+    return buffers.read(b);
+}
+]=])
+elite(0 --check client/buffer_user.e)
+if(jit)
+    elite(42 --run client/buffer_user.e)
 endif()

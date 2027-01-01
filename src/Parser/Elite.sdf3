@@ -1,6 +1,6 @@
 module Elite
 context-free start-symbols Program
-context-free sorts Program Stmt Expr Scoped MacroName TemplateName TypeParameterName Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
+context-free sorts ValueBody ValuePrefix PlusToken MinusToken Program Stmt Expr Scoped MacroName TemplateName TypeParameterName TypeArg Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
 lexical syntax
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -42,6 +42,8 @@ lexical syntax
   TEXTCHAR = "\\" [\\\"nrt]
   TEXT = "\"" TEXTCHAR* "\""
 lexical restrictions
+  PlusToken -/- [+]
+  MinusToken -/- [-]
   AndToken -/- [&]
   MultiplyToken -/- [*]
   ID -/- [a-zA-Z_0-9]
@@ -93,7 +95,9 @@ context-free syntax
   Fragment.Block = Stmt*
   Expr.SpliceExpr = "$" "(" Expr ")"
   Type.NamedType = PATH
-  Type.ApplyType = PATH "(" {Type ","}* ")"
+  TypeArg = Type
+  TypeArg.NamedType = INT
+  Type.ApplyType = PATH "(" {TypeArg ","}* ")"
   Type.PointerType = "*" Type
   Type.ConstType = ConstKeyword Type
   Type.RectArrayType = "[" Type ";" Expr "," {Expr ","}+ "]"
@@ -126,7 +130,7 @@ context-free syntax
   BlockArm.MatchStmtArm = Expr "=>" Body
   TemplateName.Identifier = PATH
   TypeParameterName.Identifier = ID ":" "Type"
-  Stmt.GenericStructDecl = "struct" Name "(" {TypeParameterName ","}+ ")" Body
+  Stmt.GenericStructDecl = "struct" Name "(" {Param ","}+ ")" Body
   Stmt.TemplateDecl = "template" Name "(" {TypeParameterName ","}+ ")" Body
   Stmt.RecordSpecialization = "specialize" Name "=" TemplateName "(" {Type ","}+ ")" ";"
   Stmt = Scoped
@@ -162,20 +166,29 @@ context-free syntax
   Stmt.DoUntilStmt = "do" Body "until" "(" Expr ")" ";"
   Stmt.ForEachStmt = "for" "(" Name "in" Expr ")" Body
   Stmt.ForStmt = "for" "(" Stmt Expr ";" Expr ")" Body
+  ValuePrefix.Block = Stmt*
+  ValueBody.BlockExpr = "{" ValuePrefix Expr "}"
+  Expr = ValueBody
+  Expr.EffectExpr = Body
+  Expr.IfExpr = "if" "(" Expr ")" ValueBody ElseKeyword ValueBody
+  PlusToken = "+"
+  MinusToken = "-"
+  Expr.PreIncrement = "++" Expr {group Unary}
+  Expr.PreDecrement = "--" Expr {group Unary}
   Expr.Increment = Expr "++" {group Post}
   Expr.Decrement = Expr "--" {group Post}
   Expr.Address = "&" Expr {group Unary}
   Expr.Deref = "*" Expr {group Unary}
-  Expr.Negate = "-" Expr {group Unary}
-  Expr.Positive = "+" Expr {group Unary}
+  Expr.Negate = MinusToken Expr {group Unary}
+  Expr.Positive = PlusToken Expr {group Unary}
   Expr.Not = "!" Expr {group Unary}
   Expr.Complement = "~" Expr {group Unary}
   MultiplyToken = "*"
   Expr.Multiply = Expr MultiplyToken Expr {group Product, left}
   Expr.Divide = Expr "/" Expr {group Product, left}
   Expr.Remainder = Expr "%" Expr {group Product, left}
-  Expr.Add = Expr "+" Expr {group Sum, left}
-  Expr.Subtract = Expr "-" Expr {group Sum, left}
+  Expr.Add = Expr PlusToken Expr {group Sum, left}
+  Expr.Subtract = Expr MinusToken Expr {group Sum, left}
   Expr.ShiftLeft = Expr "<<" Expr {group Shift, left}
   Expr.ShiftRight = Expr ">>" Expr {group Shift, left}
   Expr.Less = Expr "<" Expr {group Compare, non-assoc}
@@ -195,6 +208,11 @@ context-free syntax
   Expr.SubAssign = Expr "-=" Expr {group Assign, right}
   Expr.MulAssign = Expr "*=" Expr {group Assign, right}
   Expr.DivAssign = Expr "/=" Expr {group Assign, right}
+  Expr.AndAssign = Expr "&=" Expr {group Assign, right}
+  Expr.OrAssign = Expr "|=" Expr {group Assign, right}
+  Expr.XorAssign = Expr "^=" Expr {group Assign, right}
+  Expr.ShiftLeftAssign = Expr "<<=" Expr {group Assign, right}
+  Expr.ShiftRightAssign = Expr ">>=" Expr {group Assign, right}
   Expr.ModAssign = Expr "%=" Expr {group Assign, right}
 context-free priorities
   Call > EmptyList

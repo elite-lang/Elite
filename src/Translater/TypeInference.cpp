@@ -1,7 +1,8 @@
 #include "Diagnostic.h"
 #include "IRTranslate.h"
 #include "IR/Reflection.h"
-#include "TypeSystem/ConstraintSolver.h"
+#include "TypeSystem/InferenceContext.h"
+#include "Diagnostic.h"
 #include <algorithm>
 #include <limits>
 
@@ -98,7 +99,9 @@ bool Translation::declareGeneric(Callable& candidate, AST::FunctionDecl fn) {
             if (constrained) {
                 auto args = annotation.as<AST::ApplyType>().arguments();
                 if (args.empty()) throw std::invalid_argument("Expected Type(Constraint)");
-                constraint = requirements(args);
+                Translation scope(run, this);
+                scope.constraintPolicy();
+                constraint = scope.requirements(args);
             }
             auto* token = &placeholder(candidate.variables.size());
             candidate.placeholders.push_back(token);
@@ -106,6 +109,8 @@ bool Translation::declareGeneric(Callable& candidate, AST::FunctionDecl fn) {
             candidate.variables.emplace_back(name, std::move(constraint));
             continue;
         }
+        if (!p.modifiers().empty())
+            throw std::invalid_argument("Mixed compile-time value and generic parameters are unsupported");
         if (annotation.is<AST::RefType>()) throw std::invalid_argument("Generic reference parameters are unsupported");
         auto& formal = pattern.type(annotation);
         TypeTerm{formal}.match(formal, [&](auto& token, auto&) {
@@ -127,32 +132,40 @@ bool Translation::declareGeneric(Callable& candidate, AST::FunctionDecl fn) {
     return true;
 }
 
-const IR::FunctionSymbol& Translation::functionReference(const Candidates& choices,
-        const IR::FunctionType& target, const std::string& name) {
+const IR::FunctionSymbol& Translation::functionReference(const Candidates& choices, const IR::Types& inputs,
+        const IR::Type* output, const std::string& name, const IR::FunctionType* exact) {
+    // Null slots are independent holes. Only concrete components constrain a candidate.
+    auto matches = [&](const IR::FunctionType& fn) {
+        if (exact) return &fn == exact;
+        if (inputs.size() != fn.parameters.size() || (output && output != &fn.result)) return false;
+        for (size_t i = 0; i < inputs.size(); ++i)
+            if (inputs[i] && inputs[i] != fn.parameters[i]) return false;
+        return fn.convention != IR::Convention::CPointer && fn.convention != IR::Convention::CVariadic;
+    };
     const Callable* best = nullptr;
     IR::Types bindings;
     int minimum = 0;
     bool tie = false;
     for (auto item : choices) {
         if (item->comptime || !item->staticParameters.empty() ||
-            item->parameters.size() != target.parameters.size()) continue;
+            item->parameters.size() != inputs.size()) continue;
         IR::Types solution;
         int rank = 0;
         if (item->generic) {
-            ConstraintSolver solver(item->placeholders);
-            bool fits = solver.equal({*item->resultPattern}, target.result);
-            for (size_t i = 0; fits && i < target.parameters.size(); ++i)
-                fits = solver.equal({*item->parameters[i].type}, *target.parameters[i]);
+            InferenceContext solver(item->placeholders, [&](size_t i, const IR::Types& inputs) {
+                return solveBounds(inputs, item->variables[i].second, false, item->definingUnit);
+            });
+            bool fits = !output || solver.equal({*item->resultPattern}, *output, {ConstraintOrigin::Result});
+            for (size_t i = 0; fits && i < inputs.size(); ++i)
+                fits = !inputs[i] || solver.equal({*item->parameters[i].type}, *inputs[i],
+                                    {ConstraintOrigin::FunctionParameter, i});
             if (!fits) continue;
-            for (size_t i = 0; i < item->variables.size(); ++i) {
-                auto t = solveBounds(solver.inputs(i), item->variables[i].second, false, item->definingUnit);
-                if (!t) break;
-                solution.push_back(t);
-            }
-            if (solution.size() != item->variables.size()) continue;
+            auto result = solver.solve();
+            if (result.failure) continue;
+            solution = std::move(result.bindings);
             rank = overloadRank(0, 0, 0, std::ranges::any_of(item->variables,
                 [](auto& p) { return !p.second.empty(); }) ? 1 : 2);
-        } else if (!item->function || &item->function->signature != &target) continue;
+        } else if (!item->function || !matches(item->function->signature)) continue;
         if (rank < 0 || (best && rank > minimum)) continue;
         tie = best && rank == minimum;
         best = item;
@@ -162,7 +175,7 @@ const IR::FunctionSymbol& Translation::functionReference(const Candidates& choic
     if (!best) throw std::invalid_argument("No overload matches Fn type: " + name);
     if (tie) throw std::invalid_argument("Ambiguous function reference: " + name);
     auto& fn = best->generic ? specialize(*best, bindings) : *best->function;
-    if (&fn.signature != &target) throw std::invalid_argument("Incompatible Fn signature: " + name);
+    if (!matches(fn.signature)) throw std::invalid_argument("Incompatible Fn signature: " + name);
     return fn;
 }
 
@@ -199,8 +212,11 @@ bool Translation::needsContext(AST::Expr expr, unsigned depth) const {
     auto name = callee.as<AST::Identifier>().name();
     if (package.empty() && lookup(name)) return false;
     auto options = candidates(name, package);
-    if (options.size() != 1 || !options.front()->generic) return false;
-    const auto& fn = *options.front();
+    if (options.size() != 1) return false;
+    auto& choice = *options.front();
+    if (!choice.generic && !choice.parameter) return false;
+    auto projected = choice.parameter ? runtimePattern(choice) : Callable{};
+    const auto& fn = choice.parameter ? projected : choice;
     auto args = call.arguments();
     if (args.size() != fn.parameters.size()) return false;
 
@@ -231,11 +247,20 @@ bool Translation::needsContext(AST::Expr expr, unsigned depth) const {
     return !missing.empty();
 }
 
+// Project the descriptor ABI into the same signature the constraint solver
+// sees for static functions. This also works on IR-only ELP declarations.
+Translation::Callable Translation::runtimePattern(const Callable& target) {
+    Callable pattern = target;
+    pattern.variables.emplace_back(target.parameter->symbol.name, Requirements{});
+    pattern.placeholders.push_back(target.parameter);
+    pattern.resultPattern = &target.function->signature.result;
+    pattern.parameters.erase(pattern.parameters.begin());
+    return pattern;
+}
+
 const IR::ValueExpr& Translation::resolveOverload(const std::vector<const Callable*>& choices,
         const std::vector<AST::Expr>& arguments, std::optional<AST::Expr> receiver,
         const IR::Type* hint, const std::string& name) {
-    if (!inference()) throw std::invalid_argument("Import inference to resolve overload: " + name);
-
     // Elaborate each actual once. Trial translations would duplicate macro
     // expansions, capture bindings and lifetime registrations.
     std::vector<Actual> actual;
@@ -266,6 +291,30 @@ const IR::ValueExpr& Translation::resolveOverload(const std::vector<const Callab
     auto [best, bindings, order, tie, failure] = selectOverload(choices, actual, hint, name);
     if (!best) overloadError(name, choices, actual, false, &failure);
     if (tie) overloadError(name, {best, tie}, actual, true);
+
+    if (best->parameter) {
+        auto& type = *bindings.at(0);
+        auto& fn = *best->function;
+        auto& sig = fn.signature;
+        const IR::ValueExpr* tag;
+        if (&type == parameter && descriptor) {
+            tag = &builder.load(context.create<IR::ParameterRefExpr>(builder.source(), *descriptor));
+        } else {
+            checkRuntimeType(type);
+            tag = &context.create<IR::TypeValueExpr>(builder.source(), *sig.parameters.front(), type);
+        }
+        IR::Values values(actual.size());
+        for (size_t i = 0; i < actual.size(); ++i) {
+            auto index = order[i];
+            auto formal = sig.parameters[index + 1];
+            auto& target = formal == best->parameter ? type : *formal;
+            auto& arg = actual[i];
+            values[index] = arg.value ? &coerce(*arg.value, target) : &checkedExpression(arg.syntax, target);
+        }
+        return bindArguments(std::move(values), order, best, [&](IR::Values args) -> const IR::ValueExpr& {
+            return context.create<IR::GenericCallExpr>(builder.source(), type, fn, *tag, std::move(args));
+        });
+    }
 
     const auto& fn = best->generic ? specialize(*best, bindings) : *best->function;
     Callable selected = *best;
@@ -307,8 +356,41 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
         std::vector<size_t> indices;
         int64_t cost = 0;
         int conversions = 0;
-        ConstraintSolver solver(candidate.placeholders);
-        if (candidate.generic && hint) solver.result({*candidate.resultPattern}, *hint);
+        InferenceContext solver(candidate.placeholders, [&](size_t i, const IR::Types& inputs) {
+            return solveBounds(inputs, candidate.variables[i].second, false, candidate.definingUnit,
+                               choices.size() == 1 ? &failure : nullptr);
+        });
+        // Only report a definitive failure. A probe may still lose to another
+        // overload, or acquire additional bounds from a later argument.
+        auto reject = [&](const InferenceFailure& reason) {
+            if (probe || scope || choices.size() != 1) return;
+            if (failure.rule && reason.kind == InferenceFailure::Rejected) return;
+            auto variable = candidate.variables[reason.variable].first;
+            auto message = "No matching overload: " + name + " (";
+            if (reason.kind == InferenceFailure::Missing)
+                message += "cannot infer " + variable;
+            else {
+                message += reason.kind == InferenceFailure::Conflict ? "conflicting types for " : "unsatisfied bounds for ";
+                message += variable + ": ";
+                for (size_t i = 0; i < reason.inputs.size(); ++i) {
+                    if (i) message += ", ";
+                    message += IR::typeName(*reason.inputs[i]);
+                }
+            }
+            message += ")";
+            if (!reason.origin || reason.origin->kind == ConstraintOrigin::Result)
+                throw std::invalid_argument(message);
+            LocatedError error(actual.at(reason.origin->index).syntax.node()->source, message);
+            if (reason.previous && reason.previous->index != reason.origin->index) {
+                error.related = actual.at(reason.previous->index).syntax.node()->source;
+                error.note = variable + " was fixed to " + IR::typeName(*reason.inputs.front()) + " here";
+            }
+            throw error;
+        };
+        auto failedMatch = [&] {
+            if (solver.failure()) reject(*solver.failure());
+        };
+        if (candidate.resultPattern && hint) solver.result({*candidate.resultPattern}, *hint);
         for (const auto& arg : actual) {
             size_t i = indices.size();
             if (!arg.keyword.empty()) {
@@ -319,28 +401,51 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
             if (used[i]) return;
             used[i] = true;
             indices.push_back(i);
-            if (candidate.generic && arg.type && !solver.argument({*params[i].type}, *arg.type)) return;
+            if (!candidate.resultPattern) continue;
+            auto j = indices.size() - 1;
+            if (arg.type) {
+                if (!solver.argument({*params[i].type}, *arg.type, {ConstraintOrigin::Argument, j}))
+                    return failedMatch();
+                continue;
+            }
+            if (!arg.syntax.is<AST::LambdaExpr>()) continue;
+            auto fn = dynamic_cast<const IR::FunctionType*>(params[i].type);
+            if (!fn) continue;
+            auto lambda = arg.syntax.as<AST::LambdaExpr>();
+            auto inputs = lambda.parameters();
+            if (inputs.size() != fn->parameters.size()) return;
+            for (size_t k = 0; k < inputs.size(); ++k) {
+                auto annotation = inputs[k].type();
+                auto formal = fn->parameters[k];
+                bool hole = annotation.is<AST::NamedType>() && annotation.as<AST::NamedType>().name() == "_";
+                if (!hole && !solver.equal({*formal}, type(annotation), {ConstraintOrigin::LambdaParameter, j}))
+                    return failedMatch();
+                // A direct parameter return relates two slots even when
+                // neither is known yet. No closure is emitted during this pass.
+                if (formal->kind == IR::TypeKind::Parameter && fn->result.kind == IR::TypeKind::Parameter &&
+                    lambda.body().is<AST::Identifier>() &&
+                    lambda.body().as<AST::Identifier>().name() == inputs[k].name().name())
+                    solver.flow(*formal, fn->result, {ConstraintOrigin::LambdaBody, j});
+            }
         }
-        auto solve = [&](size_t i) {
-            return solveBounds(solver.inputs(i), candidate.variables[i].second, false, candidate.definingUnit);
-        };
         // Literal defaults are weaker than evidence from typed arguments
         // or an expected result. Collect all defaults before adding any, so
         // reversing the arguments cannot change the chosen type.
-        std::vector<std::pair<const IR::Type*, const IR::Type*>> defaults;
+        std::vector<size_t> defaults;
         for (size_t j = 0; j < actual.size(); ++j) {
             auto pattern = params[indices[j]].type;
             if (!actual[j].literal || pattern->kind != IR::TypeKind::Parameter) continue;
             auto slot = std::ranges::find(candidate.placeholders, pattern) - candidate.placeholders.begin();
-            auto t = solve(slot);
+            auto t = solver.resolve(slot);
             if (t && t->kind == actual[j].literal->kind) {
                 try { expected(actual[j].syntax, *t); continue; }
                 catch (const std::invalid_argument&) { /* try the default width */ }
             }
-            defaults.emplace_back(pattern, actual[j].literal);
+            defaults.push_back(j);
         }
-        for (auto [pattern, type] : defaults) solver.argument({*pattern}, *type);
+        for (auto j : defaults) solver.argument({*params[indices[j]].type}, *actual[j].literal, {ConstraintOrigin::Literal, j});
         auto instantiate = [&](size_t index, const IR::Types& bindings) -> const IR::Type& {
+            if (candidate.parameter && params[index].type == candidate.parameter) return *bindings.front();
             if (!candidate.generic) return *params[index].type;
             Translation env(*candidate.definingUnit);
             for (size_t i = 0; i < bindings.size(); ++i)
@@ -355,9 +460,9 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
             for (size_t j = 0; j < actual.size(); ++j) {
                 auto& arg = actual[j];
                 if (!candidate.generic || probe || viable.size() > 1 || arg.type || !arg.syntax.is<AST::LambdaExpr>()) continue;
-                auto partial = candidate.placeholders;
-                for (size_t i = 0; i < partial.size(); ++i)
-                    if (auto t = solve(i)) partial[i] = t;
+                auto interim = solver.solve(true);
+                if (interim.failure) return reject(*interim.failure);
+                auto& partial = interim.bindings;
                 auto fn = dynamic_cast<const IR::FunctionType*>(&instantiate(indices[j], partial));
                 if (!fn) return;
                 auto expr = arg.syntax.as<AST::LambdaExpr>();
@@ -373,20 +478,14 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
                 if (!ready || TypeTerm{*fn}.concrete()) continue;
                 arg.value = &lambda(expr, nullptr, fn->parameters);
                 arg.type = &arg.value->type;
-                if (!solver.argument({*params[indices[j]].type}, *arg.type)) return;
+                if (!solver.argument({*params[indices[j]].type}, *arg.type, {ConstraintOrigin::LambdaBody, j}))
+                    return failedMatch();
                 progress = true;
             }
         } while (progress);
-        IR::Types solution;
-        for (size_t i = 0; i < candidate.variables.size(); ++i) {
-            // A single candidate and a single bound identify a definite
-            // constraint failure. Other trials may reject many possible types.
-            auto* t = solveBounds(solver.inputs(i), candidate.variables[i].second, false,
-                                  candidate.definingUnit, choices.size() == 1 ? &failure : nullptr);
-            if (!t && probe && solver.inputs(i).empty()) t = candidate.placeholders[i];
-            if (!t) return;
-            solution.push_back(t);
-        }
+        auto result = solver.solve(probe);
+        if (result.failure) return reject(*result.failure);
+        auto& solution = result.bindings;
         for (size_t j = 0; j < actual.size(); ++j) {
             const auto& arg = actual[j];
             const auto& target = instantiate(indices[j], solution);

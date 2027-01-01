@@ -1,10 +1,9 @@
 template Map(K: Type, V: Type) {
-    specialize __Storage = std.Vector(__Entry);
     // The vector of entries is ordered by key. Keys are equivalent if neither
     // compares less than the other, matching the compiler's ordered maps.
     struct __Entry { let key: K; let value: V; }
-    struct Self { let entries: __Storage; }
-    func makeSelf() -> Self { return Self(make__Storage()); }
+    struct Self { let entries: std.Vector(__Entry); }
+    func makeSelf() -> Self { return Self(std.Vector(__Entry)()); }
     func size(m: Self) -> Int { return size(m.entries); }
     func clear(m: Self) -> Void { clear(m.entries); }
 
