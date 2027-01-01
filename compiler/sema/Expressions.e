@@ -92,6 +92,11 @@ import std.strings;
 // Both a constraint probe and an actual expression require the same
 // non-generic binary signature. An imported tie is ambiguous.
 @private func binaryResult(s: Scope, id: Int, op: String, x: String, y: String) -> String {
+    if (pointerBase(x) != "" && pointerBase(x) != "Void") {
+        if (op == "-" && x == y) { return "Int64"; }
+        if ((op == "+" || op == "-") && y == "Int") { return x; }
+    }
+    if (op == "+" && x == "Int" && pointerBase(y) != "" && pointerBase(y) != "Void") { return y; }
     let builtin = binaryType(op, x, y, s.inference && id != 0);
     if (builtin != "") { return builtin; }
     if (x == y && (x == "String" || pointerBase(x) != "") &&
@@ -810,8 +815,10 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
             base = childOf(t, base, "object");
         }
         let owner = a.bindings.getOr(base, 0);
-        if (kindOf(t, base) != "Identifier" || kindOf(t, owner) != "VarDecl" ||
-            kindOf(t, childOf(t, owner, "type")) == "ConstType") {
+        let baseType = a.types.getOr(base, "");
+        if (startsWith(baseType, "*const ") || (pointerBase(baseType) == "" &&
+            (kindOf(t, base) != "Identifier" || kindOf(t, owner) != "VarDecl" ||
+             kindOf(t, childOf(t, owner, "type")) == "ConstType"))) {
             return reject(s, base, "Field assignment requires a mutable local");
         }
         let rhs = inferExpected(s, value, fieldTypeName);
@@ -940,6 +947,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     }
     if (kind == "MemberExpr") {
         let owner = inferExpr(s, childOf(t, id, "object"));
+        if (pointerBase(owner) != "") { owner = pointerBase(owner); }
         let member = childOf(t, id, "member");
         return fieldType(s, member, owner, textOf(t, member, "name"));
     }
@@ -977,6 +985,22 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         let operand = childOf(t, id, "operand");
         let ty = inferExpr(s, operand);
         if (op == "*" && pointerBase(ty) != "") { return pointerBase(ty); }
+        if (op == "&" && kindOf(t, operand) == "MemberExpr" && ty != "") {
+            let root = operand;
+            let readonly = false;
+            while (kindOf(t, root) == "MemberExpr") {
+                let field = s.analysis.bindings.getOr(childOf(t, root, "member"), 0);
+                if (kindOf(t, childOf(t, field, "type")) == "ConstType") { readonly = true; }
+                root = childOf(t, root, "object");
+            }
+            let base = s.analysis.types.getOr(root, "");
+            let decl = s.analysis.bindings.getOr(root, 0);
+            if (!readonly && !startsWith(base, "*const ") && (pointerBase(base) != "" ||
+                (kindOf(t, decl) == "VarDecl" && kindOf(t, childOf(t, decl, "type")) != "ConstType"))) {
+                return "*" + ty;
+            }
+            return "*const " + ty;
+        }
         if (op == "&" && kindOf(t, operand) == "Identifier" && ty != "") {
             let decl = s.analysis.bindings.getOr(operand, 0);
             if (kindOf(t, decl) == "VarDecl" && kindOf(t, childOf(t, decl, "type")) != "ConstType") { return "*" + ty; }

@@ -307,6 +307,14 @@ let check = buildSSA(blocks, slots, "Int", output, code);
 
 `dominatorTree(blocks, parent)` 要求已验证、全部可达的图和空的 `makeFlowQueue()`。成功后按块编号读取直接支配者，入口对应 -1。`inFrontier(blocks, parent, d, target)` 判断 target 是否位于 d 的支配边界。仅在槽值仍活跃时插入 phi，汇合后立即覆盖的槽无需合并。转换保留块编号，允许三个及以上前驱汇合。
 
+### B8 源码 SSA 的局部地址
+
+源码前端预先标记被取址的局部变量，每次调用在入口分配独立的栈空间。未取址的变量继续使用 SSA 值。地址可通过参数传给其他函数，函数可以按值返回结构体，但不能返回指针或在结构体内保存指针。这样可以防止局部地址随返回值逃逸。
+
+`Alloca` 分配连续单元，`FieldGEP` 定位嵌套字段，`Load` 和 `Store` 读写对应单元。内部布局按声明顺序展开，每个 Int 或 Bool 叶子占四字节，Bool 用 i1 读写。该布局仅在自举程序内部使用。按值复制时先读取全部字段，再写入目标。
+
+支持 `&local`、`&local.field`、`*p`、`p.field`、Int 偏移和显式转换为 Int 的指针差值 `Int(end - start)`。偏移量以元素为单位。调用方应确保地址有效且求差的指针来自同一对象。参见[源码差分测试](../bootstrap/CheckSourceSSA.cmake)。
+
 ### 结构体的标量拆分
 
 普通非空结构体可以用作带初值的局部变量、按值参数和返回值。字段可以是 Int、Bool 或同样满足条件的结构体。可执行程序的入口仍须是 `func main() -> Int`。

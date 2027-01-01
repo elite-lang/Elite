@@ -44,6 +44,8 @@ func main() -> Int {
     blocks.set(0, branch(storeBool(0, false), 0, 0, 0));
     let cycle = verifyFlow(blocks, slots, "Int");
     if (!cycle.ok || cycle.reachable != 1) { return 11; }
+    let memory = checkMemory();
+    if (memory != 0) { return memory; }
     return checkSSA();
 }
 
@@ -166,5 +168,25 @@ func checkConversion() -> Int {
     if (edges.size() != 3) { return 34; }
     edges.set(2, edges.getOr(0, PhiInput(-1, -1)));
     if (verifySSA(wideBody, wideCode, "Int").message != "phi predecessor mismatch") { return 35; }
+    return 0;
+}
+
+@private func checkMemory() -> Int {
+    let blocks = makeFlowBlocks();
+    blocks.push(returnValueId(4));
+    let code = makeInstructions();
+    code.push(binaryValue(0, "Alloca", "*BI", -1, 0));
+    code.push(binaryValue(0, "FieldGEP", "*I", 0, 1));
+    code.push(intValue(0, 42));
+    code.push(binaryValue(0, "Store", "Void", 1, 2));
+    code.push(binaryValue(0, "Load", "Int", 1, -1));
+    if (!verifySSA(blocks, code, "Int").ok) { return 101; }
+    code.set(1, binaryValue(0, "FieldGEP", "*I", 0, 2));
+    if (verifySSA(blocks, code, "Int").message != "invalid field offset") { return 102; }
+    code.set(1, binaryValue(0, "FieldGEP", "*B", 0, 0));
+    if (verifySSA(blocks, code, "Int").message != "invalid store") { return 103; }
+    code.set(1, binaryValue(0, "FieldGEP", "*I", 0, 1));
+    code.set(3, binaryValue(0, "Store", "Void", 1, 4));
+    if (verifySSA(blocks, code, "Int").message != "unavailable memory operand") { return 104; }
     return 0;
 }

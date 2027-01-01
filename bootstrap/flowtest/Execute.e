@@ -12,20 +12,27 @@ func execute(f: ScalarFlow, arg: Int) -> Int {
     args.push(arg);
     let fuel = makeFlowQueue();
     fuel.push(300);
-    return runBody(scalarProgram(), f, args, fuel, 0, makePackedResults());
+    return runBody(scalarProgram(), f, args, fuel, 0, makePackedResults(), makeFlowQueue());
 }
 
 func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int {
     let fuel = makeFlowQueue();
     fuel.push(1000);
     let entry = program.bodies.getOr(index, scalarFlow());
-    return runBody(program, entry, args, fuel, 0, makePackedResults());
+    return runBody(program, entry, args, fuel, 0, makePackedResults(), makeFlowQueue());
 }
 
-@private func runBody(program: ScalarProgram, f: ScalarFlow, args: FlowQueue, fuel: FlowQueue, depth: Int, results: PackedResults) -> Int {
+@private func runBody(program: ScalarProgram, f: ScalarFlow, args: FlowQueue, fuel: FlowQueue, depth: Int, results: PackedResults, memory: FlowQueue) -> Int {
     if (depth > 64) { return -1004; }
     let values = makeFlowQueue();
-    for (let i = 0; i < f.code.size(); i++) { values.push(0); }
+    let frame = memory.size();
+    for (let i = 0; i < f.code.size(); i++) {
+        let inst = f.code.getOr(i, intValue(-1, 0));
+        if (inst.op == "Alloca") {
+            values.push(memory.size());
+            for (let j = 1; j < len(inst.kind); j++) { memory.push(0); }
+        } else { values.push(0); }
+    }
     let block = 0;
     let pred = -1;
     while (fuel.getOr(0, 0) > 0) {
@@ -38,7 +45,18 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
             let x = values.getOr(inst.left, 0);
             let y = values.getOr(inst.right, 0);
             let v = 0;
-            if (op == "phi") {
+            if (op == "Alloca") { continue; }
+            if (op == "FieldGEP") { v = x + inst.right; }
+            else if (op == "GEP") { v = x + y * (len(inst.kind) - 1); }
+            else if (op == "BackGEP") { v = x - y * (len(inst.kind) - 1); }
+            else if (op == "Distance") {
+                let base = f.code.getOr(inst.left, intValue(-1, 0));
+                v = (x - y) / (len(base.kind) - 1);
+            } else if (op == "Load" || op == "Store") {
+                if (x < 0 || x >= memory.size()) { return -1008; }
+                if (op == "Load") { v = memory.getOr(x, 0); }
+                else { memory.set(x, y); }
+            } else if (op == "phi") {
                 let found = false;
                 for (let j = 0; j < inst.inputs.size(); j++) {
                     let edge = inst.inputs.getOr(j, PhiInput(-1, -1));
@@ -66,7 +84,7 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                 for (let j = 0; j < inst.arguments.size(); j++) {
                     actuals.push(values.getOr(inst.arguments.getOr(j, -1), -1006));
                 }
-                v = runBody(program, callee, actuals, fuel, depth + 1, results);
+                v = runBody(program, callee, actuals, fuel, depth + 1, results, memory);
             } else if (op == "parameter") { v = args.getOr(inst.left, -1007); }
             else if (op == "int" || op == "bool") { v = inst.left; }
             else if (op == "Add") { v = x + y; }
@@ -99,7 +117,10 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
         }
         let term = f.blocks.getOr(block, jump(noStore(), -1));
         let result = values.getOr(term.operand, -1002);
-        if (term.op == "return") { return result; }
+        if (term.op == "return") {
+            while (memory.size() > frame) { memory.removeAt(memory.size() - 1); }
+            return result;
+        }
         pred = block;
         block = term.first;
         if (term.op == "branch" && result == 0) { block = term.second; }

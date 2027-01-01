@@ -60,6 +60,17 @@ function(compare source expected)
 endfunction()
 
 compare([=[
+struct Pair { let x: Int; let y: Int; }
+func snapshot(p: *Pair) -> Pair { return *p; }
+func main() -> Int {
+    let pair = Pair(12, 20);
+    let copy = snapshot(&pair);
+    pair.x += 10;
+    return copy.x + copy.y + pair.x - 12;
+}
+]=] 42 "Pack" "Extract" "Load")
+
+compare([=[
 struct Point { let x: Int; let y: Int; }
 struct Item { let pt: Point; let active: Bool; }
 func make(n: Int) -> Item {
@@ -101,6 +112,60 @@ func main() -> Int {
     return n;
 }
 ]=] 3 "Tuple:B = Pack" "Tuple:B = DirectCall" "Extract")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func update(p: *Pair) -> Int {
+    p.x += 10;
+    return p.x + p.y;
+}
+func main() -> Int {
+    let pair = Pair(12, 20);
+    return update(&pair);
+}
+]=] 42 "Alloca" "FieldGEP" "Load" "Store" "DirectCall")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+struct Box { let active: Bool; let pair: Pair; }
+func change(b: *Box, alias: *Int) -> Int {
+    b.active = true;
+    b.pair.y += 2;
+    *alias = *alias + 5;
+    return b.pair.y;
+}
+func main() -> Int {
+    let box = Box(false, Pair(1, 15));
+    let copy = box;
+    let n = change(&box, &box.pair.y);
+    if (box.active && !copy.active && copy.pair.y == 15) { return n + box.pair.y - 2; }
+    return 0;
+}
+]=] 42 "FieldGEP" "Bool = Load")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func main() -> Int {
+    let pair = Pair(20, 21);
+    let p = &pair;
+    let end = 1 + p;
+    let back = end - 1;
+    return back.x + back.y + Int(end - p);
+}
+]=] 42 "GEP" "BackGEP" "Distance")
+
+compare([=[
+func add(p: *Int, n: Int) -> Int {
+    if (n == 0) { return *p; }
+    *p += 2;
+    return add(p, n - 1);
+}
+func main() -> Int {
+    let x = 32;
+    add(&x, 5);
+    return x;
+}
+]=] 42 "Store" "Load")
 
 compare([=[
 struct Pair { let x: Int; let y: Int; }
@@ -235,6 +300,8 @@ function(reject source expected)
         message(FATAL_ERROR "Expected ${expected} with no partial output, got ${status} ${ir} ${error}")
     endif()
 endfunction()
+reject("func escape() -> *Int { let x = 1; return &x; }" "Pointer results may escape local storage")
+reject("struct P { let x: Int; } func f(p: *const P) -> Int { p.x = 1; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; return p.x; }" "Field assignment type mismatch")
 reject("struct P { let x: Int64; } func main() -> Int { let p = P(1); return 1; }" "Expected Int, Bool or nonempty plain record")
