@@ -637,6 +637,30 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     let target = childOf(t, id, "target");
     let op = textOf(t, id, "op");
     let value = childOf(t, id, "value");
+    if (kindOf(t, target) == "MemberExpr") {
+        // Reading the base checks definite initialization. A field store
+        // cannot initialize an otherwise unassigned record.
+        let fieldTypeName = inferExpr(s, target);
+        let base = target;
+        while (kindOf(t, base) == "MemberExpr") {
+            let member = childOf(t, base, "member");
+            let field = a.bindings.getOr(member, 0);
+            if (field == 0 || kindOf(t, childOf(t, field, "type")) == "ConstType") {
+                return reject(s, member, "Invalid field assignment");
+            }
+            base = childOf(t, base, "object");
+        }
+        let owner = a.bindings.getOr(base, 0);
+        if (kindOf(t, base) != "Identifier" || kindOf(t, owner) != "VarDecl" ||
+            kindOf(t, childOf(t, owner, "type")) == "ConstType") {
+            return reject(s, base, "Field assignment requires a mutable local");
+        }
+        let rhs = inferExpected(s, value, fieldTypeName);
+        if (op != "=") { rhs = binaryType(op[0:len(op) - 1], fieldTypeName, rhs, s.inference); }
+        if (rhs == "") { return reject(s, id, "Invalid field assignment"); }
+        requireType(s, value, rhs, fieldTypeName, "Field assignment type mismatch");
+        return fieldTypeName;
+    }
     if (kindOf(t, target) == "UnaryExpr" && textOf(t, target, "op") == "*") {
         let ptr = inferExpr(s, childOf(t, target, "operand"));
         let element = pointerBase(ptr);

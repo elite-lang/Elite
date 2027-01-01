@@ -206,6 +206,27 @@ let check = buildSSA(blocks, slots, "Int", output, code);
 
 `dominatorTree(blocks, parent)` 要求已验证、全部可达的图和空的 `makeFlowQueue()`。成功后按块编号读取直接支配者，入口对应 -1。`inFrontier(blocks, parent, d, target)` 判断 target 是否位于 d 的支配边界。仅在槽值仍活跃时插入 phi，汇合后立即覆盖的槽无需合并。转换保留块编号，允许三个及以上前驱汇合。
 
+### 结构体的标量拆分
+
+普通非空结构体可以用作带初值的局部变量和按值参数。字段可以是 Int、Bool 或同样满足条件的结构体。函数返回值仍限于 Int 和 Bool。
+
+```elite
+struct Point { let x: Int; let y: Int; }
+func total(p: Point) -> Int { return p.x + p.y; }
+func main() -> Int {
+    let p = Point(10, 30);
+    let copy = p;
+    p.x += 2;
+    return total(copy) + p.x - copy.x;
+}
+```
+
+构造实参从左到右各求值一次。编译器按声明顺序把叶字段拆成独立的标量参数，赋值时先算完右侧，再按逆序从栈中取值写入。两个副本独立更新，控制流汇合时各字段分别生成 phi。临时值和参数可读，写字段要求基对象是已初始化的可变局部变量。
+
+该表示仅供程序内部调用，不定义 C ABI。当前要求记录类型名称在已加载项目内唯一，不支持泛型记录、指针字段或递归布局。为限制展开开销，单个值最多嵌套 64 层、包含 1024 个标量字段。
+
+拆分在生成 SSA 前完成，下面的标量限制适用于拆分后的值。
+
 ### 从源码生成 SSA
 
 ```sh
