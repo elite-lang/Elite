@@ -1,5 +1,7 @@
+import compiler.elp.AstCodec;
 import compiler.package;
 import compiler.driver.SSA;
+import compiler.elp.Package;
 import compiler.sema.Project;
 import compiler.sema.Elite;
 import std.fs;
@@ -19,7 +21,7 @@ import std.strings;
 }
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
+    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
 }
 
 @private func sources(root: String) -> Int {
@@ -96,8 +98,9 @@ import std.strings;
 func runDriver() -> Int {
     let count = argCount();
     let cmd = argument(0).text;
+    let build = count == 5 && cmd == "--build" && argument(3).text == "-o" && argument(4).text != "";
     let implicit = cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types"));
-    if (implicit || (count == 3 && (cmd == "--ssa" || cmd == "--emit-llvm" || cmd == "--types"
+    if (build || implicit || (count == 3 && (cmd == "--ssa" || cmd == "--emit-llvm" || cmd == "--types"
         || (cmd == "--check" && !startsWith(argument(2).text, "--"))))) {
         let grammar = indexSource("Elite.sdf3", "");
         let entry = argument(1).text;
@@ -112,8 +115,9 @@ func runDriver() -> Int {
         let error = loadSyntax(grammar, table, bindings);
         if (error != "") { return failure(grammar.path, error); }
         let lr = buildLR(table, bitSet(0));
+        if (build) { return processSSA(lr, bindings, entry, cmd, argument(4).text); }
         if (cmd == "--ssa" || cmd == "--emit-llvm") {
-            return dumpSourceSSA(lr, bindings, entry, cmd == "--emit-llvm");
+            return processSSA(lr, bindings, entry, cmd, "");
         }
         return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3));
     }
@@ -123,6 +127,38 @@ func runDriver() -> Int {
     }
     if (count == 1 && cmd == "--version") {
         if (!println("Elite bootstrap driver B0")) { return 1; }
+        return 0;
+    }
+    if ((count == 2 && cmd == "--inspect") || (count == 3 && (cmd == "--repack" || cmd == "--elp-ast" || cmd == "--repack-ast"))) {
+        let path = argument(1).text;
+        let pkg = readElp(path);
+        if (pkg.error != "") { return failure(path, "ELP: " + pkg.error); }
+        if (cmd == "--inspect") {
+            if (!inspectElp(pkg)) { return failure(path, "cannot print directory"); }
+            return 0;
+        }
+        if (cmd == "--elp-ast") {
+            let key = "ast/" + argument(2).text;
+            let records = pkg.records;
+            for (let i = 0; i < records.size(); i++) {
+                let row = records.getOr(i, emptyRecord());
+                if (row.key != key) { continue; }
+                let image = decodeAst(pkg, row);
+                if (image.error != "") { return failure(path, key + ": " + image.error); }
+                let text = astPrint(image.tree, image.root);
+                if (text == "" || !println(text)) { return failure(path, "cannot print AST"); }
+                return 0;
+            }
+            return failure(path, "missing " + key);
+        }
+        let output = argument(2).text;
+        if (cmd == "--repack-ast") {
+            let problem = repackAst(pkg, output);
+            if (problem != "") { return failure(path, problem); }
+            return 0;
+        }
+        let error = writeElp(output, pkg.bytes.state.data, pkg.records);
+        if (error != "") { return failure(output, "ELP: " + error); }
         return 0;
     }
     let standalone = count == 3 && (cmd == "--tree" || cmd == "--ast" || cmd == "--recover");

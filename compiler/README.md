@@ -1,6 +1,6 @@
 # Elite 自举编译器
 
-[自举驱动](../doc/design/bootstrap.md#roadmap)能枚举源码文件、定位字节区间、解析源码依赖，链接多模块 SDF3 文法并解析单个输入文件。B6 已接入部分类型推导和语义检查。标量程序可以由自举驱动独立生成 LLVM IR。完整语言检查和编译器自身的构建仍依赖 Stage 0。
+[自举驱动](../doc/design/bootstrap.md#roadmap)能枚举源码文件、定位字节区间、解析源码依赖，链接多模块 SDF3 文法并解析单个输入文件。B6 已接入部分类型推导和语义检查。标量程序可经 B8 SSA 和 LLVM C API 编译为原生程序。构建驱动本身仍需 Stage 0。
 
 [B5 AST 模块](ast/README.md)已支持内建节点构造、校验、遍历和局部改写，已通过 `--ast` 接入驱动，覆盖部分内建构造器。
 
@@ -21,7 +21,7 @@ cmake --build build --target sdf_reference lr_reference
 ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 ```
 
-已有可用的 Stage 0 时，可以直接执行 `elite --build compiler -o elite-bootstrap`，也可以用 `elite --run compiler -- --version` 快速调试。要验证外部种子，在单独的 CMake 构建目录配置时追加 `-DELITE_BOOTSTRAP_SEED=/absolute/path/to/elite`，再构建 `elite_bootstrap`。该编译器须能访问配套运行库、LLVM 工具和系统链接器。
+CMake 用种子编译器的 `--emit-llvm` 生成驱动 IR，再用 llc 编译并链接 LLVM 和运行库。要验证外部种子，在单独的 CMake 构建目录配置时追加 `-DELITE_BOOTSTRAP_SEED=/absolute/path/to/elite`，再构建 `elite_bootstrap`。该编译器须能访问配套运行库、LLVM 工具和系统链接器。
 
 ## B9 从源码生成 LLVM IR
 
@@ -29,6 +29,10 @@ ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 
 ```sh
 printf '%s\n' 'func main() -> Int { let n = 0; while (n < 6) { n++; } return n * 7; }' > answer.e
+build/bin/elite-bootstrap --build src/Parser/Elite.sdf3 answer.e -o answer-native
+./answer-native
+echo "$?"  # 42
+
 build/bin/elite-bootstrap --emit-llvm src/Parser/Elite.sdf3 answer.e > answer.ll
 opt -passes=verify -disable-output answer.ll
 llc -filetype=obj -relocation-model=pic answer.ll -o answer.o
@@ -37,7 +41,7 @@ cc answer.o -o answer
 echo "$?"  # 42
 ```
 
-`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。[标量后端](codegen/Scalar.e)用 Elite 写出 LLVM 文本，驱动无需加载 LLVM 或调用 Stage 0。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int 和 Bool 分别使用 i32 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
+`--build`、`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。`--emit-llvm` 使用[文本后端](codegen/Scalar.e)输出 IR。`--build` 使用[LLVM C API 后端](backend/Scalar.e)构建并验证模块，再通过运行库调用 llc 和链接器。两条路径都无需 Stage 0 分析输入程序。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int 和 Bool 分别使用 i32 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
 
 ## B9 基于 Stage 0 类型化 IR 的代码生成实验
 
@@ -72,15 +76,44 @@ ctest --test-dir build -R '^Bootstrap(LLVM|TypedIR)$' --output-on-failure
 
 `resolveSpan(files, SourceSpan(id, start, end))` 返回路径、起止位置和片段。检查 `ok` 后再调用 `formatSpan`。参见[跨文件测试](../bootstrap/SourceTest.e)。
 
-## 源码包依赖
+## ELP 容器
 
-`--deps ENTRY` 接受目录或单个 `.e` 文件，每行输出一个项目相对路径或内置模块名（如 `@std.io`）。目录按文件名排序，同一模块只输出一次，依赖先于使用它的文件。遇到错误时仅向标准错误输出诊断。
+```sh
+build/bin/elite --lib examples/elp/diamond/operations.e -o operations.elp
+build/bin/elite-bootstrap --inspect operations.elp
+build/bin/elite-bootstrap --repack operations.elp copy.elp
+build/bin/elite-bootstrap --deps copy.elp
+build/bin/elite --inspect copy.elp
+ctest --test-dir build -R '^BootstrapELP$' --output-on-failure
+```
 
-[加载器](package/Loader.e) 从入口向上寻找最近的 `.elite-root`，未找到时以入口目录的父目录为根。它依次搜索导入文件所在目录、入口目录的父目录、项目根和带标记项目的 `library/`，最后尝试内置标准库。每处优先选择同名源码文件，再查目录。规范化后越出根目录的导入会失败。
+[容器实现](elp/Package.e)读取 ELP v1 和 v2，按键的字节序列排序，写出 v2。大小上限为 128 MiB，记录数上限为 65,536，键长为 1 到 1,024 字节。包整体读入内存，记录使用起始偏移和长度引用[二进制缓冲区](elp/Binary.e)。`readElp(path)` 的返回值有非空 `error` 时不可消费。`writeElp(path, data, directory)` 也可从独立的字节数组和记录表创建包，见[写入示例](../bootstrap/ElpWriter.e)。
 
-调用 `loadPackage(entry, files, graph, order)` 时分别传入新建的 `makeSourceFiles()`、`makePackageGraph()`、`makeSourceNames()`。空串表示成功，此时可按 `order` 消费依赖。图节点保留直接导入、导入位置及对应的文件编号，内置模块编号为 0。失败时丢弃这三组输出。
+`--inspect` 只检查容器结构并输出目录。`--repack` 保留未知记录和原始载荷，支持原地重写。输出路径须以 `.elp` 结尾。先独占创建同目录的 `<output>.tmp`，写入并关闭成功后替换目标。临时文件已存在时操作失败，已有文件保持不变。构建自举驱动需要含 `std.io.openExclusive` 的种子。
 
-[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。它不执行宏和模板，也不负责完整语法检查。二进制 `.elp` 暂由 Stage 0 处理。内置模块名和依赖目前在加载器中显式列出，增改标准库时需同步维护。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
+## ELP 中的 AST
+
+```sh
+build/bin/elite --lib test/fixtures/elp/mixed.e -o mixed.elp
+build/bin/elite-bootstrap --elp-ast mixed.elp mixed.e
+build/bin/elite-bootstrap --repack-ast mixed.elp restored.elp
+cmp mixed.elp restored.elp
+ctest --test-dir build -R '^BootstrapElpAst$' --output-on-failure
+```
+
+`--elp-ast` 按包内文件名选取 `ast/<文件名>`，输出 [Elite AST](ast/README.md) 的结构。混合单元通常只保留宏等剩余声明。仅含 IR 的单元没有对应的 AST，查询会报错。
+
+`--repack-ast` 对每条 AST 记录先构树再编码，其余记录保留原始载荷。旧版参数和枚举按当前字段布局输出。遇到未知节点、损坏字段或不支持的 AST 记录版本时，驱动拒绝写入，保留原有目标。仅转存未知语法扩展时可用 `--repack`。这两个命令均不执行包内代码。
+
+## 包依赖
+
+`--deps ENTRY` 接受目录、单个 `.e` 文件或 `.elp` 归档，每行输出一个项目相对路径或内置模块名（如 `@std.io`）。目录按文件名排序，同一模块只输出一次，依赖先于使用它的文件。遇到错误时仅向标准错误输出诊断。
+
+[加载器](package/Loader.e) 从入口向上寻找最近的 `.elite-root`，未找到时以入口目录的父目录为根。它依次搜索导入文件所在目录、入口目录的父目录、项目根和带标记项目的 `library/`，最后尝试内置标准库。每处按同名源码文件、包目录、ELP 归档的顺序查找。规范化后越出根目录的导入会失败。
+
+调用 `loadPackage(entry, files, graph, order)` 时分别传入新建的 `makeSourceFiles()`、`makePackageGraph()`、`makeSourceNames()`。空串表示成功，此时可按 `order` 消费依赖。图节点保留直接导入、导入位置及对应的文件编号，内置模块编号为 0，二进制模块编号为 -1。失败时丢弃这三组输出。
+
+[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。它不执行宏和模板，也不负责完整语法检查。[ELP 清单](elp/Manifest.e)按规范路径缓存，合并同名 `ir/` 和 `ast/` 记录，输出如 `lib.elp/util.e` 的虚拟模块名。包级 `import/` 记录对所有成员可见，从归档所在目录开始解析。未知必需记录和不支持的核心版本在此阶段拒绝。依赖图不解码载荷，因此无法恢复仅存在于 IR 或延迟语法中的逐文件导入。内置模块名和依赖目前在加载器中显式列出，增改标准库时需同步维护。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
 
 ## B6 语义检查
 
