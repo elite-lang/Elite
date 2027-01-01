@@ -530,6 +530,75 @@ if(jit)
     elite(42 --run client/typed_ir.e)
     elite(42 --run client/bound.e)
 endif()
+file(WRITE "${work}/client/call_ir.e" [=[import compiler.ir;
+func apply(f: Fn(Int, Int)) -> Int { return f(40); }
+func identity(T: Type, x: T) -> T { return x; }
+func compute() -> Int { return identity(Int, 42); }
+func checkedArgument(fn: IRNode, kind: String, expected: Int) -> IRNode {
+    let body = irBody(irFunction(fn));
+    let call = irCall(irReturnValue(body[0]));
+    let arg = irArgument(call, 0);
+    if (call.node.kind != kind || call.argumentCount != 1 ||
+        !sameType(call.result, Int) || arg.value != expected) {
+        return syntaxError("Unexpected reflected call");
+    }
+    if (kind == "IndirectCallExpr" && (call.node.hasBinding || call.target != "")) {
+        return syntaxError("Unexpected indirect binding");
+    }
+    if (kind == "GenericCallExpr" && !call.node.sameBinding(irOf(identity))) {
+        return syntaxError("Missing generic binding");
+    }
+    return arg;
+}
+func main() -> Int {
+    let indirect = checkedArgument(irOf(apply), "IndirectCallExpr", 40);
+    let generic = checkedArgument(irOf(compute), "GenericCallExpr", 42);
+    return generic.value;
+}
+]=])
+elite(0 --check client/call_ir.e)
+foreach(index -1 1)
+    file(WRITE "${work}/client/bad_argument.e" "import compiler.ir;
+func apply(f: Fn(Int, Int)) -> Int { return f(40); }
+func main() -> Int {
+    let body = irBody(irFunction(irOf(apply)));
+    let arg = irArgument(irCall(irReturnValue(body[0])), ${index});
+    return 0;
+}")
+    elite(1 --check client/bad_argument.e)
+    if(NOT log MATCHES "IR argument index out of bounds")
+        message(FATAL_ERROR "Expected argument bounds rejection: ${log}")
+    endif()
+endforeach()
+configure_file("${CMAKE_CURRENT_LIST_DIR}/fixtures/ir_flow.e" "${work}/client/ir_flow.e" COPYONLY)
+elite(0 --check client/ir_flow.e)
+if(jit)
+    elite(42 --run client/ir_flow.e)
+endif()
+
+function(reject_ir_access access diagnostic)
+    file(WRITE "${work}/client/bad_access.e" "import compiler.ir;
+func choose(n: Int) -> Int {
+    if (n < 0) { return 0; }
+    return match n { 1 => 40, _ => 42 };
+}
+func main() -> Int {
+    let body = irBody(irFunction(irOf(choose)));
+    let expr = irReturnValue(body.statement(1));
+    let bad = ${access};
+    return 0;
+}")
+    elite(1 --check client/bad_access.e)
+    if(NOT log MATCHES "${diagnostic}")
+        message(FATAL_ERROR "Expected ${diagnostic} for ${access}: ${log}")
+    endif()
+endfunction()
+reject_ir_access("body.statement(-1)" "IR statement index out of bounds")
+reject_ir_access("body.statement(0).elseBranch" "Unavailable IR property elseBranch on IfStmt")
+reject_ir_access("expr.caseBody(2)" "IR case index out of bounds")
+reject_ir_access("expr.casePattern(1)" "Default IR case has no pattern")
+reject_ir_access("expr.element(0)" "Unavailable IR method element on MatchExpr")
+reject_ir_access("irExpression(body)" "Expected an IR expression")
 file(WRITE "${work}/client/bad_ir.e" [=[import compiler.ir;
 func f() -> Int { return 7; }
 func main() -> Int {
