@@ -336,11 +336,14 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             "caseBody", "casePattern", "isDefaultCase", "statement", "cleanup",
             "index", "dimension", "typeArgument", "element", "operand"
         };
+        std::optional<Meta> receiver;
         if (irMethods.contains(op)) {
-            auto base = object(member.object());
-            if (base)
-                if (auto node = std::get_if<CT::Node>(&*base)) return irResult(*node, irMethod(*node, op, call));
-            return {};
+            receiver = object(member.object());
+            if (receiver)
+                if (auto node = std::get_if<CT::Node>(&*receiver)) return irResult(*node, irMethod(*node, op, call));
+            // Syntax and IR nodes share fieldName and hasField. Keep going when
+            // the receiver is syntax so the method is not treated as a property.
+            if (!methods.contains(op)) return {};
         }
         if (op == "append") {
             auto base = object(member.object());
@@ -349,7 +352,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             return {};
         }
         if (!methods.contains(op)) return {};
-        auto base = object(member.object());
+        auto base = receiver ? receiver : object(member.object());
         if (!base) return {};
         auto tree = std::get_if<SyntaxValue>(&*base);
         if (!tree) return {};
