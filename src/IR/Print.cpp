@@ -1,3 +1,4 @@
+#include "OperationName.h"
 #include "Schema.h"
 #include "Reflection.h"
 #include <iomanip>
@@ -56,36 +57,15 @@ struct Printer {
         }
         out << '"';
     }
-    template<class T, size_t N>
-    void operation(T value, const char* const (&names)[N]) {
-        auto i = static_cast<size_t>(value);
-        if (detailed && i < N) out << names[i];
-        else out << i;
-    }
-    void field(UnaryOp op) {
-        operation(op, {"Negate", "Not", "Complement", "Length"});
-    }
-    void field(BinaryOp op) {
-        operation(op, {"Power", "Add", "Subtract", "Multiply", "Divide", "Remainder", "BitAnd", "BitOr", "BitXor", "ShiftLeft", "ShiftRight"});
-    }
-    void field(CompareOp op) {
-        operation(op, {"Equal", "NotEqual", "Less", "LessEqual", "Greater", "GreaterEqual"});
-    }
-    void field(LogicalOp op) {
-        operation(op, {"And", "Or"});
-    }
-    void field(Conversion op) {
-        operation(op, {"Numeric", "BitCast", "Upcast", "Interface"});
-    }
-    void field(PointerOp op) {
-        operation(op, {"Add", "Subtract", "Difference"});
-    }
-    void field(WhileStmt::Test op) {
-        operation(op, {"While", "DoWhile", "DoUntil"});
+    template<class T> requires requires(T op) { operationName(op); }
+    void field(T op) {
+        auto name = operationName(op);
+        if (detailed && !name.empty()) out << name;
+        else out << static_cast<size_t>(op);
     }
     template<class T> requires std::is_arithmetic_v<T>
     void field(T value) { out << value; }
-    template<class T> requires std::is_enum_v<T>
+    template<class T> requires (std::is_enum_v<T> && !requires(T op) { operationName(op); })
     void field(T value) { out << static_cast<int>(value); }
     template<class T> void field(const T* p) {
         if (p) field(*p);
