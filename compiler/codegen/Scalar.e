@@ -40,6 +40,13 @@ import std.strings;
     if (op == "Add") { return "add"; }
     if (op == "Subtract") { return "sub"; }
     if (op == "Multiply") { return "mul"; }
+    if (op == "Divide") { return "sdiv"; }
+    if (op == "Remainder") { return "srem"; }
+    if (op == "BitAnd") { return "and"; }
+    if (op == "BitOr") { return "or"; }
+    if (op == "BitXor") { return "xor"; }
+    if (op == "ShiftLeft") { return "shl"; }
+    if (op == "ShiftRight") { return "ashr"; }
     if (op == "Equal") { return "icmp eq"; }
     if (op == "NotEqual") { return "icmp ne"; }
     if (op == "Less") { return "icmp slt"; }
@@ -112,6 +119,10 @@ import std.strings;
             if (!out.append(typed(f, inst.arguments.getOr(i, -1)))) { return false; }
         }
         return out.append(")\n");
+    }
+    if (inst.op == "Negate") { return out.append("sub i32 0, " + value(f, inst.left) + "\n"); }
+    if (inst.op == "Complement" || inst.op == "Not") {
+        return out.append("xor " + typed(f, inst.left) + ", -1\n");
     }
     let op = opcode(inst.op);
     return op != "" && out.append(op + " " + typed(f, inst.left) + ", " + value(f, inst.right) + "\n");

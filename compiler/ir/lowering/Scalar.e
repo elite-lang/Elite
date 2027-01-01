@@ -122,12 +122,16 @@ struct State { let locals: Registers; let stack: FlowQueue; }
     if (e.op == "bool") {
         if (e.arg != 0 && e.arg != 1) { return false; }
         inst = boolValue(block, e.arg == 1);
+    } else if (unaryScalarType(e.op) != "") {
+        let operand = popValue(s);
+        if (operand < 0) { return false; }
+        inst = unaryValue(block, e.op, operand);
     } else if (e.op != "int") {
         let right = popValue(s);
         let left = popValue(s);
         if (left < 0 || right < 0) { return false; }
         let kind = "Bool";
-        if (e.op == "Add" || e.op == "Subtract" || e.op == "Multiply") { kind = "Int"; }
+        if (integerBinary(e.op)) { kind = "Int"; }
         if (e.op == "Distance") { kind = "Int"; }
         if (e.op == "OffsetFirst") { let swap = left; left = right; right = swap; }
         if (e.op == "Advance" || e.op == "OffsetFirst" || e.op == "Retreat") {

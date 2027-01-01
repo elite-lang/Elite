@@ -76,6 +76,8 @@ struct Backend {
         return LLVMBuildCall2(b, LLVMGlobalGetValueType(target), target, &args[0].value, count, "");
     }
     let x = values[inst.left].value;
+    if (op == "Negate") { return LLVMBuildNeg(b, x, ""); }
+    if (op == "Not" || op == "Complement") { return LLVMBuildNot(b, x, ""); }
     if (op == "Load") { return LLVMBuildLoad2(b, scalarType(e.ctx, inst.kind), x, ""); }
     if (op == "Store") { return LLVMBuildStore(b, values[inst.right].value, x); }
     if (op == "FieldGEP") {
@@ -98,6 +100,13 @@ struct Backend {
     if (op == "Add") { return LLVMBuildAdd(b, x, y, ""); }
     if (op == "Subtract") { return LLVMBuildSub(b, x, y, ""); }
     if (op == "Multiply") { return LLVMBuildMul(b, x, y, ""); }
+    if (op == "Divide") { return LLVMBuildSDiv(b, x, y, ""); }
+    if (op == "Remainder") { return LLVMBuildSRem(b, x, y, ""); }
+    if (op == "BitAnd") { return LLVMBuildAnd(b, x, y, ""); }
+    if (op == "BitOr") { return LLVMBuildOr(b, x, y, ""); }
+    if (op == "BitXor") { return LLVMBuildXor(b, x, y, ""); }
+    if (op == "ShiftLeft") { return LLVMBuildShl(b, x, y, ""); }
+    if (op == "ShiftRight") { return LLVMBuildAShr(b, x, y, ""); }
     // LLVMIntPredicate uses signed ordering for Int.
     if (op == "Equal") { return LLVMBuildICmp(b, 32, x, y, ""); }
     if (op == "NotEqual") { return LLVMBuildICmp(b, 33, x, y, ""); }

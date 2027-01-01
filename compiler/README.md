@@ -113,7 +113,7 @@ ctest --test-dir build -R '^BootstrapElpAst$' --output-on-failure
 
 调用 `loadPackage(entry, files, graph, order)` 时分别传入新建的 `makeSourceFiles()`、`makePackageGraph()`、`makeSourceNames()`。空串表示成功，此时可按 `order` 消费依赖。图节点保留直接导入、导入位置及对应的文件编号，内置模块编号为 0，二进制模块编号为 -1。失败时丢弃这三组输出。
 
-[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。它不执行宏和模板，也不负责完整语法检查。[ELP 清单](elp/Manifest.e)按规范路径缓存，合并同名 `ir/` 和 `ast/` 记录，输出如 `lib.elp/util.e` 的虚拟模块名。包级 `import/` 记录对所有成员可见，从归档所在目录开始解析。未知必需记录和不支持的核心版本在此阶段拒绝。依赖图不解码载荷，因此无法恢复仅存在于 IR 或延迟语法中的逐文件导入。内置模块名和依赖目前在加载器中显式列出，增改标准库时需同步维护。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
+[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。它不执行宏和模板，也不负责完整语法检查。[ELP 清单](elp/Manifest.e)按规范路径缓存，合并同名 `ir/` 和 `ast/` 记录，输出如 `lib.elp/util.e` 的虚拟模块名。包级 `import/` 记录对所有成员可见，从归档所在目录开始解析。未知必需记录和不支持的核心版本在此阶段拒绝。对可解码的归档还会提取 IR 和残留语法中的逐文件导入，无法解码时仅使用清单。增改标准库后执行 `python3 tools/bootstrap_stdlib.py` 更新模块依赖和嵌入声明。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
 
 ## B6 语义检查
 
@@ -149,7 +149,19 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 - [Statements.e](sema/Statements.e) 从返回类型、带标注的别名和调用实参反推局部变量与 Lambda 参数类型，并反复传播直到稳定。`if` 和布尔 `match` 分支共享类型约束，各自记录确定赋值的变量。合流只保留每条可继续执行路径都已写入的变量。循环体可能执行零次。
 - [BootstrapSema](../bootstrap/CheckSema.cmake) 用相同输入对照 Stage 0 的接受与拒绝、错误类别、部分位置以及类型化 IR 中的局部引用类型。
 
-当前范围不含嵌入式标准库、ELP、用户自定义推导策略、带值参数的结构体和通用编译期函数求值。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
+标准库模块注册嵌入的声明，供调用方检查参数和返回类型，不检查标准库内部函数体及原生实现。当前语义检查范围不含用户自定义推导策略和通用编译期函数求值。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
+
+### 泛型结构体
+
+支持显式命名特化，例如 `struct Box(T: Type) { let value: T; }` 和 `specialize IntBox = Box(Int);`。构造和字段读取共用特化声明的类型参数。即使类型实参相同，不同名称的特化也保留各自的类型身份。模板可来自当前文件或直接导入的包，支持 `lib.Box(Int)` 形式的限定名。按值形成的循环布局会报错，指针允许递归。
+
+匿名构造 `Box(1)` 会从实参推导出 `Box(Int)`。可使用具名实参和嵌套构造，重复出现的类型参数必须一致。目标类型不会改变普通构造的推导结果。匿名实例与通过 `specialize` 声明的同参数类型不可互换。匿名构造目前使用未限定的模板名，尚未覆盖包含编译期值参数的记录工厂。
+
+### ELP 导入
+
+`--check` 和 `--types` 支持只含常见标量函数的 EIR1 模块。[Archive.e](package/Archive.e) 按序读取节点图，核对绑定的本地定义、公开标志及参数类型，再把公开签名生成为无函数体的声明。诊断中的归档行号对应这些声明。支持整数、浮点数、Bool、String 和 Void 返回值。读取器不会执行归档代码，也不验证函数体的全部 IR 语义。
+
+包含未支持节点、残留 AST、编译期函数、捕获、借用参数或默认参数的包会整体报错。`--deps` 仍只读取依赖。运行 `ctest --test-dir build -R BootstrapArchiveSema --output-on-failure` 可用 Stage 0 生成双文件包并对照调用结果。
 
 ## SDF3 文法读取
 
@@ -334,7 +346,7 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](ir/frontend/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、数组、闭包和清理动作。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0、SSA 测试解释器、LLVM JIT 和原生程序的执行结果。
+当前支持 Int 和 Bool、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、数组、闭包和清理动作。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0、SSA 测试解释器、LLVM JIT 和原生程序的执行结果。
 
 ### 从已绑定的函数生成 SSA
 
@@ -350,7 +362,7 @@ let check = lowerScalar(projected.text, f);
 
 [lowerScalar](ir/lowering/Scalar.e) 接收空的输出容器。每个基本块可有多条指令。按值编号读取 `f.code` 和 `f.locations`，按块编号读取 `f.blocks`。分支合并仍可达的定义，循环先保留头部 phi，再填回边。只有通过 SSA 验证的输出才能使用。失败时丢弃该容器。
 
-当前支持已初始化的 Int、Bool 局部和参数、整数加减乘、整数比较、短路逻辑、条件表达式、分支、`for`、`while`、`do while`、`do until`、标量赋值清理和返回。循环通过绑定编号核对 `break` 和 `continue` 的目标。清理完成后，继续路径在步进或后测之前合并，退出路径在循环之后合并。当所有路径都退出时，循环头的 phi 只有入口操作数。间接调用、指针和资源析构尚未接入这个转换器。该路径独立于原生驱动，仍由 Stage 0 负责绑定和类型检查。
+当前支持已初始化的 Int、Bool 局部和参数、整数四则运算、取余、取负、位运算、移位、布尔取反、整数比较和布尔相等性比较、短路逻辑、条件表达式、分支、`for`、`while`、`do while`、`do until`、标量赋值清理和返回。循环通过绑定编号核对 `break` 和 `continue` 的目标。清理完成后，继续路径在步进或后测之前合并，退出路径在循环之后合并。当所有路径都退出时，循环头的 phi 只有入口操作数。间接调用、指针和资源析构尚未接入这个转换器。该路径独立于原生驱动，仍由 Stage 0 负责绑定和类型检查。
 
 `TypedFlowCheck` 验证投影与类型检查。启用 LLVM 后，`BootstrapTypedFlow`、`BootstrapLoopJumps`、`BootstrapLoopPost` 和 `BootstrapLoopNested` 分别用 JIT 和原生构建运行差分测试，对照 SSA 解释结果和原函数。
 
