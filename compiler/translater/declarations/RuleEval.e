@@ -17,6 +17,7 @@ struct RuleFrame {
     let test: Fn(Int, String, Bool);
     let depth: Int;
     let budget: NodeRefs;
+    let specialization: String;
 }
 
 @private func invalid(f: RuleFrame, id: Int, message: String) -> RuleValue {
@@ -94,6 +95,7 @@ struct RuleFrame {
         let params = parameters(t, selected);
         let locals = makeRuleLocals();
         let used = 0;
+        let identity = "";
         for (let i = 0; i < params.size(); i++) {
             let p = params.getOr(i, 0);
             if (annotation(t, p, "type") == "Type" && !a.names.metadata.contains(selected)) { continue; }
@@ -102,6 +104,12 @@ struct RuleFrame {
             let value = expression(f, item.child);
             if (value.kind == "error") { return value; }
             locals.put(declName(t, p), value);
+            // Layout alone cannot distinguish two nominal instantiations
+            // with different scalar arguments. Length-prefix arbitrary text.
+            if (value.kind == "Int" || value.kind == "Bool" || value.kind == "String" || value.kind == "Type") {
+                identity = identity + ":" + value.kind + ":" + toString(value.number) + ":" +
+                    toString(view(value.text).size()) + ":" + value.text;
+            }
             used++;
         }
         let body = childOf(t, selected, "body");
@@ -109,7 +117,7 @@ struct RuleFrame {
         if (count != used || block.count == 0 || f.depth >= 32) {
             return invalid(f, id, "Unsupported compile-time call");
         }
-        let inner = RuleFrame(f.scope, locals, f.test, f.depth + 1, f.budget);
+        let inner = RuleFrame(f.scope, locals, f.test, f.depth + 1, f.budget, identity);
         return execute(inner, body);
     }
     let arg = childOf(t, id, "arguments");
@@ -152,7 +160,7 @@ struct RuleFrame {
             if (f.depth >= 32) { return invalid(f, id, "Constraint recursion limit"); }
             let locals = makeRuleLocals();
             locals.put(declName(t, p), x);
-            let nested = RuleFrame(f.scope, locals, f.test, f.depth + 1, f.budget);
+            let nested = RuleFrame(f.scope, locals, f.test, f.depth + 1, f.budget, f.specialization);
             let forwarded = execute(nested, childOf(t, fn, "body"));
             if (forwarded.kind == "Constraint") { return forwarded; }
             return invalid(f, id, "Expected Constraint result");
@@ -454,7 +462,7 @@ struct RuleFrame {
 
 // Child blocks inherit bindings. Copy back only writes to outer variables.
 @private func scopedBlock(f: RuleFrame, body: Int) -> RuleValue {
-    let inner = RuleFrame(f.scope, f.locals.clone(), f.test, f.depth, f.budget);
+    let inner = RuleFrame(f.scope, f.locals.clone(), f.test, f.depth, f.budget, f.specialization);
     let result = execute(inner, body);
     let t = f.scope.analysis.tree;
     let block = astNode(t, body);
@@ -507,7 +515,7 @@ struct RuleFrame {
         if (ty == "") { return invalid(f, member, "Invalid generated field type"); }
         fields.push(MetaField(declName(t, member), ty, true));
     }
-    return generatedType(f.scope, id, fields, id);
+    return generatedType(f.scope, id, fields, id, f.specialization);
 }
 
 @private func execute(f: RuleFrame, body: Int) -> RuleValue {
@@ -588,7 +596,7 @@ struct RuleFrame {
                 let arg = astAt(t, pack.number, j);
                 let locals = f.locals.clone();
                 locals.put(declName(t, id), RuleValue("Constraint", "", arg.child));
-                let nested = RuleFrame(f.scope, locals, f.test, f.depth, f.budget);
+                let nested = RuleFrame(f.scope, locals, f.test, f.depth, f.budget, f.specialization);
                 let result = execute(nested, childOf(t, id, "body"));
                 if (result.kind != "") { return result; }
             }
@@ -612,14 +620,14 @@ func runRule(s: Scope, id: Int, fn: Int, ty: String, test: Fn(Int, String, Bool)
         if (kind == "Constraint[]") { index = id; }
         locals.put(declName(t, p), RuleValue(kind, text, index));
     }
-    let frame = RuleFrame(s, locals, test, 0, makeNodeRefs());
+    let frame = RuleFrame(s, locals, test, 0, makeNodeRefs(), "");
     let result = execute(frame, childOf(t, fn, "body"));
     if (result.kind != "Bool") { reject(s, id, "Expected Bool from type predicate"); return false; }
     return result.number != 0;
 }
 
 func evaluateConstant(s: Scope, id: Int) -> RuleValue {
-    let frame = RuleFrame(s, makeRuleLocals(), (n: Int, ty: String) => false, 0, makeNodeRefs());
+    let frame = RuleFrame(s, makeRuleLocals(), (n: Int, ty: String) => false, 0, makeNodeRefs(), "");
     return expression(frame, id);
 }
 
@@ -684,7 +692,7 @@ func resolveAnnotations(s: Scope, root: Int) -> Void {
                 }
                 locals.put(declName(t, param), RuleValue("Type", ty, 0));
             }
-            let frame = RuleFrame(s, locals, (n: Int, ty: String) => false, 0, makeNodeRefs());
+            let frame = RuleFrame(s, locals, (n: Int, ty: String) => false, 0, makeNodeRefs(), "");
             let result = execute(frame, childOf(t, fn, "body"));
             if (result.kind != "Type") { reject(s, id, "Expected Type result"); return false; }
             t.resolved.put(id, result.text);

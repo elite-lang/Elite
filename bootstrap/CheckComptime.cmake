@@ -107,3 +107,17 @@ const Payload: Type = describe(fields(Packet)[0]).f.type;
 func main() -> Int { let value: Payload = 42; return value; }
 ]=])
 run("${path}" 42)
+
+# Equal evaluated arguments share one type. Distinct scalar arguments
+# must not alias, even when both records have the same field layout.
+file(WRITE "${path}" [=[
+struct Tag(T: Type, n: Int, name: String) { let value: T; }
+let A = Tag(Int, 1 + 1, "a:b");
+func main() -> Int {
+    if (!sameType(A, Tag(Int, 2, "a:b"))) { return 1; }
+    if (sameType(A, Tag(Int, 2, "a"))) { return 2; }
+    if (sameType(A, Tag(Int, 3, "a:b"))) { return 3; }
+    return 42;
+}
+]=])
+run("${path}" 42)
