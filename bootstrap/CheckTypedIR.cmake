@@ -47,3 +47,85 @@ reject(operation "Unsupported function body" [=[
 func half(x: Int) -> Int { return x / 2; }
 func main() -> Int { return half(84); }
 ]=])
+
+# Each iteration exits by exactly one edge, including continue and break.
+check_program(cleanup_edges 9 [=[
+func main() -> Int {
+    let x = 0;
+    for (let i = 0; i < 5; i++) {
+        defer x = x + 1;
+        if (i == 2) { continue; }
+        if (i == 4) { break; }
+        x = x + i;
+    }
+    return x;
+}
+]=])
+
+check_program(cleanup_order 21 [=[
+func main() -> Int {
+    let x = 0;
+    if (x == 0) {
+        defer x = x * 10 + 1;
+        defer x = x * 10 + 2;
+    }
+    defer x = 99;
+    return x;
+}
+]=])
+
+check_program(nested_loops 12 [=[
+func main() -> Int {
+    let x = 0;
+    let outer = 0;
+    while (outer < 3) {
+        outer++;
+        let inner = 0;
+        while (inner < 8) {
+            inner++;
+            if (inner == 2) { continue; }
+            if (inner == 4) { break; }
+            x = x + inner;
+        }
+    }
+    return x;
+}
+]=])
+
+check_program(post_test 7 [=[
+func main() -> Int {
+    let i = 0;
+    do { i++; } while (i < 3);
+    do { i++; } until (i >= 7);
+    return i;
+}
+]=])
+
+check_program(returns 42 [=[
+func pick(n: Int) -> Int {
+    let x = n;
+    if (x > 0) { return x--; } else { return 7; }
+}
+func main() -> Int { return pick(35) + pick(0); }
+]=])
+
+check_program(no_fallthrough 42 [=[
+func first() -> Int { do { return 20; } while (false); }
+func main() -> Int { while (true) { return first() + 22; } }
+]=])
+
+check_program(shadow 7 [=[
+func main() -> Int {
+    let x = 7;
+    if (x == 7) { let x = 1; x++; }
+    return x;
+}
+]=])
+
+reject(cleanup "Unsupported function body" [=[
+func main() -> Int {
+    let x = 2;
+    defer x = 84 / x;
+    return x;
+}
+]=])

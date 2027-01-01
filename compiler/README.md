@@ -24,7 +24,7 @@ ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 
 ## B9 代码生成实验
 
-在启用测试和 LLVM 23 的 Linux 本机构建中，[Elite 翻译器](codegen/Lower.e)通过[只读适配器](../bootstrap/TypedIR.cpp)读取 Stage 0 的类型化 IR，使用 [LLVM C API](llvm/Core.e) 生成代码。独立入口接受一个源文件，支持返回 Int 的零参或单 Int 参数函数、单个 return、整数加减乘、相等、小于、直接调用和条件表达式。失败时向标准错误报告原因，不输出部分 IR。
+在启用测试和 LLVM 23 的 Linux 本机构建中，[Elite 翻译器](codegen/Lower.e)通过[只读适配器](../bootstrap/TypedIR.cpp)读取 Stage 0 的类型化 IR，使用 [LLVM C API](llvm/Core.e) 生成代码。独立入口接受一个源文件，支持返回 Int 的零参或单 Int 参数函数、整数局部变量、赋值、后缀自增自减、加减乘、整数比较、直接调用及条件表达式。语句支持 if、for、while、do-while、do-until、break、continue、return 和 defer。清理动作只能使用已支持的语句和表达式。失败时向标准错误报告原因，不输出部分 IR。
 
 ```sh
 cmake --build build --target bootstrap_codegen elite-jit
