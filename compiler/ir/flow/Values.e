@@ -93,6 +93,7 @@ func tupleElement(kind: String, index: Int) -> String {
     if (index < 0 || index >= len(kind) - 6 || kind[0:6] != "Tuple:") { return ""; }
     let tag = kind[index + 6:index + 7];
     if (tag == "I") { return "Int"; }
+    if (tag == "P") { return "Array"; }
     if (tag == "B") { return "Bool"; }
     if (tag == "L") { return "Int64"; }
     if (tag == "S") { return "String"; }
@@ -114,4 +115,21 @@ func packValue(block: Int, kind: String, fields: CallArguments) -> Instruction {
 
 func extractValue(block: Int, kind: String, source: Int, index: Int) -> Instruction {
     return Instruction(block, "Extract", kind, source, index, makePhiInputs(), makeCallArguments());
+}
+
+// First letter is the result, followed by the SSA operand kinds.
+func arraySignature(op: String) -> String {
+    if (op == "ArrayCheck" || op == "ArrayProduct") { return "III"; }
+    if (op == "ArrayAlloc" || op == "ArrayRows") { return "PII"; }
+    if (op == "ArrayFree") { return "IP"; }
+    if (op == "ArrayLoad") { return "IPI"; }
+    if (op == "ArrayStore") { return "IPII"; }
+    if (op == "ArrayRow") { return "PPI"; }
+    if (op == "ArrayReplace") { return "PPIP"; }
+    return "";
+}
+
+func arrayKind(sig: String, index: Int) -> String {
+    if (sig[index:index + 1] == "P") { return "Array"; }
+    return "Int";
 }

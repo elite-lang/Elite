@@ -14,13 +14,48 @@ import std.strings;
     return Scope(s.analysis, s.unit, s.visible, s.locals, assigned, s.result, inference, s.checking, loops, s.arguments, s.hints);
 }
 
+@private func resolveType(s: Scope, typeId: Int) -> String {
+    let a = s.analysis;
+    let t = a.tree;
+    let declared = "";
+    if (kindOf(t, typeId) == "ArrayType" || kindOf(t, typeId) == "RectArrayType") {
+        let current = typeId;
+        while (kindOf(t, current) == "ArrayType" || kindOf(t, current) == "RectArrayType") {
+            let node = astNode(t, current);
+            for (let i = 0; i < node.count; i++) {
+                let item = astAt(t, current, i);
+                if (item.field != "element") { inferExpr(s, item.child); }
+            }
+            current = childOf(t, current, "element");
+        }
+        declared = arraySyntax(t, typeId, a.bindings, a.types);
+        if (declared == "<invalid array length>") { reject(s, typeId, "Expected a non-negative fixed array length"); }
+    } else { declared = typeSyntax(t, typeId); }
+    return declared;
+}
+
+// Resolve array extents in the declaring unit, before checking callers.
+@private func resolveSignature(s: Scope, fn: Int) -> Void {
+    let t = s.analysis.tree;
+    let params = parameters(t, fn);
+    for (let i = 0; i <= params.size(); i++) {
+        let id = childOf(t, fn, "result");
+        if (i < params.size()) { id = childOf(t, params.getOr(i, 0), "type"); }
+        if (kindOf(t, id) == "ArrayType" || kindOf(t, id) == "RectArrayType") {
+            let ty = resolveType(s, id);
+            s.analysis.types.put(id, ty);
+            if (i == params.size()) { s.analysis.types.put(fn, ty); }
+        }
+    }
+}
+
 @private func local(s: Scope, id: Int, start: Int) -> Void {
     let a = s.analysis;
     let t = a.tree;
     let init = childOf(t, id, "initializer");
-    let declared = substitute(s, annotation(t, id, "type"));
     let typeId = childOf(t, id, "type");
-    if (kindOf(t, typeId) == "ConstType") { declared = substitute(s, annotation(t, typeId, "base")); }
+    if (kindOf(t, typeId) == "ConstType") { typeId = childOf(t, typeId, "base"); }
+    let declared = substitute(s, resolveType(s, typeId));
     let actual = "";
     let hint = declared;
     if (s.inference && (declared == "" || mentions(declared, "_"))) {
@@ -145,7 +180,7 @@ import std.strings;
     }
     for (let i = 0; i < s.locals.size(); i++) {
         let decl = s.locals.getOr(i, 0);
-        if ((thenStops || yes.contains(decl)) && (elseStops || no.contains(decl))) { s.assigned.add(decl); }
+        joinAssigned(s, decl, yes, no, thenStops, elseStops);
     }
     return thenStops && elseStops;
 }
@@ -155,6 +190,11 @@ import std.strings;
     let kind = kindOf(t, id);
     if (kind == "Block") { return block(s, id, s.locals.size()); }
     if (kind == "VarDecl" || kind == "ConstDecl") { local(s, id, start); return false; }
+    if (kind == "DeleteArrayStmt") {
+        let target = inferExpr(s, childOf(t, id, "target"));
+        if (!heapArray(target)) { reject(s, id, "delete[] requires a heap array"); }
+        return false;
+    }
     if (kind == "DeleteStmt") {
         let target = childOf(t, id, "target");
         let ty = inferExpr(s, target);
@@ -165,6 +205,7 @@ import std.strings;
     if (kind == "ExprStmt") { inferExpr(s, childOf(t, id, "expression")); return false; }
     if (kind == "DeferStmt") {
         let action = childOf(t, id, "action");
+        if (kindOf(t, action) == "DeleteArrayStmt") { return statement(conditionalScope(s), action, start); }
         if (kindOf(t, action) != "ExprStmt") {
             reject(s, action, "defer requires an expression statement");
             return false;
@@ -236,7 +277,7 @@ import std.strings;
     let optional = false;
     for (let i = 0; i < params.size(); i++) {
         let param = params.getOr(i, 0);
-        let ty = substitute(s, annotation(t, param, "type"));
+        let ty = substitute(s, signatureType(a, param, "type"));
         if (ty == "Type" && !a.names.metadata.contains(fn)) { continue; }
         if (ty == "Void" || !knownType(s, ty)) { reject(s, param, "Unknown type: " + ty); }
         let init = childOf(t, param, "defaultValue");
@@ -263,7 +304,7 @@ import std.strings;
         annotation(t, params.getOr(0, 0), "type") == "Type" && annotation(t, fn, "result") == "Bool") { return; }
     if (hasModifier(t, fn, "comptime") && annotation(t, fn, "result") == "Constraint") { return; }
     let generic = false;
-    let result = annotation(t, fn, "result");
+    let result = signatureType(a, fn, "result");
     if (actual.size() == 0 && !a.names.metadata.contains(fn)) {
         let seen = makeTypeArgs();
         for (let i = 0; i < params.size(); i++) {
@@ -457,6 +498,12 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
         }
         if (a.issues.size() > 0) { return; }
     }
+    let signatureScope = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, root, i);
+        if (kindOf(t, item.child) == "FunctionDecl") { resolveSignature(signatureScope, item.child); }
+        if (a.issues.size() > 0) { return; }
+    }
     inference = inherited;
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
@@ -483,7 +530,7 @@ func checkInstances(a: Analysis) -> Void {
             let id = a.constants.getOr(j, 0);
             local.types.put(id, a.types.getOr(id, ""));
         }
-        let isolated = Analysis(local.captures, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
+        let isolated = Analysis(local.cells, local.captures, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
                                 a.functions, a.records, a.layouts, a.constants, a.issues);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }

@@ -54,8 +54,8 @@ func typeParts(name: String) -> TypeParts {
         if (depth == 0 && (ch == 44 || ch == 41)) {
             parts.push(name[start:i]);
             start = i + 1;
-        } else if (ch == 40) { depth++; }
-        else if (ch == 41) { depth--; }
+        } else if (ch == 40 || ch == 91) { depth++; }
+        else if (ch == 41 || ch == 93) { depth--; }
     }
     return parts;
 }
@@ -140,4 +140,40 @@ func sameTypes(a: TypeArgs, b: TypeArgs) -> Bool {
         if (a.getOr(key, "") != b.getOr(key, "")) { return false; }
     }
     return true;
+}
+
+// Empty axes denote runtime extents. A comma separates axes of the
+// same rectangular array, while nested arrays retain their own brackets.
+func arrayShape(name: String) -> String {
+    let element = arrayElement(name);
+    if (element == "") { return ""; }
+    return name[len(element) + 2:len(name) - 1];
+}
+
+func heapArray(name: String) -> Bool {
+    return arrayElement(name) != "" && (arrayShape(name) == "" || startsWith(arrayShape(name), ","));
+}
+
+func axes(shape: String) -> TypeParts {
+    let result = makeTypeParts();
+    let start = 0;
+    for (let i = 0; i <= len(shape); i++) {
+        if (i == len(shape) || view(shape).byteAt(i) == 44) {
+            result.push(shape[start:i]);
+            start = i + 1;
+        }
+    }
+    return result;
+}
+
+func fixedLength(shape: String) -> Int {
+    let dims = axes(shape);
+    let total = Int64(1);
+    for (let i = 0; i < dims.size(); i++) {
+        let n = parseInt(dims.getOr(i, ""));
+        if (!n.ok) { return -1; }
+        total *= Int64(n.value);
+        if (total > Int64(2147483647)) { return -1; }
+    }
+    return Int(total);
 }

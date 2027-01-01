@@ -30,15 +30,13 @@ func resolveType(m: TypedModule, a: Analysis, site: Int, name: String) -> Int {
         base = arrayElement(ty);
         if (base != "") {
             kind = "array";
-            for (let i = len(base) + 2; i < len(ty) - 1; i++) {
-                size = size * 10 + (view(ty).byteAt(i) - 48);
-            }
+            size = fixedLength(arrayShape(ty));
         }
     }
     if (base != "") {
         let element = resolveType(m, a, site, base);
         if (element == 0) { return 0; }
-        let key = kind + ":" + toString(element) + ":" + toString(size);
+        let key = kind + ":" + toString(element) + ":" + ty;
         return intern(m, key, TypeInfo(kind, ty, 0, element, size, makeIRFields()));
     }
     let unit = fileOf(a.tree, site);

@@ -219,6 +219,8 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 - [Shapes.e](typesystem/inference/Shapes.e) 在泛型结构体、定长数组、指针和 `Fn` 签名中推导多个类型参数，按整组实参区分泛型实例。[Constraints.e](typesystem/constraints/Constraints.e) 检查数值、字段和二元运算符约束，复用标准推导包的运算符映射和默认返回类型。支持 `AllOf`、`AnyOf` 和 `Not` 组合。
 - [Reflection.e](translater/declarations/Reflection.e) 按声明文件的直接导入解析公开谓词。支持单条返回语句包装的 `hasField`、`sameType`，以及旧式 `(Int, Int, String) -> Bool` 谓词对类型类别、位宽和名称的字面量比较。[RuleEval.e](translater/declarations/RuleEval.e) 支持类型实参、字段反射、约束传递、列表遍历和条件短路。`eval` 仅检查部分标量常量表达式和单条返回语句的函数调用。
 - 元编程函数中的 `Type` 形参按值检查，普通泛型函数继续按类型参数推导。支持检查 `fields(T)`、`Fields.length`、索引、`append` 和 `Field` 的 `name`、`type`、`offset`、`writable` 属性。直接对已知结构体的字段列表使用整数字面量索引时会检查越界。反射调用目前检查参数和结果类型，尚未执行元编程函数或将 `recordOf`、`arrayOf` 的结果展开为具体类型。
+- 矩形数组 `[Int;2,3]` 支持 `a[1,2]` 和线性下标 `a[5]`。嵌套数组 `[[Int;3];2]` 的 `a[1]` 返回一行。检查初始化列表各维长度、下标数量和常量边界。动态数组支持 `[Int;]`、`new Int[n,m]`、独立行 `new Int[n][m]` 和 `delete[]`。`--types` 用空维度表示运行期长度，例如 `[Int;,]` 表示二维动态数组。
+- 一维固定长度支持 Int 范围内的整数四则运算、取余、位运算、移位和负号。局部标注和函数签名可引用已绑定的整数常量和常量数组的 `len`。矩形数组各维长度须为整数字面量。未整体初始化的定长数组按常量下标跟踪写入，分支汇合时保留所有可达路径都已写入的位置。此分析限于至多 1024 个元素的非嵌套数组。
 - 仅含类型参数的结构体支持推导构造、具名字段、嵌套字段访问和部分类型标注。显式构造支持 `Pair(Int, Bool)(42, true)` 这类使用简单类型名的调用。
 - [Statements.e](translater/statements/Statements.e) 从返回类型、带标注的别名和调用实参反推局部变量与 Lambda 参数类型，并反复传播直到稳定。`if` 和布尔 `match` 分支共享类型约束，各自记录确定赋值的变量。合流只保留每条可继续执行路径都已写入的变量。循环体可能执行零次。
 - [BootstrapSema](../bootstrap/CheckSema.cmake) 用相同输入对照 Stage 0 的接受与拒绝、错误类别、部分位置以及类型化 IR 中的局部引用类型。
@@ -260,7 +262,7 @@ func main() -> Int {
 
 导入带有 SDF3 文法的源码包时，编译器为使用扩展的文件单独构建解析表。`@ir` 的 `macro` 绑定传递未求值参数，`declarations` 先生成声明，再由 `module` 读取展开后的单元。引用的私有辅助函数在生成器定义文件中解析。
 
-标量后端可直接调用局部 Lambda、消除不逃逸的单值分配，并对至多 256 个 Int 或 Bool 元素的局部定长数组进行有界下标读取。它仍不支持通用闭包逃逸和任意指针运算。
+标量后端可直接调用局部 Lambda、消除不逃逸的单值分配，并对局部定长数组进行有界下标读写。它仍不支持通用闭包逃逸和任意指针运算。
 
 运行 `ctest --test-dir build -R BootstrapSyntax --output-on-failure` 检查操作和错误位置。安装 Python 3 时，`BootstrapSyntaxGoldens` 还会读取 Stage 0 的全部 `syntax_values` 及其余五组中的 Syntax 用例，分别运行 Stage 0、由自举驱动生成的 LLVM IR 和原生程序，并与 Golden 中的预期退出码比较。
 
@@ -467,7 +469,7 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](translater/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int、Int64、Bool、String、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、动态数组和通用对象析构。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0 和 SSA 测试解释器的执行结果。无函数值的程序还对照 LLVM JIT 和原生程序。当前 `--emit-llvm` 不支持函数值和闭包。
+当前支持 Int、Int64、Bool、String、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化和通用对象析构。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0 和 SSA 测试解释器的执行结果。无函数值的程序还对照 LLVM JIT 和原生程序。当前 `--emit-llvm` 不支持函数值和闭包。
 
 #### 函数值、捕获与作用域退出
 
@@ -475,7 +477,11 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [测试解释器](../bootstrap/flowtest/Execute.e)让一次执行拥有所有环境。返回、赋值、传参和 phi 复制环境编号，环境不借用调用帧。调用返回标量时回收该帧新建的环境。返回闭包时保留到该快照为止的前缀，包含它引用的所有较早环境。长循环中的旧环境可能保留到所在帧返回。该策略只适用于入口返回标量的测试。
 
-`defer` 的表达式在注册位置绑定，不能让后续语句提前读到尚未初始化的变量。源码 SSA 支持延迟赋值。块正常结束和跳转时逆序执行离开作用域的动作，循环跳转保留外层动作，返回先保存结果。语义检查也允许 Void 调用，源码 SSA 尚不支持 Void 函数。
+`defer` 的表达式在注册位置绑定，不能让后续语句提前读到尚未初始化的变量。源码 SSA 支持延迟赋值和 `defer delete[]`。块正常结束和跳转时逆序执行离开作用域的动作，循环跳转保留外层动作，返回先保存结果。语义检查也允许 Void 调用，源码 SSA 尚不支持 Void 函数。
+
+#### 数组与下标
+
+定长数组沿用记录的值传递方式，展开后至多包含 1024 个标量。常量下标直接选择对应位置，运行期下标用分支选择。矩形数组按行优先计算偏移，每个坐标单独检查。动态 Int 和 Bool 数组通过指针传递，复制后共享存储。`new Int[n,m]` 分配一块内存，`new Int[n][m]` 分别分配每一行，调用方应先逐行执行 `delete[]`，再释放外层数组。涉及堆分配或下标检查时，原生构建和 JIT 使用同一份文本 IR 和[数组运行时](codegen/Arrays.e)，负长度、长度乘积溢出和越界访问触发 `llvm.trap`。
 
 ### 从已绑定的函数生成 SSA
 

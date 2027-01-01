@@ -116,6 +116,19 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         let id = emitValue(f, param, e.at);
         return id >= 0 && s.locals.push(Register(e.arg, id));
     }
+    let spec = arraySignature(e.op);
+    if (spec != "") {
+        let args = makeCallArguments();
+        let start = s.stack.size() - len(spec) + 1;
+        if (start < 0) { return false; }
+        for (let i = start; i < s.stack.size(); i++) {
+            if (!args.push(s.stack.getOr(i, -1))) { return false; }
+        }
+        while (s.stack.size() > start) { popValue(s); }
+        let op = Instruction(block, e.op, arrayKind(spec, 0), -1, -1, makePhiInputs(), args);
+        let result = emitValue(f, op, e.at);
+        return result >= 0 && s.stack.push(result);
+    }
     if (e.op == "discard") { return popValue(s) >= 0; }
     let inst = intValue(block, e.arg);
     if (e.op == "int64") {
