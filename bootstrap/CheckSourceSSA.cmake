@@ -215,8 +215,8 @@ function(reject source expected)
 endfunction()
 reject("struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; return p.x; }" "Field assignment type mismatch")
-reject("struct P { let x: Int64; } func main() -> Int { let p = P(1); return 1; }" "Expected Int, Bool, String or nonempty plain record")
-reject("func main() -> Int { if (2147483648 > 2147483647) { return 1; } return 0; }" "Expected Int, Bool, String or nonempty plain record")
+reject("struct P { let x: Float; } func main() -> Int { let p = P(1.0); return 1; }" "Expected Int, Int64, Bool, String or nonempty plain record")
+compare("func main() -> Int { if (2147483648 > 2147483647) { return 1; } return 0; }" 1 "Int64 = int64" "Extend")
 reject("func main() -> Int { return true; }" "Return type mismatch")
 reject("func main() -> Int { return 12 / 2; }" "Unsupported scalar operator")
 reject("func main() -> Int { let x: Int; x = 7; return x; }" "Scalar locals require")
@@ -251,12 +251,33 @@ func main() -> Int {
 }
 ]=] 5 "String = parameter" "String = phi" "Concat" "Slice" "Length")
 
-# Exercise the actual scalar type rules without the later array and Int64 helpers.
+# Compile the entire type rules module, including candidate iteration and literal bounds.
 file(READ "${root}/compiler/sema/Types.e" types)
-string(FIND "${types}" "func commonType(" end)
-string(SUBSTRING "${types}" 0 ${end} rules)
-compare("${rules}
-func main() -> Int { return conversion(canonicalType(\"Int32\"), \"Int64\", true); }" 32 "String = DirectCall")
+set(entry [=[
+func main() -> Int {
+    if (commonType("Int8", "Int16", true) != "Int16") { return 1; }
+    if (!fitsLiteral(4294967295, "UInt32") || fitsLiteral(4294967296, "UInt32")) { return 2; }
+    if (fitsLiteral(Int64(-1), "Int")) { return 3; }
+    return numericWidth(binaryType("+", "Int", "Int64", true));
+}
+]=])
+compare("${types}\n${entry}" 64 "Strings" "Count" "Index" "Int64 = phi" "Int64 = Multiply")
+
+compare([=[
+struct P { let x: Int64; }
+func foo(x: Int64) -> Int64 { let y: Int64 = 1; y += 1; return x + y; }
+func main() -> Int { let p = P(1); if (foo(1) == 3 && p.x == 1) { return 7; } return 0; }
+]=] 7 "Extend" "Int64 = DirectCall")
+
+compare([=[
+func main() -> Int {
+    let a = ["x", "y"];
+    let b = a;
+    if (len(a) == 2) { a = ["z", "q"]; }
+    if (a[0] == "z" && b[0] == "x") { return 42; }
+    return 0;
+}
+]=] 42 "phi" "Index")
 
 compare([=[
 struct Token { let text: String; let n: Int; }

@@ -151,6 +151,18 @@ func signatureIndex(signatures: Signatures, binding: Int) -> Int {
         }
         return "";
     }
+    if (inst.op == "Strings") {
+        let count = stringCount(inst.kind);
+        if (count == 0 || count != inst.arguments.size() || inst.inputs.size() != 0 ||
+            inst.left != -1 || inst.right != -1) { return "invalid array shape"; }
+        for (let i = 0; i < count; i++) {
+            let arg = inst.arguments.getOr(i, -1);
+            if (!available(blocks, code, arg, inst.block, id) || types.getOr(arg, "") != "String") {
+                return "invalid array element";
+            }
+        }
+        return "";
+    }
     if (inst.op == "Pack") {
         let width = tupleWidth(inst.kind);
         if (width == 0 || inst.arguments.size() != width || inst.inputs.size() != 0 ||
@@ -199,6 +211,21 @@ func signatureIndex(signatures: Signatures, binding: Int) -> Int {
         if (inst.block != 0 || inst.left != id || inst.right != -1) { return "invalid parameter"; }
         return "";
     }
+    if (inst.op == "int64") {
+        if (inst.kind != "Int64") { return "invalid wide integer"; }
+        return "";
+    }
+    if (inst.op == "Extend" || inst.op == "Count" || inst.op == "Index") {
+        let source = types.getOr(inst.left, "");
+        if (!available(blocks, code, inst.left, inst.block, id)) { return "unavailable operand"; }
+        if (inst.op == "Extend" && source == "Int" && inst.kind == "Int64" && inst.right == -1) { return ""; }
+        if (stringCount(source) > 0) {
+            if (inst.op == "Count" && inst.kind == "Int" && inst.right == -1) { return ""; }
+            if (inst.op == "Index" && inst.kind == "String" && types.getOr(inst.right, "") == "Int" &&
+                available(blocks, code, inst.right, inst.block, id)) { return ""; }
+        }
+        return "invalid conversion or array operand";
+    }
     if (inst.op == "string") {
         if (inst.kind != "String" || inst.right != -1 || inst.left < 0 || inst.left >= literalCount) {
             return "invalid string literal";
@@ -227,9 +254,9 @@ func signatureIndex(signatures: Signatures, binding: Int) -> Int {
     if (!arithmetic && !comparison && !concat) { return "unknown instruction"; }
     let operand = types.getOr(inst.left, "");
     let equality = (operand == "Bool" || operand == "String") && (inst.op == "Equal" || inst.op == "NotEqual");
-    if ((arithmetic && inst.kind != "Int") || (comparison && inst.kind != "Bool") ||
+    if ((arithmetic && inst.kind != operand) || (comparison && inst.kind != "Bool") ||
         (concat && (operand != "String" || inst.kind != "String")) ||
-        (!concat && operand != "Int" && !equality) || types.getOr(inst.right, "") != operand) {
+        (!concat && operand != "Int" && operand != "Int64" && !equality) || types.getOr(inst.right, "") != operand) {
         return "invalid binary types";
     }
     if (!available(blocks, code, inst.left, inst.block, id) ||
@@ -247,7 +274,7 @@ func verifySSA(blocks: FlowBlocks, code: Instructions, result: String) -> FlowCh
 
 func verifyLinkedSSA(blocks: FlowBlocks, code: Instructions, result: String, signatures: Signatures, literalCount: Int = 0) -> FlowCheck {
     if (blocks.size() == 0) { return invalidFlow(-1, -1, "missing entry"); }
-    if (!scalar(result) && result != "String" && tupleWidth(result) == 0) { return invalidFlow(-1, -1, "invalid result type"); }
+    if (!scalar(result) && result != "Int64" && result != "String" && tupleWidth(result) == 0) { return invalidFlow(-1, -1, "invalid result type"); }
     let types = makeSlotTypes();
     let started = bitSet(blocks.size());
     let parameters = true;
@@ -263,7 +290,8 @@ func verifyLinkedSSA(blocks: FlowBlocks, code: Instructions, result: String, sig
             if (started.contains(inst.block)) { return invalidFlow(inst.block, i, "late phi"); }
         } else { started.add(inst.block); }
         let aggregate = (inst.op == "Pack" || inst.op == "DirectCall") && tupleWidth(inst.kind) > 0;
-        if ((!scalar(inst.kind) && inst.kind != "String" && !aggregate) || !types.push(inst.kind)) {
+        let array = (inst.op == "Strings" || inst.op == "phi") && stringCount(inst.kind) > 0;
+        if ((!scalar(inst.kind) && inst.kind != "Int64" && inst.kind != "String" && !aggregate && !array) || !types.push(inst.kind)) {
             return invalidFlow(inst.block, i, "invalid value type");
         }
     }

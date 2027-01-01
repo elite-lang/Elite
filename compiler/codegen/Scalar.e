@@ -6,6 +6,9 @@ import compiler.ir.lowering;
 import std.strings;
 
 @private func llvmType(kind: String) -> String {
+    if (kind == "Int64") { return "i64"; }
+    let count = stringCount(kind);
+    if (count > 0) { return "<" + toString(count) + " x ptr>"; }
     if (kind == "String") { return "ptr"; }
     if (kind == "Bool") { return "i1"; }
     let width = tupleWidth(kind);
@@ -28,6 +31,7 @@ import std.strings;
 @private func value(f: ScalarFlow, id: Int) -> String {
     let inst = f.code.getOr(id, intValue(-1, 0));
     if (inst.op == "int" || inst.op == "bool") { return toString(inst.left); }
+    if (inst.op == "int64") { return wideText(UInt64(wideLiteral(inst))); }
     if (inst.op == "string") { return "@.str." + toString(inst.left); }
     return "%v" + toString(id);
 }
@@ -52,14 +56,20 @@ import std.strings;
 
 @private func instruction(out: StringBuilder, f: ScalarFlow, id: Int, entry: Int) -> Bool {
     let inst = f.code.getOr(id, intValue(-1, 0));
-    if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool" || inst.op == "string") { return true; }
+    if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool" || inst.op == "string" || inst.op == "int64") { return true; }
     let dest = "  %v" + toString(id) + " = ";
     let tmp = "%tmp" + toString(id);
+    if (inst.op == "Extend") { return out.append(dest + "sext " + typed(f, inst.left) + " to i64\n"); }
     if (inst.op == "Length") {
         return out.append("  " + tmp + " = call i64 @strlen(" + typed(f, inst.left) + ")\n") &&
             out.append(dest + "trunc i64 " + tmp + " to i32\n");
     }
     let lhs = f.code.getOr(inst.left, intValue(-1, 0));
+    if (inst.op == "Count") { return out.append(dest + "add i32 0, " + toString(stringCount(lhs.kind)) + "\n"); }
+    if (inst.op == "Index") {
+        return out.append("  call void @elite.bounds(" + typed(f, inst.right) + ", i32 " + toString(stringCount(lhs.kind)) + ")\n") &&
+            out.append(dest + "extractelement " + typed(f, inst.left) + ", " + typed(f, inst.right) + "\n");
+    }
     if ((inst.op == "Equal" || inst.op == "NotEqual") && lhs.kind == "String") {
         return out.append("  " + tmp + " = call i32 @strcmp(" + typed(f, inst.left) + ", " + typed(f, inst.right) + ")\n") &&
             out.append(dest + opcode(inst.op) + " i32 " + tmp + ", 0\n");
@@ -72,15 +82,18 @@ import std.strings;
         return out.append(dest + "call ptr @elite.slice(" + typed(f, args.getOr(0, -1)) + ", " +
             typed(f, args.getOr(1, -1)) + ", " + typed(f, args.getOr(2, -1)) + ")\n");
     }
-    if (inst.op == "Pack") {
+    if (inst.op == "Pack" || inst.op == "Strings") {
+        let insert = "insertvalue ";
+        let index = ", ";
+        if (inst.op == "Strings") { insert = "insertelement "; index = ", i32 "; }
         let ty = llvmType(inst.kind);
         let prior = "poison";
         for (let i = 0; i < inst.arguments.size(); i++) {
             let name = "%v" + toString(id);
             if (i + 1 < inst.arguments.size()) { name = name + "." + toString(i); }
             let field = typed(f, inst.arguments.getOr(i, -1));
-            if (!out.append("  " + name + " = insertvalue " + ty + " " + prior + ", " +
-                field + ", " + toString(i) + "\n")) { return false; }
+            if (!out.append("  " + name + " = " + insert + ty + " " + prior + ", " +
+                field + index + toString(i) + "\n")) { return false; }
             prior = name;
         }
         return true;
@@ -169,7 +182,7 @@ specialize BlockValues = std.Vector(FlowQueue);
 
 // Check both bounds before pointer arithmetic. Unsigned comparisons reject negative indices.
 @private func sliceHelper(out: StringBuilder) -> Bool {
-    return out.append("declare void @llvm.trap()\ndeclare ptr @elite_string_slice(ptr, i32)\n") &&
+    return out.append("declare ptr @elite_string_slice(ptr, i32)\n") &&
         out.append("define internal ptr @elite.slice(ptr %s, i32 %lo, i32 %hi) {\n") &&
         out.append("  %len = call i64 @strlen(ptr %s)\n  %end = zext i32 %hi to i64\n") &&
         out.append("  %ordered = icmp ule i32 %lo, %hi\n  %inside = icmp ule i64 %end, %len\n") &&
@@ -184,16 +197,22 @@ func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
     let out = stringBuilder();
     if (!stringGlobals(out, program)) { return ""; }
     let sliceUsed = false;
+    let indexUsed = false;
     let empty = ScalarSignature(-1, "", makeSlotTypes());
     for (let i = 0; i < program.bodies.size(); i++) {
         let sig = program.signatures.getOr(i, empty);
         let f = program.bodies.getOr(i, scalarFlow());
-        for (let j = 0; !sliceUsed && j < f.code.size(); j++) {
+        for (let j = 0; j < f.code.size(); j++) {
             let item = f.code.getOr(j, intValue(-1, 0));
-            sliceUsed = item.op == "Slice";
+            if (item.op == "Slice") { sliceUsed = true; }
+            if (item.op == "Index") { indexUsed = true; }
         }
         if (!functionIR(out, f, sig, entry)) { return ""; }
     }
+    if ((sliceUsed || indexUsed) && !out.append("declare void @llvm.trap()\n")) { return ""; }
+    if (indexUsed && !out.append("define internal void @elite.bounds(i32 %i, i32 %n) {\n" +
+        "  %ok = icmp ult i32 %i, %n\n  br i1 %ok, label %valid, label %bad\n" +
+        "bad:\n  call void @llvm.trap()\n  unreachable\nvalid:\n  ret void\n}\n")) { return ""; }
     if (sliceUsed && !sliceHelper(out)) { return ""; }
     return toString(out);
 }

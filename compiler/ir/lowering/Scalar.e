@@ -15,9 +15,9 @@ func scalarFlow() -> ScalarFlow {
     return ScalarFlow(makeFlowBlocks(), makeInstructions(), makeFlowLocations());
 }
 
-struct Event { let op: String; let arg: Int; let at: FlowLocation; }
+struct Event { let op: String; let arg: Int; let high: Int; let at: FlowLocation; }
 specialize Events = std.Vector(Event);
-@private func missing() -> Event { return Event("", -1, FlowLocation(0, 0)); }
+@private func missing() -> Event { return Event("", -1, 0, FlowLocation(0, 0)); }
 
 @private func decode(text: String, events: Events) -> Bool {
     let bytes = view(text);
@@ -36,7 +36,7 @@ specialize Events = std.Vector(Event);
         let column = parseInt(bytes.subview(c + 1, d));
         if (!arg.ok || !line.ok || !column.ok || line.value < 0 || column.value < 0) { return false; }
         let op = toString(bytes.subview(i, a));
-        if (!events.push(Event(op, arg.value, FlowLocation(line.value, column.value)))) { return false; }
+        if (!events.push(Event(op, arg.value, 0, FlowLocation(line.value, column.value)))) { return false; }
         i = d + 1;
     }
     return events.size() > 0;
@@ -70,7 +70,7 @@ struct State { let locals: Registers; let stack: FlowQueue; }
 }
 
 @private func emitEvent(f: ScalarFlow, s: State, block: Int, e: Event) -> Bool {
-    if (e.op == "read" || e.op == "write" || e.op == "paramInt" || e.op == "paramBool" || e.op == "paramString") {
+    if (e.op == "read" || e.op == "write" || e.op == "paramInt" || e.op == "paramInt64" || e.op == "paramBool" || e.op == "paramString") {
         if (e.arg < 0) { return false; }
         let index = lookup(s, e.arg);
         let prior = s.locals.getOr(index, Register(-1, -1));
@@ -87,6 +87,7 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         }
         if (index >= 0 || block != 0 || s.locals.size() != f.code.size()) { return false; }
         let ty = "Int";
+        if (e.op == "paramInt64") { ty = "Int64"; }
         if (e.op == "paramBool") { ty = "Bool"; }
         if (e.op == "paramString") { ty = "String"; }
         let param = Instruction(0, "parameter", ty, s.locals.size(), -1, makePhiInputs(), makeCallArguments());
@@ -95,7 +96,21 @@ struct State { let locals: Registers; let stack: FlowQueue; }
     }
     if (e.op == "discard") { return popValue(s) >= 0; }
     let inst = intValue(block, e.arg);
-    if (e.op == "string") {
+    if (e.op == "int64") {
+        inst = binaryValue(block, "int64", "Int64", e.arg, e.high);
+    } else if (e.op == "Extend") {
+        inst = binaryValue(block, "Extend", "Int64", popValue(s), -1);
+    } else if (e.op == "Count") {
+        inst = binaryValue(block, "Count", "Int", popValue(s), -1);
+    } else if (e.op == "Strings") {
+        if (e.arg < 1 || e.arg > s.stack.size()) { return false; }
+        let args = makeCallArguments();
+        for (let i = s.stack.size() - e.arg; i < s.stack.size(); i++) {
+            if (!args.push(s.stack.getOr(i, -1))) { return false; }
+        }
+        for (let i = 0; i < e.arg; i++) { popValue(s); }
+        inst = Instruction(block, "Strings", "[String;" + toString(e.arg) + "]", -1, -1, makePhiInputs(), args);
+    } else if (e.op == "string") {
         inst = binaryValue(block, "string", "String", e.arg, -1);
     } else if (e.op == "Length") {
         inst = binaryValue(block, "Length", "Int", popValue(s), -1);
@@ -119,8 +134,8 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         let left = popValue(s);
         if (left < 0 || right < 0) { return false; }
         let kind = "Bool";
-        if (e.op == "Concat") { kind = "String"; }
-        if (e.op == "Add" || e.op == "Subtract" || e.op == "Multiply") { kind = "Int"; }
+        if (e.op == "Concat" || e.op == "Index") { kind = "String"; }
+        if (e.op == "Add" || e.op == "Subtract" || e.op == "Multiply") { kind = valueType(f, left); }
         inst = binaryValue(block, e.op, kind, left, right);
     }
     let value = emitValue(f, inst, e.at);
@@ -343,7 +358,7 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
             if (!startsWith(call.op, "call")) { return failure(); }
             let kind = call.op[4:len(call.op)];
             let width = tupleWidth(kind);
-            if (kind != "Int" && kind != "Bool" && kind != "String" && width == 0) { return failure(); }
+            if (kind != "Int" && kind != "Int64" && kind != "Bool" && kind != "String" && width == 0) { return failure(); }
             if (e.arg < 0 || e.arg > s.stack.size() || call.arg < 0) { return failure(); }
             // Nested calls consume only the top arity values, in source order.
             let args = makeCallArguments();
@@ -405,6 +420,7 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
     for (let i = 1; i < events.size(); i++) {
         let op = events.getOr(i, missing()).op;
         if (op == "paramInt") { params.push("Int"); }
+        else if (op == "paramInt64") { params.push("Int64"); }
         else if (op == "paramString") { params.push("String"); }
         else if (op == "paramBool") { params.push("Bool"); }
         else { break; }

@@ -718,6 +718,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         if (!s.checking && expected == "") { s.hints.put(decl, actual); expected = actual; }
     }
     if (op != "=") {
+        if (expected == "Int64" && actual == "Int" && kindOf(t, value) == "IntLiteral") { actual = expected; }
         actual = binaryType(op[0:len(op) - 1], expected, actual, s.inference);
         if (actual == "") { return reject(s, id, "Invalid compound assignment"); }
     }
