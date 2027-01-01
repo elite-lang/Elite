@@ -129,7 +129,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         if (name == "std" || standardLibrary.contains(name)) return {};
         throw std::invalid_argument(unit + ": package or file not found: " + name);
     };
-    auto load = [&](const std::string& unit) -> AST::NodeRef {
+    auto parseUnit = [&](const std::string& unit) -> AST::NodeRef {
         try {
             if (unit.starts_with("@std.")) return parser.parse(standardLibrary.at(unit.substr(1)));
             if (owners.contains(unit)) {
@@ -160,7 +160,8 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
                 }
             }
             auto tree = Sdf::parseSource(parser, std::move(text), root, root / unit, extensions);
-            return tree;
+            SyntaxEditor edit{parser.astRegistry()};
+            return edit.adopt(tree);
         } catch (const LocatedError&) {
             throw;
         } catch (const Sdf::InputError& e) {
@@ -202,6 +203,48 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             ownershipProviders.insert(units.begin(), units.end());
         return units;
     };
+    // Inspect declarations without recursively expanding dependencies. The
+    // translator still owns import ordering and cycle diagnostics.
+    std::map<std::string, AST::NodeRef> trees;
+    std::map<std::string, std::vector<AST::NodeRef>> exported;
+    auto raw = [&](const std::string& unit) {
+        if (auto it = trees.find(unit); it != trees.end()) return it->second;
+        auto tree = parseUnit(unit);
+        for (auto item : AST::Program(tree).statements())
+            if (item.is<AST::TemplateDecl>()) exported[unit].push_back(item.node());
+        trees.emplace(unit, tree);
+        return tree;
+    };
+    auto load = [&](const std::string& unit) -> AST::NodeRef {
+        auto tree = raw(unit);
+        if (unit.starts_with("@std.")) return tree;
+        auto program = AST::Program(tree);
+        if (owners.contains(unit)) {
+            // Published declarations have already been expanded by the producer.
+            if (!exported.contains(unit)) return tree;
+            auto items = program.statements();
+            std::erase_if(items, [](AST::Stmt s) { return s.is<AST::TemplateDecl>(); });
+            return program.withStatements(parser.astRegistry(), items).node();
+        }
+        Sdf::TemplateImports imports;
+        for (auto item : program.statements()) {
+            if (!item.is<AST::ImportDecl>()) continue;
+            auto path = item.as<AST::ImportDecl>().path();
+            if (imports.contains(path)) continue;
+            auto& visible = imports[path];
+            for (auto& dep : resolve(unit, path)) {
+                if (dep.starts_with("@std.")) continue;
+                raw(dep);
+                if (auto it = exported.find(dep); it != exported.end())
+                    visible.insert(visible.end(), it->second.begin(), it->second.end());
+            }
+        }
+        try {
+            return Sdf::specializeStandard(parser, tree, imports);
+        } catch (const std::invalid_argument& e) {
+            throw std::invalid_argument(unit + ": " + e.what());
+        }
+    };
     IRTranslate::UnitIO io;
     io.publishing = publishing;
     io.loadIR = [&](const std::string& unit) -> std::string_view {
@@ -212,11 +255,13 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         auto name = fs::path(unit).filename().string();
         bool hasIR = !bytes.empty();
         if (hasIR) output->addIR(name, std::move(bytes));
-        if (!syntax.empty() || !hasIR) {
+        if (!syntax.empty() || exported.contains(unit) || !hasIR) {
             AST::Fields fields(1);
             // Extension grammars and declaration generators can contribute
             // fragments from different registries to one residual program.
             SyntaxEditor edit{parser.astRegistry()};
+            if (auto it = exported.find(unit); it != exported.end())
+                for (auto& node : it->second) fields.front().emplace_back(edit.adopt(node));
             for (auto& d : syntax) fields.front().emplace_back(edit.adopt(d.node()));
             output->addUnit(name, *parser.astRegistry().make("Elite.Program", std::move(fields)));
         }

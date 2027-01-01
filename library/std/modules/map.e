@@ -1,3 +1,5 @@
+import std.records;
+
 // A small string-keyed dictionary. Nodes own their links, keys are immutable.
 struct MapEntry {
     let key: String;
@@ -10,7 +12,7 @@ struct MapState {
     let head: *MapEntry;
 }
 struct StringMap { let state: const *MapState; }
-struct MapResult { let ok: Bool; let value: Int; }
+specialize MapResult = ValueResult(Int);
 
 func stringMap() -> StringMap { return StringMap(new MapState(1, 0, null)); }
 
@@ -18,7 +20,7 @@ lifecycle @share = onBindingCopied(exclusive, 0);
 lifecycle @release = onScopeExit(exclusive, 0);
 
 @share func retainMap(m: StringMap) -> Void {
-    m.state.refs = m.state.refs + 1;
+    m.state.refs += 1;
 }
 
 func clearMap(m: StringMap) -> Void {
@@ -33,7 +35,7 @@ func clearMap(m: StringMap) -> Void {
 
 @release func releaseMap(m: StringMap) -> Void {
     let p = m.state;
-    p.refs = p.refs - 1;
+    p.refs -= 1;
     if (p.refs == 0) {
         clearMap(m);
         delete p;
@@ -70,7 +72,7 @@ func put(m: StringMap, key: String, value: Int) -> Bool {
     }
     let p = m.state;
     p.head = new MapEntry(key, value, p.head);
-    p.count = p.count + 1;
+    p.count += 1;
     return true;
 }
 
@@ -83,7 +85,7 @@ func erase(m: StringMap, key: String) -> Bool {
             if (previous == null) { p.head = entry.next; }
             else { previous.next = entry.next; }
             delete entry;
-            p.count = p.count - 1;
+            p.count -= 1;
             return true;
         }
         previous = entry;

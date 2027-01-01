@@ -189,9 +189,9 @@ std::vector<PackageImport> packageImportSites(std::string text) {
 
 AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
                          const fs::path& root, const fs::path& file, const Extensions& extensions) {
-    if (text.find("import") == std::string::npos) return specializeStandard(base, base.parse(text));
+    if (text.find("import") == std::string::npos) return base.parse(text);
     auto imports = scan(text);
-    if (imports.empty() && extensions.empty()) return specializeStandard(base, base.parse(text));
+    if (imports.empty() && extensions.empty()) return base.parse(text);
 
     Grammar grammar;
     AstBindings bindings;
@@ -261,6 +261,6 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
     apply.operator()<variantRules>("library.variant");
     apply.operator()<ooRules>("library.oo");
     apply.operator()<resultRules>("library.result");
-    return specializeStandard(parser, rootNode);
+    return rootNode;
 }
 }

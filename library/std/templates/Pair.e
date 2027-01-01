@@ -1,1 +1,4 @@
-struct Self { let first: T; let second: U; }
+template Pair(T: Type, U: Type) {
+    import std.records;
+    specialize Self = ValuePair(T, U);
+}

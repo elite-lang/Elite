@@ -130,6 +130,7 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 | `std.map` | StringMap with String keys and Int values, linear lookup |
 | `std.fs` | Path operations, canonical root checks, file metadata, sorted directory snapshots and file operations |
 | `std.io` | Console output, stderr, whole files, lines, text chunks and bytes |
+| `std.records` | Generic ValueResult and ValuePair records with constructor inference |
 | `std.bitset` | Fixed-width bit sets with membership, population count, union and intersection |
 | `std.hash` | Hash and equality functions for Int, Bool and String keys |
 | `std.memory` | ArenaId and generation checks for typed arenas |
@@ -165,18 +166,62 @@ func main() -> Int {
 
 Import a template with `import boxes;` and use `boxes.Box(Int)` or
 `boxes.Box(42)`. The same template and resolved type arguments share an
-instance across files. Inference uses supplied fields whose type is a
-type parameter. Repeated occurrences must agree. Supply explicit type
-arguments when a parameter appears only inside another type or when
-all corresponding fields are omitted. Recursive links require indirection. See the [record tests](../test/golden/jit/records.golden).
+instance across files. Inference matches direct parameters and nested generic records recursively.
+For a field of type `Box(Box(T))`, a `Box(Box(Int))` argument binds T to Int.
+Repeated bindings must agree. A named specialization has its own identity
+and cannot replace an anonymous record application. Supply explicit type
+arguments when the relevant fields are omitted or only supply null pointers. Recursive links require indirection. See the [record tests](../test/golden/jit/records.golden).
 
 The arithmetic assignments `+=`, `-=`, `*=`, `/=` and `%=` evaluate the target
 once. The corresponding binary operation must produce the target type.
 Pointer updates support addition and subtraction of integer offsets.
 
+Import `std.records` to infer a pair with `let pair = ValuePair("name", 42);`.
+Use the named constructor for a named specialization. ParsedInt, MapResult
+and VectorResult specialize the same ValueResult record and remain distinct
+overload targets. Vector and Deque share generic box and slot definitions.
+
 ### Named standard library specializations
 
-Declare `specialize Tokens = std.Vector(Token);` at file scope and call `makeTokens()` to construct a vector. The source compiler expands the embedded Elite templates for Vector, Map, Set, Pair, Option and Result. Each declaration creates a distinct nominal type. Import its defining file to share that type. Maps and sets require a strict weak ordering via `<` and iterate by sorted index. Assignment shares a container. Use `clone()` for independent storage or `cloneWith(fn)` to copy nested vector elements or map values. See [the parser snapshot example](../examples/stdlib/snapshots.e) and [the API reference](standard-library.md).
+Declare `specialize Tokens = std.Vector(Token);` at file scope and call `makeTokens()` to construct a vector. The source compiler expands declarations from [Elite templates](../library/std/templates). Each declaration creates a distinct nominal type. Import its defining file to share that type. Ordered maps and sets require a strict weak ordering via `<` and iterate by sorted index. Assignment shares a container. Use `clone()` for independent storage or `cloneWith(fn)` to copy nested vector elements or map values. See [the parser snapshot example](../examples/stdlib/snapshots.e) and [the API reference](standard-library.md).
+
+#### Declaration templates and nested containers
+
+A record with only fields can use a generic struct. A `template` groups
+a record with its functions, hooks and dependent specializations. The
+[stack example](../examples/stdlib/templates.e) uses the same expansion
+mechanism as the standard collections.
+
+```elite
+template Cell(T: Type) {
+    struct Self { let value: T; }
+    func makeSelf(value: T) -> Self { return Self(value); }
+}
+specialize Cells = std.Vector(Cell(Int));
+func main() -> Int {
+    let cells = makeCells();
+    cells.push(Cell(Int)(42));
+    let cell = cells.getOr(0, Cell(Int)(0));
+    return cell.value;
+}
+```
+
+Template parameters denote types. `Self` names the generated type and
+a trailing `Self` in a factory name is replaced with the specialization name.
+Use `__Storage` for instance-local declarations and `make__Storage()` to
+call their generated factory. The prefix `shared__` is reserved for internal
+overloads. Anonymous construction calls `makeSelf` if present and otherwise
+uses the record constructor. Anonymous applications reuse the same spelling
+of a type application within one source file. Import a named specialization
+to share a container type across files. A direct file-level import exposes declaration templates from source or ELP.
+For example, [stack.e](../examples/stdlib/stack.e) exports `Stack`.
+After `import stack;`, use `specialize Numbers = stack.Stack(Int);` or
+`let values = stack.Stack(Int)();`. Both qualified and unqualified calls to
+the same template share an anonymous instance in one consumer. Local templates
+take precedence. Qualify ambiguous imports. A reference to a sibling template
+inside a template body first searches the defining package. Ordinary generated
+code is checked in the consumer. Put required imports in the template body or
+make them visible in the consumer. Cyclic declaration expansion is rejected.
 
 #### Work queues and algorithms
 

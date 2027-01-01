@@ -51,6 +51,8 @@ struct Translation::Run {
     std::map<std::string, A::GenericStructDecl> families;
     using RecordKey = std::pair<std::string, std::vector<uint64_t>>;
     std::map<RecordKey, Callable> records;
+    // Invert only canonical applications. Named specializations are nominal.
+    std::map<const I::Type*, std::pair<std::string, I::Types>> recordArguments;
     std::map<RecordKey, Callable*> building;
     bool layoutsReady = true;
     std::vector<std::pair<A::Syntax, const I::StructType*>> pendingLayouts;
@@ -898,6 +900,7 @@ const Translation::Callable& Translation::instantiateRecord(Run& unit, const std
         auto& symbol = context.create<I::TypeSymbol>(source(site), name + "$" + std::to_string(unit.serial++), unit.module);
         ctor.record = &builder.types.record(symbol);
         ctor.module = unit.module;
+        unit.recordArguments.emplace(ctor.record, std::pair{name, args});
     }
     // Publish the shell before resolving fields so self pointers can refer to it.
     unit.building.emplace(key, &ctor);
@@ -924,6 +927,40 @@ const Translation::Callable& Translation::recordConstructor(Run& unit, const std
     prepared.resize(args.size());
     std::map<std::string, const I::Type*> bindings;
     for (auto param : decl.parameters()) bindings.emplace(param.name(), nullptr);
+    Translation scope(unit);
+    // Match in the family's declaration scope. A null actual probes whether
+    // this field participates in inference before evaluating its initializer.
+    auto match = [&](auto&& self, A::TypeExpr pattern, const I::Type* actual) -> bool {
+        if (pattern.is<A::ConstType>()) pattern = pattern.as<A::ConstType>().base();
+        if (pattern.is<A::NamedType>()) {
+            auto it = bindings.find(pattern.as<A::NamedType>().name());
+            if (it == bindings.end()) return false;
+            if (actual && it->second && it->second != actual)
+                throw std::invalid_argument("Conflicting types for " + name + "." + it->first);
+            if (actual) it->second = actual;
+            return true;
+        }
+        if (!pattern.is<A::ApplyType>()) return false;
+        auto app = pattern.as<A::ApplyType>();
+        auto path = app.name();
+        auto dot = path.rfind('.');
+        auto family = path.substr(dot + 1);
+        auto owner = scope.recordFamily(family, dot == std::string::npos ? "" : path.substr(0, dot));
+        if (!owner) return false;
+        auto params = app.arguments();
+        const I::Types* resolved = nullptr;
+        if (actual) {
+            auto found = owner->recordArguments.find(actual);
+            if (found == owner->recordArguments.end() || found->second.first != family ||
+                found->second.second.size() != params.size())
+                throw std::invalid_argument("Expected record application: " + path);
+            resolved = &found->second.second;
+        }
+        bool participates = false;
+        for (size_t j = 0; j < params.size(); ++j)
+            participates |= self(self, params[j], resolved ? (*resolved)[j] : nullptr);
+        return participates;
+    };
     for (size_t i = 0; i < args.size(); ++i) {
         auto arg = args[i];
         size_t index = i;
@@ -936,15 +973,9 @@ const Translation::Callable& Translation::recordConstructor(Run& unit, const std
         }
         if (index >= fields.size()) throw std::invalid_argument("Too many arguments: " + name);
         auto pattern = fields[index].as<A::VarDecl>().type().value();
-        if (pattern.is<A::ConstType>()) pattern = pattern.as<A::ConstType>().base();
-        if (!pattern.is<A::NamedType>() || arg.is<A::NullLiteral>()) continue;
-        auto it = bindings.find(pattern.as<A::NamedType>().name());
-        if (it == bindings.end()) continue;
+        if (arg.is<A::NullLiteral>() || !match(match, pattern, nullptr)) continue;
         prepared[i] = &expression(arg);
-        auto type = &prepared[i]->type;
-        if (it->second && it->second != type)
-            throw std::invalid_argument("Conflicting types for " + name + "." + it->first);
-        it->second = type;
+        match(match, pattern, &prepared[i]->type);
     }
     I::Types types;
     for (auto param : decl.parameters()) {
@@ -1052,9 +1083,11 @@ void Translation::defineFields(Callable& ctor, A::Block body, bool overlap, I::O
 void Translation::prescan(A::Decl decl) {
     if (decl.is<A::RecordSpecialization>()) {
         auto spec = decl.as<A::RecordSpecialization>();
-        auto name = spec.family().name();
-        auto unit = recordFamily(name);
-        if (!unit) throw std::invalid_argument("Unknown record template: " + name);
+        auto path = spec.family().name();
+        auto dot = path.rfind('.');
+        auto name = path.substr(dot + 1);
+        auto unit = recordFamily(name, dot == std::string::npos ? "" : path.substr(0, dot));
+        if (!unit) throw std::invalid_argument("Unknown record template: " + path);
         I::Types args;
         for (auto arg : spec.arguments()) args.push_back(&type(arg));
         instantiateRecord(*unit, name, args, decl, &run.callables.at(spec.name().name()).front());

@@ -8,10 +8,10 @@ func bitSet(width: Int) -> BitSet {
 
 lifecycle @share = onBindingCopied(exclusive, 0);
 lifecycle @release = onScopeExit(exclusive, 0);
-@share func retainBits(s: BitSet) -> Void { s.state.refs = s.state.refs + 1; }
+@share func retainBits(s: BitSet) -> Void { s.state.refs += 1; }
 @release func releaseBits(s: BitSet) -> Void {
     let p = s.state;
-    p.refs = p.refs - 1;
+    p.refs -= 1;
     if (p.refs == 0) { delete[] p.words; delete p; }
 }
 

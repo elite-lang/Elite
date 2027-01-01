@@ -166,3 +166,19 @@ func main() -> Int { return read(Box(Box(42))); }
 >>> --run
 exit 42
 #case end
+#case infer nested type arguments and evaluate the initializer once
+<<< nested
+struct Box(T: Type) { let value: T; }
+struct Wrap(T: Type) { let item: Box(Box(T)); }
+func read(p: *Int) -> Box(Box(Int)) {
+    *p += 1;
+    return Box(Box(41));
+}
+func main() -> Int {
+    let calls = 0;
+    let w = Wrap(read(&calls));
+    return w.item.value.value + calls;
+}
+>>> --run
+exit 42
+#case end

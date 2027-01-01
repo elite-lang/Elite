@@ -52,10 +52,10 @@ func close(f: File) -> Bool {
 lifecycle @share = onBindingCopied(exclusive, 0);
 lifecycle @release = onScopeExit(exclusive, 0);
 
-@share func retainFile(f: File) -> Void { f.state.refs = f.state.refs + 1; }
+@share func retainFile(f: File) -> Void { f.state.refs += 1; }
 @release func releaseFile(f: File) -> Void {
     let state = f.state;
-    state.refs = state.refs - 1;
+    state.refs -= 1;
     if (state.refs == 0) {
         close(f);
         delete state;

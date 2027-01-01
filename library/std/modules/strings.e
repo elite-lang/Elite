@@ -1,3 +1,5 @@
+import std.records;
+
 @private func elite_format_int(value: Int) -> String;
 func toString(value: Int) -> String { return elite_format_int(value); }
 
@@ -17,7 +19,7 @@ func trim(s: String) -> String {
     return toString(trim(view(s)));
 }
 
-struct ParsedInt { let ok: Bool; let value: Int; }
+specialize ParsedInt = ValueResult(Int);
 
 func parseInt(s: String) -> ParsedInt { return parseInt(view(s)); }
 
@@ -30,7 +32,7 @@ func parseInt(s: StringView) -> ParsedInt {
     if (i == n) { return ParsedInt(false, 0); }
     let value = Int64(0);
     let limit = Int64(2147483647);
-    if (negative) { limit = limit + Int64(1); }
+    if (negative) { limit += Int64(1); }
     while (i < n) {
         let digit = Int(s.data[i]) - 48;
         if (digit < 0 || digit > 9) { return ParsedInt(false, 0); }
@@ -118,12 +120,12 @@ lifecycle @shareBuilder = onBindingCopied(exclusive, 0);
 lifecycle @dropBuilder = onScopeExit(exclusive, 0);
 
 @shareBuilder func retainBuilder(b: StringBuilder) -> Void {
-    b.state.refs = b.state.refs + 1;
+    b.state.refs += 1;
 }
 
 @dropBuilder func releaseBuilder(b: StringBuilder) -> Void {
     let p = b.state;
-    p.refs = p.refs - 1;
+    p.refs -= 1;
     if (p.refs == 0) {
         delete[] p.bytes;
         delete p;
@@ -140,7 +142,7 @@ func reserve(b: StringBuilder, n: Int) -> Bool {
     if (n <= cap) { return true; }
     while (cap < n) {
         if (cap > 1073741823) { cap = n; }
-        else { cap = cap * 2; }
+        else { cap *= 2; }
     }
     let p = b.state;
     let next = new UInt8[cap];
@@ -155,7 +157,7 @@ func appendByte(b: StringBuilder, byte: Int) -> Bool {
     if (byte <= 0 || byte > 255 || p.used == 2147483647) { return false; }
     reserve(b, p.used + 1);
     p.bytes[p.used] = UInt8(byte);
-    p.used = p.used + 1;
+    p.used += 1;
     return true;
 }
 
@@ -164,7 +166,7 @@ func append(b: StringBuilder, v: StringView) -> Bool {
     if (!v.ok || v.length > 2147483647 - p.used) { return false; }
     reserve(b, p.used + v.length);
     for (let i = 0; i < v.length; i++) { p.bytes[p.used + i] = v.data[i]; }
-    p.used = p.used + v.length;
+    p.used += v.length;
     return true;
 }
 
@@ -191,7 +193,7 @@ func appendInt(b: StringBuilder, value: Int) -> Bool {
     do {
         digits[count] = UInt8(n % Int64(10) + Int64(48));
         count++;
-        n = n / Int64(10);
+        n /= Int64(10);
     } while (n > Int64(0));
     if (value < 0) {
         digits[count] = UInt8(45);
@@ -203,7 +205,7 @@ func appendInt(b: StringBuilder, value: Int) -> Bool {
     while (count > 0) {
         count--;
         p.bytes[p.used] = digits[count];
-        p.used = p.used + 1;
+        p.used += 1;
     }
     return true;
 }

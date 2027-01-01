@@ -327,3 +327,8 @@ ELITE_NODE(RecordSpecialization, Decl,
     (name, Name, Identifier, One),
     (family, Family, Identifier, One),
     (arguments, Arguments, TypeExpr, OneOrMore))
+
+ELITE_NODE(TemplateDecl, Decl,
+    (name, Name, Identifier, One),
+    (parameters, Parameters, Identifier, OneOrMore),
+    (body, Body, Block, One))

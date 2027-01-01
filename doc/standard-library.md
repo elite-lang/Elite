@@ -81,9 +81,40 @@ func main() -> Int {
 
 文件操作的结果记录提供 `.ok` 与 `.code`。成功时 code 为 0，失败时为宿主错误码，不应假定不同平台的错误码一致。目录快照共享所有权并自动释放。路径使用通用分隔符 `/`。根目录检查只反映查询时的文件系统状态，不能防止检查后符号链接被替换。
 
+## 跨模块泛型记录
+
+[std.records](../library/std/modules/records.e) 提供 ValueResult(T) 和 ValuePair(A, B)。例如导入 `std.records` 后可以写 `let pair = ValuePair("name", 42);`，构造器从字段推导类型。直接构造的值使用泛型实例类型。需要区分用途时，使用具名特化并调用对应的构造器。
+
+ParsedInt、MapResult 和 VectorResult 共用 ValueResult(Int) 的字段定义，仍是三个不同的具名类型，可分别重载。已有的 `specialize X = std.Pair(A, B);` 仍通过 X 构造。Vector 与 Deque 复用内部的 ElementBox 和 ElementSlot，扩容时只移动槽位。启用 ownership 后，可用 `let dst := src;` 转移整个容器，普通赋值仍共享状态。
+
 ## 按类型特化的容器和结果
 
 在源文件顶层写 `specialize 名称 = std.模板(类型参数);`，无需额外导入。每个声明产生独立的具名类型，构造函数和方法随该文件一起导出。多个模块共用同一类型时，在一个文件声明后导入它。即使类型参数相同，在不同位置另起名字也会得到不同类型。
+
+### 嵌套容器与自定义模板
+
+```elite
+import std.hash;
+specialize Matrix = std.Vector(std.Vector(Int));
+
+func main() -> Int {
+    let rows = makeMatrix();
+    let row = std.Vector(Int)();
+    row.push(42);
+    rows.push(row);
+    let graph = std.HashMap(String, std.HashSet(String))();
+    let names = std.HashSet(String)();
+    names.add("Expr");
+    graph.put("root", names);
+    return row.getOr(0, 0);
+}
+```
+
+同一文件内，相同写法的匿名应用复用生成结果。具名特化仍是独立类型。例如 `specialize Row = std.Vector(Int);` 产生的 Row 不能直接作为 Matrix 的元素。如果需要共享 Row，应声明 `specialize Rows = std.Vector(Row);`。
+
+[自定义 Stack](../examples/stdlib/stack.e) 用 `template Stack(T: Type)` 把记录、方法和存储依赖放在一起。块内 Self 指代当前实例，makeSelf 是构造工厂，双下划线标记实例内部名称。普通泛型记录仍用 struct 声明，构造器可从 `Box(T)` 等嵌套记录字段推导参数。声明模板使用显式类型实参。[调用示例](../examples/stdlib/templates.e)通过文件级 `import stack;` 导入模板，可写 `specialize Numbers = stack.Stack(Int);` 或 `let values = stack.Stack(Int)();`。源码和 ELP 都能提供尚未实例化的模板。文件内同名模板优先，多个导入提供同名模板时请用包名限定。
+
+### 容器快照
 
 运行 `build/bin/elite --run examples/stdlib/snapshots.e` 验证[解析器可达集合快照](../examples/stdlib/snapshots.e)，预期退出码为 42。
 
@@ -121,7 +152,7 @@ func main() -> Int {
 - Vector 下标从 0 开始，`push(x)`、`insert(i,x)`、`set(i,x)`、`removeAt(i)`、`reserve(n)` 返回是否成功，越界不会修改内容。每个元素有一个独立分配的存储单元，扩容与移动只搬运指针，删除时触发元素的清理操作。代价是额外分配和间接访问。
 - Map 和 Set 以严格弱序 `<` 进行二分查找。若两个键都不小于对方，则视为同一键。自定义键可定义 `operator <`，见[复合键和结果测试](../test/fixtures/stdlib/values.e)。键的排序依据在插入后必须保持稳定。查找为 O(log n)，插入和删除最坏 O(n)。Map 的 `put(key, value)` 新增和更新成功均返回 true；Set 的 `add(key)` 遇重复键返回 false。两者 `erase(key)` 返回是否删除成功。
 - Vector 和 Set 用 `getOr(index, fallback)` 按下标读取，Map 用 `getOr(key, fallback)` 查值、`keyOr(index, fallback)` 按升序读取键。找不到时返回备用值。Option 的 `getOr(fallback)` 和 Result 的 `valueOr(fallback)`、`errorOr(fallback)` 只接收备用值。所有备用参数都会在调用前求值。
-- 模板实现在 [Elite 源码](../library/std/templates) 中。[编译器](../src/Parser/StdSpecialization.cpp) 在处理源文件时替换类型节点并生成内部名字。标准库提供上述模板。用户可声明 `struct Box(T: Type) { let value: T; }`，再用 `specialize IntBox = Box(Int);` 得到可导出的记录。导入模板后也可用 `Box(42)` 从字段推导类型。请用命名类型组合嵌套容器。不要修改容器内部状态、手工释放内部指针或构造引用环。
+- 模板实现在 [Elite 源码](../library/std/templates) 中。[编译器](../src/Parser/StdSpecialization.cpp) 在处理源文件时替换类型节点并生成内部名字。标准库提供上述模板。用户可声明 `struct Box(T: Type) { let value: T; }`，再用 `specialize IntBox = Box(Int);` 得到可导出的记录。导入模板后也可用 `Box(42)` 从字段推导类型。嵌套容器可以直接组合，跨文件共享时请导入具名特化。不要修改容器内部状态、手工释放内部指针或构造引用环。
 
 ## 首版容器与所有权
 

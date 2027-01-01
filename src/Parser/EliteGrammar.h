@@ -4,7 +4,8 @@
 namespace Elite::Sdf {
 void loadElite(Grammar& grammar, AstBindings& bindings);
 Grammar::Parser eliteParser();
-AST::NodeRef specializeStandard(const Grammar::Parser&, AST::NodeRef);
+using TemplateImports = std::map<std::string, std::vector<AST::NodeRef>>;
+AST::NodeRef specializeStandard(const Grammar::Parser&, AST::NodeRef, const TemplateImports&);
 
 using Extensions = std::map<std::string, std::string>;
 struct PackageImport { std::string name; size_t offset; };

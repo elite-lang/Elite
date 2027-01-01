@@ -81,10 +81,10 @@ func entryName(d: Directory, index: Int) -> String {
 
 lifecycle @shareDirectory = onBindingCopied(exclusive, 0);
 lifecycle @dropDirectory = onScopeExit(exclusive, 0);
-@shareDirectory func retainDirectory(d: Directory) -> Void { d.state.refs = d.state.refs + 1; }
+@shareDirectory func retainDirectory(d: Directory) -> Void { d.state.refs += 1; }
 @dropDirectory func releaseDirectory(d: Directory) -> Void {
     let p = d.state;
-    p.refs = p.refs - 1;
+    p.refs -= 1;
     if (p.refs == 0) {
         elite_fs_release(p.handle);
         delete p;

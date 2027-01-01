@@ -1,6 +1,6 @@
 module Elite
 context-free start-symbols Program
-context-free sorts Program Stmt Expr Scoped MacroName TypeParameterName Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
+context-free sorts Program Stmt Expr Scoped MacroName TemplateName TypeParameterName Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
 lexical syntax
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -122,10 +122,11 @@ context-free syntax
   Stmt.MatchStmt = "match" Expr "{" {BlockArm ","}+ "}"
   Stmt.MatchStmtTrailing = "match" Expr "{" {BlockArm ","}+ "," "}"
   BlockArm.MatchStmtArm = Expr "=>" Body
-  Stmt.StdSpecialization = "specialize" Name "=" "std" "." Name "(" {Type ","}+ ")" ";"
+  TemplateName.Identifier = PATH
   TypeParameterName.Identifier = ID ":" "Type"
   Stmt.GenericStructDecl = "struct" Name "(" {TypeParameterName ","}+ ")" Body
-  Stmt.RecordSpecialization = "specialize" Name "=" Name "(" {Type ","}+ ")" ";"
+  Stmt.TemplateDecl = "template" Name "(" {TypeParameterName ","}+ ")" Body
+  Stmt.RecordSpecialization = "specialize" Name "=" TemplateName "(" {Type ","}+ ")" ";"
   Stmt = Scoped
   Stmt.VisibleDecl = Modifier Scoped
   Scoped.NamespaceDecl = "namespace" Name? Body

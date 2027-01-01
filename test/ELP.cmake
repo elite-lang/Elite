@@ -275,3 +275,70 @@ if(jit)
         message(FATAL_ERROR "Compile-time predicate leaked into runtime module")
     endif()
 endif()
+
+# One client with a source provider, then only a compiled archive.
+file(MAKE_DIRECTORY "${work}/template-source" "${work}/template-bin")
+file(COPY "${root}/examples/stdlib/stack.e" "${root}/examples/stdlib/templates.e"
+     DESTINATION "${work}/template-source")
+file(COPY "${root}/examples/stdlib/templates.e" DESTINATION "${work}/template-bin")
+elite(0 --lib template-source/stack.e -o template-bin/stack.elp)
+elite(0 --inspect template-bin/stack.elp)
+if(NOT log MATCHES "ast/stack.e")
+    message(FATAL_ERROR "Missing template syntax in archive: ${log}")
+endif()
+foreach(dir template-source template-bin)
+    elite(0 --check ${dir}/templates.e)
+    if(jit)
+        elite(42 --run ${dir}/templates.e)
+    endif()
+endforeach()
+
+file(WRITE "${work}/producer/cells.e" [=[
+template Cell(T: Type) { struct Self { let value: T; } }
+template Shell(T: Type) {
+    specialize __Inner = Cell(T);
+    struct Self { let item: __Inner; }
+    func makeSelf(v: T) -> Self { return Self(__Inner(v)); }
+}
+specialize DefaultCell = Cell(Int);
+func readDefault(v: DefaultCell) -> Int { return v.value; }
+]=])
+elite(0 --lib producer/cells.e -o cells.elp)
+file(WRITE "${work}/client/check_cells.e" [=[
+import cells;
+template Cell(T: Type) { struct Self { let other: T; } }
+specialize Local = Cell(Int);
+specialize Remote = cells.Cell(Int);
+func main() -> Int {
+    let nested = cells.Shell(Int)(10);
+    let x = Local(10);
+    let y = Remote(10);
+    return nested.item.value + x.other + y.value + readDefault(DefaultCell(12));
+}
+]=])
+elite(0 --check client/check_cells.e)
+if(jit)
+    elite(42 --run client/check_cells.e)
+endif()
+
+file(WRITE "${work}/client/other.e" "template Cell(T: Type) { struct Self { let n: T; } }")
+file(WRITE "${work}/client/ambiguous_template.e" [=[
+import cells;
+import other;
+specialize Bad = Cell(Int);
+]=])
+elite(1 --check client/ambiguous_template.e)
+if(NOT log MATCHES "Ambiguous template: Cell")
+    message(FATAL_ERROR "Missing template ambiguity diagnostic: ${log}")
+endif()
+file(WRITE "${work}/client/qualified_template.e" [=[
+import cells;
+import other;
+specialize A = cells.Cell(Int);
+specialize B = other.Cell(Int);
+func main() -> Int { let a = A(40); let b = B(2); return a.value + b.n; }
+]=])
+elite(0 --check client/qualified_template.e)
+if(jit)
+    elite(42 --run client/qualified_template.e)
+endif()

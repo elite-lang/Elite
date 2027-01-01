@@ -96,3 +96,89 @@ reject("import std.hash; specialize Bad = std.HashSet(Int, Int);" "wrong type ar
 run("${SOURCE}/examples/stdlib/worklist.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/algorithms.e" 42 "")
 reject("specialize Bad = std.Deque(Int, Int);" "wrong type argument count")
+
+# Named results retain distinct identities even when their fields match.
+file(WRITE "${root}/records.e" [=[
+import std.records;
+import std.map;
+import std.strings;
+import std.vector;
+func score(x: ParsedInt) -> Int { return x.value; }
+func score(x: MapResult) -> Int { return x.value * 2; }
+func score(x: VectorResult) -> Int { return x.value * 3; }
+func main() -> Int {
+    let pair = ValuePair("name", 7);
+    let m = stringMap();
+    m.put(pair.first, pair.second);
+    let v = vector();
+    v.push(pair.second);
+    return score(parseInt("7")) + score(m.get(pair.first)) + score(v.pop());
+}
+]=])
+run("${root}/records.e" 42 "")
+
+file(COPY "${SOURCE}/library/ownership" DESTINATION "${root}")
+file(MAKE_DIRECTORY "${root}/moves")
+file(WRITE "${root}/moves/main.e" [=[
+import ownership;
+specialize Numbers = std.Vector(Int);
+specialize Queue = std.Deque(Numbers);
+specialize Batch = std.Pair(Numbers, Int);
+func main() -> Int {
+    let numbers = makeNumbers();
+    numbers.push(41);
+    let batch = Batch(numbers, 1);
+    let moved := batch;
+    let q = makeQueue();
+    q.pushBack(moved.first);
+    let dst = makeQueue();
+    dst := q;
+    let items = dst.frontOr(makeNumbers());
+    dst.clear();
+    return items.getOr(0, 0) + moved.second;
+}
+]=])
+run("${root}/moves/main.e" 42 "")
+
+# Destruction through nested fields must not consume the parent container.
+file(WRITE "${root}/moves/storage.e" [=[
+import ownership;
+import std.hash;
+import std.memory;
+specialize Pool = std.Arena(Int);
+specialize Table = std.HashMap(Int, Int);
+specialize Answer = std.Result(Int, Int);
+func main() -> Int {
+    let pool = makePool();
+    let id = pool.create(40);
+    let arena := pool;
+    let table = makeTable();
+    table.put(1, arena.getOr(id, 0));
+    let moved := table;
+    let answer = okAnswer(moved.getOr(1, 0) + 2);
+    let output := answer;
+    return output.valueOr(0);
+}
+]=])
+run("${root}/moves/storage.e" 42 "")
+
+run("${SOURCE}/examples/stdlib/templates.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/nested.e" 42 "")
+reject("template Loop(T: Type) { specialize __Again = Loop(T); } specialize X = Loop(Int);" "cyclic template dependency")
+reject("template Single(T: Type) { struct Self { let x: T; } } specialize Bad = Single(Int, Int);" "wrong type argument count")
+reject("specialize Nested = std.Vector(std.HashMap(Int));" "wrong type argument count")
+
+file(WRITE "${root}/wrappers.e" [=[
+struct Box(T: Type) { let item: T; }
+struct Wrap(T: Type) { let box: Box(T); }
+]=])
+file(WRITE "${root}/nested-client.e" [=[
+import wrappers;
+func main() -> Int {
+    let w = wrappers.Wrap(wrappers.Box(42));
+    return w.box.item;
+}
+]=])
+run("${root}/nested-client.e" 42 "")
+reject("import wrappers; struct Both(T: Type) { let x: wrappers.Box(T); let y: T; } func f() -> Int { let b = Both(wrappers.Box(1), false); return 0; }" "Conflicting types for Both.T")
+reject("struct Box(T: Type) { let value: T; } specialize B = Box(Int); struct Wrap(T: Type) { let x: Box(T); } func f() -> Int { let w = Wrap(B(1)); return 0; }" "Expected record application")

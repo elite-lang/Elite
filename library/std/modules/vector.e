@@ -1,3 +1,5 @@
+import std.records;
+
 // Copies share the backing store, including after growth.
 struct VectorState {
     let refs: Int;
@@ -6,7 +8,7 @@ struct VectorState {
 }
 
 struct IntVector { let state: const *VectorState; }
-struct VectorResult { let ok: Bool; let value: Int; }
+specialize VectorResult = ValueResult(Int);
 
 func vector() -> IntVector {
     return IntVector(new VectorState(1, 0, new Int[4]));
@@ -16,12 +18,12 @@ lifecycle @share = onBindingCopied(exclusive, 0);
 lifecycle @release = onScopeExit(exclusive, 0);
 
 @share func retainVector(v: IntVector) -> Void {
-    v.state.refs = v.state.refs + 1;
+    v.state.refs += 1;
 }
 
 @release func releaseVector(v: IntVector) -> Void {
     let p = v.state;
-    p.refs = p.refs - 1;
+    p.refs -= 1;
     if (p.refs == 0) {
         delete[] p.items;
         delete p;
@@ -55,7 +57,7 @@ func insert(v: IntVector, index: Int, value: Int) -> Bool {
         i--;
     }
     p.items[index] = value;
-    p.size = p.size + 1;
+    p.size += 1;
     return true;
 }
 
@@ -76,7 +78,7 @@ func removeAt(v: IntVector, index: Int) -> VectorResult {
     let result = at(v, index);
     if (!result.ok) { return result; }
     let p = v.state;
-    p.size = p.size - 1;
+    p.size -= 1;
     for (let i = index; i < p.size; i++) { p.items[i] = p.items[i + 1]; }
     return result;
 }

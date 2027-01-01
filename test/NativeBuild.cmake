@@ -63,3 +63,10 @@ execute_process(COMMAND "${app}" RESULT_VARIABLE status)
 if(NOT status EQUAL 42)
     message(FATAL_ERROR "Collection algorithms executable returned ${status}")
 endif()
+
+execute_process(COMMAND "${ELITE}" --build "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/nested.e"
+    -o "${app}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${app}" RESULT_VARIABLE status)
+if(NOT status EQUAL 42)
+    message(FATAL_ERROR "Nested template executable returned ${status}")
+endif()
