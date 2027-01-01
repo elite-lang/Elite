@@ -174,8 +174,9 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                 auto node = nodeAt(0);
                 if (op == "declareIR") {
                     auto decl = dynamic_cast<const I::VariableDeclStmt*>(node);
-                    if (!decl || decl->initializer || decl->variable.type.kind != I::TypeKind::Integer)
-                        throw std::invalid_argument("Expected an uninitialized integer declaration");
+                    if (!decl || decl->initializer ||
+                        (decl->variable.type.kind != I::TypeKind::Integer && decl->variable.type.kind != I::TypeKind::Bool))
+                        throw std::invalid_argument("Expected an uninitialized integer or Bool declaration");
                     // Re-entering a loop body starts a fresh lifetime for this slot.
                     slots[&decl->variable] = nullptr;
                     return CT::Node{decl};
@@ -197,9 +198,10 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                 if (!it->second) throw std::invalid_argument("Uninitialized IR variable: " + key->name);
                 return CT::Node{it->second};
             }
-            auto value = dynamic_cast<const I::IntegerConstant*>(nodeAt(1));
-            if (!value || &value->type != &key->type)
-                throw std::invalid_argument("Expected an integer constant matching the IR variable type");
+            auto value = dynamic_cast<const I::ConstantExpr*>(nodeAt(1));
+            if (!value || &value->type != &key->type ||
+                (key->type.kind != I::TypeKind::Integer && key->type.kind != I::TypeKind::Bool))
+                throw std::invalid_argument("Expected an integer or Bool constant matching the IR variable type");
             slots[key] = value;
             return CT::Node{value};
         }

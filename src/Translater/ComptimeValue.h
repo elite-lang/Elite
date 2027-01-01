@@ -22,7 +22,7 @@ struct Node {
 // A frame is shared by statement helpers within one interpreted invocation.
 struct IRFrame {
     const IR::FunctionDecl* function;
-    std::map<const IR::VariableSymbol*, const IR::IntegerConstant*> slots;
+    std::map<const IR::VariableSymbol*, const IR::ConstantExpr*> slots;
 };
 using FrameRef = std::shared_ptr<IRFrame>;
 

@@ -715,7 +715,47 @@ func main() -> Int {
     return foldIRInt(irReturnValue(irBody(fn)[0])).value;
 }
 ]=])
-foreach(case recursive control shadow)
+# The discarded call must consume i++ once. Then old is 3, assigned and i are 5.
+file(WRITE "${work}/client/fold_scalar.e" [=[import compiler.ir;
+func positive(x: Int) -> Bool { return x > 0; }
+func accept(enabled: Bool, x: Int) -> Bool {
+    let valid = false;
+    valid = positive(x);
+    return enabled == valid;
+}
+func helper(x: Int) -> Int { return 12 / x; }
+func run() -> Int {
+    let i = 2;
+    helper(i++);
+    let old = i++;
+    let assigned = (i = i + 1);
+    let flag: Bool;
+    flag = true;
+    if (accept(flag, assigned) && (false || positive(old))) {
+        return old * 10 + assigned + i + 2;
+    }
+    return 0;
+}
+func compute() -> Int { return run(); }
+func main() -> Int {
+    let fn = irFunction(irOf(compute));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+file(WRITE "${work}/client/fold_discard.e" [=[import compiler.ir;
+func divide(x: Int) -> Int { return 1 / x; }
+func run() -> Int { divide(0); return 1; }
+func invoke() -> Int { return run(); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+elite(1 --check client/fold_discard.e)
+if(NOT log MATCHES "division by zero")
+    message(FATAL_ERROR "Discarded call was not evaluated: ${log}")
+endif()
+foreach(case recursive control shadow scalar)
     elite(0 --emit-ir client/fold_${case}.e)
     if(NOT log MATCHES "IntegerConstant : Int32 42")
         message(FATAL_ERROR "Expected folded ${case} result: ${log}")
