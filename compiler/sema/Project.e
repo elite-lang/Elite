@@ -41,7 +41,7 @@ func analyzeEntry(grammar: Grammar, grammarPath: String, entry: String, dump: Bo
     let graph = makePackageGraph();
     let files = makeSourceFiles();
     let order = makeSourceNames();
-    let error = loadPackage(entry, files, graph, order);
+    let error = loadPackage(entry, files, graph, order, true);
     if (error != "") { eprintln(error); return 1; }
     let a = analysis(astTree());
     let roots = makeNodeRefs();

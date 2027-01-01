@@ -7,14 +7,14 @@ import compiler.source;
 import std.fs;
 import std.strings;
 
-struct Project { let root: String; let parent: String; let archives: ArchiveUnits; }
+struct Project { let root: String; let parent: String; let archives: ArchiveUnits; let semantic: Bool; }
 
-@private func projectFor(entry: String) -> Project {
+@private func projectFor(entry: String, semantic: Bool) -> Project {
     let dir = entry;
     if (!isDirectory(entry)) { dir = parentPath(entry); }
     let root = projectRoot(entry);
-    if (root == dir) { return Project(root, root, makeArchiveUnits()); }
-    return Project(root, parentPath(dir), makeArchiveUnits());
+    if (root == dir) { return Project(root, root, makeArchiveUnits(), semantic); }
+    return Project(root, parentPath(dir), makeArchiveUnits(), semantic);
 }
 
 @private func relative(root: String, path: String) -> String {
@@ -31,14 +31,17 @@ func lessUnit(a: String, b: String) -> Bool { return a < b; }
     let archives = project.archives;
     let first = 0;
     for (let i = 0; i < archives.size(); i++) {
-        let item = archives.getOr(i, ArchiveUnit("", makeSourceNames()));
+        let item = archives.getOr(i, ArchiveUnit("", makeSourceNames(), makeSourceNames()));
         if (parentPath(item.name) == prefix) { units.push(item.name); }
     }
     if (units.size() == 0) {
         first = archives.size();
-        if (!readArchive(path, prefix, archives)) { return "invalid binary package: " + path; }
+        if (!readArchive(path, prefix, archives, project.semantic)) {
+            if (project.semantic) { return "invalid or unsupported binary package: " + path; }
+            return "invalid binary package: " + path;
+        }
         for (let i = first; i < archives.size(); i++) {
-            let item = archives.getOr(i, ArchiveUnit("", makeSourceNames()));
+            let item = archives.getOr(i, ArchiveUnit("", makeSourceNames(), makeSourceNames()));
             units.push(item.name);
         }
     }
@@ -109,7 +112,15 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
     let fileId = 0;
     let index = archiveIndex(project.archives, unit);
     if (index >= 0) {
-        let item = project.archives.getOr(index, ArchiveUnit("", makeSourceNames()));
+        let item = project.archives.getOr(index, ArchiveUnit("", makeSourceNames(), makeSourceNames()));
+        if (project.semantic) {
+            let source = stringBuilder();
+            for (let j = 0; j < item.declarations.size(); j++) {
+                if (!source.append(item.declarations.getOr(j, ""))) { return "too many declarations"; }
+            }
+            fileId = addSource(files, indexSource(unit, source.toString()));
+            if (fileId == 0) { return "too many sources"; }
+        }
         for (let i = 0; i < item.imports.size(); i++) {
             let name = item.imports.getOr(i, "");
             if (!validImportName(name)) { return unit + ": invalid import"; }
@@ -182,10 +193,10 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
     return "";
 }
 
-func loadPackage(entry: String, files: SourceFiles, graph: PackageGraph, order: SourceNames) -> String {
+func loadPackage(entry: String, files: SourceFiles, graph: PackageGraph, order: SourceNames, semantic: Bool = false) -> String {
     let path = canonicalPath(entry);
     if (!path.ok) { return entry + ": cannot resolve entry"; }
-    let project = projectFor(path.path);
+    let project = projectFor(path.path, semantic);
     let entries = makeSourceNames();
     let error = expand(project, path.path, entries);
     if (error != "") { return error; }

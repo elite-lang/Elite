@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 set(root "${CMAKE_CURRENT_LIST_DIR}/..")
 set(grammar "${root}/src/Parser/Elite.sdf3")
-set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap semantic checks${STANDARD_ONLY}")
+set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap semantic checks${STANDARD_ONLY}${ARCHIVE_ONLY}")
 file(MAKE_DIRECTORY "${work}/app" "${work}/lib" "${work}/inference")
 configure_file("${root}/library/inference/rules.e" "${work}/inference/rules.e" COPYONLY)
 file(WRITE "${work}/lib/math.e" "func inc(x: Int) -> Int {return x+1;} @private func hidden() -> Int {return 1;}")
@@ -32,6 +32,35 @@ function(compare source expected)
         endif()
     endif()
 endfunction()
+
+if(ARCHIVE_ONLY)
+    file(MAKE_DIRECTORY "${work}/publish")
+    file(WRITE "${work}/publish/a.e" [=[
+func twice(x: Int) -> Int {return x+x;}
+@private func hidden()->Bool{return true;}
+func select(flag: Bool, x: Int64) -> Int64 {if(flag){return x;} return Int64(0);}
+func label()->String{return "ok";}
+func wide(x: UInt64)->UInt64{return x;}
+func fraction(x: Float32)->Float32{return x;}
+]=])
+    file(WRITE "${work}/publish/b.e" "import a; func four(x: Int)->Int{return twice(twice(x));}")
+    execute_process(COMMAND "${ELITE}" --lib "${work}/publish" -o "${work}/tools.elp"
+        COMMAND_ERROR_IS_FATAL ANY)
+    compare("import tools; func f()->Int{return four(1);}" ok)
+    compare("import tools; func f(x:Int64)->Int64{return select(true,x);}" ok)
+    compare("import tools; func f()->String{return label();}" ok)
+    compare("import tools; func f(x:UInt64)->UInt64{return wide(x);}" ok "wide: UInt64")
+    compare("import tools; func f(x:Float32)->Float32{return fraction(x);}" ok "fraction: Float32")
+    compare("import tools; func f()->Int{return twice(true);}" "Argument type mismatch")
+    compare("import tools; func f()->Bool{return hidden();}" "Unknown function: hidden")
+    file(APPEND "${work}/tools.elp" "trailing")
+    execute_process(COMMAND "${DRIVER}" --types "${grammar}" "${path}"
+        RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_VARIABLE types)
+    if(NOT status STREQUAL "1" OR NOT types STREQUAL "" OR NOT error MATCHES "invalid or unsupported binary package")
+        message(FATAL_ERROR "Expected atomic archive rejection: ${status} ${error} [${types}]")
+    endif()
+    return()
+endif()
 
 if(STANDARD_ONLY)
     # Embedded declarations should work without a stdlib source directory in cwd.
