@@ -163,7 +163,8 @@ struct Trace {
             forEachChild(e, [&](const IRNode& child) { expr(dynamic_cast<const Expr&>(child)); });
             return;
         }
-        if (dynamic_cast<const ConstantExpr*>(&e) || dynamic_cast<const FunctionRefExpr*>(&e)) return;
+        if (dynamic_cast<const ConstantExpr*>(&e) || dynamic_cast<const FunctionRefExpr*>(&e) ||
+            dynamic_cast<const VoidExpr*>(&e)) return;
         if (auto x = dynamic_cast<const AddressOfExpr*>(&e)) {
             if (confined) fail(e.origin, "cannot prove non-escaping pointer " + confined->name);
             access(x->place, x->place.writable ? Op::Write : Op::Read);

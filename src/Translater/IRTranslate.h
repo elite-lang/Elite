@@ -164,6 +164,9 @@ private:
     const IR::Type* namedType(const std::string&);
     std::optional<Meta> evaluate(AST::Expr);
     bool lambdaFrame = false;
+    bool expressionFrame = false;
+    const IR::ValueExpr& blockValue(AST::Expr, const IR::Type* expected, bool lambdaBody = false);
+    const IR::ValueExpr& conditional(AST::IfExpr, const IR::Type* expected);
     IR::Parameters captures;
     IR::Values snapshots;
     const IR::ValueExpr& lambda(AST::LambdaExpr, const IR::Type*, const IR::Types& hints = {});

@@ -177,6 +177,30 @@ Copies of a container or file share its state. The last owner releases it automa
 
 Run [examples/stdlib/sources.e](../examples/stdlib/sources.e) from the checkout root to scan the standard library. StringView operations use byte offsets and borrow immutable input. Bind the view to a local before calling its methods. A StringBuilder is shared on assignment, while `clone()` creates independent storage and `toString()` interns an immutable snapshot. Filesystem results expose `ok` and a host error `code`. `resolveWithin` compares canonical path components but cannot prevent a later symlink swap.
 
+### Expression blocks and updates
+
+A block evaluates its final expression before running deferred actions in
+reverse order. A trailing semicolon discards the value and gives the block
+type `Void`. A value-producing `if` requires a Boolean condition, an `else`
+and two blocks with matching result types. Only the selected block runs.
+A `match` arm may also contain a block expression.
+
+```elite
+let x = if (ready) { let n = read(); n + 1 } else { 0 };
+let twice: Fn(Int, Int) = (n: Int) => { let v = n * 2; v };
+```
+
+A block lambda also accepts a final explicit `return`. Use tail expressions
+for nested value blocks. A block cannot yield the address of its own local
+directly. See the [runnable example](../examples/basics/expressions.e).
+
+Prefix `++x` and `--x` yield the new value. Postfix `x++` and `x--` yield
+the old value. Separate two unary signs with whitespace to apply them
+individually. Assignment associates to the right. For ordinary scalar
+variables, `x = y = 42` stores 42 in both, and `x += 1` yields 43.
+Replacements with lifecycle hooks still transfer ownership to the
+destination and produce `Void`. An assignment can still be deferred.
+
 ### Generic records and compound assignment
 
 Declare type parameters on a struct. Use a type application in annotations
@@ -204,8 +228,8 @@ Repeated bindings must agree. A named specialization has its own identity
 and cannot replace an anonymous record application. Supply explicit type
 arguments when the relevant fields are omitted or only supply null pointers. Recursive links require indirection. See the [record tests](../test/golden/jit/records.golden).
 
-The arithmetic assignments `+=`, `-=`, `*=`, `/=` and `%=` evaluate the target
-once. The corresponding binary operation must produce the target type.
+The arithmetic assignments `+=`, `-=`, `*=`, `/=`, `%=` and integer updates
+`&=`, `|=`, `^=`, `<<=`, `>>=` evaluate the destination once before the right operand. The corresponding binary operation must produce the target type.
 Pointer updates support addition and subtraction of integer offsets.
 
 Import `std.records` to infer a pair with `let pair = ValuePair("name", 42);`.
@@ -1112,8 +1136,8 @@ and indirect calls, numeric conversions, short-circuit logic, branches,
 `while`, `for`, `do … while`, `do … until`, `break` and `continue`.
 Both `do` loops execute the body before testing the condition, including on
 the first iteration. A `continue` jumps to the condition in either form.
-Postfix `++` and `--` evaluate a writable numeric place once and return its
-old value. Exceptions and dynamic dispatch are outside this subset.
+Prefix and postfix updates evaluate a writable numeric or typed pointer
+place once. Prefix returns the new value and postfix returns the old value. Exceptions and dynamic dispatch are outside this subset.
 
 On native Linux with LLVM 23 llc and a C compiler, the CInterop test compiles
 [generated IR](../test/CInterop.cpp) to an object and links and runs a

@@ -295,6 +295,8 @@ struct AssignExpr final : ValueExpr {
     }
 };
 
+struct VoidExpr final : ValueExpr { using ValueExpr::ValueExpr; };
+
 struct ConditionalExpr final : ValueExpr {
     const ValueExpr& condition;
     const ValueExpr& thenValue;

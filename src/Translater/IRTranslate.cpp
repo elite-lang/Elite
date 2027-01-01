@@ -529,8 +529,10 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expec
         body.symbols.emplace(id, &param);
         parameters.push_back(&param);
     }
-    const auto& result = body.own(signature ? body.checkedExpression(expr.body(), signature->result)
-                                            : body.expression(expr.body()));
+    auto syntax = expr.body();
+    const auto& result = body.own(syntax.is<A::EffectExpr>()
+        ? body.blockValue(syntax, signature ? &signature->result : nullptr, true)
+        : signature ? body.checkedExpression(syntax, signature->result) : body.expression(syntax));
     if (!signature) {
         I::Types inputs;
         for (auto p : parameters) inputs.push_back(&p->type);
@@ -553,7 +555,66 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expec
 }
 
 
+static const I::PlaceExpr& storageRoot(const I::PlaceExpr&);
+
+// Follow the value-producing edges only. An address used by a preceding
+// statement or by the condition does not itself escape the block.
+static const I::AddressOfExpr* addressOrigin(const I::ValueExpr& value,
+                                             const I::LocalSymbol* local = nullptr) {
+    if (auto block = dynamic_cast<const I::BlockExpr*>(&value)) return addressOrigin(block->result, local);
+    if (auto assign = dynamic_cast<const I::AssignExpr*>(&value)) return addressOrigin(assign->value, local);
+    if (auto branch = dynamic_cast<const I::ConditionalExpr*>(&value)) {
+        if (auto addr = addressOrigin(branch->thenValue, local)) return addr;
+        return addressOrigin(branch->elseValue, local);
+    }
+    if (auto match = dynamic_cast<const I::MatchExpr*>(&value))
+        for (auto& arm : match->cases)
+            if (auto addr = addressOrigin(arm.body, local)) return addr;
+    if (auto cast = dynamic_cast<const I::ConversionExpr*>(&value)) return addressOrigin(cast->operand, local);
+    if (auto op = dynamic_cast<const I::PointerExpr*>(&value); op && op->operation != I::PointerOp::Difference)
+        return addressOrigin(op->left.type.kind == I::TypeKind::Pointer ? op->left : op->right, local);
+    auto addr = dynamic_cast<const I::AddressOfExpr*>(&value);
+    if (!addr || !local) return addr;
+    auto root = dynamic_cast<const I::LocalRefExpr*>(&storageRoot(addr->place));
+    return root && &root->variable == local ? addr : nullptr;
+}
+
+const I::ValueExpr& Translation::blockValue(A::Expr e, const I::Type* hint, bool lambdaBody) {
+    Translation scope(run, this);
+    scope.expressionFrame = true;
+    scope.loop = nullptr;
+    auto items = e.is<A::BlockExpr>() ? e.as<A::BlockExpr>().body().statements()
+                                      : e.as<A::EffectExpr>().body().statements();
+    std::optional<A::Expr> tail;
+    if (e.is<A::BlockExpr>()) tail = e.as<A::BlockExpr>().result();
+    // A final explicit lambda return is equivalent to a tail expression.
+    if (lambdaBody && !items.empty() && items.back().is<A::ReturnStmt>()) {
+        if (auto value = items.back().as<A::ReturnStmt>().value()) tail = value.value();
+        items.pop_back();
+    }
+    const auto& statements = scope.block(items);
+    const I::ValueExpr& result = tail
+        ? scope.own(hint ? scope.checkedExpression(*tail, *hint) : scope.expression(*tail))
+        : context.create<I::VoidExpr>(source(e), builder.types.primitive(I::TypeKind::Void));
+    if (result.type.kind == I::TypeKind::Pointer) {
+        for (auto stmt : statements.statements)
+            if (auto decl = dynamic_cast<const I::VariableDeclStmt*>(stmt);
+                decl && addressOrigin(result, &decl->variable))
+                throw std::invalid_argument("Cannot yield the address of block-local storage");
+    }
+    return context.create<I::BlockExpr>(source(e), statements, result);
+}
+
+const I::ValueExpr& Translation::conditional(A::IfExpr x, const I::Type* hint) {
+    auto& condition = expression(x.condition());
+    auto& yes = blockValue(x.thenValue(), hint);
+    auto& no = blockValue(x.elseValue(), hint);
+    return context.create<I::ConditionalExpr>(source(x), condition, yes, no);
+}
+
 const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& expected) {
+    if (expr.is<A::BlockExpr>()) return blockValue(expr, &expected);
+    if (expr.is<A::IfExpr>()) return conditional(expr.as<A::IfExpr>(), &expected);
     if (expr.is<A::LambdaExpr>())
         return lambda(expr.as<A::LambdaExpr>(), &expected);
     if (inference() && expected.kind == I::TypeKind::Function) {
@@ -3211,7 +3272,9 @@ const I::ValueExpr& Translation::replace(const I::PlaceExpr& target, const I::Va
         actions.push_back(&context.create<I::ExprStmt>(target.origin, builder.assign(builder.local(*flag), yes)));
     }
     auto& body = context.create<I::BlockStmt>(target.origin, std::move(actions));
-    auto& store = builder.assign(target, builder.load(builder.local(tmp)));
+    // A managed replacement transfers ownership to the destination.
+    auto& store = context.create<I::AssignExpr>(target.origin, builder.types.primitive(I::TypeKind::Void),
+                                                 target, builder.load(builder.local(tmp)));
     return builder.let(tmp, move ? rhs : own(rhs), context.create<I::BlockExpr>(target.origin, body, store));
 }
 
@@ -4467,13 +4530,6 @@ static const Match& lowerMatch(Translation& t, A::Expr input, const Arms& arms, 
     return t.context.create<Match>(t.builder.source(), subject, std::move(cases));
 }
 
-static const I::AddressOfExpr* addressOrigin(const I::ValueExpr& value) {
-    if (auto cast = dynamic_cast<const I::ConversionExpr*>(&value)) return addressOrigin(cast->operand);
-    if (auto op = dynamic_cast<const I::PointerExpr*>(&value); op && op->operation != I::PointerOp::Difference)
-        return addressOrigin(op->left.type.kind == I::TypeKind::Pointer ? op->left : op->right);
-    return dynamic_cast<const I::AddressOfExpr*>(&value);
-}
-
 IRTranslate::IRTranslate() {
     onExpr(A::LambdaExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         if (!t.inference()) throw std::invalid_argument("Specify Fn type or import inference");
@@ -4544,6 +4600,23 @@ IRTranslate::IRTranslate() {
     onExpr(A::NewRows::kindName(), allocate);
     onExpr(A::UnaryExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto unary = e.as<A::UnaryExpr>();
+        if (unary.op() == "++" || unary.op() == "--") {
+            const auto& target = t.place(unary.operand());
+            bool dec = unary.op() == "--";
+            if (target.type.kind == I::TypeKind::Pointer)
+                return t.context.create<I::PointerUpdateExpr>(source(e), target.type, target,
+                    t.builder.integer(t.builder.types.integer(32), 1), dec);
+            return t.updatePlace(target, [&](const I::PlaceExpr& slot) -> const I::ValueExpr& {
+                const I::ValueExpr* one;
+                if (auto integer = dynamic_cast<const I::IntegerType*>(&slot.type))
+                    one = &t.builder.integer(*integer, 1);
+                else if (slot.type.kind == I::TypeKind::Float)
+                    one = &t.context.create<I::FloatConstant>(source(e), slot.type, 1.0);
+                else throw std::invalid_argument("Expected numeric or pointer operand for ++ or --");
+                auto op = dec ? I::BinaryOp::Subtract : I::BinaryOp::Add;
+                return t.builder.assign(slot, t.builder.binary(op, t.builder.load(slot), *one));
+            });
+        }
         if (unary.op() == "&") {
             auto operand = unary.operand();
             if (!isPlaceSyntax(operand))
@@ -4685,7 +4758,7 @@ IRTranslate::IRTranslate() {
         if (!target.writable && !t.run.ownershipProvider.empty())
             throw std::invalid_argument("ownership: cannot write through read-only access");
         if (target.type.kind == I::TypeKind::Pointer && (a.op() == "+=" || a.op() == "-="))
-            return t.context.create<I::PointerUpdateExpr>(source(e), t.builder.types.primitive(I::TypeKind::Void),
+            return t.context.create<I::PointerUpdateExpr>(source(e), target.type,
                                                            target, t.expression(a.value()), a.op() == "-=");
         if (a.op() == "=") {
             auto& rhs = t.checkedExpression(a.value(), target.type);
@@ -4703,14 +4776,16 @@ IRTranslate::IRTranslate() {
         }
         static const std::map<std::string, I::BinaryOp> operations{
             {"+=", I::BinaryOp::Add}, {"-=", I::BinaryOp::Subtract}, {"*=", I::BinaryOp::Multiply},
-            {"/=", I::BinaryOp::Divide}, {"%=", I::BinaryOp::Remainder}
+            {"/=", I::BinaryOp::Divide}, {"%=", I::BinaryOp::Remainder},
+            {"&=", I::BinaryOp::BitAnd}, {"|=", I::BinaryOp::BitOr}, {"^=", I::BinaryOp::BitXor},
+            {"<<=", I::BinaryOp::ShiftLeft}, {">>=", I::BinaryOp::ShiftRight}
         };
         auto op = operations.find(a.op());
         if (op == operations.end()) throw std::invalid_argument("Unsupported assignment: " + a.op());
         auto update = [&](const I::PlaceExpr& slot) -> const I::ValueExpr& {
             auto& old = t.builder.load(slot);
             if (slot.type.kind == I::TypeKind::Struct || slot.type.kind == I::TypeKind::Enum) {
-                auto& next = t.operatorCall(a.op().substr(0, 1), {a.target(), a.value()}, {&old, nullptr});
+                auto& next = t.operatorCall(a.op().substr(0, a.op().size() - 1), {a.target(), a.value()}, {&old, nullptr});
                 return t.replace(slot, next, false);
             }
             auto& value = t.checkedExpression(a.value(), slot.type);
@@ -4724,12 +4799,14 @@ IRTranslate::IRTranslate() {
         auto cast = e.as<A::CastExpr>();
         return t.builder.numericCast(t.expression(cast.value()), t.type(cast.type()));
     });
-    onExpr(A::BlockExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
-        auto x = e.as<A::BlockExpr>();
-        Translation scope(t.run, &t);
-        const auto& body = scope.block(x.body().statements());
-        return t.context.create<I::BlockExpr>(t.builder.source(), body, scope.own(scope.expression(x.result())));
+    onExpr(A::IfExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        return t.conditional(e.as<A::IfExpr>(), nullptr);
     });
+    auto blockExpression = [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        return t.blockValue(e, nullptr);
+    };
+    onExpr(A::EffectExpr::kindName(), blockExpression);
+    onExpr(A::BlockExpr::kindName(), blockExpression);
     onStmt(A::Block::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         Translation child(t.run, &t);
         SourceScope scope(child.builder, s);
@@ -4915,11 +4992,15 @@ IRTranslate::IRTranslate() {
         cleanup.function = nullptr;
         cleanup.loop = nullptr;
         const auto& stmt = cleanup.statement(action);
-        if (auto expr = dynamic_cast<const I::ExprStmt*>(&stmt); expr && expr->expression.type.kind != I::TypeKind::Void)
+        if (auto expr = dynamic_cast<const I::ExprStmt*>(&stmt);
+            expr && expr->expression.type.kind != I::TypeKind::Void &&
+            !(action.is<A::ExprStmt>() && action.as<A::ExprStmt>().expression().is<A::AssignExpr>()))
             throw std::invalid_argument("defer requires a Void action");
         return t.cleanup(stmt);
     });
     onStmt(A::ReturnStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
+        for (auto scope = &t; scope && !scope->lambdaFrame; scope = scope->parent)
+            if (scope->expressionFrame) throw std::invalid_argument("Use a tail expression in a value block");
         if (!t.function) throw std::invalid_argument("Return outside function");
         auto result = s.as<A::ReturnStmt>().value();
         const auto& output = t.function->signature.result;
