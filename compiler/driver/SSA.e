@@ -30,6 +30,7 @@ import std.strings;
         }
         return text;
     }
+    if (unaryScalarType(inst.op) != "") { return " %" + toString(inst.left); }
     if (inst.right < 0) { return " " + toString(inst.left); }
     return " %" + toString(inst.left) + " %" + toString(inst.right);
 }

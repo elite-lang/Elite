@@ -196,7 +196,7 @@ func main() -> Int {
     if (same(false, false)) { n = -n; } else { n = 0; }
     return 9 - n;
 }
-]=] 14 "Bool = Equal" "Bool = NotEqual" "phi")
+]=] 14 "Bool = Not %" "Int = Negate %" "Bool = NotEqual" "phi")
 
 compare([=[
 func main() -> Int {
@@ -240,7 +240,14 @@ reject("struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; 
 reject("struct P { let x: Int64; } func main() -> Int { let p = P(1); return 1; }" "Expected Int, Bool or nonempty plain record")
 reject("func main() -> Int { if (2147483648 > 2147483647) { return 1; } return 0; }" "Expected Int, Bool or nonempty plain record")
 reject("func main() -> Int { return true; }" "Return type mismatch")
-reject("func main() -> Int { return 12 / 2; }" "Unsupported scalar operator")
+compare([=[
+func main() -> Int {
+    let x = 5;
+    let mix = ((~x & 15) | (1 << 4)) ^ (12 >> 2);
+    let n = -13;
+    return mix + (n / 3) - (n % 3);
+}
+]=] 22 "Complement %" "BitAnd" "BitOr" "BitXor" "ShiftLeft" "ShiftRight" "Divide" "Remainder")
 reject("func main() -> Int { let x: Int; x = 7; return x; }" "Scalar locals require")
 
 # The entry package owns main. Imported functions retain distinct bindings.
@@ -256,7 +263,7 @@ endfunction()
 reject_llvm("missing func main")
 file(WRITE "${path}" "func main(x: Int) -> Int { return x; }")
 reject_llvm("expected one func main")
-file(WRITE "${path}" "func main() -> Int { return 12 / 2; }")
-reject_llvm("Unsupported scalar operator")
+file(WRITE "${path}" "func main() -> Int { let x: Int; x = 7; return x; }")
+reject_llvm("Scalar locals require")
 file(WRITE "${path}" "import lib.other; func main() -> Int { return 42; }")
 check_llvm("${work}/app" 42)

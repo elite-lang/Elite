@@ -40,6 +40,10 @@ import library.compiler.ir;
         }
         return event(n, "read", n.place.bindingId);
     }
+    if (n.kind == "UnaryExpr") {
+        if (n.operation == "Length") { return syntaxError("Flow does not support Length"); }
+        return projectValue(n.operand) + event(n, n.operation, 0);
+    }
     if (n.kind == "BinaryExpr" || n.kind == "CompareExpr") {
         return projectValue(n.left) + projectValue(n.right) + event(n, n.operation, 0);
     }
