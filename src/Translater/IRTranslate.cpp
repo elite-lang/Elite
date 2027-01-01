@@ -455,6 +455,12 @@ bool Translation::metaCall(A::Expr expr) const {
         auto name = identifier(callee);
         if (lookup(name)) return false;
         if ((name == "irOf" || name == "irConstant") && !shadowsBuiltin(name)) return true;
+        static const std::set<std::string> catalogs{
+            "syntaxKindCount", "syntaxKind", "syntaxHasKind", "syntaxFieldCount", "syntaxFieldName",
+            "syntaxFieldType", "syntaxFieldCard", "syntaxFieldTarget", "syntaxFieldMatch",
+            "irKindCount", "irKind", "irHasKind", "irFieldCount", "irFieldName"
+        };
+        if (catalogs.contains(name) && !shadowsBuiltin(name)) return true;
         return run.metaRecords.contains(name) || generator(name, {}, GeneratorKind::Metadata);
     }
     if (!callee.is<A::MemberExpr>()) return false;

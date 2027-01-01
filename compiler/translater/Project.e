@@ -1,0 +1,271 @@
+import compiler.translater.ObjectViews;
+import compiler.translater.VariantRules;
+import compiler.parser.grammar;
+import std.bitset;
+import compiler.translater.declarations.Syntax;
+import compiler.typesystem.inference.Shapes;
+import compiler.typesystem.inference.Policy;
+import compiler.parser.implode;
+import compiler.translater.declarations.Reflection;
+import compiler.ast;
+import compiler.parser.sglr;
+import compiler.package;
+import compiler.source;
+import compiler.ir.typed.Model;
+import compiler.translater.declarations.Scope;
+import compiler.translater.statements.Statements;
+import std.io;
+import std.fs;
+import std.strings;
+
+@private func snapshot(files: SourceFiles, id: Int) -> SourceFile {
+    return files.getOr(id - 1, SourceFile("", "", 0, makeLineStarts(), false));
+}
+
+func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
+    let node = astNode(a.tree, id);
+    let file = snapshot(files, node.span.file);
+    return formatLocation(file, locate(file, node.span.begin));
+}
+
+@private func loadAst(a: Analysis, grammar: LR, bindings: Bindings, file: SourceFile, fileId: Int, ranges: SyntaxScopes) -> AstResult {
+    let parsed = parseScoped(grammar, file.text, 0, ranges);
+    if (parsed.roots.size() == 0) {
+        return AstResult(0, formatLocation(file, locate(file, parsed.offset)) + ": unexpected input");
+    }
+    let result = implode(a.tree, parsed, file.text, fileId, bindings);
+    if (result.error != "") { return AstResult(0, file.path + ": " + result.error); }
+    if (kindOf(a.tree, result.id) != "Program") {
+        return AstResult(0, file.path + ": expected a Program AST");
+    }
+    return result;
+}
+
+// Directly imported source packages may extend the grammar for this file.
+// Build a fresh table and bindings so sibling files do not inherit extensions.
+func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFile, fileId: Int, sites: SyntaxSites) -> AstResult {
+    let scope = makeScope();
+    let core = readSdf(base);
+    let error = registerSdf(scope, core);
+    if (error == "") { error = registerImports(scope, core, parentPath(absolutePath(base.path).path)); }
+    let imports = core.name;
+    for (let i = 0; i < paths.size(); i++) {
+        if (error != "") { return AstResult(0, error); }
+        let path = paths.getOr(i, "");
+        let ext = readSdf(loadSource(path));
+        error = registerSdf(scope, ext);
+        imports = imports + " " + ext.name;
+    }
+    // Mask import statements byte for byte. Diagnostics and expansion spans
+    // still refer to the unmodified source in SourceFiles.
+    let masked = stringBuilder();
+    let text = view(file.text);
+    let cursor = 0;
+    let ranges = makeSyntaxScopes();
+    for (let i = 0; i < sites.size(); i++) {
+        let site = sites.getOr(i, SyntaxSite("", 0, 0, 0, 0));
+        if (site.name != "library.variant" && site.name != "library.oo") {
+            return AstResult(0, formatLocation(file, locate(file, site.start)) + ": unsupported syntax module: " + site.name);
+        }
+        if (!scope.modules.contains(site.name)) {
+            let syntax = variantGrammar();
+            if (site.name == "library.oo") { syntax = objectGrammar(); }
+            let ext = readSdf(indexSource(site.name + ".sdf3", syntax));
+            error = registerSdf(scope, ext);
+            if (error != "") { return AstResult(0, error); }
+            imports = imports + " " + ext.name;
+        }
+        ranges.push(SyntaxRange(site.name, site.next, site.end));
+        masked.append(text.subview(cursor, site.start));
+        for (let j = site.start; j < site.next; j++) {
+            let c = text.byteAt(j);
+            if (c == 10 || c == 13) { masked.appendByte(c); }
+            else { masked.appendByte(32); }
+        }
+        cursor = site.next;
+    }
+    let input = file;
+    if (sites.size() > 0) {
+        masked.append(text.subview(cursor, text.size()));
+        input = indexSource(file.path, masked.toString());
+    }
+    let root = readSdf(indexSource(file.path, "module PackageSyntax\nimports " + imports + "\n"));
+    if (error == "") { error = registerSdf(scope, root); }
+    let table = makeSdfTable();
+    let bindings = builtinBindings();
+    if (error == "") { error = compileSdf(scope, root, core.name + ".Program", table); }
+    if (error == "") { error = extensionBindings(bindings, scope, root, table); }
+    if (error != "") { return AstResult(0, error); }
+    return loadAst(a, buildLR(table, bitSet(0)), bindings, input, fileId, ranges);
+}
+
+// Signatures are collected before bodies. Imports expose only direct
+// dependencies; loading a dependency does not re-export its own imports.
+func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis, files: SourceFiles, base: SourceFile) -> Int {
+    let graph = makePackageGraph();
+    let order = makeSourceNames();
+    let error = loadPackage(entry, files, graph, order, true);
+    if (error != "") { eprintln(error); return 1; }
+    let roots = makeNodeRefs();
+    let trusted = makeAssigned();
+    let policy = inferencePolicy();
+    let empty = PackageUnit("", 0, makeDependencies());
+    for (let i = 0; i < order.size(); i++) {
+        let name = order.getOr(i, "");
+        let unit = graph.getOr(unitIndex(graph, name), empty);
+        let embedded = unit.fileId == 0 && startsWith(name, "@std.");
+        if (embedded) {
+            let source = standardSource(name);
+            if (source == "") { eprintln("Missing standard module: " + name); return 1; }
+            let id = addSource(files, indexSource(name, source));
+            unit = PackageUnit(name, id, unit.imports);
+            if (id == 0 || !graph.set(unitIndex(graph, name), unit)) { return 1; }
+        }
+        if (unit.fileId <= 0) { eprintln("Unsupported binary module: " + name); return 1; }
+        let file = snapshot(files, unit.fileId);
+        // The built-in inference policy uses compile-time Type reflection.
+        // Its scalar conversion rules run in the bootstrap type checker.
+        if (endsWith(file.path, "/inference/rules.e") && file.path != canonicalPath(entry).path) {
+            if (policy != file.text) {
+                eprintln(file.path + ": unsupported custom inference policy");
+                return 1;
+            }
+            continue;
+        }
+        // The generated retain/release operations implement the standard view hooks.
+        if (endsWith(file.path, "/library/oo/views.e") && file.path != canonicalPath(entry).path) {
+            if (file.text != objectViewPolicy()) {
+                eprintln(file.path + ": unsupported custom object view policy");
+                return 1;
+            }
+            continue;
+        }
+        let paths = makeSdfNames();
+        for (let j = 0; j < unit.imports.size(); j++) {
+            let dep = unit.imports.getOr(j, Dependency("", "", ""));
+            let imported = graph.getOr(unitIndex(graph, dep.unit), empty);
+            let key = toString(unit.fileId) + ":" + toString(imported.fileId);
+            a.names.imports.put(key, dep.qualifier);
+            let source = snapshot(files, imported.fileId);
+            let folder = parentPath(source.path);
+            if (folder == parentPath(file.path) || imported.fileId <= 0) { continue; }
+            let entries = listDirectory(folder);
+            for (let k = 0; k < entries.size(); k++) {
+                let leaf = entries.entryName(k);
+                if (extension(leaf) == ".sdf3") { paths.add(joinPath(folder, leaf)); }
+            }
+        }
+        let result = AstResult(0, "");
+        let sites = makeSyntaxSites();
+        if (!embedded && find(view(file.text), "syntax") >= 0) {
+            let bad = scanImports(view(file.text), makeSourceImports(), sites);
+            if (bad >= 0) { eprintln(formatLocation(file, locate(file, bad)) + ": invalid import"); return 1; }
+        }
+        if (paths.size() == 0 && sites.size() == 0) {
+            result = loadAst(a, grammar, bindings, file, unit.fileId, makeSyntaxScopes());
+        } else { result = loadExtended(a, base, paths, file, unit.fileId, sites); }
+        if (result.error != "") { eprintln(result.error); return 1; }
+        let objects = false;
+        let variants = false;
+        for (let j = 0; j < sites.size(); j++) {
+            let site = sites.getOr(j, SyntaxSite("", 0, 0, 0, 0));
+            if (site.name == "library.oo") { objects = true; }
+            if (site.name == "library.variant") { variants = true; }
+        }
+        if (objects) {
+            let views = false;
+            for (let j = 0; j < unit.imports.size(); j++) {
+                let dep = unit.imports.getOr(j, Dependency("", "", ""));
+                if (dep.qualifier == "library.oo.views") { views = true; }
+            }
+            if (!views) {
+                let program = astNode(a.tree, result.id);
+                for (let j = 0; j < program.count; j++) {
+                    let item = astAt(a.tree, result.id, j);
+                    if (objectKind(kindOf(a.tree, item.child))) {
+                        eprintln(locationOf(a, files, item.child) + ": Unknown package: library.oo.views");
+                        return 1;
+                    }
+                }
+            }
+        }
+        if (variants) {
+            let source = indexSource("@library.variant", variantRules());
+            let rulesId = addSource(files, source);
+            if (rulesId == 0) { eprintln("Cannot register variant rules"); return 1; }
+            let rules = loadAst(a, grammar, bindings, source, rulesId, makeSyntaxScopes());
+            if (rules.error != "") { eprintln(rules.error); return 1; }
+            result = expandRules(a, result.id, rules.id, files);
+        }
+        if (result.error != "") { eprintln(result.error); return 1; }
+        result = expandSyntax(a, result.id, files);
+        if (result.error != "") { eprintln(result.error); return 1; }
+        a.names.files.put(unit.fileId, name);
+        registerUnit(a, result.id);
+        // Only register declarations for trusted modules containing native intrinsics.
+        roots.put(unit.fileId, result.id);
+        if (embedded) { trusted.add(unit.fileId); }
+    }
+    for (let i = 0; i < order.size(); i++) {
+        let name = order.getOr(i, "");
+        let unit = graph.getOr(unitIndex(graph, name), empty);
+        let root = roots.getOr(unit.fileId, 0);
+        if (root == 0) { continue; }
+        let visible = makeAssigned();
+        let qualifiers = makeQualifiers();
+        for (let j = 0; j < unit.imports.size(); j++) {
+            let dep = unit.imports.getOr(j, Dependency("", "", ""));
+            let imported = graph.getOr(unitIndex(graph, dep.unit), empty);
+            visible.add(imported.fileId);
+            let members = qualifiers.getOr(dep.qualifier, makeAssigned());
+            members.add(imported.fileId);
+            qualifiers.put(dep.qualifier, members);
+        }
+        bindRequirements(a, root, unit, graph);
+        if (a.issues.size() > 0) { break; }
+        prepareRecords(a, root, visible, qualifiers);
+        if (a.issues.size() > 0) { break; }
+        if (!trusted.contains(unit.fileId)) { checkUnit(a, root, visible); }
+        if (a.issues.size() > 0) { break; }
+    }
+    if (a.issues.size() == 0) { checkInstances(a); }
+    if (a.issues.size() > 0) {
+        let issue = a.issues.getOr(0, Issue(0, ""));
+        eprintln(locationOf(a, files, issue.node) + ": " + issue.message);
+        return 1;
+    }
+    return 0;
+}
+
+@private func bindingLocation(a: Analysis, files: SourceFiles, id: Int) -> String {
+    let node = astNode(a.tree, id);
+    let file = snapshot(files, node.span.file);
+    let start = node.span.begin;
+    let bytes = view(file.text);
+    while (start < node.span.end && bytes.byteAt(start) <= 32) { start++; }
+    let pos = locate(file, start);
+    return a.names.files.getOr(node.span.file, file.path) + ":" + toString(pos.line) + ":" + toString(pos.column);
+}
+
+func analyzeEntry(grammar: LR, bindings: Bindings, entry: String, dump: Bool, base: SourceFile) -> Int {
+    let a = analysis(astTree());
+    let files = makeSourceFiles();
+    if (analyzeProject(grammar, bindings, entry, a, files, base) != 0) { return 1; }
+    if (!dump) { println("checked"); return 0; }
+    for (let i = 0; i < a.types.size(); i++) {
+        let id = a.types.keyOr(i, 0);
+        let kind = kindOf(a.tree, id);
+        if (kind == "CallExpr") {
+            let callee = childOf(a.tree, id, "callee");
+            let target = a.bindings.getOr(callee, 0);
+            if (target != 0) {
+                println(bindingLocation(a, files, id) + " CallExpr " + callName(a.tree, callee) + " : " +
+                    a.types.getOr(id, "") + " -> " + bindingLocation(a, files, target));
+            }
+        }
+        if (kind == "VarDecl" || kind == "ConstDecl" || kind == "Parameter" || kind == "FunctionDecl") {
+            println(locationOf(a, files, id) + " " + declName(a.tree, id) + ": " + a.types.getOr(id, ""));
+        }
+    }
+    return 0;
+}

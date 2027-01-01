@@ -1,7 +1,10 @@
 import std.strings;
 
 // A lexical pass for source dependencies before the full parser is available.
-struct SourceImport { let name: String; let start: Int; let next: Int; }
+struct SourceImport { let name: String; let start: Int; }
+specialize SourceImports = std.Vector(SourceImport);
+struct SyntaxSite { let name: String; let start: Int; let next: Int; let end: Int; let depth: Int; }
+specialize SyntaxSites = std.Vector(SyntaxSite);
 
 @private func initial(c: Int) -> Bool {
     return c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
@@ -30,12 +33,17 @@ struct SourceImport { let name: String; let start: Int; let next: Int; }
     return i;
 }
 
-func nextImport(s: StringView, start: Int) -> SourceImport {
+// Both scans must agree on the distinction between ordinary and syntax imports.
+// Return the first malformed import offset, or -1 on success.
+func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites) -> Int {
     let depth = 0;
-    let i = start;
+    let i = 0;
+    let boundary = true;
     while (i < s.size()) {
         i = layoutEnd(s, i);
         let c = s.byteAt(i);
+        let standalone = boundary;
+        boundary = c == 59 || c == 123 || c == 125;
         if (c == 34 || c == 39) {
             i++;
             while (i < s.size()) {
@@ -47,32 +55,61 @@ func nextImport(s: StringView, start: Int) -> SourceImport {
             continue;
         }
         if (c == 123) { depth++; }
-        if (c == 125 && depth > 0) { depth--; }
+        if (c == 125 && depth > 0) {
+            for (let j = sites.size() - 1; j >= 0; j--) {
+                let site = sites.getOr(j, SyntaxSite("", 0, 0, 0, 0));
+                if (site.depth < depth) { break; }
+                if (site.depth == depth && site.end == s.size()) {
+                    sites.set(j, SyntaxSite(site.name, site.start, site.next, i, depth));
+                }
+            }
+            depth--;
+        }
         if (!initial(c)) { i++; continue; }
         let token = i;
         i = wordEnd(s, i);
-        if (depth != 0 || i - token != 6 || toString(s.subview(token, i)) != "import") { continue; }
+        if (i - token != 6 || toString(s.subview(token, i)) != "import") { continue; }
         i = layoutEnd(s, i);
         let quoted = s.byteAt(i) == 34;
         if (quoted) { i++; }
+        // Stage 0 loads syntax extensions separately from source packages.
+        // Keep ordinary imports of syntax, syntax.foo and "syntax" intact.
+        let extension = false;
+        if (!quoted && toString(s.subview(i, wordEnd(s, i))) == "syntax") {
+            let path = layoutEnd(s, i + 6);
+            if (initial(s.byteAt(path))) { extension = true; i = path; }
+        }
+        if (depth != 0 && !extension) {
+            if (quoted) { i--; }
+            continue;
+        }
         let begin = i;
         while (true) {
             let end = wordEnd(s, i);
-            if (end == i) { return SourceImport("", token, i); }
+            if (end == i) { return token; }
             i = end;
             if (s.byteAt(i) != 46) { break; }
             i++;
         }
         let name = toString(s.subview(begin, i));
+        if (extension) {
+            i = layoutEnd(s, i);
+            if (!standalone || s.byteAt(i) != 59) { return token; }
+            i++;
+            if (!sites.push(SyntaxSite(name, token, i, s.size(), depth))) { return token; }
+            boundary = true;
+            continue;
+        }
         if (quoted) {
-            if (s.byteAt(i) != 34) { return SourceImport("", token, i); }
+            if (s.byteAt(i) != 34) { return token; }
             i = layoutEnd(s, i + 1);
-            if (s.byteAt(i) != 59) { return SourceImport("", token, i); }
+            if (s.byteAt(i) != 59) { return token; }
             i++;
         }
-        return SourceImport(name, begin, i);
+        if (!packages.push(SourceImport(name, begin))) { return token; }
+        boundary = quoted;
     }
-    return SourceImport("", -1, s.size());
+    return -1;
 }
 
 // Archive import keys have no surrounding source tokens. Validate the entire
@@ -88,27 +125,4 @@ func validImportName(name: String) -> Bool {
         start = end + 1;
     }
     return false;
-}
-
-func isObjectImport(bytes: StringView, dep: SourceImport) -> Bool {
-    if (dep.name != "syntax" || bytes.byteAt(dep.start - 1) == 34) { return false; }
-    let begin = layoutEnd(bytes, dep.next);
-    return begin + 10 <= bytes.size() && bytes.subview(begin, begin + 10).toString() == "library.oo" &&
-        bytes.byteAt(layoutEnd(bytes, begin + 10)) == 59;
-}
-
-// Keep offsets stable when handing the remaining imports to the base grammar.
-func objectImports(text: String) -> String {
-    let bytes = view(text);
-    let cursor = 0;
-    let result = text;
-    while (cursor < bytes.size()) {
-        let dep = nextImport(bytes, cursor);
-        if (dep.start < 0) { break; }
-        cursor = dep.next;
-        if (isObjectImport(bytes, dep)) {
-            result = result[0:dep.start] + "      " + result[cursor:len(result)];
-        }
-    }
-    return result;
 }

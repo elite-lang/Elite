@@ -1,5 +1,6 @@
+import compiler.ir.ssa.Build;
 import compiler.ir.flow;
-import compiler.analysis;
+import compiler.analysis.dataflow;
 
 func main() -> Int {
     let slots = makeSlotTypes();
@@ -44,6 +45,10 @@ func main() -> Int {
     blocks.set(0, branch(storeBool(0, false), 0, 0, 0));
     let cycle = verifyFlow(blocks, slots, "Int");
     if (!cycle.ok || cycle.reachable != 1) { return 11; }
+    let closures = checkClosures();
+    if (closures != 0) { return closures; }
+    let memory = checkMemory();
+    if (memory != 0) { return memory; }
     return checkSSA();
 }
 
@@ -166,5 +171,68 @@ func checkConversion() -> Int {
     if (edges.size() != 3) { return 34; }
     edges.set(2, edges.getOr(0, PhiInput(-1, -1)));
     if (verifySSA(wideBody, wideCode, "Int").message != "phi predecessor mismatch") { return 35; }
+    return 0;
+}
+
+func checkClosures() -> Int {
+    let blocks = makeFlowBlocks();
+    blocks.push(returnValueId(3));
+    let signatures = makeSignatures();
+    let params = makeSlotTypes();
+    params.push("Int");
+    params.push("Bool");
+    signatures.push(ScalarSignature(7, "Int", params));
+    let code = makeInstructions();
+    code.push(intValue(0, 42));
+    code.push(boolValue(0, true));
+    let captures = makeCallArguments();
+    captures.push(0);
+    let args = makeCallArguments();
+    args.push(1);
+    code.push(Instruction(0, "Closure", "Fn(Bool,Int)", 7, -1, makePhiInputs(), captures));
+    code.push(Instruction(0, "IndirectCall", "Int", 2, -1, makePhiInputs(), args));
+    if (!verifyLinkedSSA(blocks, code, "Int", signatures).ok) { return 71; }
+    captures.set(0, 1);
+    if (verifyLinkedSSA(blocks, code, "Int", signatures).ok) { return 72; }
+    captures.set(0, 0);
+    args.set(0, 0);
+    if (verifyLinkedSSA(blocks, code, "Int", signatures).ok) { return 73; }
+    args.set(0, 1);
+    code.set(3, Instruction(0, "IndirectCall", "Int", 3, -1, makePhiInputs(), args));
+    if (verifyLinkedSSA(blocks, code, "Int", signatures).ok) { return 74; }
+    return 0;
+}
+
+@private func checkMemory() -> Int {
+    let blocks = makeFlowBlocks();
+    blocks.push(returnValueId(4));
+    let code = makeInstructions();
+    code.push(binaryValue(0, "Alloca", "*BI", -1, 0));
+    code.push(binaryValue(0, "FieldGEP", "*I", 0, 1));
+    code.push(intValue(0, 42));
+    code.push(binaryValue(0, "Store", "Void", 1, 2));
+    code.push(binaryValue(0, "Load", "Int", 1, -1));
+    if (!verifySSA(blocks, code, "Int").ok) { return 101; }
+    code.set(1, binaryValue(0, "FieldGEP", "*I", 0, 2));
+    if (verifySSA(blocks, code, "Int").message != "invalid field offset") { return 102; }
+    code.set(1, binaryValue(0, "FieldGEP", "*B", 0, 0));
+    if (verifySSA(blocks, code, "Int").message != "invalid store") { return 103; }
+    code.set(1, binaryValue(0, "FieldGEP", "*I", 0, 1));
+    code.set(3, binaryValue(0, "Store", "Void", 1, 4));
+    if (verifySSA(blocks, code, "Int").message != "unavailable memory operand") { return 104; }
+    code.set(3, binaryValue(0, "Store", "Void", 1, 2));
+    blocks.set(0, returnValueId(1));
+    if (verifySSA(blocks, code, "*I").message != "Pointer results may escape local storage") { return 105; }
+    code.set(0, binaryValue(0, "parameter", "*BI", 0, -1));
+    if (!verifySSA(blocks, code, "*I").ok) { return 106; }
+    code.set(0, binaryValue(0, "Alloca", "*I", -1, 0));
+    code.set(1, binaryValue(0, "GEP", "*I", 0, 2));
+    if (verifySSA(blocks, code, "*I").message != "unavailable memory operand") { return 107; }
+    code.set(1, intValue(0, 0));
+    code.set(2, binaryValue(0, "BackGEP", "*I", 0, 1));
+    code.set(3, binaryValue(0, "Store", "Void", 2, 1));
+    code.set(4, binaryValue(0, "GEP", "*I", 2, 1));
+    blocks.set(0, returnValueId(4));
+    if (verifySSA(blocks, code, "*I").message != "Pointer results may escape local storage") { return 108; }
     return 0;
 }

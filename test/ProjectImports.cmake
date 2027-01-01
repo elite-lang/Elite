@@ -22,6 +22,17 @@ foreach(unit library/utility.e apps/choice.e apps/nested/local.e)
     endif()
 endforeach()
 
+# Nested-only directories are namespaces and must not hide library packages.
+file(MAKE_DIRECTORY "${root}/compiler/ir/typed" "${root}/library/compiler")
+file(WRITE "${root}/library/compiler/ir.e" "func packed() -> Int { return 42; }")
+file(WRITE "${root}/apps/use_ir.e" "import compiler.ir; func main() -> Int { return packed(); }")
+execute_process(COMMAND "${ELITE}" --check "${root}/apps/use_ir.e"
+                OUTPUT_VARIABLE modules COMMAND_ERROR_IS_FATAL ANY)
+string(FIND "${modules}" "library/compiler/ir.e:" found)
+if(found LESS 0)
+    message(FATAL_ERROR "Expected library/compiler/ir.e in ${modules}")
+endif()
+
 # A nested project must not pick up the enclosing project's libraries.
 file(WRITE "${root}/isolated/.elite-root" "")
 file(WRITE "${root}/isolated/app/main.e" "import utility;")

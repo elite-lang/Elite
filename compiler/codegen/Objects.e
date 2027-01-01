@@ -1,8 +1,9 @@
-import compiler.analysis;
+import compiler.analysis.dataflow;
 import compiler.ast.Tree;
 import compiler.ir.flow;
-import compiler.ir.lowering;
-import compiler.sema.Model;
+import compiler.ir.ssa.Scalar;
+import compiler.ir.typed.Model;
+import compiler.translater.declarations.Scope;
 import std.strings;
 
 @private func storage(out: StringBuilder) -> Void {

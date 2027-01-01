@@ -2,6 +2,7 @@
 #include "IRTranslate.h"
 #include "Comptime.h"
 #include "IR/Schema.h"
+#include <algorithm>
 #include <unordered_set>
 
 namespace Elite::Translater {
@@ -133,6 +134,7 @@ Translation::Meta Translation::irProperty(CT::Node handle, const std::string& ke
         I::forEachChild(n, [&](const I::IRNode&) { chargeIR(); ++count; });
         return number(count);
     }
+    if (key == "fieldCount") return number(I::fieldsOf(I::kindOf(n)).size());
     if (auto binary = dynamic_cast<const I::BinaryExpr*>(&n); binary && key == "op") {
         for (auto& [token, operation] : arithmetic)
             if (operation == binary->operation) return text(token);
@@ -396,6 +398,17 @@ Translation::Meta Translation::irMethod(CT::Node handle, const std::string& op, 
             throw std::invalid_argument("IR " + role + " index out of bounds");
         return static_cast<size_t>(index->value);
     };
+    if (op == "fieldName" || op == "hasField") {
+        auto fields = I::fieldsOf(I::kindOf(n));
+        if (op == "fieldName") {
+            auto name = fields[checkedIndex(fields.size(), "field")];
+            return &context.create<I::StringConstant>(n.origin, builder.types.primitive(I::TypeKind::String), std::string(name));
+        }
+        auto key = dynamic_cast<const I::StringConstant*>(&fold(expression(args.front())));
+        if (!key) throw std::invalid_argument("Expected constant IR field name");
+        bool found = std::find(fields.begin(), fields.end(), key->value) != fields.end();
+        return &context.create<I::BoolConstant>(n.origin, builder.types.primitive(I::TypeKind::Bool), found);
+    }
     auto elements = [&](size_t i) -> CT::FrameRef {
         auto value = evaluate(args.at(i));
         auto frame = value ? std::get_if<CT::FrameRef>(&*value) : nullptr;

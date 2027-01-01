@@ -196,7 +196,7 @@ class Counter implements Read {
     let n: Int = 0;
     let enabled: Bool = true;
     func get() -> Int { if (self.enabled) { return self.n; } return 0; }
-    func advance() -> Void { self.n = self.n + 1; }
+    func advance() -> Void { self.n++; }
 }
 class Box {
     let item: Read;

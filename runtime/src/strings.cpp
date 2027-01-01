@@ -1,4 +1,8 @@
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
 #include "stdlib_api.h"
+#include <cerrno>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -33,18 +37,34 @@ extern "C" const char* elite_format_int(int32_t value) noexcept {
     return intern(std::to_string(value));
 }
 
+static int64_t streamOffset(std::FILE* stream) {
+    auto pos = ftello(stream);
+    return pos < 0 ? 0 : static_cast<int64_t>(pos);
+}
+
+static int32_t hostIoCode() { return errno ? errno : EIO; }
+
 // A null stream selects stdin. Files preserve all bytes
 // except embedded NUL, which cannot be represented by an Elite String.
-extern "C" const char* elite_read_text(std::FILE* stream, int32_t line, int32_t* status) noexcept {
+extern "C" const char* elite_read_text(std::FILE* stream, int32_t line, int32_t* status, int32_t* code,
+                                      int64_t* offset) noexcept {
     if (!stream) stream = stdin;
     *status = -1;
+    *code = 0;
+    *offset = streamOffset(stream);
     std::string text;
     for (;;) {
+        errno = 0;
         int c = std::fgetc(stream);
         if (c == EOF) {
-            if (std::ferror(stream)) return "";
+            if (std::ferror(stream)) {
+                *code = hostIoCode();
+                *offset = streamOffset(stream);
+                return "";
+            }
             if (line && text.empty()) {
                 *status = 1;
+                *offset = streamOffset(stream);
                 return "";
             }
             break;
@@ -53,10 +73,20 @@ extern "C" const char* elite_read_text(std::FILE* stream, int32_t line, int32_t*
             if (!text.empty() && text.back() == '\r') text.pop_back();
             break;
         }
-        if (!c || text.size() == INT32_MAX) return "";
+        if (!c) {
+            *code = EINVAL;
+            return "";
+        }
+        if (text.size() == INT32_MAX) {
+            *code = EOVERFLOW;
+            *offset = streamOffset(stream);
+            return "";
+        }
         text.push_back(static_cast<char>(c));
+        *offset += 1;
     }
     *status = 0;
+    *offset = streamOffset(stream);
     return intern(std::move(text));
 }
 
@@ -95,17 +125,34 @@ extern "C" int32_t elite_write_error(const char* text, int32_t newline) noexcept
     return std::fflush(stderr);
 }
 
-extern "C" const char* elite_read_chunk(std::FILE* stream, int32_t limit, int32_t* status) noexcept {
+extern "C" const char* elite_read_chunk(std::FILE* stream, int32_t limit, int32_t* status, int32_t* code,
+                                       int64_t* offset) noexcept {
     *status = -1;
-    if (!stream || limit <= 0) return "";
+    *code = 0;
+    *offset = stream ? streamOffset(stream) : 0;
+    if (!stream || limit <= 0) {
+        *code = EINVAL;
+        return "";
+    }
     std::string text;
     char buffer[8192];
     while (limit > 0) {
         auto count = static_cast<size_t>(limit);
         if (count > sizeof buffer) count = sizeof buffer;
+        errno = 0;
         auto n = std::fread(buffer, 1, count, stream);
-        if (std::ferror(stream) || std::memchr(buffer, 0, n)) return "";
+        if (std::ferror(stream)) {
+            *code = hostIoCode();
+            *offset = streamOffset(stream);
+            return "";
+        }
+        if (auto* nul = static_cast<char*>(std::memchr(buffer, 0, n))) {
+            *code = EINVAL;
+            *offset += static_cast<int64_t>(nul - buffer);
+            return "";
+        }
         text.append(buffer, n);
+        *offset += static_cast<int64_t>(n);
         if (n < count) break;
         limit -= static_cast<int32_t>(n);
     }

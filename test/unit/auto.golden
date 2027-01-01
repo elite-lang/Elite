@@ -1,0 +1,4 @@
+PASS test_loop
+FAIL test_location checks.e:17:5
+PASS test_after_failure
+3 tests, 2 passed, 1 failed
