@@ -1,25 +1,20 @@
+import compiler.package.Standard;
+import library.compiler.loader;
+import compiler.package.Archive;
 import compiler.package.Sources;
 import compiler.package.Imports;
 import compiler.source;
 import std.fs;
 import std.strings;
 
-struct Project { let root: String; let parent: String; let marked: Bool; }
+struct Project { let root: String; let parent: String; let archives: ArchiveUnits; }
 
 @private func projectFor(entry: String) -> Project {
     let dir = entry;
     if (!isDirectory(entry)) { dir = parentPath(entry); }
-    let base = dir;
-    while (true) {
-        if (isFile(joinPath(base, ".elite-root"))) {
-            if (base == dir) { return Project(base, base, true); }
-            return Project(base, parentPath(dir), true);
-        }
-        let up = parentPath(base);
-        if (up == base) { break; }
-        base = up;
-    }
-    return Project(parentPath(dir), parentPath(dir), false);
+    let root = projectRoot(entry);
+    if (root == dir) { return Project(root, root, makeArchiveUnits()); }
+    return Project(root, parentPath(dir), makeArchiveUnits());
 }
 
 @private func relative(root: String, path: String) -> String {
@@ -29,22 +24,31 @@ struct Project { let root: String; let parent: String; let marked: Bool; }
     return path[start:len(path)];
 }
 
-// Match the embedded module names from library/std/modules. Templates are
-// instantiated later and are not source imports.
-@private func standard(name: String, units: SourceNames) -> Bool {
-    let modules = ["std.bitset", "std.errors", "std.fs", "std.hash", "std.io", "std.map",
-                   "std.math", "std.memory", "std.process", "std.records", "std.strings", "std.vector"];
-    for (let i = 0; i < len(modules); i++) {
-        if (name == "std" || name == modules[i]) {
-            if (!units.push("@" + modules[i])) { return false; }
+func lessUnit(a: String, b: String) -> Bool { return a < b; }
+
+@private func archiveMembers(project: Project, path: String, units: SourceNames) -> String {
+    let prefix = relative(project.root, path);
+    let archives = project.archives;
+    let first = 0;
+    for (let i = 0; i < archives.size(); i++) {
+        let item = archives.getOr(i, ArchiveUnit("", makeSourceNames()));
+        if (parentPath(item.name) == prefix) { units.push(item.name); }
+    }
+    if (units.size() == 0) {
+        first = archives.size();
+        if (!readArchive(path, prefix, archives)) { return "invalid binary package: " + path; }
+        for (let i = first; i < archives.size(); i++) {
+            let item = archives.getOr(i, ArchiveUnit("", makeSourceNames()));
+            units.push(item.name);
         }
     }
-    return units.size() > 0;
+    units.sortBy(lessUnit);
+    return "";
 }
 
 @private func expand(project: Project, path: String, units: SourceNames) -> String {
     if (!isDirectory(path)) {
-        if (extension(path) == ".elp") { return "unsupported binary package: " + path; }
+        if (extension(path) == ".elp") { return archiveMembers(project, path, units); }
         if (extension(path) != ".e" || !isFile(path)) { return "expected a directory or .e file: " + path; }
         if (!units.push(relative(project.root, path))) { return "too many sources"; }
         return "";
@@ -61,32 +65,18 @@ struct Project { let root: String; let parent: String; let marked: Bool; }
 @private func lookup(project: Project, unit: String, name: String, units: SourceNames) -> String {
     let root = project.root;
     let local = parentPath(joinPath(root, unit));
-    let bases = makeSourceNames();
-    bases.push(local);
-    if (project.parent != local && project.parent != root) { bases.push(project.parent); }
-    if (root != local) { bases.push(root); }
-    if (project.marked && name != "std" && !startsWith(name, "std.") && !startsWith(name, "library.")) {
-        bases.push(joinPath(root, "library"));
-    }
-    let path = stringBuilder();
-    let text = view(name);
-    for (let i = 0; i < text.size(); i++) {
-        let c = text.byteAt(i);
-        if (c == 46) { c = 47; }
-        if (!path.appendByte(c)) { return "invalid import"; }
-    }
-    let suffixes = [".e", "", ".elp"];
-    for (let i = 0; i < bases.size(); i++) {
-        let base = bases.getOr(i, "");
-        for (let j = 0; j < len(suffixes); j++) {
-            let candidate = joinPath(base, toString(path) + suffixes[j]);
-            if (j == 1 && !isDirectory(candidate)) { continue; }
-            if (j != 1 && !isFile(candidate)) { continue; }
-            let found = resolveWithin(root, relative(root, candidate));
-            if (!found.ok) { return "Package outside import root: " + name; }
-            return expand(project, found.path, units);
+    if (archiveIndex(project.archives, unit) >= 0) {
+        let sibling = joinPath(parentPath(unit), name + ".e");
+        if (archiveIndex(project.archives, sibling) >= 0) {
+            units.push(sibling);
+            return "";
         }
+        local = parentPath(local);
     }
+    let file = locateImport(root, local, project.parent, name);
+    if (file == "!invalid") { return "invalid import"; }
+    if (file == "!outside") { return "Package outside import root: " + name; }
+    if (file != "") { return expand(project, file, units); }
     if (standard(name, units)) { return ""; }
     return "package or file not found: " + name;
 }
@@ -117,9 +107,24 @@ specialize PackageGraph = std.Vector(PackageUnit);
     if (unitIndex(graph, unit) >= 0) { return ""; }
     let imports = makeDependencies();
     let fileId = 0;
-    if (startsWith(unit, "@std.")) {
-        if (unit == "@std.map" || unit == "@std.strings" || unit == "@std.vector") {
-            if (!imports.push(Dependency("@std.records", ""))) { return "too many imports"; }
+    let index = archiveIndex(project.archives, unit);
+    if (index >= 0) {
+        let item = project.archives.getOr(index, ArchiveUnit("", makeSourceNames()));
+        for (let i = 0; i < item.imports.size(); i++) {
+            let name = item.imports.getOr(i, "");
+            if (!validImportName(name)) { return unit + ": invalid import"; }
+            let units = makeSourceNames();
+            let error = lookup(project, unit, name, units);
+            if (error != "") { return unit + ": " + error; }
+            for (let j = 0; j < units.size(); j++) {
+                if (!imports.push(Dependency(units.getOr(j, ""), unit + ": "))) { return "too many imports"; }
+            }
+        }
+    } else if (startsWith(unit, "@std.")) {
+        let names = makeSourceNames();
+        if (!standardImports(unit, names)) { return "too many imports"; }
+        for (let i = 0; i < names.size(); i++) {
+            if (!imports.push(Dependency(names.getOr(i, ""), ""))) { return "too many imports"; }
         }
     } else {
         let file = loadSource(joinPath(project.root, unit));

@@ -40,7 +40,9 @@ find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME BootstrapAstSchema COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tools/bootstrap_ast.py" --check)
-    set_tests_properties(BootstrapAstSchema PROPERTIES LABELS "bootstrap")
+    add_test(NAME BootstrapStandardIndex COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tools/bootstrap_stdlib.py" --check)
+    set_tests_properties(BootstrapAstSchema BootstrapStandardIndex PROPERTIES LABELS "bootstrap")
 endif()
 
 if(TARGET EliteCodeGen)

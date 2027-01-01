@@ -74,3 +74,16 @@ func nextImport(s: StringView, start: Int) -> SourceImport {
     }
     return SourceImport("", -1, s.size());
 }
+
+func validImportName(name: String) -> Bool {
+    let s = view(name);
+    let i = 0;
+    while (i < s.size()) {
+        let stop = wordEnd(s, i);
+        if (stop == i) { return false; }
+        if (stop == s.size()) { return true; }
+        if (s.byteAt(stop) != 46) { return false; }
+        i = stop + 1;
+    }
+    return false;
+}
