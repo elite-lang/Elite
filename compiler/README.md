@@ -2,6 +2,8 @@
 
 当前完成[自举计划](../doc/design/bootstrap.md#roadmap)的 B0 至 B3（源码包和单模块文法读取）。这个用 Elite 写的命令行程序可以枚举源码文件、定位字节区间、解析源码依赖和读取 SDF3 声明。Elite 程序的语法解析、类型检查和生成机器码仍由 Stage 0 提供。
 
+[B5 AST 模块](ast/README.md)已支持内建节点构造、校验、遍历和局部改写，当前由独立测试验证，尚未接入命令行驱动。
+
 ## 构建与运行
 
 在仓库根目录按[构建说明](../README.zh-CN.md#启用-llvm-和-jit)配置启用 LLVM 23、`llc` 和测试的 Linux 原生构建。默认构建会生成 `build/bin/elite-bootstrap`。也可以只构建这个目标。

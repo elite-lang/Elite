@@ -36,6 +36,13 @@ foreach(path IN LISTS golden_files)
     set_tests_properties("Golden.${name}" PROPERTIES LABELS "parser;golden" TIMEOUT 30)
 endforeach()
 
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME BootstrapAstSchema COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tools/bootstrap_ast.py" --check)
+    set_tests_properties(BootstrapAstSchema PROPERTIES LABELS "bootstrap")
+endif()
+
 if(TARGET EliteCodeGen)
     add_executable(codegen_test CodeGen.cpp)
     target_compile_definitions(codegen_test PRIVATE ELITE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
@@ -57,6 +64,9 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         endforeach()
         add_test(NAME NativeBuild COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -P "${CMAKE_CURRENT_SOURCE_DIR}/NativeBuild.cmake")
+        add_test(NAME BootstrapAst COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckAst.cmake")
+        set_tests_properties(BootstrapAst PROPERTIES LABELS "bootstrap" TIMEOUT 90)
         add_test(NAME BootstrapSources COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSources.cmake")
         add_test(NAME BootstrapDriver COMMAND ${CMAKE_COMMAND}
