@@ -7,6 +7,9 @@ function(compare entry)
     execute_process(COMMAND "${ELITE}" --check "${entry}" WORKING_DIRECTORY "/"
         OUTPUT_VARIABLE reference COMMAND_ERROR_IS_FATAL ANY)
     string(REGEX REPLACE ": [0-9]+ IR declarations\n" ";" reference "${reference}")
+    # Stage 0 also emits synthetic standard template instances (Sdf::instancePrefix).
+    # --deps lists source and embedded modules only.
+    list(FILTER reference EXCLUDE REGEX "^[$]std[$]")
     string(REPLACE "\n" ";" units "${actual}")
     list(POP_BACK units)
     list(SORT units)
