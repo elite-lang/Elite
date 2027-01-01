@@ -35,13 +35,14 @@ import std.strings;
     let a = s.analysis;
     let t = a.tree;
     let record = recordFor(s, owner);
-    let body = childOf(t, record, "body");
+    let layout = recordLayout(a, record);
+    let body = layout.body;
     let node = astNode(t, body);
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, body, i);
         if (declName(t, item.child) == name) {
             a.bindings.put(id, item.child);
-            return annotation(t, item.child, "type");
+            return recordField(t, layout, item.child);
         }
     }
     return reject(s, id, "Unknown field " + owner + "." + name);
@@ -93,7 +94,7 @@ import std.strings;
 @private func tryLambda(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
     let trial = Analysis(makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
-                         a.bindings.clone(), a.functions, a.records, a.constants, makeIssues());
+                         a.bindings.clone(), a.functions, a.records, a.layouts, a.constants, makeIssues());
     let probe = Scope(trial, s.unit, s.visible, s.locals, s.assigned, s.result, s.inference, true, s.loops, s.arguments);
     let ty = lambdaType(probe, id, expected);
     if (trial.issues.size() > 0) { return ""; }
@@ -254,13 +255,18 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         if (ty == "String" || arrayElement(ty) != "") { return "Int"; }
     }
     if (record != 0) {
-        let body = childOf(t, record, "body");
+        let layout = recordLayout(a, record);
+        let body = layout.body;
         let fields = astNode(t, body);
-        if (fields.count != args.size()) { return reject(s, id, "Wrong field count: " + name); }
+        if (fields.count < args.size()) { return reject(s, id, "Too many arguments: " + name); }
+        if (fields.count > args.size()) {
+            let missing = astAt(t, body, args.size());
+            return reject(s, id, "Missing argument: " + declName(t, missing.child));
+        }
         for (let i = 0; i < fields.count; i++) {
             let field = astAt(t, body, i);
             let arg = args.getOr(i, 0);
-            requireType(s, arg, a.types.getOr(arg, ""), annotation(t, field.child, "type"), "Field type mismatch");
+            requireType(s, arg, a.types.getOr(arg, ""), recordField(t, layout, field.child), "Argument type mismatch: " + declName(t, field.child));
         }
         a.bindings.put(callee, record);
         return name;

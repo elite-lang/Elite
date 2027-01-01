@@ -91,7 +91,7 @@ func lessUnit(a: String, b: String) -> Bool { return a < b; }
     return false;
 }
 
-struct Dependency { let unit: String; let origin: String; }
+struct Dependency { let unit: String; let origin: String; let qualifier: String; }
 specialize Dependencies = std.Vector(Dependency);
 // File ID zero denotes an embedded module.
 struct PackageUnit { let name: String; let fileId: Int; let imports: Dependencies; }
@@ -128,14 +128,14 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
             let error = lookup(project, unit, name, units);
             if (error != "") { return unit + ": " + error; }
             for (let j = 0; j < units.size(); j++) {
-                if (!imports.push(Dependency(units.getOr(j, ""), unit + ": "))) { return "too many imports"; }
+                if (!imports.push(Dependency(units.getOr(j, ""), unit + ": ", name))) { return "too many imports"; }
             }
         }
     } else if (startsWith(unit, "@std.")) {
         let names = makeSourceNames();
         if (!standardImports(unit, names)) { return "too many imports"; }
         for (let i = 0; i < names.size(); i++) {
-            if (!imports.push(Dependency(names.getOr(i, ""), ""))) { return "too many imports"; }
+            if (!imports.push(Dependency(names.getOr(i, ""), "", ""))) { return "too many imports"; }
         }
     } else {
         let file = loadSource(joinPath(project.root, unit));
@@ -157,7 +157,7 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
             let error = lookup(project, unit, dep.name, units);
             if (error != "") { return origin + error; }
             for (let i = 0; i < units.size(); i++) {
-                if (!imports.push(Dependency(units.getOr(i, ""), origin))) { return "too many imports"; }
+                if (!imports.push(Dependency(units.getOr(i, ""), origin, dep.name))) { return "too many imports"; }
             }
         }
     }
@@ -179,7 +179,7 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
     if (index < 0) { return unit + ": missing source snapshot"; }
     let node = graph.getOr(index, missing);
     let imports = node.imports;
-    let empty = Dependency("", "");
+    let empty = Dependency("", "", "");
     for (let i = 0; i < imports.size(); i++) {
         let child = imports.getOr(i, empty);
         let error = scanUnit(project, child.unit, files, graph);

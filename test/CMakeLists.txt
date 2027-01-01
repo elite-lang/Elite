@@ -101,7 +101,10 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_test(NAME BootstrapArchiveSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DARCHIVE_ONLY=ELP
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
-        set_tests_properties(BootstrapSema BootstrapStandardSema BootstrapArchiveSema PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        add_test(NAME BootstrapRecordSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DRECORD_ONLY=Records
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
+        set_tests_properties(BootstrapSema BootstrapStandardSema BootstrapArchiveSema BootstrapRecordSema PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapGoldenAst COMMAND ${CMAKE_COMMAND} -DGOLDEN=$<TARGET_FILE:golden_test>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckGoldenAst.cmake")

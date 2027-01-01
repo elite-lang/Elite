@@ -17,6 +17,11 @@ struct Instance { let fn: Int; let actual: TypeArgs; }
 specialize Instances = std.Vector(Instance);
 specialize ImportsByFile = std.Map(Int, Assigned);
 
+// Specializations share the template AST but never share substitutions.
+struct RecordLayout { let body: Int; let args: TypeArgs; }
+specialize RecordLayouts = std.Map(Int, RecordLayout);
+specialize Qualifiers = std.Map(String, Assigned);
+
 struct Analysis {
     let instances: Instances;
     let imports: ImportsByFile;
@@ -26,12 +31,13 @@ struct Analysis {
     let bindings: NodeRefs;
     let functions: Symbols;
     let records: Symbols;
+    let layouts: RecordLayouts;
     let constants: Symbols;
     let issues: Issues;
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
+    return Analysis(makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {
@@ -129,7 +135,7 @@ func registerUnit(a: Analysis, root: Int) -> Void {
         let stmt = astAt(t, root, i);
         let id = stmt.child;
         let kind = kindOf(t, id);
-        if (kind == "StructDecl") {
+        if (kind == "StructDecl" || kind == "GenericStructDecl" || kind == "RecordSpecialization") {
             for (let j = 0; j < a.records.size(); j++) {
                 let other = a.records.getOr(j, 0);
                 if (fileOf(t, id) == fileOf(t, other) && declName(t, id) == declName(t, other)) {
@@ -209,6 +215,7 @@ func recordFor(s: Scope, name: String) -> Int {
     let a = s.analysis;
     for (let i = 0; i < a.records.size(); i++) {
         let id = a.records.getOr(i, 0);
+        if (kindOf(a.tree, id) == "GenericStructDecl") { continue; }
         if (declName(a.tree, id) == name && visibleDecl(s, id)) { return id; }
     }
     return 0;
@@ -279,4 +286,12 @@ func requireType(s: Scope, id: Int, src: String, dst: String, message: String) -
             reject(s, id, "No implicit conversion from " + src + " to " + dst);
         } else { reject(s, id, message + ": expected " + dst + ", got " + src); }
     }
+}
+
+func recordLayout(a: Analysis, id: Int) -> RecordLayout {
+    return a.layouts.getOr(id, RecordLayout(childOf(a.tree, id, "body"), makeTypeArgs()));
+}
+
+func recordField(t: AstTree, layout: RecordLayout, field: Int) -> String {
+    return applyTypes(layout.args, annotation(t, field, "type"));
 }

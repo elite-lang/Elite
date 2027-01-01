@@ -45,6 +45,7 @@ func analyzeEntry(grammar: Grammar, grammarPath: String, entry: String, dump: Bo
     if (error != "") { eprintln(error); return 1; }
     let a = analysis(astTree());
     let roots = makeNodeRefs();
+    let trusted = makeAssigned();
     let parserDir = parentPath(absolutePath(grammarPath).path);
     let policyPath = joinPath(parentPath(parentPath(parserDir)), "library/inference/rules.e");
     let empty = PackageUnit("", 0, makeDependencies());
@@ -75,7 +76,8 @@ func analyzeEntry(grammar: Grammar, grammarPath: String, entry: String, dump: Bo
         if (result.error != "") { eprintln(result.error); return 1; }
         registerUnit(a, result.id);
         // Only register declarations for trusted modules containing native intrinsics.
-        if (!embedded) { roots.put(unit.fileId, result.id); }
+        roots.put(unit.fileId, result.id);
+        if (embedded) { trusted.add(unit.fileId); }
     }
     for (let i = 0; i < order.size(); i++) {
         let name = order.getOr(i, "");
@@ -83,12 +85,18 @@ func analyzeEntry(grammar: Grammar, grammarPath: String, entry: String, dump: Bo
         let root = roots.getOr(unit.fileId, 0);
         if (root == 0) { continue; }
         let visible = makeAssigned();
+        let qualifiers = makeQualifiers();
         for (let j = 0; j < unit.imports.size(); j++) {
-            let dep = unit.imports.getOr(j, Dependency("", ""));
+            let dep = unit.imports.getOr(j, Dependency("", "", ""));
             let imported = graph.getOr(unitIndex(graph, dep.unit), empty);
             visible.add(imported.fileId);
+            let members = qualifiers.getOr(dep.qualifier, makeAssigned());
+            members.add(imported.fileId);
+            qualifiers.put(dep.qualifier, members);
         }
-        checkUnit(a, root, visible);
+        prepareRecords(a, root, visible, qualifiers);
+        if (a.issues.size() > 0) { break; }
+        if (!trusted.contains(unit.fileId)) { checkUnit(a, root, visible); }
         if (a.issues.size() > 0) { break; }
     }
     if (a.issues.size() == 0) { checkInstances(a); }
