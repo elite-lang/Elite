@@ -8,6 +8,12 @@ namespace I = IR;
 using TypeSystem::Requirement;
 using K = I::TypeKind;
 
+TypeSystem::Requirements Translation::requirements(const std::vector<A::TypeExpr>& args) {
+    TypeSystem::Requirements rules;
+    for (auto arg : args) rules.push_back(requirement(arg));
+    return rules;
+}
+
 Requirement Translation::requirement(A::TypeExpr expr) {
     using Kind = Requirement::Kind;
     if (expr.is<A::NamedType>()) {
@@ -20,7 +26,7 @@ Requirement Translation::requirement(A::TypeExpr expr) {
         auto options = candidates(name.substr(dot + 1), name.substr(0, dot));
         if (hasTypePredicate(name.substr(0, dot), name.substr(dot + 1))) {
             if (!options.empty()) throw std::invalid_argument("Ambiguous type predicate: " + name);
-            return {Kind::Reflected, name};
+            return reflectedRequirement(name.substr(0, dot), name.substr(dot + 1), {});
         }
         if (options.empty()) throw std::invalid_argument("Unknown type predicate: " + name);
         auto integer = &builder.types.integer(32);
@@ -42,6 +48,25 @@ Requirement Translation::requirement(A::TypeExpr expr) {
     auto call = expr.as<A::ApplyType>();
     auto args = call.arguments();
     auto kind = call.name();
+    auto dot = kind.rfind('.');
+    auto package = dot == std::string::npos ? "inference" : kind.substr(0, dot);
+    auto local = dot == std::string::npos ? kind : kind.substr(dot + 1);
+    if (dot != std::string::npos && !visible.qualifiers.contains(package))
+        throw std::invalid_argument("Unknown package: " + package);
+    // Keep the one-argument structural forms and older inference packages.
+    bool shorthand = (kind == "Member" || kind == "Method") && args.size() == 1;
+    if (!shorthand && hasTypePredicate(package, local)) {
+        if (!candidates(local, package).empty())
+            throw std::invalid_argument("Ambiguous type predicate: " + kind);
+        auto rule = reflectedRequirement(package, local, args);
+        if (kind == "Method" && rule.arguments.size() == 2) {
+            auto signature = std::get_if<const I::Type*>(&rule.arguments[1]);
+            if (signature && (*signature)->kind != K::Function)
+                throw std::invalid_argument("Method requires a Fn signature");
+        }
+        return rule;
+    }
+    if (dot != std::string::npos) throw std::invalid_argument("Unknown type predicate: " + kind);
     if (kind == "Implements") {
         if (args.size() != 1) throw std::invalid_argument("Expected Implements(Interface)");
         auto& target = type(args.front());

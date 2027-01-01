@@ -107,6 +107,7 @@ struct Translation::Run {
     std::set<A::NodeRef> templates;
     I::Types placeholders;
     std::map<std::tuple<uint64_t, uint64_t, std::string>, bool> constraintResults;
+    std::map<std::tuple<uint64_t, uint64_t, std::string, TypeSystem::Requirement::Arguments>, bool> predicateResults;
     unsigned steps = 100000;
     std::map<const I::FunctionSymbol*, A::FunctionDecl> sources;
     std::map<const I::FunctionSymbol*, const I::FunctionDecl*> definitions;
@@ -331,6 +332,11 @@ void Translation::checkRewriteRule(const std::string& name, size_t arity) const 
         throw std::invalid_argument("Expected local rewrite rule with " + std::to_string(arity) + " Syntax parameters returning Syntax: " + name);
 }
 
+static bool constraintType(A::TypeExpr annotation, bool list = false) {
+    return annotation.is<A::NamedType>() &&
+           annotation.as<A::NamedType>().name() == (list ? "Constraint[]" : "Constraint");
+}
+
 static bool syntaxFunction(A::FunctionDecl fn) {
     return metaType(fn.result(), true) ||
         std::ranges::any_of(fn.parameters(), [](auto p) { return metaType(p.type(), true); });
@@ -340,7 +346,7 @@ bool Translation::metadata(A::TypeExpr annotation) const {
     if (annotation.is<A::ArrayType>()) return metadata(annotation.as<A::ArrayType>().element());
     if (!annotation.is<A::NamedType>()) return false;
     auto name = annotation.as<A::NamedType>().name();
-    return name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" ||
+    return constraintType(annotation) || constraintType(annotation, true) || name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" ||
            run.metaRecords.contains(name);
 }
 
@@ -363,6 +369,8 @@ bool Translation::metaCall(A::Expr expr) const {
 }
 
 bool Translation::matchesMeta(A::TypeExpr annotation, const Meta& value) {
+    if (constraintType(annotation)) return std::holds_alternative<ConstraintValue>(value);
+    if (constraintType(annotation, true)) return std::holds_alternative<ConstraintList>(value);
     if (annotation.is<A::ArrayType>()) {
         auto array = annotation.as<A::ArrayType>();
         auto pack = std::get_if<Pack>(&value);
@@ -729,6 +737,21 @@ struct Translation::MetaExecution {
             return other ? branch(other.value()) : Flow::Next;
         }
         using Test = I::WhileStmt::Test;
+        if (stmt.is<A::ForEachStmt>()) {
+            auto loop = stmt.as<A::ForEachStmt>();
+            auto source = frame.evaluate(loop.iterable());
+            auto items = source ? std::get_if<ConstraintList>(&*source) : nullptr;
+            if (!items) throw std::invalid_argument("Expected a compile-time Constraint[]");
+            for (const auto& item : *items) {
+                Translation scope(run, &frame);
+                scope.symbols.emplace(loop.name().name(), CT::Local{item});
+                MetaExecution child{scope, fn, args, result};
+                auto flow = child.branch(loop.body());
+                if (flow == Flow::Return) return flow;
+                if (flow == Flow::Break) break;
+            }
+            return Flow::Next;
+        }
         if (stmt.is<A::ForStmt>()) {
             auto loop = stmt.as<A::ForStmt>();
             Translation scope(run, &frame);
@@ -1542,6 +1565,23 @@ const I::StructDecl& Translation::defineRecord(A::Block body, const I::Types& ty
     return layout;
 }
 
+// Preserve the signature equivalence of Type(A, B) and Type(AllOf(A, B)).
+// Keep the original calls in the executable tree, including their order.
+static TypeSystem::Requirements signatureRequirements(const TypeSystem::Requirements& rules) {
+    TypeSystem::Requirements result;
+    auto append = [&](auto& self, const TypeSystem::Requirement& rule) -> void {
+        if (rule.kind == TypeSystem::Requirement::Kind::Reflected && rule.name == "inference.AllOf") {
+            for (const auto& child : rule.children) self(self, child);
+            return;
+        }
+        if (std::ranges::find(result, rule) != result.end())
+            throw std::invalid_argument("Duplicate generic constraint");
+        result.push_back(rule);
+    };
+    for (auto& rule : rules) append(append, rule);
+    return result;
+}
+
 void Translation::prescan(A::Decl decl) {
     if (decl.is<A::RecordSpecialization>()) {
         auto spec = decl.as<A::RecordSpecialization>();
@@ -1609,13 +1649,15 @@ void Translation::prescan(A::Decl decl) {
     candidate.comptime = seen.contains("comptime");
     const bool isPublic = hooks.empty() && !seen.contains("private");
     if (inference() && declareGeneric(candidate, fn)) {
+        std::vector<TypeSystem::Requirements> signature;
+        for (const auto& variable : candidate.variables) signature.push_back(signatureRequirements(variable.second));
         if (!fn.body() || name == "main" || !hooks.empty() || seen.size() > seen.count("public") + seen.count("private"))
             throw std::invalid_argument("Invalid generic function: " + name);
         auto duplicate = [&](const Callable& other) {
             if (&other == &candidate || !other.generic || other.parameters.size() != candidate.parameters.size() ||
                 other.variables.size() != candidate.variables.size()) return false;
             for (size_t i = 0; i < other.variables.size(); ++i)
-                if (other.variables[i].second != candidate.variables[i].second) return false;
+                if (signatureRequirements(other.variables[i].second) != signature[i]) return false;
             for (size_t i = 0; i < other.parameters.size(); ++i)
                 if (other.parameters[i].type != candidate.parameters[i].type) return false;
             return true;
@@ -1778,11 +1820,48 @@ std::string Translation::operatorToken(const std::string& name) {
 }
 
 bool Translation::hasTypePredicate(const std::string& package, const std::string& name) const {
+    if (!visible.qualifiers.contains(package)) return false;
     return std::ranges::any_of(visible.units, [&](const auto& entry) {
         auto& [path, dep] = entry;
         return visible.qualifiers.at(package).contains(path) && dep->predicateExports.contains(name) &&
                visible.accessible(*dep, name);
     });
+}
+
+// The predicate's formal type disambiguates a member label such as "value"
+// from a type expression such as Fn(Int). Resolve types at the generic site.
+TypeSystem::Requirement Translation::reflectedRequirement(const std::string& package,
+        const std::string& name, const std::vector<A::TypeExpr>& args) {
+    auto& owner = visible.imported(name, &Run::predicateExports, "type predicate", package);
+    auto formals = owner.generators.at(name).parameters();
+    TypeSystem::Requirement result{TypeSystem::Requirement::Kind::Reflected, package + "." + name};
+    bool pack = constraintType(formals.back().type(), true);
+    if (pack && args.size() + 1 < formals.size())
+        throw std::invalid_argument(name + " expects at least one constraint");
+    if (!pack && formals.size() != args.size() + 1) {
+        if (formals.size() == 2 && constraintType(formals[1].type()))
+            throw std::invalid_argument(name + " expects exactly one constraint");
+        throw std::invalid_argument("Wrong constraint argument count: " + result.name);
+    }
+    for (size_t i = 0; i < args.size(); ++i) {
+        auto formal = formals[i + 1].type();
+        if (constraintType(formal, true)) {
+            result.arguments.emplace_back(result.children.size());
+            for (; i < args.size(); ++i) result.children.push_back(requirement(args[i]));
+            break;
+        }
+        if (constraintType(formal)) {
+            result.arguments.emplace_back(result.children.size());
+            result.children.push_back(requirement(args[i]));
+        } else if (metaType(formal, false)) {
+            result.arguments.emplace_back(&type(args[i]));
+        } else {
+            if (!args[i].is<A::NamedType>())
+                throw std::invalid_argument("Expected name for " + result.name + "." + formals[i + 1].name().name());
+            result.arguments.emplace_back(args[i].as<A::NamedType>().name());
+        }
+    }
+    return result;
 }
 
 bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rule) {
@@ -1791,12 +1870,35 @@ bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rul
         auto dot = rule.name.rfind('.');
         auto name = rule.name.substr(dot + 1);
         auto& owner = visible.imported(name, &Run::predicateExports, "type predicate", rule.name.substr(0, dot));
-        auto key = std::tuple{owner.module->id, t.id, rule.name};
-        if (auto it = run.constraintResults.find(key); it != run.constraintResults.end()) return it->second;
-        auto value = Translation(owner).invoke(name, {Meta{&t}});
+        auto key = std::tuple{owner.module->id, t.id, rule.name, rule.arguments};
+        // Child constraints capture their declaration environment. Cache only
+        // leaves, since the scalar argument key does not identify subtrees.
+        if (rule.children.empty()) {
+            if (auto it = run.predicateResults.find(key); it != run.predicateResults.end()) return it->second;
+        }
+        std::vector<Meta> values{Meta{&t}};
+        auto bindConstraint = [&](const TypeSystem::Requirement& child) {
+            return ConstraintValue{[owner = &run, &child](const I::Type& input) {
+                return Translation(*owner).satisfies(input, child);
+            }};
+        };
+        auto formals = owner.generators.at(name).parameters();
+        for (auto& arg : rule.arguments) {
+            if (auto index = std::get_if<size_t>(&arg)) {
+                if (constraintType(formals[values.size()].type(), true)) {
+                    ConstraintList list;
+                    for (size_t i = *index; i < rule.children.size(); ++i)
+                        list.push_back(bindConstraint(rule.children[i]));
+                    values.emplace_back(std::move(list));
+                } else values.emplace_back(bindConstraint(rule.children.at(*index)));
+            } else if (auto type = std::get_if<const I::Type*>(&arg)) values.emplace_back(*type);
+            else values.emplace_back(&context.create<I::StringConstant>(builder.source(),
+                builder.types.primitive(I::TypeKind::String), std::get<std::string>(arg)));
+        }
+        auto value = Translation(owner).invoke(name, std::move(values));
         auto result = dynamic_cast<const I::BoolConstant*>(std::get<const I::ValueExpr*>(value));
         if (!result) throw std::invalid_argument("Expected Bool from type predicate: " + rule.name);
-        run.constraintResults.emplace(key, result->value);
+        if (rule.children.empty()) run.predicateResults.emplace(key, result->value);
         return result->value;
     }
     if (rule.kind == Kind::Operator) {
@@ -2210,14 +2312,28 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
             std::ranges::any_of(fn.parameters(), [](auto p) { return metaType(p.type(), false); });
         bool syntax = syntaxFunction(fn);
         bool typeFactory = metaType(fn.result(), false);
-        bool predicate = fn.parameters().size() == 1 && metaType(fn.parameters().front().type(), false) &&
-            fn.result().is<A::NamedType>() && fn.result().as<A::NamedType>().name() == "Bool" &&
-            std::ranges::any_of(fn.modifiers(), [](auto m) { return m.name() == "comptime"; });
+        auto params = fn.parameters();
+        auto boolResult = fn.result().is<A::NamedType>() && fn.result().as<A::NamedType>().name() == "Bool";
+        auto compileTime = std::ranges::any_of(fn.modifiers(), [](auto m) { return m.name() == "comptime"; });
+        bool predicate = compileTime && boolResult && !params.empty() && metaType(params.front().type(), false) &&
+            std::ranges::all_of(params, [](auto p) {
+                auto t = p.type();
+                return !p.defaultValue() && (metaType(t, false) || constraintType(t) || constraintType(t, true) ||
+                    (t.template is<A::NamedType>() && t.template as<A::NamedType>().name() == "String"));
+            });
+        bool helper = compileTime && (constraintType(fn.result()) || constraintType(fn.result(), true) ||
+            (boolResult && std::ranges::any_of(params, [](auto p) {
+                return constraintType(p.type()) || constraintType(p.type(), true);
+            })));
+        if (predicate)
+            for (size_t i = 1; i + 1 < params.size(); ++i)
+                if (constraintType(params[i].type(), true))
+                    throw std::invalid_argument("Constraint[] must be the final predicate parameter: " + name);
         if (!generatesFunction && !predicate && !metadataFunction(fn)) continue;
         auto modifiers = fn.modifiers();
         if (std::erase_if(modifiers, [](auto mod) { return mod.name() == "comptime"; }) > 1)
             throw std::invalid_argument("Duplicate annotation: @comptime");
-        if (!fn.body() || (!modifiers.empty() && (!(syntax || predicate || typeFactory) || modifiers.size() != 1 ||
+        if (!fn.body() || (!modifiers.empty() && (!(syntax || predicate || helper || typeFactory) || modifiers.size() != 1 ||
             (modifiers.front().name() != "public" && modifiers.front().name() != "private"))) ||
             !run.generators.emplace(name, fn).second)
             throw std::invalid_argument("Invalid compile-time function: " + name);
@@ -3218,6 +3334,13 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     const I::ValueExpr* generated = nullptr;
     if (auto value = evaluate(callee); value &&
         !(callee.is<A::Identifier>() && run.namedTypes.contains(identifier(callee)))) {
+        if (auto rule = std::get_if<ConstraintValue>(&*value)) {
+            auto args = syntax.arguments();
+            if (args.size() != 1) throw std::invalid_argument("Constraint expects one Type");
+            // Resolve the operand in the combinator, the rule in its original generic.
+            bool ok = rule->matches(reflectionTarget(args.front()));
+            return context.create<I::BoolConstant>(source(syntax), builder.types.primitive(I::TypeKind::Bool), ok);
+        }
         if (auto fn = std::get_if<const I::FunctionSymbol*>(&*value)) {
             generated = &context.create<I::FunctionRefExpr>(source(callee), **fn);
         } else {

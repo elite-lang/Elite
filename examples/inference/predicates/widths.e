@@ -10,3 +10,17 @@
     if (!sameType(element, Int)) { return false; }
     return hasField(T, "value", element);
 }
+
+@comptime func BoxedField(T: Type, key: String, element: Type) -> Bool {
+    if (typeArgumentCount(T) != 1) { return false; }
+    if (!sameType(typeArgument(T, 0), element)) { return false; }
+    return hasField(T, key, element);
+}
+
+// Apply the supplied constraint to the element instead of the enclosing box.
+@comptime func BoxOf(T: Type, rule: Constraint) -> Bool {
+    if (typeArgumentCount(T) != 1) { return false; }
+    let element = typeArgument(T, 0);
+    if (!hasField(T, "value", element)) { return false; }
+    return rule(element);
+}

@@ -143,6 +143,8 @@ private:
     Meta checkedMeta(AST::Expr, AST::TypeExpr);
     Meta constructMeta(AST::StructDecl, AST::CallExpr);
     bool metaCall(AST::Expr) const;
+    using ConstraintValue = CT::ConstraintValue;
+    using ConstraintList = CT::ConstraintList;
     void checkRewriteRule(const std::string&, size_t arity) const;
     Meta generate(Run&, AST::FunctionDecl, const std::vector<AST::Syntax>&, bool autoQuote, AST::SourceRange site = {});
     std::optional<Meta> metaConstant(AST::ConstDecl);
@@ -234,8 +236,10 @@ private:
     struct ResultHint { AST::NodeRef node; const IR::Type* type = nullptr; } resultHint;
     bool declareGeneric(Callable&, AST::FunctionDecl);
     bool hasTypePredicate(const std::string&, const std::string&) const;
+    TypeSystem::Requirement reflectedRequirement(const std::string&, const std::string&, const std::vector<AST::TypeExpr>&);
     bool satisfies(const IR::Type&, const TypeSystem::Requirement&);
     TypeSystem::Requirement requirement(AST::TypeExpr);
+    TypeSystem::Requirements requirements(const std::vector<AST::TypeExpr>&);
     std::string operatorToken(const std::string&);
     const IR::Type* binaryResult(const std::string&, const IR::Type&, const IR::Type&);
     bool lambdaCompatible(AST::LambdaExpr, const IR::FunctionType&);

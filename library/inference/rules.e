@@ -43,3 +43,31 @@ func operatorToken(rule: String) -> String {
     if (rule == "Less") { return "<"; }
     return "";
 }
+
+// The first argument is the candidate. String arguments receive names from
+// the constraint syntax, while Type arguments are resolved in the caller.
+@comptime func Member(T: Type, name: String, expected: Type) -> Bool {
+    return hasField(T, name, expected);
+}
+
+@comptime func Method(T: Type, name: String, signature: Type) -> Bool {
+    return hasMethod(T, name, signature);
+}
+
+@comptime func AllOf(T: Type, rules: Constraint[]) -> Bool {
+    for (rule in rules) {
+        if (!rule(T)) { return false; }
+    }
+    return true;
+}
+
+@comptime func AnyOf(T: Type, rules: Constraint[]) -> Bool {
+    for (rule in rules) {
+        if (rule(T)) { return true; }
+    }
+    return false;
+}
+
+@comptime func Not(T: Type, rule: Constraint) -> Bool {
+    return !rule(T);
+}

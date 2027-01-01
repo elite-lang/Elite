@@ -291,3 +291,123 @@ check_case(reflect_bounds "${reflect} ${pair_template}
     func test() -> Int { return bad(Pair(Int, Bool)(42, true)); }" "Type argument index out of bounds")
 check_case(reflect_private "${reflect}
     func f(T: Type(widths.Local), x: T) -> T { return x; }" "Unknown type predicate")
+
+file(APPEND "${root}/widths/rules.e" [=[
+    @comptime func Field(T: Type, key: String, expected: Type) -> Bool {
+        return hasField(T, key, expected);
+    }
+    @comptime func Is(T: Type, expected: Type) -> Bool {
+        return sameType(T, expected);
+    }
+]=])
+set(shape "struct Data { let x: Int; let y: Bool; }")
+check_case(param_fields "${reflect} ${shape}
+    func pick(T: Type(widths.Field(x, Int), widths.Field(y, Bool)), v: T) -> Int { return v.x; }
+    func f() -> Int { return pick(Data(42, true)); }" ok)
+check_case(param_name_cache "${reflect} ${shape}
+    func f(T: Type(widths.Field(x, Int), widths.Field(y, Int)), v: T) -> T { return v; }
+    func test() -> Data { return f(Data(1, true)); }" "No matching overload")
+check_case(param_type_cache "${reflect} ${shape}
+    func f(T: Type(widths.Field(x, Int), widths.Field(x, Bool)), v: T) -> T { return v; }
+    func test() -> Data { return f(Data(1, true)); }" "No matching overload")
+check_case(param_local "${reflect} ${shape}
+    func f(T: Type(widths.Is(Data)), v: T) -> T { return v; }
+    func test() -> Data { return f(Data(1, true)); }" ok)
+check_case(param_count "${reflect} func f(T: Type(widths.Field(x)), v: T) -> T { return v; }" "Wrong constraint argument count")
+check_case(param_missing "${reflect} func f(T: Type(widths.Is), v: T) -> T { return v; }" "Wrong constraint argument count")
+check_case(param_name "${reflect} func f(T: Type(widths.Field(Fn(Int), Int)), v: T) -> T { return v; }" "Expected name for widths.Field.key")
+check_case(param_duplicate "${reflect} func f(T: Type(widths.Is(Int), widths.Is(Int)), v: T) -> T { return v; }" "Duplicate generic constraint")
+check_case(param_short "${reflect} ${shape}
+    func f(T: Type(Member(x)), v: T) -> T { return v; }
+    func test() -> Data { return f(Data(1, true)); }" ok)
+
+# Prove the imported Member policy actually controls selection, and keep
+# compatibility with packages that predate parameterized predicates.
+file(READ "${PACKAGE}/rules.e" defaults)
+string(REPLACE "return hasField(T, name, expected);" "return false;" deny "${defaults}")
+file(WRITE "${root}/inference/rules.e" "${deny}")
+set(field_test "${use} ${shape}
+    func get(T: Type(Member(x, Int)), v: T) -> Int { return v.x; }
+    func test() -> Int { return get(Data(42, true)); }")
+check_case(param_override "${field_test}" "No matching overload")
+string(FIND "${defaults}" "@comptime func Member(" start)
+string(SUBSTRING "${defaults}" 0 ${start} legacy)
+file(WRITE "${root}/inference/rules.e" "${legacy}")
+check_case(param_legacy "${field_test}" ok)
+file(WRITE "${root}/inference/rules.e" "${defaults}")
+
+# All branches bind eagerly. Only the needed predicates run for each type.
+set(combined "${reflect} ${shape}
+    func pick(T: Type(AnyOf(AllOf(Integer, Not(Unsigned)), widths.Field(x, Int))), v: T) -> T { return v; }")
+check_case(group_first "${combined} func f() -> Int { return pick(1); }" ok)
+check_case(group_second "${combined} func f() -> Data { return pick(Data(42, true)); }" ok)
+check_case(group_none "${combined} func f(v: UInt32) -> UInt32 { return pick(v); }" "No matching overload")
+check_case(group_not "${reflect} func pick(T: Type(Not(AnyOf(Integer, Floating))), v: T) -> T { return v; }
+    func f() -> Bool { return pick(true); }" ok)
+check_case(group_not_reject "${reflect} func pick(T: Type(Not(AnyOf(Integer, Floating))), v: T) -> T { return v; }
+    func f() -> Int { return pick(1); }" "No matching overload")
+check_case(group_or_short "${reflect} ${shape}
+    func g(T: Type(AnyOf(Member(x), widths.BadIndex)), v: T) -> Int { return 42; }
+    func f() -> Int { return g(Data(1, true)); }" ok)
+check_case(group_and_short "${reflect} ${shape}
+    func g(T: Type(Not(AllOf(Integer, widths.BadIndex))), v: T) -> Int { return 42; }
+    func f() -> Int { return g(Data(1, true)); }" ok)
+check_case(group_error "${reflect} ${shape}
+    func g(T: Type(Not(widths.BadIndex)), v: T) -> Int { return 42; }
+    func f() -> Int { return g(Data(1, true)); }" "Type argument index out of bounds")
+check_case(group_bind "${reflect} func g(T: Type(AnyOf(Integer, widths.Hidden)), v: T) -> T { return v; }" "Unknown type predicate")
+check_case(group_duplicate "${use} func g(T: Type(Integer, AllOf(Signed, Integer)), v: T) -> T { return v; }" "Duplicate generic constraint")
+check_case(group_signature "${use}
+    func g(T: Type(Integer, Signed), v: T) -> T { return v; }
+    func g(T: Type(AllOf(Integer, Signed)), v: T) -> T { return v; }" "Duplicate generic signature")
+check_case(group_arity "${use} func g(T: Type(Not(Integer, Signed)), v: T) -> T { return v; }" "Not expects exactly one constraint")
+check_case(group_empty "${use} func g(T: Type(AnyOf()), v: T) -> T { return v; }" "AnyOf expects at least one constraint")
+check_case(group_ambiguous "${use}
+    func g(T: Type(AnyOf(Integer, Floating)), v: T) -> T { return v; }
+    func g(T: Type(Not(Unsigned)), v: T) -> T { return v; }
+    func f() -> Int { return g(42); }" "Ambiguous overload")
+
+# Higher-order rules run in the library, while child lookups stay with the generic.
+file(MAKE_DIRECTORY "${root}/logic")
+file(WRITE "${root}/logic/rules.e" [=[
+    @comptime func keep(rule: Constraint) -> Constraint { return rule; }
+    @comptime func Either(T: Type, a: Constraint, b: Constraint) -> Bool {
+        let first: Constraint = keep(a);
+        if (first(T)) { return true; }
+        return b(T);
+    }
+    @comptime func None(T: Type, rules: Constraint[]) -> Bool {
+        let saved: Constraint[] = rules;
+        for (item in saved) {
+            if (item(T)) { return false; }
+        }
+        return true;
+    }
+    @comptime func FieldWhere(T: Type, key: String, rule: Constraint) -> Bool {
+        if (!hasField(T, key)) { return false; }
+        return rule(fields(T)[0].type);
+    }
+]=])
+set(logic "${reflect} import logic; ${shape}")
+check_case(comb_return "${logic}
+    func g(T: Type(logic.Either(widths.Field(x, Int), widths.BadIndex)), v: T) -> T { return v; }
+    func f() -> Data { return g(Data(1, true)); }" ok)
+check_case(comb_pack "${logic}
+    func g(T: Type(logic.None(Integer, Floating, Member(x))), v: T) -> T { return v; }
+    func f() -> Bool { return g(true); }" ok)
+check_case(comb_reject "${logic}
+    func g(T: Type(logic.None(Integer, Member(x), widths.BadIndex)), v: T) -> T { return v; }
+    func f() -> Data { return g(Data(1, true)); }" "No matching overload")
+check_case(comb_other_type "${logic}
+    func g(T: Type(logic.FieldWhere(x, AllOf(widths.Word, Signed))), v: T) -> T { return v; }
+    func f() -> Data { return g(Data(1, true)); }" ok)
+check_case(comb_distinct "${logic}
+    func g(T: Type(logic.Either(Integer, Signed), logic.Either(Floating, Unsigned)), v: T) -> T { return v; }
+    func f() -> Int { return g(1); }" "No matching overload")
+
+# Replacing an Elite combinator must change selection without rebuilding C++.
+string(REPLACE "return !rule(T);" "return rule(T);" inverted "${defaults}")
+file(WRITE "${root}/inference/rules.e" "${inverted}")
+check_case(comb_policy "${use} func g(T: Type(Not(Integer)), v: T) -> T { return v; }
+    func f() -> Int { return g(1); }" ok)
+file(WRITE "${root}/inference/rules.e" "${defaults}")

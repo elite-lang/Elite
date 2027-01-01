@@ -96,6 +96,7 @@ context-free syntax
   Type.PointerType = "*" Type
   Type.ConstType = ConstKeyword Type
   Type.RectArrayType = "[" Type ";" Expr "," {Expr ","}+ "]"
+  Type.ConstraintList = "Constraint" "[" "]"
   Type.ArrayType = "[" Type ";" Expr? "]"
   Annotation = ":" Type
   Init = "=" Expr
@@ -158,6 +159,7 @@ context-free syntax
   Stmt.WhileStmt = "while" "(" Expr ")" Body
   Stmt.DoWhileStmt = "do" Body "while" "(" Expr ")" ";"
   Stmt.DoUntilStmt = "do" Body "until" "(" Expr ")" ";"
+  Stmt.ForEachStmt = "for" "(" Name "in" Expr ")" Body
   Stmt.ForStmt = "for" "(" Stmt Expr ";" Expr ")" Body
   Expr.Increment = Expr "++" {group Post}
   Expr.Decrement = Expr "--" {group Post}

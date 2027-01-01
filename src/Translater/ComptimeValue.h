@@ -3,6 +3,7 @@
 #include "AST/EliteNodes.h"
 #include "IR/IRBuilder.h"
 #include <map>
+#include <functional>
 #include <memory>
 #include <variant>
 
@@ -21,13 +22,15 @@ struct Syntax {
 struct Fields { const IR::StructType* record; };
 struct Field { const IR::StructType* record; size_t index; };
 
+struct ConstraintValue { std::function<bool(const IR::Type&)> matches; };
+using ConstraintList = std::vector<ConstraintValue>;
 struct Aggregate;
 using Storage = std::shared_ptr<Aggregate>;
 // Scalar IR constants preserve their declared widths at translation boundaries.
 // The interpreter uses native scalars while evaluating arithmetic.
 using Value = std::variant<std::monostate, int64_t, double, bool, std::string,
                            const IR::Type*, Syntax, const IR::FunctionSymbol*,
-                           Fields, Field, Storage, const IR::ValueExpr*>;
+                           Fields, Field, Storage, const IR::ValueExpr*, ConstraintValue, ConstraintList>;
 
 // A binding owns a value, including the permission to rebind it. Copies
 // made by quote retain the old value even after the original is assigned.

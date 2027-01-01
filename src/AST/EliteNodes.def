@@ -161,6 +161,11 @@ ELITE_NODE(DoUntilStmt, Stmt,
     (body, Body, Stmt, One),
     (condition, Condition, Expr, One))
 
+ELITE_NODE(ForEachStmt, Stmt,
+    (name, Name, Identifier, One),
+    (iterable, Iterable, Expr, One),
+    (body, Body, Stmt, One))
+
 ELITE_NODE(ForStmt, Stmt,
     (init, Init, Stmt, One),
     (condition, Condition, Expr, One),

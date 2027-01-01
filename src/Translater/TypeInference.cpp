@@ -44,17 +44,12 @@ bool Translation::declareGeneric(Callable& candidate, AST::FunctionDecl fn) {
             if (constrained) {
                 auto args = annotation.as<AST::ApplyType>().arguments();
                 if (args.empty()) throw std::invalid_argument("Expected Type(Constraint)");
-                for (auto arg : args) {
-                    auto rule = requirement(arg);
-                    if (std::ranges::find(constraint, rule) != constraint.end())
-                        throw std::invalid_argument("Duplicate generic constraint");
-                    constraint.push_back(std::move(rule));
-                }
+                constraint = requirements(args);
             }
             auto* token = &placeholder(candidate.variables.size());
             candidate.placeholders.push_back(token);
             pattern.symbols.emplace(name, Meta{token});
-            candidate.variables.emplace_back(name, constraint);
+            candidate.variables.emplace_back(name, std::move(constraint));
             continue;
         }
         if (annotation.is<AST::RefType>()) throw std::invalid_argument("Generic reference parameters are unsupported");
