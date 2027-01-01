@@ -4,6 +4,7 @@
 #include <algorithm>
 #include "SyntaxEditor.h"
 #include "AST/Rewrite.h"
+#include "AST/Print.h"
 
 namespace Elite::Translater {
 namespace A = AST;
@@ -85,6 +86,8 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         auto key = member.member().name();
         if (auto syntax = std::get_if<SyntaxValue>(&*base)) {
             if (key == "kind") return text(syntax->fragment.kind());
+            if (key == "parentKind") return text(syntax->parentKind);
+            if (key == "parentField") return text(syntax->parentField);
             if (key == "line") return number(syntax->fragment.node()->source.line);
             if (key == "column") return number(syntax->fragment.node()->source.column);
             auto node = syntax->fragment.node();
@@ -116,8 +119,8 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         auto op = member.member().name();
         static const std::set<std::string> methods{
             "fieldName", "fieldSize", "fieldType", "hasField", "text", "integer",
-            "child", "withChild", "appendChild", "withoutChild", "instantiate", "rewrite",
-            "symbolCount", "symbol"
+            "child", "children", "withChild", "appendChild", "withoutChild", "instantiate", "rewrite",
+            "symbolCount", "symbol", "sameTree", "sortedByName"
         };
         if (!methods.contains(op)) return {};
         auto base = object(member.object());
@@ -127,6 +130,15 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         auto node = tree->fragment.node();
         const auto& schema = node->schema();
         auto args = call.arguments();
+        if (op == "sameTree") {
+            if (args.size() != 1) throw std::invalid_argument("Expected Syntax.sameTree(other)");
+            auto value = evaluate(args.front());
+            auto other = value ? std::get_if<SyntaxValue>(&*value) : nullptr;
+            if (!other || tree->literal || other->literal)
+                throw std::invalid_argument("Expected two syntax trees");
+            // The canonical AST representation omits source locations and bindings.
+            return boolean(A::print(*node) == A::print(*other->fragment.node()));
+        }
         if (op == "symbolCount" || op == "symbol") {
             if (args.size() != 2 && !(op == "symbol" && args.size() == 3))
                 throw std::invalid_argument("Expected Syntax." + op + "(kind, name" +
@@ -180,7 +192,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             return A::SpliceExpr(r, A::Identifier(r, id)).node();
         };
         if (op == "rewrite") {
-            if (args.size() != 2 || !args[1].is<A::Identifier>())
+            if (args.size() < 2 || !args[1].is<A::Identifier>())
                 throw std::invalid_argument("Expected Syntax.rewrite(kind, rule)");
             if (!tree->environment || tree->literal) throw std::invalid_argument("Cannot edit a lifted literal");
             auto kind = dynamic_cast<const I::StringConstant*>(&fold(expression(args[0])));
@@ -188,14 +200,23 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             if (!kind || !edit.registry().contains(kind->value))
                 throw std::invalid_argument("Expected a registered syntax kind");
             auto rule = args[1].as<A::Identifier>().name();
-            checkRewriteRule(rule);
+            checkRewriteRule(rule, args.size() - 1);
+            std::vector<Meta> parameters{*tree};
+            for (size_t i = 2; i < args.size(); ++i) {
+                auto arg = evaluate(args[i]);
+                if (!arg || !std::holds_alternative<SyntaxValue>(*arg))
+                    throw std::invalid_argument("Expected Syntax rewrite context");
+                parameters.push_back(*arg);
+            }
             auto result = *tree;
             A::Rewrite walk{edit.registry()};
             // Splices are lexical boundaries. Never expose private binding IDs.
             walk.descend = [](A::Syntax n) { return !n.is<A::SpliceExpr>(); };
             walk.after = [&](A::Syntax n, A::Rewrite::Edge edge) {
                 if (n.kind() != kind->value || n.is<A::SpliceExpr>()) return n.node();
-                auto next = std::get<SyntaxValue>(invoke(rule, {SyntaxValue{n, result.environment}}));
+                parameters.front() = SyntaxValue{n, result.environment, nullptr,
+                    edge.parent ? edge.parent->kind : "", edge.field ? edge.field->name : ""};
+                auto next = std::get<SyntaxValue>(invoke(rule, parameters));
                 if (!edge.field) {
                     result = next;
                     return next.fragment.node();
@@ -276,8 +297,14 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             return &context.create<I::IntegerConstant>(origin, builder.types.integer(64), slot.front().asInteger());
         if (field->type != A::Type::Child || op == "text" || op == "integer")
             throw std::invalid_argument("Incompatible syntax field: " + name);
+        if (op == "children") {
+            SyntaxEditor edit;
+            std::vector<A::Syntax> items;
+            for (const auto& item : slot) items.emplace_back(edit.adopt(item.asChild()));
+            return SyntaxValue{A::Sequence(edit.registry(), items), tree->environment};
+        }
         size_t index = args.size() > required ? indexOf(args.back()) : 0;
-        if (op != "appendChild" && index >= slot.size())
+        if (op != "appendChild" && op != "sortedByName" && index >= slot.size())
             throw std::invalid_argument("Syntax child index out of bounds: " + name);
         if (op == "child") return child(*tree, slot[index].asChild());
         if (!tree->environment || tree->literal) throw std::invalid_argument("Cannot edit a lifted literal");
@@ -287,7 +314,15 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         auto original = edit.adopt(node);
         auto values = original->get(name);
         auto result = *tree;
-        if (op == "withoutChild") {
+        if (op == "sortedByName") {
+            if (field->count != A::Count::Many && field->count != A::Count::OneOrMore)
+                throw std::invalid_argument("Expected a list of named syntax nodes");
+            auto spelling = [](const A::Value& item) {
+                return A::Identifier(item.asChild()->one("name").asChild()).name();
+            };
+            for (const auto& item : values) spelling(item);
+            std::ranges::stable_sort(values, {}, spelling);
+        } else if (op == "withoutChild") {
             values.erase(values.begin() + index);
         } else {
             auto value = evaluate(args[1]);

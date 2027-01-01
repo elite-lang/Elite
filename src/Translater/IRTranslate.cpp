@@ -4,7 +4,6 @@
 #include "SyntaxEditor.h"
 #include "Translater/EmbeddedSyntax.h"
 #include "Namespace.h"
-#include "../../library/oo/src/Expand.h"
 #include "IR/Traversal.h"
 #include "IR/Reflection.h"
 #include "Comptime.h"
@@ -109,8 +108,7 @@ struct Translation::Run {
 
 bool Translation::embeddedSyntax() const { return run.embedded; }
 
-A::Syntax expandEmbedded(const A::Registry& target, A::Program rules, const std::string& name,
-                        const std::vector<A::Syntax>& args) {
+A::Program expandEmbedded(const A::Registry& target, A::Program rules, A::Program source) {
     I::IRContext context;
     IRTranslate pass;
     Translation::Run run(pass, context);
@@ -123,11 +121,10 @@ A::Syntax expandEmbedded(const A::Registry& target, A::Program rules, const std:
     Translation t(run);
     SyntaxEditor edit{target}, input;
     input.restore = &edit;
-    std::vector<A::Syntax> fragments;
-    for (auto arg : args) fragments.emplace_back(input.adopt(arg.node()));
-    auto value = t.generate(run, run.generators.at(name), fragments, true);
-    edit.site = args.at(0).node()->source;
-    return A::Syntax(edit.adopt(std::get<Translation::SyntaxValue>(value).fragment.node()));
+    auto value = t.generate(run, run.generators.at("expand"), {A::Syntax(input.adopt(source.node()))}, true);
+    auto output = std::get<Translation::SyntaxValue>(value).fragment;
+    if (output.is<A::Block>()) output = A::Program(input.registry(), output.as<A::Block>().statements());
+    return A::Program(edit.adopt(output.node()));
 }
 
 // Check access again at the import boundary, including for ASTs constructed
@@ -263,11 +260,12 @@ static bool metaType(A::TypeExpr annotation, bool syntax) {
            annotation.as<A::NamedType>().name() == (syntax ? "Syntax" : "Type");
 }
 
-void Translation::checkRewriteRule(const std::string& name) const {
+void Translation::checkRewriteRule(const std::string& name, size_t arity) const {
     auto it = run.generators.find(name);
     if (lookup(name) || it == run.generators.end() || !metaType(it->second.result(), true) ||
-        it->second.parameters().size() != 1 || !metaType(it->second.parameters().front().type(), true))
-        throw std::invalid_argument("Expected local rewrite rule (Syntax) -> Syntax: " + name);
+        it->second.parameters().size() != arity ||
+        !std::ranges::all_of(it->second.parameters(), [](auto p) { return metaType(p.type(), true); }))
+        throw std::invalid_argument("Expected local rewrite rule with " + std::to_string(arity) + " Syntax parameters returning Syntax: " + name);
 }
 
 static bool syntaxFunction(A::FunctionDecl fn) {
@@ -398,7 +396,7 @@ const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& 
         if (unit == visible.units.end()) return value;
         owner = unit->second;
     }
-    auto it = owner->callables.find(OO::projection(from->symbol.name, to->symbol.name));
+    auto it = owner->callables.find("$as$" + from->symbol.name + "$" + to->symbol.name);
     if (it == owner->callables.end()) return value;
     return bindArguments({&value}, {0}, &it->second.front(), [&](I::Values args) -> const I::ValueExpr& {
         return builder.call(*it->second.front().function, std::move(args));
@@ -476,7 +474,7 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
                 mutableSyntax.erase(decl.name().name());
                 continue;
             }
-            if (stmt.is<A::VarDecl>() && frame.bindConstant(stmt.as<A::VarDecl>())) {
+            if (stmt.is<A::VarDecl>() && frame.bindConstant(stmt.as<A::VarDecl>(), syntaxFunction(fn))) {
                 auto id = stmt.as<A::VarDecl>().name().name();
                 if (std::holds_alternative<SyntaxValue>(*frame.constant(id))) mutableSyntax[id] = &frame;
                 else mutableSyntax.erase(id);
@@ -667,12 +665,14 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
         if (call.callee().is<A::Identifier>()) {
             name = identifier(call.callee());
             if (lookup(name)) return {};
-            if (run.embedded && name == "syntaxIdentifier") {
+            if (run.embedded && (name == "syntaxIdentifier" || name == "syntaxFresh")) {
                 auto args = call.arguments();
                 if (args.size() != 1) throw std::invalid_argument("Expected one identifier spelling");
                 auto text = dynamic_cast<const I::StringConstant*>(&fold(expression(args.front())));
                 if (!text || text->value.empty()) throw std::invalid_argument("Expected a nonempty identifier");
-                return quote(A::Identifier(SyntaxEditor::registry(), text->value));
+                auto spelling = text->value;
+                if (name == "syntaxFresh") spelling = "$" + spelling + "$" + std::to_string(run.serial++);
+                return quote(A::Identifier(SyntaxEditor::registry(), spelling));
             }
             if (name == "syntaxError" && !shadowsBuiltin(name)) {
                 auto args = call.arguments();
@@ -755,9 +755,12 @@ const I::ConstantExpr& Translation::scalar(A::ConstDecl decl) {
     return value;
 }
 
-bool Translation::bindConstant(A::VarDecl decl) {
+bool Translation::bindConstant(A::VarDecl decl, bool foldScalar) {
     if (!decl.initializer()) return false;
     auto value = evaluate(decl.initializer().value());
+    // Syntax generators can name intermediate constant expressions without
+    // making ordinary runtime locals into compile-time bindings.
+    if (!value && foldScalar) value = &fold(expression(decl.initializer().value()));
     if (!value) return false;
     auto name = decl.name().name();
     bool annotated = decl.type() && !(inference() && decl.type().value().is<A::NamedType>() &&
@@ -1298,7 +1301,7 @@ bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rul
             if (!owner->callables.contains("$view$" + target->symbol.name) ||
                 owner->counts.contains(target->symbol.name)) return false;
             // OO expansion emits these projections only for declared views.
-            return target == record || owner->callables.contains(OO::projection(record->symbol.name, target->symbol.name));
+            return target == record || owner->callables.contains("$as$" + record->symbol.name + "$" + target->symbol.name);
         }
         auto key = rule.kind == Kind::Method ? "$method$" + rule.name : rule.name;
         return std::ranges::any_of(fields, [&](auto field) {

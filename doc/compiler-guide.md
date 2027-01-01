@@ -251,12 +251,15 @@ which calls the parent implementation and adds 4.
   order. Other files can import and use those types, constructors and methods.
   This version cannot extend or implement a declaration from another file.
 
-The [OO expansion pass](../library/oo/src/Expand.cpp) checks declarations and
-resolves inheritance. [Elite rules](../library/oo/src/rules.e) generate view
-records and projections before ordinary type checking. The host still builds
-constructors and binds method closures. A view holds a shared owner and one bound closure per method. The
-Elite lifetime hooks retain the owner on copy and destroy the concrete state
-on the final release. Keep views on one thread and avoid ownership cycles.
+The [Elite rules](../library/oo/src/rules.e) check the inheritance graph,
+order base classes before derived classes and validate overrides and interface
+implementations. Signature comparisons use the syntax of each type, including
+nested function and pointer types. The same rules check member collisions,
+assemble inherited fields, bind method closures and generate the constructor,
+destructor and view projections. The same Elite module
+collects declarations and rejects uses of a bare borrowed receiver. A view holds a shared owner and one bound closure
+per method. The Elite lifetime hooks retain the owner on copy and destroy the
+concrete state on the final release. Keep views on one thread and avoid ownership cycles.
 The generated code uses the regular Elite runtime and needs no `--load`.
 The separate handle-based example below demonstrates loading native code.
 
@@ -288,8 +291,11 @@ For a local variable or parameter, `a.advance()` calls the visible function
 `advance(a)`. Explicit package qualifiers keep their existing meaning. This
 syntax also works with ordinary functions outside the OO package.
 
-The [native adapter](../library/oo/src/slots.cpp) stores state, configuration
-and a pointer to an Elite-owned method table in thread-local slots.
+The [Elite implementation](../library/oo/src/objects.e) stores state, configuration,
+owner counts and method table pointers in a per-thread `std.HashMap`.
+The [native runtime](../runtime/src/thread.cpp) supplies thread-local storage
+and atomic IDs. Only native modules that outlive thread cleanup may register
+these callbacks.
 The table keeps captured callback environments alive until drop. Copies share the same slot.
 Scope exit releases each owner automatically. Keep objects on the creating
 thread and release them before destroying the JIT engine. Invalid handles report
@@ -511,6 +517,8 @@ change the binding saved by the quote.
 | `s.fieldType(key)` | `child`, `text`, `integer` or `reference` |
 | `s.text(key)`, `s.integer(key)` | A single String or Int64 value |
 | `s.child(key, i)` | Child in a named field |
+| `s.sortedByName(key)` | New tree with a repeated child field sorted stably by identifier spelling |
+| `s.sameTree(other)` | Compare syntax structure and spelling, ignoring source ranges and lexical bindings |
 | `s.withChild(key, replacement, i)` | New tree with one existing child replaced |
 | `s.appendChild(key, replacement)`, `s.withoutChild(key, i)` | New tree with one child added or removed |
 
@@ -523,7 +531,9 @@ result of each edit. A quoted block exposes its `statements` list, including
 declarations. Inspecting a declaration does not register it in a module.
 
 Syntax generators support compile-time `if` and `while` with Boolean conditions
-and mutable Syntax locals. Branches have local bindings. Loop iterations
+and mutable Syntax locals. A local `let` can also hold a folded scalar
+expression such as `let last = path.childCount - 1;`. Scalar bindings are
+immutable during expansion. Branches have local bindings. Loop iterations
 consume the expansion budget. These functions do not run arbitrary runtime code.
 
 ### Look up declarations at compile time
@@ -560,7 +570,11 @@ func trimCalls(tree: Syntax) -> Syntax {
 The [rule](../examples/syntax/transform/rules.e) takes one `Syntax` value
 and returns `Syntax`. Pass its unqualified name from the same compilation
 unit. The compiler checks the registered node kind and callback signature
-even when the tree contains no matches.
+even when the tree contains no matches. Optional context arguments after
+the rule must also be `Syntax` values. They are evaluated once and passed
+after the matching node on each call. For example, the OO generator uses
+`body.rewrite("Elite.CallExpr", invokeMethod, types, leaf, owner)` to keep
+the concrete receiver and lexical owner separate.
 
 Traversal visits children in field order before their parent, including
 the root. Each occurrence is visited once. A replacement is final for that
@@ -588,15 +602,27 @@ archive.
 
 ### Bundled syntax rules
 
+Each enabled module receives the program in `expand(program: Syntax) -> Syntax`.
+The compiler runs Variant, OO and Result in that order before resolving packages.
+A rule can use `node.children("arms")` to snapshot a field as a sequence,
+including an empty field. In a rewrite callback, `node.parentKind` and
+`node.parentField` identify the containing node and field. Both are empty
+at the root. Bundled rules use `syntaxFresh("subject")` to allocate a reserved
+name unique within the expansion.
+
 The [Variant rules](../library/variant/src/rules.e) build the tag, payload
 records, union, constructors and destructuring bindings. They also rewrite
 constructor sites and resolve cases for construction and matching. OO rules
 select implementations along the checked class hierarchy. Calls through
 `self` start at the concrete class. Calls through `super` start at the parent
-of the class defining the current body. The host checks the inheritance graph
-and ensures that the match subject is evaluated once. Both Variant and OO
-run after parsing and before package resolution. Rebuild the compiler after
-editing either rules file. Only bundled rules can synthesize reserved names
+of the class defining the current body. The Variant rules ensure that the match
+subject is evaluated once. [Result rules](../library/result/src/rules.e)
+expand a local `?` initializer into a temporary, a failure return and
+the original binding. All three extensions run before package resolution.
+
+Native builds parse the bundled rules once at build time and embed ELP
+syntax records. Cross builds embed the sources and parse them on first use.
+Rebuild the compiler after editing a rules file. Only bundled rules can synthesize reserved names
 with `syntaxIdentifier`. Ordinary packages use the public hooks below.
 
 ### Generate module declarations

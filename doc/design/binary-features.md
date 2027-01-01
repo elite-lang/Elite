@@ -21,7 +21,7 @@ class Counter {
 
 **表达式原型**　[示例包](../../examples/syntax/transform)同时提供 SDF3 产生式和 Elite 生成函数。[ELP 测试](../../test/ELP.cmake)在没有该包源码的目录中导入它。编译器将表达式构造器映射为宏调用，按调用位置可见的名字查找生成器。
 
-**内置规则与发布边界**　[OO 视图生成器](../../library/oo/src/rules.e)和 [Variant 生成器](../../library/variant/src/rules.e)随编译器构建。修改规则后须重建编译器。继承检查、方法派发和匹配改写仍需宿主支持，普通 ELP 包可以通过 `symbolCount` 和 `symbol` 查询传入的声明快照，再通过 `Syntax.rewrite` 改写收到的片段，尚不能自动接管整个模块中的调用解析。
+**内置规则与发布边界**　[OO 视图生成器](../../library/oo/src/rules.e)和 [Variant 生成器](../../library/variant/src/rules.e)随编译器构建。修改规则后须重建编译器。继承检查、对象布局、闭包绑定及 [Result 错误传播](../../library/result/src/rules.e)已由 Elite 规则实现。接收者检查和匹配控制流也已迁入各自的 Elite 模块。宿主按固定顺序调用已启用模块的 `expand`，仍负责加载和执行。普通 ELP 包可以通过 `symbolCount` 和 `symbol` 查询传入的声明快照，再通过 `Syntax.rewrite` 改写收到的片段，尚不能自动接管整个模块中的调用解析。
 
 **声明扩展**　[记录包](../../examples/syntax/records)把文法与公开生成器一起发布。调用方直接导入该包后，生成的结构体和函数进入调用方的符号表。调用方再发布 ELP 时，下游可按普通声明引用这些类型和函数。转换阶段只允许追加或展开声明，类专用语义和成员解析仍由编译器处理。
 

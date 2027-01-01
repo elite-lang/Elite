@@ -114,3 +114,141 @@ func constructCase(site: Syntax, decl: Syntax, label: Syntax) -> Syntax {
     let call = quote { Factory() };
     return call.instantiate("Factory", factory);
 }
+
+// Accept only a direct case reference with a known variant owner. Ordinary
+// enum matches, wildcard arms and unrelated member accesses remain intact.
+func caseOwner(member: Syntax, variants: Syntax) -> Syntax {
+    if (member.kind == "Elite.MemberExpr") {
+        let base = member.child("object");
+        if (base.kind == "Elite.Identifier") {
+            if (variants.symbolCount("Elite.VariantDecl", base.text("name")) > 0) {
+                return variants.symbol("Elite.VariantDecl", base.text("name"));
+            }
+        }
+    }
+    return quote {};
+}
+
+func expandConstructor(site: Syntax, variants: Syntax) -> Syntax {
+    let member = site;
+    if (site.kind == "Elite.CallExpr") { member = site.child("callee"); }
+    let decl = caseOwner(member, variants);
+    if (decl.kind != "Elite.VariantDecl") { return site; }
+    return constructCase(site, decl, member.child("member"));
+}
+
+func expandArm(arm: Syntax, decl: Syntax, label: Syntax, subject: Syntax) -> Syntax {
+    let bindings = bindPayload(arm.child("pattern"), decl, label, subject);
+    let tag = syntaxIdentifier(decl.child("name").text("name") + "$Tag");
+    let test = quote { Tag.Case };
+    test = test.instantiate("Tag", tag, "Case", label);
+    let updated = arm.withChild("pattern", test);
+    if (arm.kind == "Elite.MatchArm") {
+        let value = quote { let holder = 0; holder };
+        value = value.withChild("body", bindings);
+        value = value.withChild("result", arm.child("result"));
+        return updated.withChild("result", value);
+    }
+    let body = arm.child("body");
+    while (body.childCount > 0) {
+        bindings = bindings.appendChild("statements", body[0]);
+        body = body.withoutChild("statements", 0);
+    }
+    return updated.withChild("body", bindings);
+}
+
+func expandMatch(site: Syntax, variants: Syntax) -> Syntax {
+    let pending = site.children("arms");
+    let dispatch = site;
+    let owner = quote {};
+    let subject = syntaxFresh("subject");
+    while (pending.childCount > 0) {
+        let arm = pending[0];
+        let member = arm.child("pattern");
+        if (member.kind == "Elite.CallExpr") { member = member.child("callee"); }
+        let decl = caseOwner(member, variants);
+        if (decl.kind == "Elite.VariantDecl") {
+            if (owner.kind == "Elite.VariantDecl") {
+                if (owner.child("name").text("name") != decl.child("name").text("name")) {
+                    return syntaxError("Mixed variant patterns");
+                }
+            }
+            owner = decl;
+            let index = site.fieldSize("arms") - pending.childCount;
+            let updated = expandArm(arm, decl, member.child("member"), subject);
+            dispatch = dispatch.withChild("arms", updated, index);
+        }
+        pending = pending.withoutChild("items", 0);
+    }
+    if (owner.kind != "Elite.VariantDecl") { return site; }
+
+    // Bind the original subject exactly once, then let normal enum matching
+    // check exhaustiveness and duplicates. Payload reads stay inside each arm.
+    let init = quote { let Subject: Owner = Input; };
+    init = init.instantiate("Subject", subject, "Owner", owner.child("name"));
+    init = init.withChild("statements", init[0].withChild("initializer", site.child("subject")));
+    let tag = quote { Subject.Tag };
+    tag = tag.instantiate("Subject", subject, "Tag", syntaxIdentifier("$tag"));
+    dispatch = dispatch.withChild("subject", tag);
+    if (site.kind == "Elite.MatchExpr") {
+        let value = quote { let holder = 0; holder };
+        value = value.withChild("body", init);
+        return value.withChild("result", dispatch);
+    }
+    return init.appendChild("statements", dispatch);
+}
+
+func checkLocal(local: Syntax, variants: Syntax) -> Syntax {
+    if (local.fieldSize("initializer") == 0 && local.fieldSize("type") > 0) {
+        let t = local.child("type");
+        if (t.kind == "Elite.NamedType") {
+            if (variants.symbolCount("Elite.VariantDecl", t.text("name")) > 0) {
+                return syntaxError("Variant requires an initializer: " + local.child("name").text("name"));
+            }
+        }
+    }
+    return local;
+}
+
+func checkFunction(fn: Syntax, variants: Syntax) -> Syntax {
+    if (fn.fieldSize("body") > 0) {
+        let checked = fn.child("body").rewrite("Elite.VarDecl", checkLocal, variants);
+    }
+    return fn;
+}
+
+func expand(program: Syntax) -> Syntax {
+    let variants = quote {};
+    let generated = quote {};
+    let source = quote {};
+    let todo = program;
+    while (todo.childCount > 0) {
+        let item = todo[0];
+        if (item.kind == "Elite.VariantDecl") {
+            let name = item.child("name").text("name");
+            if (variants.symbolCount("Elite.VariantDecl", name) > 0) {
+                return syntaxError("Duplicate variant: " + name);
+            }
+            variants = variants.appendChild("statements", item);
+            let output = expandVariant(item);
+            while (output.childCount > 0) {
+                generated = generated.appendChild("statements", output[0]);
+                output = output.withoutChild("statements", 0);
+            }
+        } else {
+            source = source.appendChild("statements", item);
+        }
+        todo = todo.withoutChild("statements", 0);
+    }
+    if (variants.childCount == 0) { return program; }
+    source = source.rewrite("Elite.FunctionDecl", checkFunction, variants);
+    source = source.rewrite("Elite.MatchExpr", expandMatch, variants);
+    source = source.rewrite("Elite.MatchStmt", expandMatch, variants);
+    source = source.rewrite("Elite.CallExpr", expandConstructor, variants);
+    source = source.rewrite("Elite.MemberExpr", expandConstructor, variants);
+    while (source.childCount > 0) {
+        generated = generated.appendChild("statements", source[0]);
+        source = source.withoutChild("statements", 0);
+    }
+    return generated;
+}

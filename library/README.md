@@ -10,4 +10,4 @@
 
 项目根目录的 `.elite-root` 让不同层级的示例共享这里的包。只有显式导入的扩展才会启用。详见[项目根目录与库查找](../doc/design/packages.md#项目根目录与库查找)。
 
-[Variant 生成规则](variant/src/rules.e)与 [OO 视图规则](oo/src/rules.e)用 Elite 编写，构建时嵌入编译器。修改后重新构建即可生效。两处 `Expand.cpp` 共用[语法遍历器](../src/AST/Rewrite.h)，负责识别变体类型和检查继承关系。Elite 规则通过[编译期声明查询](../doc/compiler-guide.md#look-up-declarations-at-compile-time)选择分支与方法实现并生成调用。
+[Variant](variant/src/rules.e)、[OO](oo/src/rules.e) 和 [Result](result/src/rules.e) 共用 Elite 入口 `expand(program: Syntax) -> Syntax`，按此顺序处理已启用的扩展。原生构建嵌入预先解析的语法树，交叉编译嵌入源码。修改后重新构建即可生效。OO 的继承检查、对象布局、构造函数和方法闭包均由规则生成。Elite 规则通过[编译期声明查询](../doc/compiler-guide.md#look-up-declarations-at-compile-time)选择分支与方法实现并生成调用。

@@ -95,7 +95,7 @@ func get(x: Choice) -> Int {
 >>> --check
 exit 1
 stderr:
-{input}: 4:5: Non-exhaustive match, missing None
+{input}: 4:12: Non-exhaustive match, missing None
 #case end
 #case wrong arity rejected
 <<< arity
@@ -216,4 +216,18 @@ variant V { A, A(n: Int) }
 exit 1
 stderr:
 {input}: Duplicate variant case: A
+#case end
+#case nested matches isolate temporaries and evaluate each subject once
+<<< nestedMatch
+import syntax library.variant;
+variant Box { Item(n: Int) }
+func next(p: *Int) -> Box { *p = *p + 1; return Box.Item(*p); }
+func main() -> Int {
+    let n = 0;
+    return match next(&n) {
+        Box.Item(a) => match next(&n) { Box.Item(b) => a * 40 + b },
+    };
+}
+>>> --run
+exit 42
 #case end

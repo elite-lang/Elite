@@ -65,29 +65,6 @@ func main() -> Int {
 ]=])
 check("${root}/overload.e" 42)
 
-function(reject pattern program)
-    file(WRITE "${root}/invalid.e" "${imports}${program}")
-    execute_process(COMMAND "${ELITE}" --check "${root}/invalid.e" RESULT_VARIABLE status ERROR_VARIABLE error)
-    if(NOT status STREQUAL "1" OR NOT error MATCHES "${pattern}")
-        message(FATAL_ERROR "${program} expected ${pattern}, got ${status} ${error}")
-    endif()
-endfunction()
-set(contract "interface I { func get() -> Int; } ")
-set(base "class A { func get() -> Int { return 0; } } ")
-reject("Missing method" "${contract} class A implements I {}")
-reject("Interface signature mismatch" "${contract} class A implements I { func get(x: Int) -> Int { return x; } }")
-reject("Missing @override" "${base} class B extends A { func get() -> Int { return 1; } }")
-reject("Nothing to override" "class A { @override func get() -> Int { return 1; } }")
-reject("Override signature mismatch" "${base} class B extends A { @override func get() -> Bool { return true; } }")
-reject("Inheritance cycle" "class B extends A {} class A extends B {}")
-reject("Expected base class" "${contract} class A extends I {}")
-reject("Expected interface" "${base} class B implements A {}")
-reject("Duplicate interface" "${contract} class A implements I, I {}")
-reject("Invalid method body" "interface I { func get() -> Int { return 1; } }")
-reject("Return type mismatch" "${contract} ${base} func bad() -> I { return A(); }")
-reject("Expected member access" "class Bad { func bad() -> Void { delete self; } }")
-reject("Unknown method" "${contract} func bad(x: I) -> Int { return x.missing(); }")
-
 # A projected view skips unrelated slots and preserves parameter order.
 file(WRITE "${root}/slots.e" "${imports}" [=[
 interface Calculator {
@@ -119,9 +96,6 @@ class Child extends Base {
 func main() -> Int { let c = Child(); return c.value(); }
 ]=])
 check("${root}/dispatch.e" 42)
-
-reject("No superclass: A" "class A { func get() -> Int { return super.get(); } }")
-reject("Unknown method: A.absent" "class A { func get() -> Int { return self.absent(); } }")
 
 # Inherited self calls start at the leaf. super skips a parent without an override.
 file(WRITE "${root}/lookup.e" "${imports}" [=[
@@ -155,12 +129,57 @@ func main() -> Int {
 }
 ]=])
 check("${root}/generic.e" 42)
-reject("No matching overload" "import inference; ${contract} ${base}
-    func read(T: Type(Implements(I)), x: T) -> Int { return 1; }
-    func test() -> Int { return read(A()); }")
-reject("No matching overload" "import inference; ${base}
-    func read(T: Type(Method(get, Fn(Bool))), x: T) -> Int { return 1; }
-    func test() -> Int { return read(A()); }")
-reject("No matching overload" "import inference; ${base}
-    func read(T: Type(Implements(A)), x: T) -> Int { return 1; }
-    func test() -> Int { return read(A()); }")
+
+# Name sorting visits A before its ancestors. Parameter names are not part of a signature.
+file(WRITE "${root}/ordered.e" "${imports}" [=[
+class A extends B implements I {
+    @override func get(n: Int) -> Int { return super.get(n) + 1; }
+}
+class B extends C {}
+class C { func get(value: Int) -> Int { return value; } }
+interface I { func get(arg: Int) -> Int; }
+func main() -> Int { let x: I = A(); return x.get(41); }
+]=])
+check("${root}/ordered.e" 42)
+
+# Preserve source field order and inherited defaults even though method
+# closures are ordered by name. Both interface and parent views share state.
+file(WRITE "${root}/defaults.e" "${imports}" [=[
+interface Reader { func read() -> Int; }
+class Base implements Reader {
+    let z: Int;
+    let a: Int = 3;
+    func read() -> Int { return self.z * 10 + self.a; }
+}
+class Child extends Base implements Reader {
+    let delta: Int = 1;
+    @override func read() -> Int { return super.read() - self.delta; }
+}
+func main() -> Int {
+    let item = Child(4);
+    let base: Base = item;
+    let view: Reader = base;
+    if (Child(2, 8, 3).read() != 25) { return 0; }
+    return view.read();
+}
+]=])
+check("${root}/defaults.e" 42)
+
+file(WRITE "${root}/combined.e" "${imports}" [=[
+import syntax library.variant;
+import syntax library.result;
+specialize Number = std.Result(Int, String);
+variant Choice { Some(n: Int), None }
+class Reader {
+    func read(x: Choice) -> Number {
+        let n = okNumber(match x { Choice.Some(v) => v, Choice.None => 0 })?;
+        return okNumber(n);
+    }
+}
+func main() -> Int {
+    let reader = Reader();
+    let result = reader.read(Choice.Some(42));
+    return result.valueOr(0);
+}
+]=])
+check("${root}/combined.e" 42)

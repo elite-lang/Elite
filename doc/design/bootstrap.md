@@ -6,6 +6,8 @@
 
 ## P0a 后续进展
 
+当前 `library/` 已无 C++ 实现。Variant、OO 和 Result 的展开由 Elite 规则完成。动态对象表使用标准库 HashMap，线程局部存储与原子编号由[原生运行时](../../runtime/src/thread.cpp)提供。编译器仍包含扩展加载、编译期解释、类型检查和代码生成。
+
 首轮扫描之后已合入重载和编译期求值改动，并实现[标准库具名特化](../standard-library.md)。下方计数和差距按原始扫描基线保留。当前 Vector 可存记录，Map、Set 支持有序复合键，Pair、Option、Result 提供具名值类型。验证用例包括 [Token 扩容与独立复制](../../test/fixtures/stdlib/collections.e)、[复合键与错误载荷](../../test/fixtures/stdlib/values.e)和[嵌套集合快照](../../examples/stdlib/snapshots.e)。它们覆盖原计划中的部分数据结构，尚未迁移实际解析器。[Result 传播示例](../../examples/stdlib/results.e)已支持局部初始化时提前返回和错误类型适配。后续仍需为现有 I/O 接口提供更多适配及规模测试。
 
 [工作队列示例](../../examples/stdlib/worklist.e)组合 BitSet、Deque 和 Vector 排序。位集适用于固定字节域，稀疏编号宜用集合。双端队列扩容只搬移槽位。堆排序节省辅助空间，但同键记录的顺序可能改变。生成确定性解析表时，比较器应补齐决定输出顺序的字段。实际 SGLR 迁移和峰值内存验证仍待完成。

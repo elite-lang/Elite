@@ -74,8 +74,7 @@ public:
 
 private:
     friend class IRTranslate;
-    friend AST::Syntax expandEmbedded(const AST::Registry&, AST::Program, const std::string&,
-                                     const std::vector<AST::Syntax>&);
+    friend AST::Program expandEmbedded(const AST::Registry&, AST::Program, AST::Program);
     bool embeddedSyntax() const;
     struct Run;
     Run& run;
@@ -125,6 +124,8 @@ private:
         AST::Syntax fragment;
         std::shared_ptr<Translation> environment;
         const IR::ValueExpr* literal = nullptr; // Preserve width and signedness when lifting a scalar.
+        // Only populated for the current occurrence in a rewrite callback.
+        std::string parentKind, parentField;
     };
     SyntaxValue quote(AST::Syntax);
     SyntaxValue literal(AST::Expr);
@@ -140,7 +141,7 @@ private:
     struct Field { const IR::StructType* record; size_t index; };
     using Meta = std::variant<const IR::Type*, SyntaxValue, const IR::FunctionSymbol*,
                               Fields, Field, const IR::ConstantExpr*>;
-    void checkRewriteRule(const std::string&) const;
+    void checkRewriteRule(const std::string&, size_t arity) const;
     Meta generate(Run&, AST::FunctionDecl, const std::vector<AST::Syntax>&, bool autoQuote);
     std::optional<Meta> syntaxConstant(AST::ConstDecl);
     static bool matchesMeta(AST::TypeExpr, const Meta&);
@@ -161,7 +162,7 @@ private:
     Meta invoke(const std::string&, std::vector<Meta>);
     const IR::ConstantExpr& fold(const IR::ValueExpr&, bool staged = false);
     const IR::ConstantExpr& scalar(AST::ConstDecl);
-    bool bindConstant(AST::VarDecl);
+    bool bindConstant(AST::VarDecl, bool foldScalar = false);
     struct Argument { Translation& caller; AST::Expr syntax; };
     // Each Translation owns one lexical frame. Its lifetime pushes/pops the
     // frame without mutating the caller's environment (including on errors).

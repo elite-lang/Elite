@@ -118,3 +118,38 @@ func main() -> Int {
 }
 ]=])
 run_client(captured.e 42)
+
+file(WRITE "${root}/reentrant.e" [=[
+import library.oo;
+func dropDuringUpdate(p: *Int64, x: Int) -> Int {
+    let receiver = Object(*p);
+    receiver.drop();
+    return x + 1;
+}
+func main() -> Int {
+    let id = Int64(0);
+    let p = &id;
+    let update: Fn(Int, Int, Int) = (x: Int, unused: Int) => dropDuringUpdate(p, x);
+    let inspect: Fn(Int, Int, Int) = (x: Int, unused: Int) => x;
+    let obj = makeObject(1, 0, update, inspect);
+    id = obj.handle;
+    obj.advance();
+    if (obj.alive()) { return 1; }
+    return 42;
+}
+]=])
+run_client(reentrant.e 42)
+
+# Force growth while earlier handles are live, then erase in reverse order.
+file(WRITE "${root}/growth.e" [=[
+import library.oo;
+func grow(n: Int) -> Int {
+    let obj = Counter(n);
+    if (n > 0 && grow(n - 1) != 42) { return 1; }
+    obj.advance();
+    if (obj.value() != n + 1) { return 2; }
+    return 42;
+}
+func main() -> Int { return grow(128); }
+]=])
+run_client(growth.e 42)

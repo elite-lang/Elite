@@ -10,22 +10,27 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
 file(GLOB model_sources CONFIGURE_DEPENDS src/Model/*.cpp)
-add_library(Elite ${model_sources} src/AST/Schema.cpp src/AST/Print.cpp src/IR/Linear.cpp)
+# Share the parser between the compiler and the build-time rule packer.
+add_library(EliteSyntax OBJECT src/AST/Schema.cpp src/AST/Print.cpp src/ELP/Package.cpp
+    src/Parser/Sdf.cpp src/Parser/Sglr.cpp src/Parser/Recovery.cpp src/Parser/Imploder.cpp
+    src/Parser/EliteGrammar.cpp)
+target_include_directories(EliteSyntax PUBLIC include src src/Parser PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set_target_properties(EliteSyntax PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(Elite ${model_sources} $<TARGET_OBJECTS:EliteSyntax> src/IR/Linear.cpp)
 target_include_directories(Elite PUBLIC include "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 target_compile_features(Elite PUBLIC cxx_std_20)
 if(MSVC)
     # EliteNodes.h forwards variadic field tuples through nested macros.
     target_compile_options(Elite PUBLIC /Zc:preprocessor)
+    target_compile_options(EliteSyntax PUBLIC /Zc:preprocessor)
     # Allow recursive macro expansion to reach its 64-level diagnostic on MSVC.
     # Reserve 8 MiB for executable stacks without committing it up front.
     target_link_options(Elite INTERFACE "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:/STACK:8388608>")
 endif()
 set_target_properties(Elite PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
 
-target_sources(Elite PRIVATE src/ELP/Package.cpp src/IR/Binary/Codec.cpp)
-target_sources(Elite PRIVATE library/variant/src/Expand.cpp library/result/src/Expand.cpp)
+target_sources(Elite PRIVATE src/IR/Binary/Codec.cpp)
 target_sources(Elite PRIVATE
-    library/oo/src/Expand.cpp
     src/IR/Aggregates.cpp src/IR/ControlFlow.cpp src/IR/IRBuilder.cpp
     src/IR/Print.cpp src/IR/Reflection.cpp src/IR/Traversal.cpp
     src/Translater/Comptime.cpp src/Translater/IRTranslate.cpp src/Translater/Optimize.cpp
@@ -33,7 +38,6 @@ target_sources(Elite PRIVATE
     src/Translater/Escape.cpp src/Translater/ValueFlow.cpp
     src/Translater/Reflection.cpp src/Translater/SourcePackages.cpp src/Translater/TypeInference.cpp)
 target_sources(Elite PRIVATE src/TypeSystem/ConstraintSolver.cpp src/Translater/Namespace.cpp src/Translater/Requirements.cpp)
-target_sources(Elite PRIVATE src/Parser/Sdf.cpp src/Parser/Sglr.cpp src/Parser/Recovery.cpp src/Parser/Imploder.cpp)
 target_include_directories(Elite PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/Parser>")
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/Parser/Elite.sdf3)
@@ -58,14 +62,31 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS library/variant.s
 file(READ library/variant.sdf3 VARIANT_SOURCE)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS library/result.sdf3)
 file(READ library/result.sdf3 RESULT_SOURCE)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    library/variant/src/rules.e library/oo/src/rules.e)
-file(READ library/variant/src/rules.e VARIANT_RULES)
-file(READ library/oo/src/rules.e OO_RULES)
+if(CMAKE_CROSSCOMPILING)
+    # Target executables may not run on the build host.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        library/variant/src/rules.e library/oo/src/rules.e library/result/src/rules.e)
+    file(READ library/variant/src/rules.e VARIANT_RULES)
+    file(READ library/oo/src/rules.e OO_RULES)
+    file(READ library/result/src/rules.e RESULT_RULES)
+    target_compile_definitions(Elite PRIVATE ELITE_SOURCE_RULES)
+else()
+    add_executable(elite_embed_syntax tools/EmbedSyntax.cpp)
+    target_link_libraries(elite_embed_syntax PRIVATE EliteSyntax)
+    set(rule_data "${CMAKE_CURRENT_BINARY_DIR}/generated/RuleData.inc")
+    add_custom_command(OUTPUT "${rule_data}"
+        COMMAND elite_embed_syntax "${rule_data}"
+            variantRules "${CMAKE_CURRENT_SOURCE_DIR}/library/variant/src/rules.e"
+            ooRules "${CMAKE_CURRENT_SOURCE_DIR}/library/oo/src/rules.e"
+            resultRules "${CMAKE_CURRENT_SOURCE_DIR}/library/result/src/rules.e"
+        DEPENDS elite_embed_syntax library/variant/src/rules.e library/oo/src/rules.e library/result/src/rules.e
+        VERBATIM)
+    target_sources(Elite PRIVATE "${rule_data}")
+endif()
 configure_file(src/Parser/EmbeddedSyntax.h.in generated/BundledRules.h @ONLY)
 configure_file(src/Parser/EliteSource.h.in generated/EliteSource.h @ONLY)
 target_include_directories(Elite PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_sources(Elite PRIVATE src/Parser/EliteGrammar.cpp src/Parser/SyntaxImports.cpp)
+target_sources(Elite PRIVATE src/Parser/SyntaxImports.cpp)
 
 add_executable(elite_cli src/main.cpp)
 set_target_properties(elite_cli PROPERTIES OUTPUT_NAME elite)

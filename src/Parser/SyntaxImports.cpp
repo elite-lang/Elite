@@ -1,8 +1,7 @@
 #include "EliteGrammar.h"
 #include "EliteSource.h"
-#include "../../library/result/src/Expand.h"
-#include "../../library/variant/src/Expand.h"
-#include "../../library/oo/src/Expand.h"
+#include "BundledRules.h"
+#include "Translater/EmbeddedSyntax.h"
 #include "ImportPaths.h"
 #include <algorithm>
 #include <cctype>
@@ -246,12 +245,16 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
     auto module = grammar.loadSource({"<syntax imports>", wrapper});
     auto parser = grammar.compile(module, "Program", std::move(bindings));
     auto rootNode = parser.parse(text, scopes);
-    if (graph.contains("library.variant"))
-        rootNode = Variant::expand(parser.astRegistry(), AST::Program(rootNode));
-    if (graph.contains("library.oo"))
-        rootNode = OO::expand(parser.astRegistry(), AST::Program(rootNode));
-    if (graph.contains("library.result"))
-        rootNode = Elite::Result::expand(parser.astRegistry(), AST::Program(rootNode));
+    // Each imported rule set implements expand(Syntax) -> Syntax. Keep the
+    // order explicit so later passes see the declarations of earlier ones.
+    auto apply = [&]<auto& data>(const char* name) {
+        if (!graph.contains(name)) return;
+        static const AST::Program rules(loadRules(data));
+        rootNode = Translater::expandEmbedded(parser.astRegistry(), rules, AST::Program(rootNode)).node();
+    };
+    apply.operator()<variantRules>("library.variant");
+    apply.operator()<ooRules>("library.oo");
+    apply.operator()<resultRules>("library.result");
     return specializeStandard(parser, rootNode);
 }
 }

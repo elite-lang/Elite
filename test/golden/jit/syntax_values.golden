@@ -194,3 +194,68 @@ func main() -> Int {
 >>> --run
 exit 42
 #case end
+#case syntax structure ignores positions but distinguishes nested parameter types
+<<< structural
+func inspect(s: Syntax) -> Int {
+    let last = s.childCount - 1;
+    let first = s[0].child("type");
+    let second = s[1].child("type");
+    let third = s[last].child("type");
+    if (first.sameTree(second) && first.sameTree(third) == false) { return 42; }
+    return 0;
+}
+func main() -> Int {
+    return inspect(quote {
+        let x: Fn(Int, *Int);
+        let y: Fn(Int, *Int);
+        let z: Fn(Int, *Bool);
+    });
+}
+>>> --run
+exit 42
+#case end
+#case rewrite passes an explicit syntax context through nested calls
+<<< contextRewrite
+func addArgument(call: Syntax, extra: Syntax) -> Syntax {
+    return call.appendChild("arguments", extra);
+}
+func sum(x: Int, y: Int) -> Int { return x + y; }
+func main() -> Int {
+    let n = 10;
+    let tree = quote { sum(sum(22)) };
+    let rewritten = tree.rewrite("Elite.CallExpr", addArgument, quote { n });
+    { let n = 0; return $(rewritten); }
+}
+>>> --run
+exit 42
+#case end
+#case sortedByName keeps equal names stable and leaves the input unchanged
+<<< sortByName
+func main() -> Int {
+    let original = quote { let z: Int; let a: Int; let a: Bool; };
+    let sorted = original.sortedByName("statements");
+    if (original[0].child("name").text("name") == "z" &&
+        sorted[0].child("name").text("name") == "a" &&
+        sorted[1].child("type").text("name") == "Bool") { return 42; }
+    return 0;
+}
+>>> --run
+exit 42
+#case end
+#case rewrite distinguishes the callee from its arguments
+<<< parentField
+func mark(node: Syntax) -> Syntax {
+    if (node.parentKind == "Elite.CallExpr" && node.parentField == "arguments") {
+        return quote { 42 };
+    }
+    return node;
+}
+func id(x: Int) -> Int { return x; }
+func main() -> Int {
+    let s = quote { id(missing) };
+    let t = s.rewrite("Elite.Identifier", mark);
+    return $(t);
+}
+>>> --run
+exit 42
+#case end

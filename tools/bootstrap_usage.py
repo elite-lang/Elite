@@ -51,7 +51,7 @@ def group(path):
         return "Model"
     if path.startswith(("src/JIT/", "src/CodeGen/", "include/Elite/JIT/", "include/Elite/CodeGen/")):
         return "后端"
-    if path.startswith("runtime/") or path.endswith("/slots.cpp"):
+    if path.startswith("runtime/"):
         return "运行库"
     return "前端"
 

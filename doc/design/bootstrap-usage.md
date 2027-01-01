@@ -2,7 +2,7 @@
 
 [范围、取舍与验收](bootstrap.md) · [生成脚本](../../tools/bootstrap_usage.py)
 
-按文件归属计数，每个文件只计一次。物理行含空行和注释。
+以下为迁移前的历史扫描，已移除的实现链接到迁移前版本。按文件归属计数，每个文件只计一次。物理行含空行和注释。
 
 | 模块 | cpp | 头文件及 def | 物理行 | std 名称数 | std 出现次数 |
 |---|---:|---:|---:|---:|---:|
@@ -72,7 +72,7 @@
 
 | 名称 | 前端 | Model | 后端 | 运行库 | 测试 | 总计 | 首个示例 |
 |---|---:|---:|---:|---:|---:|---:|---|
-| `throw` | 389 | 2 | 16 | 0 | 13 | 420 | [Expand.cpp](../../library/oo/src/Expand.cpp) |
+| `throw` | 389 | 2 | 16 | 0 | 13 | 420 | [Expand.cpp](https://github.com/elite-lang/Elite/blob/049e25e/library/oo/src/Expand.cpp) |
 | `catch` | 9 | 0 | 1 | 0 | 7 | 17 | [Imploder.cpp](../../src/Parser/Imploder.cpp) |
 | `dynamic_cast` | 194 | 0 | 102 | 0 | 233 | 529 | [Aggregates.cpp](../../src/IR/Aggregates.cpp) |
 | `static_cast` | 37 | 0 | 2 | 1 | 3 | 43 | [Print.cpp](../../src/AST/Print.cpp) |
@@ -80,8 +80,8 @@
 | `if constexpr` | 0 | 0 | 8 | 0 | 0 | 8 | [JIT.h](../../include/Elite/JIT/JIT.h) |
 | `virtual` | 1 | 32 | 0 | 0 | 0 | 33 | [IRContext.h](../../src/IR/IRContext.h) |
 | `override` | 0 | 0 | 0 | 0 | 0 | 0 | — |
-| `range-for` | 208 | 0 | 27 | 0 | 16 | 251 | [Expand.cpp](../../library/oo/src/Expand.cpp) |
-| `structured binding` | 61 | 0 | 0 | 0 | 2 | 63 | [Expand.cpp](../../library/oo/src/Expand.cpp) |
+| `range-for` | 208 | 0 | 27 | 0 | 16 | 251 | [Expand.cpp](https://github.com/elite-lang/Elite/blob/049e25e/library/oo/src/Expand.cpp) |
+| `structured binding` | 61 | 0 | 0 | 0 | 2 | 63 | [Expand.cpp](https://github.com/elite-lang/Elite/blob/049e25e/library/oo/src/Expand.cpp) |
 | `llvm::` | 0 | 0 | 164 | 0 | 12 | 176 | [CodeGen.h](../../include/Elite/CodeGen/CodeGen.h) |
 | `#define` | 22 | 9 | 0 | 0 | 0 | 31 | [EliteNodes.h](../../src/AST/EliteNodes.h) |
 
@@ -89,13 +89,13 @@
 
 | 名称 | 前端 | Model | 后端 | 运行库 | 测试 | 总计 | 首个示例 |
 |---|---:|---:|---:|---:|---:|---:|---|
-| `std::string` | 341 | 17 | 35 | 5 | 172 | 570 | [Expand.cpp](../../library/oo/src/Expand.cpp) |
-| `std::invalid_argument` | 379 | 0 | 11 | 0 | 5 | 395 | [Expand.cpp](../../library/oo/src/Expand.cpp) |
-| `std::move` | 229 | 0 | 21 | 3 | 4 | 257 | [Expand.cpp](../../library/oo/src/Expand.cpp) |
-| `std::vector` | 135 | 0 | 13 | 1 | 13 | 162 | [Expand.cpp](../../library/oo/src/Expand.cpp) |
-| `std::map` | 63 | 0 | 0 | 0 | 4 | 67 | [Expand.cpp](../../library/oo/src/Expand.cpp) |
+| `std::string` | 341 | 17 | 35 | 5 | 172 | 570 | [Expand.cpp](https://github.com/elite-lang/Elite/blob/049e25e/library/oo/src/Expand.cpp) |
+| `std::invalid_argument` | 379 | 0 | 11 | 0 | 5 | 395 | [Expand.cpp](https://github.com/elite-lang/Elite/blob/049e25e/library/oo/src/Expand.cpp) |
+| `std::move` | 229 | 0 | 21 | 3 | 4 | 257 | [Expand.cpp](https://github.com/elite-lang/Elite/blob/049e25e/library/oo/src/Expand.cpp) |
+| `std::vector` | 135 | 0 | 13 | 1 | 13 | 162 | [Expand.cpp](https://github.com/elite-lang/Elite/blob/049e25e/library/oo/src/Expand.cpp) |
+| `std::map` | 63 | 0 | 0 | 0 | 4 | 67 | [Expand.cpp](https://github.com/elite-lang/Elite/blob/049e25e/library/oo/src/Expand.cpp) |
 | `std::string_view` | 28 | 0 | 8 | 0 | 14 | 50 | [Imploder.cpp](../../src/Parser/Imploder.cpp) |
-| `std::set` | 38 | 0 | 4 | 0 | 2 | 44 | [Expand.cpp](../../library/oo/src/Expand.cpp) |
+| `std::set` | 38 | 0 | 4 | 0 | 2 | 44 | [Expand.cpp](https://github.com/elite-lang/Elite/blob/049e25e/library/oo/src/Expand.cpp) |
 | `std::to_string` | 26 | 0 | 3 | 1 | 10 | 40 | [Print.cpp](../../src/AST/Print.cpp) |
 | `std::uint64_t` | 28 | 0 | 6 | 0 | 2 | 36 | [Node.h](../../src/AST/Node.h) |
 | `std::get_if` | 32 | 0 | 0 | 0 | 0 | 32 | [Comptime.cpp](../../src/Translater/Comptime.cpp) |
@@ -147,7 +147,7 @@
 | `std::ws` | 0 | 0 | 0 | 0 | 3 | 3 | [Golden.cpp](../../test/Golden.cpp) |
 | `std::any_of` | 2 | 0 | 0 | 0 | 0 | 2 | [IRTranslate.cpp](../../src/Translater/IRTranslate.cpp) |
 | `std::equal` | 2 | 0 | 0 | 0 | 0 | 2 | [Sglr.cpp](../../src/Parser/Sglr.cpp) |
-| `std::erase_if` | 2 | 0 | 0 | 0 | 0 | 2 | [Expand.cpp](../../library/oo/src/Expand.cpp) |
+| `std::erase_if` | 2 | 0 | 0 | 0 | 0 | 2 | [Expand.cpp](https://github.com/elite-lang/Elite/blob/049e25e/library/oo/src/Expand.cpp) |
 | `std::filesystem::remove_all` | 0 | 0 | 0 | 0 | 2 | 2 | [GoldenCommand.cpp](../../test/GoldenCommand.cpp) |
 | `std::find_if` | 1 | 0 | 0 | 0 | 1 | 2 | [IRTranslate.cpp](../../src/Translater/IRTranslate.cpp) |
 | `std::is_convertible` | 1 | 0 | 0 | 0 | 1 | 2 | [IRContext.h](../../src/IR/IRContext.h) |
@@ -163,7 +163,7 @@
 | `std::uint8_t` | 2 | 0 | 0 | 0 | 0 | 2 | [Reflection.cpp](../../src/IR/Reflection.cpp) |
 | `std::uintptr_t` | 0 | 0 | 2 | 0 | 0 | 2 | [JIT.h](../../include/Elite/JIT/JIT.h) |
 | `std::abort` | 0 | 0 | 0 | 1 | 0 | 1 | [strings.cpp](../../runtime/src/strings.cpp) |
-| `std::atomic` | 0 | 0 | 0 | 1 | 0 | 1 | [slots.cpp](../../library/oo/src/slots.cpp) |
+| `std::atomic` | 0 | 0 | 0 | 1 | 0 | 1 | [slots.cpp](https://github.com/elite-lang/Elite/blob/049e25e/library/oo/src/slots.cpp) |
 | `std::bitset` | 1 | 0 | 0 | 0 | 0 | 1 | [Table.h](../../src/Parser/Table.h) |
 | `std::call_once` | 1 | 0 | 0 | 0 | 0 | 1 | [Recovery.cpp](../../src/Parser/Recovery.cpp) |
 | `std::deque` | 1 | 0 | 0 | 0 | 0 | 1 | [Sglr.cpp](../../src/Parser/Sglr.cpp) |
