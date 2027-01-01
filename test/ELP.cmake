@@ -579,12 +579,387 @@ endif()
 elite(0 --lib "${root}/library/compiler/ir.e" -o compiler/ir.elp)
 # The source examples qualify library.compiler.ir to avoid the compiler/ir directory.
 configure_file("${work}/compiler/ir.elp" "${work}/library/compiler/ir.elp" COPYONLY)
+# Ordinary eval opts in through a direct import, including from binary packages.
+elite(0 --lib "${root}/library/compiler/evaluator.e" -o library/compiler/evaluator.elp)
+configure_file("${root}/examples/compiler/eval.e" "${work}/client/eval.e" COPYONLY)
+elite(0 --emit-ir client/eval.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "DirectCallExpr")
+    message(FATAL_ERROR "Expected folded sum calls: ${log}")
+endif()
+# The generator must resolve nested calls using imports visible at the call site.
+file(WRITE "${work}/client/libsum.e" [=[func twice(x: Int) -> Int { return x * 2; }
+func answer(x: Int) -> Int { return twice(x + 1); }
+]=])
+elite(0 --lib client/libsum.e -o arithmetic.elp)
+file(WRITE "${work}/client/eval_scoped.e" [=[func main() -> Int {
+    import library.compiler.evaluator;
+    import arithmetic;
+    return eval(answer(20));
+}
+]=])
+elite(0 --emit-ir client/eval_scoped.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Expected a folded block-local package call: ${log}")
+endif()
+file(WRITE "${work}/client/eval_types.e" [=[import library.compiler.evaluator;
+func valid(x: Int) -> Bool { return x > 3; }
+func yes() -> Bool { return eval(valid(5)); }
+func label() -> String { return eval("hello"); }
+func scale() -> Float64 { return eval(1.5 * 2.0); }
+func main() -> Int { return eval(6 * 7); }
+]=])
+elite(0 --emit-ir client/eval_types.e)
+foreach(result "BoolConstant : Bool true" "StringConstant : String" "FloatConstant : Float64 3")
+    if(NOT log MATCHES "${result}")
+        message(FATAL_ERROR "Missing scalar eval result ${result}: ${log}")
+    endif()
+endforeach()
+file(WRITE "${work}/client/eval_zero.e" [=[import library.compiler.evaluator; func main() -> Int { return eval(1 / 0); }
+]=])
+elite(1 --check client/eval_zero.e)
+if(NOT log MATCHES "ir.elp" OR NOT log MATCHES "division by zero")
+    message(FATAL_ERROR "Expected a diagnostic from the packaged Elite evaluator: ${log}")
+endif()
+# Compare the same expressions with and without the bootstrap evaluator.
+set(arithmetic_cases [=[func small() -> Int8 { return eval(Int8(-128) / Int8(3)); }
+func neg() -> Int { return eval(-127 % 3); }
+func large() -> UInt64 { return eval(UInt64(18446744073709551615) / UInt64(3)); }
+func main() -> Int { return eval(127 / 3); }
+func top() -> UInt64 { return eval(UInt64(18446744073709551615) / UInt64(1)); }
+func min() -> Int64 { return eval(Int64(-9223372036854775808) / Int64(1)); }
+func high() -> UInt64 { return eval(UInt64(18446744073709551615) % UInt64(9223372036854775808)); }
+func fraction() -> Float64 { return eval(7.0 / 2.0); }
+func negativeDivisor() -> Int16 { return eval(Int16(123) / Int16(-4)); }
+func bothNegative() -> Int32 { return eval(-123 / -4); }
+func smallDividend() -> Int32 { return eval(-3 % -7); }
+func byMinusOne() -> Int32 { return eval(-42 / -1); }
+func highQuotient() -> UInt64 { return eval(UInt64(18446744073709551615) / UInt64(2)); }
+func wrapAdd() -> Int8 { return eval(Int8(127) + Int8(1)); }
+func wrapSub() -> UInt16 { return eval(UInt16(0) - UInt16(1)); }
+func wrapMul() -> UInt64 { return eval(UInt64(18446744073709551615) * UInt64(3)); }
+func wrapNeg() -> Int64 { return eval(-Int64(-9223372036854775808)); }
+func shiftSigned() -> Int8 { return eval(Int8(-125) >> Int8(3)); }
+func shiftUnsigned() -> UInt64 { return eval(UInt64(18446744073709551615) >> UInt64(63)); }
+func shiftLeft() -> Int32 { return eval(1 << 31); }
+func bits() -> UInt8 { return eval((~UInt8(7) & UInt8(127)) | (UInt8(1) ^ UInt8(3))); }
+]=])
+file(WRITE "${work}/client/arithmetic_host.e" "${arithmetic_cases}")
+file(WRITE "${work}/client/arithmetic_elite.e" "import library.compiler.evaluator;
+${arithmetic_cases}")
+foreach(engine host elite)
+    elite(0 --emit-ir client/arithmetic_${engine}.e)
+    string(REGEX MATCHALL "(Integer|Float)Constant : [A-Za-z0-9]+ [-0-9.]+" values_${engine} "${log}")
+endforeach()
+list(LENGTH values_host arithmetic_count)
+if(NOT arithmetic_count EQUAL 21 OR NOT values_host STREQUAL values_elite)
+    message(FATAL_ERROR "Arithmetic mismatch: ${values_host} vs ${values_elite}")
+endif()
+foreach(expr "Int8(1) << Int8(8)" "Int8(1) >> Int8(-1)" "UInt64(1) >> UInt64(64)")
+    file(WRITE "${work}/client/shift_invalid.e"
+        "import library.compiler.evaluator; func main() -> Int { return Int(eval(${expr})); }")
+    elite(1 --check client/shift_invalid.e)
+    if(NOT log MATCHES "ir.elp" OR NOT log MATCHES "invalid shift count")
+        message(FATAL_ERROR "Expected Elite shift diagnostic for ${expr}: ${log}")
+    endif()
+endforeach()
+foreach(expr "Int8(-128) % Int8(-1)" "Int64(-9223372036854775808) / Int64(-1)")
+    file(WRITE "${work}/client/div_overflow.e"
+        "import library.compiler.evaluator; func main() -> Int { return Int(eval(${expr})); }")
+    elite(1 --check client/div_overflow.e)
+    if(NOT log MATCHES "ir.elp" OR NOT log MATCHES "signed division overflow")
+        message(FATAL_ERROR "Expected Elite signed overflow for ${expr}: ${log}")
+    endif()
+endforeach()
+configure_file("${root}/examples/compiler/eval_aggregate.e" "${work}/client/eval_aggregate.e" COPYONLY)
+elite(0 --emit-ir client/eval_aggregate.e)
+if(NOT log MATCHES "ConstructExpr : Scores" OR NOT log MATCHES "IntegerConstant : Int32 21"
+   OR log MATCHES "DirectCallExpr")
+    message(FATAL_ERROR "Expected a constant record containing an array: ${log}")
+endif()
+file(WRITE "${work}/client/eval_array.e" [=[import library.compiler.evaluator;
+func items() -> [Int; 2] { return eval([40 + 2, 3]); }
+]=])
+elite(0 --emit-ir client/eval_array.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "BinaryExpr")
+    message(FATAL_ERROR "Expected a folded array: ${log}")
+endif()
+file(WRITE "${work}/client/eval_incomplete.e" [=[import library.compiler.evaluator;
+func make() -> [Int; 2] {
+    let a: [Int; 2];
+    a[0] = 1;
+    return a;
+}
+func test() -> [Int; 2] { return eval(make()); }
+]=])
+elite(1 --check client/eval_incomplete.e)
+if(NOT log MATCHES "Uninitialized IR read")
+    message(FATAL_ERROR "Expected incomplete array rejection in Elite: ${log}")
+endif()
+# A replacement evaluator cannot pass a residual expression through as a constant.
+file(WRITE "${work}/compiler/evaluator.e" [=[func evaluateBoundIR(input: IRNode) -> IRNode {
+    return input;
+}
+]=])
+file(WRITE "${work}/client/eval_bad.e" [=[import compiler.evaluator; func main() -> Int { return eval(40 + 2); }
+]=])
+elite(1 --check client/eval_bad.e)
+if(NOT log MATCHES "Expected an eval constant of the original type")
+    message(FATAL_ERROR "Expected rejection of residual eval result: ${log}")
+endif()
+file(WRITE "${work}/client/eval_bad_record.e" [=[import compiler.evaluator;
+struct Box { let values: [Int; 2]; }
+func make() -> Box { return eval(Box([1, 40 + 2])); }
+]=])
+elite(1 --check client/eval_bad_record.e)
+if(NOT log MATCHES "Expected an eval constant of the original type")
+    message(FATAL_ERROR "Expected rejection of a residual nested expression: ${log}")
+endif()
+file(REMOVE "${work}/compiler/evaluator.e")
 configure_file("${root}/examples/compiler/fold.e" "${work}/client/fold.e" COPYONLY)
 elite(0 --emit-ir client/fold.e)
 if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRInt#")
     message(FATAL_ERROR "Expected a folded Int from packaged compiler.ir: ${log}")
 endif()
 configure_file("${root}/test/fixtures/Power.sdf3" "${work}/Power.sdf3" COPYONLY)
+configure_file("${root}/examples/compiler/fold_match.e" "${work}/client/fold_match.e" COPYONLY)
+file(WRITE "${work}/client/fold_once.e" [=[import compiler.ir;
+func f() -> Int {
+    let i = 1;
+    let x = match i++ { 0 => 0, 1 => 40, _ => 1 };
+    return x + i;
+}
+func invoke() -> Int { return f(); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+file(WRITE "${work}/client/fold_jump.e" [=[import compiler.ir;
+func f() -> Int {
+    let sum = 0;
+    for (let i = 0; i < 4; i++) {
+        defer sum = sum * 2;
+        {
+            defer sum = sum + 1;
+            match i {
+                0 => { continue; },
+                1 => { break; },
+                _ => { sum = 100; }
+            }
+        }
+    }
+    return sum * 7;
+}
+func invoke() -> Int { return f(); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+set(cleanup_case [=[import compiler.ir;
+func check(x: Int) -> Void {
+    if (x > 0) { return; }
+    let bad = 1 / x;
+}
+func work(x: Int) -> Int {
+    let n = 0;
+    defer check(n);
+    let b = if (x == 0) { defer n = 2; n + 40 } else { 1 / x };
+    return b + n;
+}
+func invoke() -> Int { return work(0); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+file(WRITE "${work}/client/fold_void.e" "${cleanup_case}")
+foreach(case match once jump void)
+    elite(0 --emit-ir client/fold_${case}.e)
+    if(NOT log MATCHES "IntegerConstant : Int32 42")
+        message(FATAL_ERROR "Expected folded control flow in ${case}: ${log}")
+    endif()
+endforeach()
+# Computing the result must not skip a failing deferred call on the return edge.
+string(REPLACE "defer check(n);" "defer check(0);" bad_cleanup "${cleanup_case}")
+file(WRITE "${work}/client/fold_bad_cleanup.e" "${bad_cleanup}")
+elite(1 --check client/fold_bad_cleanup.e)
+if(NOT log MATCHES "division by zero")
+    message(FATAL_ERROR "Expected a deferred call diagnostic: ${log}")
+endif()
+configure_file("${root}/examples/compiler/fold_aggregate.e" "${work}/client/fold_aggregate.e" COPYONLY)
+# A sibling write on the RHS must survive, and the target index must run exactly once.
+file(WRITE "${work}/client/fold_path.e" [=[import compiler.ir;
+struct Cell { let n: Int; }
+func make(x: Int) -> Cell { return Cell(x); }
+func calc() -> Int {
+    let a = [make(3), make(4)];
+    let i = 0;
+    a[i++].n = (a[1].n = 17) + 4;
+    let old = a[0].n++;
+    if (i != 1 || old != 21) { return 0; }
+    return a[0].n + a[1].n + make(1).n + len(a);
+}
+func invoke() -> Int { return calc(); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+set(matrix_case [=[import compiler.ir;
+func make(x: Int) -> [Int; 2, 2] {
+    let a: [Int; 2, 2] = [[1,2],[3,4]];
+    a[1,0] = x;
+    return a;
+}
+func invoke() -> [Int; 2, 2] { return make(40); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    let arr = foldIRValue(irReturnValue(irBody(fn)[0]));
+    return eval(arr.element(2).value + arr.element(1).value);
+}
+]=])
+file(WRITE "${work}/client/fold_matrix.e" "${matrix_case}")
+configure_file("${root}/examples/compiler/fold_partial.e" "${work}/client/fold_partial.e" COPYONLY)
+# Replay the declaration to simulate loop re-entry. Only slot 1 is initialized this time.
+file(WRITE "${work}/client/fold_missing.e" [=[import compiler.ir;
+func sample() -> Int {
+    let a: [Int; 2];
+    a[0] = 1;
+    a[1] = 2;
+    return a[0];
+}
+func main() -> Int {
+    let body = irBody(irFunction(irOf(sample)));
+    let env = body.newFrame;
+    let decl = execIRStmt(body[0], env);
+    let first = execIRStmt(body[1], env);
+    let reset = execIRStmt(body[0], env);
+    let second = execIRStmt(body[2], env);
+    return evalIRValue(irReturnValue(body[3]), env).value;
+}
+]=])
+elite(1 --check client/fold_missing.e)
+if(NOT log MATCHES "Uninitialized IR read")
+    message(FATAL_ERROR "Expected a fresh partial array after redeclaration: ${log}")
+endif()
+foreach(case aggregate partial path matrix)
+    elite(0 --emit-ir client/fold_${case}.e)
+    if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRValue#")
+        message(FATAL_ERROR "Expected folded aggregate result for ${case}: ${log}")
+    endif()
+endforeach()
+# Evaluate coordinates once in source order and use the second extent as stride.
+file(WRITE "${work}/client/eval_grid.e" [=[import library.compiler.evaluator;
+func compute() -> Int {
+    let a: [Int; 2, 3] = [[1,2,3],[4,5,6]];
+    let i = 1;
+    a[i++,i++] += 6;
+    return a[5] + i * 10;
+}
+func main() -> Int { return eval(compute()); }
+]=])
+elite(0 --emit-ir client/eval_grid.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Expected a single update at offset 5: ${log}")
+endif()
+# An invalid first coordinate must prevent evaluation of 1 / zero.
+file(WRITE "${work}/client/eval_order.e" [=[import library.compiler.evaluator;
+func bad(i: Int, zero: Int) -> Int {
+    let a: [Int; 2, 3] = [[1,2,3],[4,5,6]];
+    return a[i,1 / zero];
+}
+func main() -> Int { return eval(bad(2, 0)); }
+]=])
+file(WRITE "${work}/client/eval_wide_index.e" [=[import library.compiler.evaluator;
+func get(i: UInt64) -> Int {
+    let a = [10,20];
+    return a[i];
+}
+func main() -> Int { return eval(get(UInt64(18446744073709551615))); }
+]=])
+foreach(case order wide_index)
+    elite(1 --check client/eval_${case}.e)
+    if(NOT log MATCHES "ir.elp" OR NOT log MATCHES "array index out of bounds" OR log MATCHES "division by zero")
+        message(FATAL_ERROR "Expected Elite array bounds error for ${case}: ${log}")
+    endif()
+endforeach()
+# [0,2] would flatten to an in-range offset but violates the second dimension.
+string(REPLACE "a[1,0] = x;" "let i = 2; a[0,i] = x;" bad_matrix "${matrix_case}")
+file(WRITE "${work}/client/fold_bad_matrix.e" "${bad_matrix}")
+elite(1 --check client/fold_bad_matrix.e)
+if(NOT log MATCHES "array index out of bounds")
+    message(FATAL_ERROR "Expected dimension bounds check: ${log}")
+endif()
+configure_file("${root}/examples/compiler/fold_scalar.e" "${work}/client/fold_numeric.e" COPYONLY)
+elite(0 --emit-ir client/fold_numeric.e)
+if(NOT log MATCHES "FloatConstant : Float64 42")
+    message(FATAL_ERROR "Expected a Float64 result from String and UInt16 operands: ${log}")
+endif()
+file(WRITE "${work}/client/fold_widths.e" [=[import compiler.ir;
+import syntax Power;
+func bump(x: UInt64) -> UInt64 {
+    let i = x;
+    i++;
+    return i;
+}
+func narrow(x: Int16) -> Int16 { return x + Int16(1); }
+func round(x: Float32) -> Float32 { return (x + Float32(1)) - x; }
+func calculate() -> Int {
+    if (bump(UInt64(18446744073709551615)) != UInt64(0)) { return 1; }
+    let counter = UInt8(0);
+    let previous = counter--;
+    if (previous != UInt8(0) || counter != UInt8(255)) { return 4; }
+    if (narrow(Int16(32767)) >= Int16(0)) { return 2; }
+    if (round(Float32(16777216)) != Float32(0)) { return 3; }
+    return Int(UInt8(3) ** UInt8(6)) - 175;
+}
+func invoke() -> Int { return calculate(); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+elite(0 --emit-ir client/fold_widths.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Expected width-preserving integer and Float32 arithmetic: ${log}")
+endif()
+set(string_case [=[import compiler.ir;
+func extract(s: String) -> String {
+    let t: String;
+    t = s[UInt16(1):];
+    if (len(t) == 3 && t[UInt16(0)] == Byte(97)) { return t[:2] + "!"; }
+    return "wrong";
+}
+func compute() -> String { return extract("zabc"); }
+func main() -> String {
+    let fn = irFunction(irOf(compute));
+    return foldIRScalar(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+file(WRITE "${work}/client/fold_string.e" "${string_case}")
+elite(0 --emit-ir client/fold_string.e)
+if(NOT log MATCHES "StringConstant : String \"ab!\"")
+    message(FATAL_ERROR "Expected a folded String slice: ${log}")
+endif()
+string(REPLACE "UInt16(0)" "UInt16(3)" bad_index "${string_case}")
+file(WRITE "${work}/client/fold_bad_index.e" "${bad_index}")
+elite(1 --check client/fold_bad_index.e)
+if(NOT log MATCHES "String index out of bounds")
+    message(FATAL_ERROR "Expected a String bounds diagnostic: ${log}")
+endif()
+file(WRITE "${work}/client/fold_range.e" [=[import compiler.ir;
+func narrow(x: Float64) -> UInt8 { return UInt8(x); }
+func invoke() -> UInt8 { return narrow(300.0); }
+func main() -> UInt8 {
+    let fn = irFunction(irOf(invoke));
+    return foldIRScalar(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+elite(1 --check client/fold_range.e)
+if(NOT log MATCHES "numeric conversion out of range")
+    message(FATAL_ERROR "Expected a numeric conversion diagnostic: ${log}")
+endif()
 file(WRITE "${work}/client/fold_power.e" [=[import compiler.ir;
 import syntax Power;
 func power() -> Int { return 3 ** 20; }
@@ -669,6 +1044,73 @@ configure_file("${root}/examples/compiler/fold_loop.e" "${work}/client/fold_loop
 elite(0 --emit-ir client/fold_loop.e)
 if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "IRFrame|::@execIRStmt#")
     message(FATAL_ERROR "Expected folded loops and nested calls: ${log}")
+endif()
+# Distinct IR nodes for the same parameter share one slot. Identically named
+# parameters from different functions must never alias, even in a shared frame.
+file(WRITE "${work}/client/frame_slots.e" [=[import library.compiler.ir;
+func first(x: Int) -> Int { return x; }
+func second(x: Int) -> Int { return x; }
+func main() -> Int {
+    let a = irOf(first);
+    let b = irOf(second);
+    let frame = a.newFrame;
+    let one = bindIRSlot(frame, a.parameterRef(0), irConstant(10));
+    let two = bindIRSlot(frame, b.parameterRef(0), irConstant(22));
+    let update = bindIRSlot(frame, a.parameterRef(0), irConstant(20));
+    let left = evalIRInt(irReturnValue(irBody(irFunction(a))[0]), frame);
+    let right = evalIRInt(irReturnValue(irBody(irFunction(b))[0]), frame);
+    return eval(left.value + right.value);
+}
+]=])
+elite(0 --emit-ir client/frame_slots.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Unexpected frame slots result: ${log}")
+endif()
+file(WRITE "${work}/client/frame_run.e" [=[import library.compiler.evaluator;
+func combine(x: Int, y: Int) -> Int {
+    let result = x;
+    for (let i = 0; i < 3; i++) {
+        let x = i + y;
+        result += x;
+    }
+    return result + x;
+}
+func test() -> Int {
+    let n = 7;
+    let r = combine(n++, n++);
+    return r + n - 8;
+}
+func main() -> Int { return eval(test()); }
+]=])
+elite(0 --emit-ir client/frame_run.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Unexpected frame run result: ${log}")
+endif()
+file(WRITE "${work}/client/frame_type.e" [=[import library.compiler.ir;
+func first(x: Int) -> Int { return x; }
+func main() -> Int {
+    let a = irOf(first);
+    let frame = a.newFrame;
+    let bad = bindIRSlot(frame, a.parameterRef(0), irConstant(true));
+    return 0;
+}
+]=])
+elite(1 --check client/frame_type.e)
+if(NOT log MATCHES "Expected a value matching the IR variable type")
+    message(FATAL_ERROR "Expected frame type diagnostic: ${log}")
+endif()
+file(WRITE "${work}/client/frame_unbound.e" [=[import library.compiler.ir;
+func first(x: Int) -> Int { return x; }
+func main() -> Int {
+    let a = irOf(first);
+    let frame = a.newFrame;
+    let bad = evalIRInt(irReturnValue(irBody(irFunction(a))[0]), frame);
+    return 0;
+}
+]=])
+elite(1 --check client/frame_unbound.e)
+if(NOT log MATCHES "Unbound IR variable: x")
+    message(FATAL_ERROR "Expected frame unbound diagnostic: ${log}")
 endif()
 file(WRITE "${work}/client/fold_recursive.e" [=[import compiler.ir;
 func rec(n: Int) -> Int {
@@ -805,6 +1247,64 @@ if(NOT log MATCHES "IntegerConstant : Int32 42")
 endif()
 file(WRITE "${work}/producer/otherOps.e" "func increment(n: Int) -> Int { return n + 1; }")
 elite(0 --lib producer/otherOps.e -o otherOps.elp)
+file(WRITE "${work}/client/closure.e" [=[import compiler.ir;
+import typedOps;
+import otherOps;
+func root() -> Int {
+    return typedOps.increment(typedOps.compute()) + otherOps.increment(0);
+}
+func inspected(n: IRNode) -> IRNode {
+    let functions = n.directCallClosure;
+    if (functions.length != 4 || !functions[0].sameBinding(n) ||
+        !functions[1].sameBinding(irOf(typedOps.increment)) ||
+        !functions[2].sameBinding(irOf(typedOps.compute)) ||
+        !functions[3].sameBinding(irOf(otherOps.increment))) {
+        return syntaxError("Unexpected direct call closure");
+    }
+    let body = irBody(irFunction(functions[2]));
+    let nested = irReturnValue(irStatement(body, 0));
+    if (!nested.callee.sameBinding(functions[1])) { return syntaxError("Lost call resolver"); }
+    return foldIRInt(nested);
+}
+func main() -> Int { return inspected(irOf(root)).value; }
+]=])
+elite(0 --emit-ir client/closure.e)
+if(NOT log MATCHES "IntegerConstant : Int32 41")
+    message(FATAL_ERROR "Expected a folded nested ELP dependency: ${log}")
+endif()
+file(WRITE "${work}/client/closure_copy.e" [=[import compiler.ir;
+func loop(n: Int) -> Int {
+    if (n < 1) { return 5; }
+    return loop(n - 1);
+}
+func rewritten(n: IRNode) -> IRNode {
+    let fn = irFunction(n);
+    let branch = irStatement(irBody(fn), 0);
+    let old = irReturnValue(irStatement(branch.thenBranch, 0));
+    let copy = replaceIR(fn, old, irConstant(42));
+    let functions = copy.node.directCallClosure;
+    if (functions.length != 1) { return syntaxError("Duplicate recursive root"); }
+    let first = irStatement(functions[0].body, 0);
+    return irReturnValue(irStatement(first.thenBranch, 0));
+}
+func main() -> Int { return rewritten(irOf(loop)).value; }
+]=])
+elite(0 --emit-ir client/closure_copy.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Expected the rewritten recursive entry: ${log}")
+endif()
+file(WRITE "${work}/client/no_body.e" [=[
+func external(x: Int) -> Int;
+func caller() -> Int { return external(1); }
+func main() -> Int {
+    let functions = irOf(caller).directCallClosure;
+    return functions.length;
+}
+]=])
+elite(1 --check client/no_body.e)
+if(NOT log MATCHES "Missing body in direct call closure: external")
+    message(FATAL_ERROR "Expected an unresolved body diagnostic: ${log}")
+endif()
 file(WRITE "${work}/client/bound.e" [=[import compiler.ir;
 import typedOps;
 import otherOps;

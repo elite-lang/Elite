@@ -17,9 +17,9 @@
 | B1 已实现 | [source](../../compiler/source/) 源文件、位置和诊断 | 同一字节区间可还原文件、行列和源码片段，覆盖空文件、换行、UTF-8 和文件末尾 |
 | B2 源码包已实现 | [包加载与导入解析](../../compiler/package/Loader.e) | 复用[源码扫描示例](../../examples/stdlib/sources.e)，按 P0b 与 [C++ 加载器](../../src/Translater/SourcePackages.cpp)对照文件顺序、依赖和失败位置 |
 | B3 多模块链接已接入 | [SDF 读取器](../../compiler/grammar/Reader.e) | 读取 [Elite.sdf3](../../src/Parser/Elite.sdf3) 和库文法，与 [Sdf.cpp](../../src/Parser/Sdf.cpp) 对照产生式、优先级、限制及无效输入诊断 |
-| B4 部分实现 | `grammar/` 解析表与 `parser/` SGLR、恢复 | 文法与源文件组合相同，接受、拒绝、歧义和错误恢复位置可对照 |
+| B4 已接入 `--parse` | [LR 解析表](../../compiler/parser/Table.e)、[SGLR](../../compiler/parser/Sglr.e) 与[错误恢复](../../compiler/parser/Recovery.e) | 文法与源文件组合相同，接受、拒绝、歧义和错误恢复位置可对照 |
 | B5 部分实现 | [AST 节点、Schema、语法树构造和改写](#bootstrap-ast) | 通过 AST 黄金测试，保留源码区间、绑定和展开来源，记录重复解析的峰值内存 |
-| B6 部分实现 | [语义检查](../../compiler/sema/Project.e)、[类型推导](../../compiler/sema/Statements.e)与[对照测试](../../bootstrap/CheckSema.cmake) | 对照符号可见性、重载选择和类型错误，覆盖跨包调用 |
+| B6 部分实现 | [内置文法和显式文法共用的语义检查](../../compiler/sema/Project.e)、[类型推导](../../compiler/sema/Statements.e)与[对照测试](../../bootstrap/CheckSema.cmake) | 对照符号可见性、重载选择和类型错误，覆盖跨包调用 |
 | B7 | `eval/` 编译期求值、特化和扩展执行 | 从源码重建并运行 Variant、OO、Result 规则，验证组合导入和失败诊断 |
 | B8 | `ir/`、`analysis/` 类型化 IR 和验证 | 对照规范化 IR 与程序行为，覆盖所有权、分支、短路和各退出路径的清理 |
 | B9 独立实验 | `codegen/` 与 `driver/` 原生构建 | 独立编译、链接并运行测试程序，覆盖运行库依赖和 C ABI |
@@ -108,7 +108,13 @@ B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 
 
 **从源码到 LLVM IR**　[Stage 0 适配器](../../bootstrap/TypedIR.cpp)解析并验证单文件程序，通过只读 C 接口向 [Elite 翻译器](../../compiler/codegen/Lower.e)提供借用的节点。接口按需返回操作、子节点、签名和常量，不依赖调试文本的格式。所有节点在一次翻译结束后失效。Elite 先声明所有函数，再递归生成函数体。嵌套条件的外层 PHI 必须取内层合流后的实际前驱，直接取分支入口会被 LLVM 验证器拒绝。
 
-[BootstrapTypedIR](../../bootstrap/CheckTypedIR.cmake) 对照 Stage 0、生成代码的 JIT 和原生执行结果。入口仍为无参且返回 Int32 的 main。公开且无捕获的函数支持多个 Int32 和 Bool 参数，返回 Int32 或 Bool。表达式支持整数和布尔局部变量、赋值、后缀自增自减、加减乘、有符号比较、布尔取反、短路求值、直接调用和条件选择。遇到不支持的声明、表达式或清理动作时丢弃整个输出模块。生产编译器仍使用现有 [lower](../../include/Elite/CodeGen/CodeGen.h)。
+[BootstrapTypedIR](../../bootstrap/CheckTypedIR.cmake) 对照 Stage 0、生成代码的 JIT 和原生执行结果。入口仍为无参且返回 Int32 的 main。公开且无捕获的函数支持多个参数，参数和返回值可以是 Int32、Bool 或由这两种类型组成的结构体。表达式支持整数和布尔局部变量、赋值、后缀自增自减、加减乘、有符号比较、布尔取反、短路求值、直接调用和条件选择。遇到不支持的声明、表达式或清理动作时丢弃整个输出模块。生产编译器仍使用现有 [lower](../../include/Elite/CodeGen/CodeGen.h)。
+
+**结构体与 C ABI**　翻译器在新建的 LLVM 上下文中按名称登记结构体，按声明顺序递归设置字段，交给 LLVM 计算偏移和填充。适配器预先拒绝重名记录。字段访问按字段符号查找序号，再用 `LLVMBuildStructGEP2` 逐层计算地址。实参按值复制，调用结果的字段通过临时槽读取。测试验证了嵌套字段修改不会改变原值，以及条件表达式合流后返回结构体。
+
+普通 Elite 调用保留结构体类型。x86-64 Linux 的 C 调用按 SysV 整数类规则传递由 Int32 和 Bool 组成的非空结构体。声明、调用与函数体使用相同的参数分配算法。按包含填充的布局大小划分为至多两个 8 字节片段，分别读写实际位宽。三个 Bool 字段使用 i24，三个 Int32 字段使用 i64 和 i32。后者只有 12 字节，若使用对齐后的 LLVM 返回类型整体读写，可能越过源记录边界。
+
+超过 16 字节的返回值通过首个隐藏指针写回，标注 `sret`。超过 16 字节的参数通过 `byval` 和 8 字节对齐传递。若两个片段不能同时放入剩余的通用寄存器，则该参数整体走内存。后面的标量仍能使用最后一个寄存器。隐藏结果指针也占用一个寄存器，因此同一个 12 字节参数放在四个整数参数之后时，可能因返回值类型改变而转入内存。独立 C 调用方验证了这两种寄存器压力情形，以及 3、8、12、16 和 24 字节记录的传参与返回。浮点类和联合体仍未覆盖。
 
 **调用与短路求值**　按参数符号身份确定位置，按源码顺序求值实参。每次调用独立保存实参数组，嵌套调用不会覆盖先前结果。布尔值用 i1 表示，在函数声明和调用点对布尔参数和返回值同时标记 zeroext。测试覆盖八个整数参数、递归、带后缀自增的嵌套调用，以及由 C 程序调用混合签名函数。
 
@@ -118,7 +124,7 @@ B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 
 
 defer 注册点不执行动作。正常离开块时读取 onFallthrough，break、continue 和 return 则只读取各自的 onExit，按 IR 给定顺序执行。return 先计算结果再清理。测试用同一循环的三条不同退出路径检测重复执行与遗漏，用两个延迟赋值检测顺序。当前仅覆盖能用上述整数子集表达的清理逻辑，尚未迁移受管对象的自动释放。
 
-**下一步**　覆盖聚合、泛型、闭包和受管对象清理，最后按 B10 和 B11 验证自编译与固定点。保留 LLVM 作为外部依赖的期限仍待决定。
+**下一步**　覆盖泛型、闭包和受管对象清理，最后按 B10 和 B11 验证自编译与固定点。保留 LLVM 作为外部依赖的期限仍待决定。
 
 ## P0a 后续进展
 
@@ -132,7 +138,7 @@ defer 注册点不执行动作。正常离开块时读取 onFallthrough，break�
 
 [源码扫描示例](../../examples/stdlib/sources.e)已经能用 Elite 从目录快照中选出直接子文件，过滤链接与非源码项，检查规范路径并按确定顺序输出模块名。StringView 可借用原文并记录字节范围，StringBuilder 可在生成最终文本前复用缓冲区。路径、文件操作与目录枚举目前通过[宿主适配层](../../runtime/src/filesystem.cpp)调用 C++ 文件系统库。
 
-仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。Elite 驱动已实现顶层源码导入、路径优先级和循环检测。[ELP 容器](../../compiler/elp/Package.e)和[依赖清单](../../compiler/elp/Manifest.e)已接入自举驱动。完整语法解析、生成可发布的 AST 和 IR 记录及其解码仍依赖 Stage 0。下一步应测量大量目录及重复扫描时的驻留字符串增长。
+仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。Elite 驱动已实现顶层源码导入、路径优先级和循环检测。[ELP 容器](../../compiler/elp/Package.e)和[依赖清单](../../compiler/elp/Manifest.e)已接入自举驱动。内建 AST 记录可由 Elite 独立编解码。完整语法解析、发布时的声明划分和类型化 IR 编解码仍依赖 Stage 0。下一步应测量大量目录及重复扫描时的驻留字符串增长。
 
 [命令行与 I/O](../standard-library.md) 已支持用户参数、标准错误和按字节分块读取文本。JIT 用 `--` 隔开编译器和用户参数，Linux 原生构建通过链接器包装入口，保持 Elite 的无参 main。参数越界与合法空串分别报告。文本块复用驻留字符串，限制单次读取量无法限制累计驻留量。后续应以大型源码验证内存开销。
 

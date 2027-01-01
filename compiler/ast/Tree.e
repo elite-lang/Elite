@@ -23,10 +23,26 @@ struct AstValue {
 
 specialize AstNodes = std.Vector(AstNode);
 specialize AstValues = std.Vector(AstValue);
-struct AstTree { let nodes: AstNodes; let values: AstValues; }
+// Generated nodes share the invoking production's range. Rewrites inherit
+// provenance through previous, independently of symbol references.
+struct AstOrigin {
+    let moduleName: String;
+    let start: Int;
+    let end: Int;
+    let constructor: String;
+    let generated: Bool;
+}
+specialize AstOrigins = std.Map(Int, AstOrigin);
+specialize AstExtensions = std.Map(String, String);
+struct AstTree {
+    let nodes: AstNodes;
+    let values: AstValues;
+    let origins: AstOrigins;
+    let extensions: AstExtensions;
+}
 struct AstResult { let id: Int; let error: String; }
 
-func astTree() -> AstTree { return AstTree(makeAstNodes(), makeAstValues()); }
+func astTree() -> AstTree { return AstTree(makeAstNodes(), makeAstValues(), makeAstOrigins(), makeAstExtensions()); }
 func astText(field: String, text: String) -> AstValue {
     return AstValue(field, "Text", text, 0, 0, 0);
 }
@@ -44,6 +60,22 @@ func astNode(tree: AstTree, id: Int) -> AstNode {
     let missing = AstNode("", "", AstSpan(0, 0, 0), 0, 0, 0);
     if (id <= 0) { return missing; }
     return tree.nodes.getOr(id - 1, missing);
+}
+
+func astOrigin(tree: AstTree, id: Int) -> AstOrigin {
+    let missing = AstOrigin("", 0, 0, "", false);
+    let current = id;
+    while (current > 0) {
+        if (tree.origins.contains(current)) { return tree.origins.getOr(current, missing); }
+        let n = astNode(tree, current);
+        current = n.previous;
+    }
+    return missing;
+}
+
+func nodeSchema(tree: AstTree, kind: String) -> String {
+    if (tree.extensions.contains(kind)) { return tree.extensions.getOr(kind, ""); }
+    return astSchema(kind);
 }
 
 func astAt(tree: AstTree, id: Int, index: Int) -> AstValue {
@@ -67,6 +99,7 @@ func astGet(tree: AstTree, id: Int, field: String, occurrence: Int = 0) -> AstVa
 }
 
 @private func acceptsValue(tree: AstTree, target: String, item: AstValue) -> Bool {
+    if (target == "Text" && item.tag == "BinaryText") { return true; }
     if (target == "Text" || target == "Integer") { return item.tag == target; }
     if (target == "Reference") {
         return item.tag == "Reference" && item.text == "Elite.Symbol";
@@ -118,7 +151,7 @@ func astRule(rule: StringView, pos: Int) -> AstRule {
     if (span.file < 0 || span.begin < 0 || span.end < span.begin) {
         return AstResult(0, "invalid source range");
     }
-    let rule = view(astSchema(kind));
+    let rule = view(nodeSchema(tree, kind));
     if (rule.size() == 0) { return AstResult(0, "unknown kind: " + kind); }
     let split = rule.find("|");
     let error = validateFields(tree, rule, split + 1, fields);

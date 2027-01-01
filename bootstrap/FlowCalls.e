@@ -51,5 +51,27 @@ func main() -> Int {
     code.push(callValue(0, "Bool", sig.binding, future));
     code.push(intValue(0, 1));
     if (verifyLinkedSSA(blocks, code, "Bool", program.signatures).message != "call argument unavailable") { return 8; }
+    // Tuple results must have the exact shape and dominate every projection.
+    let fields = makeCallArguments();
+    fields.push(0);
+    fields.push(1);
+    let packed = makeInstructions();
+    packed.push(intValue(0, 7));
+    packed.push(boolValue(0, true));
+    packed.push(packValue(0, "Tuple:IB", fields));
+    packed.push(extractValue(0, "Bool", 2, 1));
+    blocks.set(0, returnValueId(3));
+    if (!verifySSA(blocks, packed, "Bool").ok) { return 9; }
+    packed.set(3, extractValue(0, "Bool", 2, 2));
+    if (verifySSA(blocks, packed, "Bool").message != "invalid tuple projection") { return 10; }
+    packed.set(3, extractValue(0, "Bool", 2, 0));
+    if (verifySSA(blocks, packed, "Bool").message != "invalid tuple projection") { return 11; }
+    packed.set(2, packValue(0, "Tuple:BI", fields));
+    if (verifySSA(blocks, packed, "Bool").message != "tuple field type mismatch") { return 12; }
+    packed.set(2, packValue(0, "Tuple:I", fields));
+    if (verifySSA(blocks, packed, "Bool").message != "invalid tuple operands") { return 13; }
+    fields.set(1, 3);
+    packed.set(2, packValue(0, "Tuple:IB", fields));
+    if (verifySSA(blocks, packed, "Bool").message != "tuple field unavailable") { return 14; }
     return 0;
 }

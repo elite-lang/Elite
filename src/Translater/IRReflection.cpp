@@ -1,6 +1,8 @@
 #include "IR/OperationName.h"
 #include "IRTranslate.h"
+#include "Comptime.h"
 #include "IR/Schema.h"
+#include <unordered_set>
 
 namespace Elite::Translater {
 namespace I = IR;
@@ -71,6 +73,31 @@ Translation::Meta Translation::irProperty(CT::Node handle, const std::string& ke
     auto flag = [&](bool value) -> Meta {
         return &context.create<I::BoolConstant>(n.origin, builder.types.primitive(I::TypeKind::Bool), value);
     };
+    if (key == "directCallClosure") {
+        auto root = dynamic_cast<const I::FunctionDecl*>(&n);
+        if (!root || !handle.resolve)
+            throw std::invalid_argument("Expected a bound IR function for directCallClosure");
+        // Use the output as a FIFO. Keep a rewritten root even if a recursive
+        // call would resolve its symbol back to the original declaration.
+        auto functions = std::make_shared<CT::Aggregate>();
+        std::unordered_set<const I::FunctionSymbol*> seen{&root->function};
+        functions->items.emplace_back(handle);
+        for (size_t i = 0; i < functions->items.size(); ++i) {
+            auto decl = std::get<CT::Node>(functions->items[i]).value;
+            auto& fn = static_cast<const I::FunctionDecl&>(*decl);
+            if (!fn.body)
+                throw std::invalid_argument("Missing body in direct call closure: " + fn.function.name);
+            I::walk(*fn.body, [&](const I::IRNode& child) {
+                chargeIR();
+                auto call = dynamic_cast<const I::DirectCallExpr*>(&child);
+                if (!call || dynamic_cast<const I::IntrinsicCallExpr*>(call)) return;
+                if (!seen.insert(&call->function).second) return;
+                auto& target = handle.resolve(call->function);
+                functions->items.emplace_back(CT::Node{&target, handle.resolve});
+            });
+        }
+        return functions;
+    }
     if (key == "newFrame") {
         auto frame = std::make_shared<CT::IRFrame>();
         frame->function = dynamic_cast<const I::FunctionDecl*>(&n);
@@ -210,11 +237,26 @@ Translation::Meta Translation::irProperty(CT::Node handle, const std::string& ke
         if (key == "storedValue") return CT::Node{&x->value};
     }
     if (auto x = dynamic_cast<const I::FieldRefExpr*>(&n)) {
+        if (key == "fieldIndex") {
+            auto& type = dynamic_cast<const I::StructType&>(x->object.type);
+            auto& layout = context.definition(type.symbol);
+            if (layout.isUnion) throw std::invalid_argument("Unsupported IR union access");
+            for (size_t i = 0; i < layout.fields.size(); ++i) {
+                chargeIR();
+                if (layout.fields[i] == &x->field) return number(i);
+            }
+            throw std::invalid_argument("Field not in IR record");
+        }
         if (key == "object") return CT::Node{&x->object};
     }
     if (auto x = dynamic_cast<const I::IndexExpr*>(&n)) {
         if (key == "object") return CT::Node{&x->object};
         if (key == "indexCount") return number(x->indices.size());
+        if (auto array = dynamic_cast<const I::ArrayType*>(&x->object.type)) {
+            if (key == "arrayRank") return number(array->shape.size());
+            if (key == "arrayLength")
+                return &context.create<I::UnsignedConstant>(n.origin, builder.types.integer(64, false), array->length);
+        }
     }
     if (auto x = dynamic_cast<const I::SliceExpr*>(&n)) {
         if (key == "object") return CT::Node{&x->object};
@@ -338,7 +380,8 @@ Translation::Meta Translation::irMethod(CT::Node handle, const std::string& op, 
     auto args = call.arguments();
     bool parameter = op == "replacingParameterLoads";
     bool local = op == "replacingLocalLoads";
-    if (args.size() != (op == "replacing" || parameter || local ? 2u : 1u))
+    bool indexPlace = op == "indexOf" || op == "flatIndexOf";
+    if (args.size() != (op == "replacing" || parameter || local || op == "withElement" || indexPlace ? 2u : 1u))
         throw std::invalid_argument("Wrong argument count for IRNode." + op);
     auto argument = [&](size_t i) -> const I::IRNode& {
         auto value = evaluate(args.at(i));
@@ -353,6 +396,78 @@ Translation::Meta Translation::irMethod(CT::Node handle, const std::string& op, 
             throw std::invalid_argument("IR " + role + " index out of bounds");
         return static_cast<size_t>(index->value);
     };
+    auto elements = [&](size_t i) -> CT::FrameRef {
+        auto value = evaluate(args.at(i));
+        auto frame = value ? std::get_if<CT::FrameRef>(&*value) : nullptr;
+        if (!frame) throw std::invalid_argument("Expected an IR frame in " + op);
+        return *frame;
+    };
+    if (op == "withElements" || op == "withElement") {
+        auto aggregate = dynamic_cast<const I::AggregateExpr*>(&n);
+        if (!aggregate || (!dynamic_cast<const I::ArrayExpr*>(&n) && !dynamic_cast<const I::ConstructExpr*>(&n)))
+            throw std::invalid_argument("Expected an IR array or record");
+        auto& original = aggregate->elements;
+        auto frame = op == "withElements" ? elements(0) : nullptr;
+        auto& source = frame ? frame->elements : original;
+        if (source.size() != original.size()) throw std::invalid_argument("IR aggregate size mismatch");
+        I::Values items;
+        for (size_t i = 0; i < source.size(); ++i) {
+            chargeIR();
+            if (&source[i]->type != &original[i]->type) throw std::invalid_argument("IR element type mismatch");
+            items.push_back(source[i]);
+        }
+        if (op == "withElement") {
+            auto index = checkedIndex(items.size(), "element");
+            auto next = dynamic_cast<const I::ValueExpr*>(&argument(1));
+            if (!next || &next->type != &items[index]->type) throw std::invalid_argument("IR element type mismatch");
+            items[index] = next;
+        }
+        if (dynamic_cast<const I::ArrayExpr*>(&n))
+            return CT::Node{&context.create<I::ArrayExpr>(n.origin, aggregate->type, std::move(items))};
+        return CT::Node{&context.create<I::ConstructExpr>(n.origin, aggregate->type, std::move(items))};
+    }
+    if (op == "materialized") {
+        auto tmp = dynamic_cast<const I::MaterializeExpr*>(&n);
+        auto value = dynamic_cast<const I::ValueExpr*>(&argument(0));
+        if (!tmp || !value || &tmp->type != &value->type)
+            throw std::invalid_argument("Invalid materialized IR value");
+        return CT::Node{&context.create<I::MaterializeExpr>(n.origin, *value)};
+    }
+    if (op == "arrayExtent") {
+        auto item = dynamic_cast<const I::IndexExpr*>(&n);
+        auto array = item ? dynamic_cast<const I::ArrayType*>(&item->object.type) : nullptr;
+        if (!array) throw std::invalid_argument("Expected a fixed array index");
+        auto extent = array->shape[checkedIndex(array->shape.size(), op)];
+        return &context.create<I::UnsignedConstant>(n.origin, builder.types.integer(64, false), extent);
+    }
+    if (op == "fieldOf" || indexPlace) {
+        auto base = dynamic_cast<const I::PlaceExpr*>(&argument(0));
+        if (auto field = dynamic_cast<const I::FieldRefExpr*>(&n); op == "fieldOf" && field && base &&
+            &base->type == &field->object.type)
+            return CT::Node{&context.create<I::FieldRefExpr>(n.origin, *base, field->field)};
+        auto item = dynamic_cast<const I::IndexExpr*>(&n);
+        auto array = base ? dynamic_cast<const I::ArrayType*>(&base->type) : nullptr;
+        if (!indexPlace || !item || !array || &base->type != &item->object.type)
+            throw std::invalid_argument("Invalid IR aggregate place");
+        if (op == "flatIndexOf") {
+            auto offset = dynamic_cast<const I::IntegerConstant*>(&argument(1));
+            if (!offset || &offset->type != &builder.types.integer(32) || uint64_t(offset->value) >= array->length)
+                throw std::invalid_argument("Invalid flat IR array index");
+            return CT::Node{&context.create<I::IndexExpr>(n.origin, item->type, *base, *offset)};
+        }
+        // Older compiler.ir packages pass a frame of unresolved coordinates.
+        auto frame = elements(1);
+        auto& indices = frame->elements;
+        auto flat = arrayOffset(array, array->length, indices.size(), [&](size_t i) -> uint64_t {
+            chargeIR();
+            if (auto x = dynamic_cast<const I::IntegerConstant*>(indices[i])) return x->value;
+            if (auto x = dynamic_cast<const I::UnsignedConstant*>(indices[i])) return x->value;
+            throw std::invalid_argument("Expected an integer IR index");
+        });
+        if (flat > INT32_MAX) throw std::invalid_argument("IR index exceeds Int32");
+        auto& offset = builder.integer(builder.types.integer(32), flat);
+        return CT::Node{&context.create<I::IndexExpr>(n.origin, item->type, *base, offset)};
+    }
     if (op == "argument") {
         auto view = callView(n);
         if (!view) throw std::invalid_argument("Expected an IR call");
@@ -393,11 +508,13 @@ Translation::Meta Translation::irMethod(CT::Node handle, const std::string& op, 
         auto b = binding(argument(0));
         return &context.create<I::BoolConstant>(n.origin, builder.types.primitive(I::TypeKind::Bool), a && a == b);
     }
-    if (op != "parameterId" && op != "parameterType" && op != "parameterName" && op != "replacing" && !parameter && !local)
+    if (op != "parameterId" && op != "parameterRef" && op != "parameterType" && op != "parameterName" && op != "replacing" && !parameter && !local)
         throw std::invalid_argument("Unavailable IR method " + op + " on " + std::string(I::nodeName(I::kindOf(n))));
     auto fn = dynamic_cast<const I::FunctionDecl*>(&n);
     if (!fn) throw std::invalid_argument("Expected an IR function declaration");
     auto parameterAt = [&] { return fn->parameters[checkedIndex(fn->parameters.size(), "parameter")]; };
+    if (op == "parameterRef")
+        return CT::Node{&context.create<I::ParameterRefExpr>(n.origin, *parameterAt())};
     if (op == "replacing" || parameter || local) {
         const I::IRNode* old = parameter ? nullptr : &argument(0);
         const I::VariableSymbol* variable = nullptr;
