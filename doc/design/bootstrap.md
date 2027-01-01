@@ -77,7 +77,7 @@ ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 ctest --test-dir build -LE bootstrap --parallel 2 --output-on-failure --no-tests=error
 ```
 
-[BootstrapDriver](../../bootstrap/CheckDriver.cmake) 从仓库外启动 `elite-bootstrap`，验证参数错误、目录枚举和源码位置。默认用当前 Stage 0 构建，允许通过 `ELITE_BOOTSTRAP_SEED` 指定外部编译器。CI 目前未固定历史种子版本。B1 的文件编号和区间诊断、B2 的导入解析仍待完成。
+[BootstrapDriver](../../bootstrap/CheckDriver.cmake) 从仓库外启动 `elite-bootstrap`，验证参数错误、目录枚举、源码位置和 [SGLR 子集](../../compiler/README.md#sglr)。默认用当前 Stage 0 构建，允许通过 `ELITE_BOOTSTRAP_SEED` 指定外部编译器。CI 目前未固定历史种子版本。B1 的文件编号和区间诊断、B2 的导入解析仍待完成。
 
 B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 比较。
 
@@ -87,7 +87,7 @@ B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 
 
 首轮扫描之后已合入重载和编译期求值改动，并实现[标准库具名特化](../standard-library.md)。下方计数和差距按原始扫描基线保留。当前 Vector 可存记录，Map、Set 支持有序复合键，Pair、Option、Result 提供具名值类型。验证用例包括 [Token 扩容与独立复制](../../test/fixtures/stdlib/collections.e)、[复合键与错误载荷](../../test/fixtures/stdlib/values.e)和[嵌套集合快照](../../examples/stdlib/snapshots.e)。它们覆盖原计划中的部分数据结构，尚未迁移实际解析器。[Result 传播示例](../../examples/stdlib/results.e)已支持局部初始化时提前返回和错误类型适配。后续仍需为现有 I/O 接口提供更多适配及规模测试。
 
-[工作队列示例](../../examples/stdlib/worklist.e)组合 BitSet、Deque 和 Vector 排序。位集适用于固定字节域，稀疏编号宜用集合。双端队列扩容只搬移槽位。堆排序节省辅助空间，但同键记录的顺序可能改变。生成确定性解析表时，比较器应补齐决定输出顺序的字段。实际 SGLR 迁移和峰值内存验证仍待完成。
+[工作队列示例](../../examples/stdlib/worklist.e)组合 BitSet、Deque 和 Vector 排序。位集适用于固定字节域，稀疏编号宜用集合。双端队列扩容只搬移槽位。堆排序节省辅助空间，但同键记录的顺序可能改变。生成确定性解析表时，比较器应补齐决定输出顺序的字段。完整 Elite 文法的 SGLR 迁移和峰值内存验证仍待完成。
 
 ## P0b 后续进展
 

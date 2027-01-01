@@ -1,3 +1,5 @@
+import compiler.grammar;
+import compiler.parser;
 import compiler.source;
 import compiler.package;
 import std.io;
@@ -5,7 +7,7 @@ import std.process;
 import std.strings;
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset>";
+    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --parse <grammar> <file>";
 }
 
 @private func failure(path: String, message: String) -> Int {
@@ -36,6 +38,25 @@ import std.strings;
     return 0;
 }
 
+@private func parseFile(grammarPath: String, path: String) -> Int {
+    let grammar = loadSource(grammarPath);
+    if (!grammar.ok) { return failure(grammarPath, "cannot read grammar"); }
+    let rules = readGrammar(grammar.text);
+    if (rules.size() == 0) { return failure(grammarPath, "invalid or unsupported grammar"); }
+    let file = loadSource(path);
+    if (!file.ok) { return failure(path, "cannot read source"); }
+    let parsed = parseBytes(rules, file.text);
+    if (!parsed.accepted) {
+        return failure(formatLocation(file, locate(file, parsed.offset)), "unexpected input");
+    }
+    let conflict = ambiguityOffset(parsed);
+    if (conflict >= 0) {
+        return failure(formatLocation(file, locate(file, conflict)), "ambiguous input");
+    }
+    if (!println("accepted")) { return 1; }
+    return 0;
+}
+
 func runDriver() -> Int {
     let count = argCount();
     let cmd = argument(0).text;
@@ -48,6 +69,7 @@ func runDriver() -> Int {
         return 0;
     }
     if (count == 2 && cmd == "--sources") { return sources(argument(1).text); }
+    if (count == 3 && cmd == "--parse") { return parseFile(argument(1).text, argument(2).text); }
     if (count == 3 && cmd == "--locate") { return location(argument(1).text, argument(2).text); }
     eprintln(usage());
     return 2;

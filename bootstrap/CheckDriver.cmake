@@ -7,7 +7,7 @@ function(check status out err)
     endif()
 endfunction()
 
-set(usage "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset>\n")
+set(usage "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --parse <grammar> <file>\n")
 check(0 "${usage}" "" --help)
 check(0 "Elite bootstrap driver B0\n" "" --version)
 check(2 "" "${usage}")
@@ -32,3 +32,32 @@ check(1 "" "${root}/a.e: offset past end of file\n" --locate "${root}/a.e" 9)
 check(1 "" "${root}/missing: cannot read source\n" --locate "${root}/missing" 0)
 check(2 "" "expected a non-negative byte offset\n" --locate "${root}/a.e" -1)
 check(2 "" "expected a non-negative byte offset\n" --locate "${root}/a.e" invalid)
+
+set(grammar "${root}/grammar.sdf3")
+set(input "${root}/input.txt")
+function(parse_case rules text status out err)
+    file(WRITE "${grammar}" "module Test\ncontext-free start-symbols S\n${rules}\n")
+    file(WRITE "${input}" "${text}")
+    check("${status}" "${out}" "${err}" --parse "${grammar}" "${input}")
+endfunction()
+
+set(expr [=[lexical syntax
+LAYOUT = [\ \t\n]
+Number = [0-9]+
+context-free syntax
+S.Add = S "+" S
+S = Number]=])
+parse_case("${expr}" " 12 +\n34 " 0 "accepted\n" "")
+parse_case("${expr}" "1+2+3" 1 "" "${input}:1:1: ambiguous input\n")
+parse_case("${expr}" "1+\nx" 1 "" "${input}:2:1: unexpected input\n")
+parse_case("${expr}" "1+" 1 "" "${input}:1:3: unexpected input\n")
+parse_case("lexical syntax\nS = S \"a\"\nS =" "" 0 "accepted\n" "")
+parse_case("lexical syntax\nS = S \"a\"\nS =" "aaa" 0 "accepted\n" "")
+parse_case("lexical syntax\nS = A\nS = B\nA = \"x\"\nB = \"x\"" "x" 1 "" "${input}:1:1: ambiguous input\n")
+parse_case("lexical syntax\nS = S\nS =" "" 1 "" "${input}:1:1: ambiguous input\n")
+parse_case("lexical syntax\nS = A \"b\"\nS = \"ac\"\nA = A\nA = \"a\"" "ac" 0 "accepted\n" "")
+parse_case("context-free syntax\nS = \"中\"* \"!\"?" "中中!" 0 "accepted\n" "")
+parse_case("lexical syntax\nS = Missing" "" 1 "" "${grammar}: invalid or unsupported grammar\n")
+parse_case("lexical syntax\nS = [z-a]" "" 1 "" "${grammar}: invalid or unsupported grammar\n")
+parse_case("lexical syntax\nS = [a-ca]" "a" 0 "accepted\n" "")
+parse_case("lexical syntax\nS = \"!\" A\nA = A A\nA = \"x\"" "!xxx" 1 "" "${input}:1:2: ambiguous input\n")
