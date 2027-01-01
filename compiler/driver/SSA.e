@@ -1,15 +1,17 @@
-import compiler.analysis;
-import compiler.backend;
-import compiler.parser;
-import compiler.implode;
-import compiler.codegen.Scalar;
+import compiler.driver.Typed;
+import compiler.analysis.dataflow;
+import compiler.codegen.llvm.Native;
+import compiler.parser.sglr;
+import compiler.parser.implode;
+import compiler.codegen.llvm.Scalar;
 import std.fs;
 import compiler.ast.Tree;
-import compiler.sema.Model;
-import compiler.sema.Project;
+import compiler.ir.typed.Model;
+import compiler.translater.declarations.Scope;
+import compiler.translater.Project;
 import compiler.source;
-import compiler.ir.frontend;
-import compiler.ir.lowering;
+import compiler.translater.Source;
+import compiler.ir.ssa.Scalar;
 import compiler.ir.flow;
 import std.io;
 import std.strings;
@@ -68,6 +70,7 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, outp
     let a = analysis(astTree());
     let files = makeSourceFiles();
     if (analyzeProject(grammar, bindings, path, a, files) != 0) { return 1; }
+    if (cmd == "--typed-ir") { return dumpTypedIR(a, files, path); }
     let program = scalarProgram();
     let check = lowerSource(a, files, program);
     if (!check.ok) {

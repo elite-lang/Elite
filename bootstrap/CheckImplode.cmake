@@ -5,7 +5,7 @@ set(work "${CMAKE_CURRENT_BINARY_DIR}/implode checks")
 file(MAKE_DIRECTORY "${work}")
 set(elite "${root}/src/Parser/Elite.sdf3")
 set(input "${work}/sample.e")
-foreach(path IN ITEMS compiler/main.e compiler/parser/Sglr.e compiler/implode/Implode.e)
+foreach(path IN ITEMS compiler/main.e compiler/parser/sglr/Sglr.e compiler/parser/implode/Implode.e)
     compare_command(0 --parse "${elite}" "${root}/${path}" --ast)
 endforeach()
 file(WRITE "${input}" [=[struct Pair(T: Type) { let x: T; }

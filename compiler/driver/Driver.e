@@ -2,14 +2,13 @@ import compiler.elp.AstCodec;
 import compiler.package;
 import compiler.driver.SSA;
 import compiler.elp.Package;
-import compiler.sema.Project;
-import compiler.sema.Elite;
+import compiler.translater.Project;
 import std.fs;
-import compiler.implode;
+import compiler.parser.implode;
 import compiler.ast;
 import std.bitset;
-import compiler.parser;
-import compiler.grammar;
+import compiler.parser.sglr;
+import compiler.parser.grammar;
 import compiler.source;
 import std.io;
 import std.process;
@@ -21,7 +20,7 @@ import std.strings;
 }
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
+    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --typed-ir <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
 }
 
 @private func sources(root: String) -> Int {
@@ -100,7 +99,7 @@ func runDriver() -> Int {
     let cmd = argument(0).text;
     let build = count == 5 && cmd == "--build" && argument(3).text == "-o" && argument(4).text != "";
     let implicit = cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types"));
-    if (build || implicit || (count == 3 && (cmd == "--ssa" || cmd == "--emit-llvm" || cmd == "--types"
+    if (build || implicit || (count == 3 && (cmd == "--ssa" || cmd == "--typed-ir" || cmd == "--emit-llvm" || cmd == "--types"
         || (cmd == "--check" && !startsWith(argument(2).text, "--"))))) {
         let grammar = indexSource("Elite.sdf3", "");
         let entry = argument(1).text;
@@ -116,7 +115,7 @@ func runDriver() -> Int {
         if (error != "") { return failure(grammar.path, error); }
         let lr = buildLR(table, bitSet(0));
         if (build) { return processSSA(lr, bindings, entry, cmd, argument(4).text); }
-        if (cmd == "--ssa" || cmd == "--emit-llvm") {
+        if (cmd == "--typed-ir" || cmd == "--ssa" || cmd == "--emit-llvm") {
             return processSSA(lr, bindings, entry, cmd, "");
         }
         return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3));

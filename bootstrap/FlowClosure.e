@@ -1,9 +1,9 @@
 import bootstrap.flowtest;
 import bootstrap.callgraph.left;
 import bootstrap.callgraph.right;
-import compiler.ir.lowering;
-import compiler.analysis;
-import compiler.ir.bridge;
+import compiler.ir.ssa.Scalar;
+import compiler.analysis.dataflow;
+import compiler.translater.Reflection;
 
 // Both paths share bootstrap.callgraph.left.apply. The two private adjust symbols must stay distinct.
 func entry(n: Int) -> Int {

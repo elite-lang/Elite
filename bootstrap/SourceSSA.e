@@ -1,15 +1,16 @@
 import std.bitset;
-import compiler.parser;
-import compiler.implode;
+import compiler.parser.sglr;
+import compiler.parser.implode;
 // Execute only in tests. The driver itself only constructs and verifies SSA.
 import bootstrap.flowtest;
-import compiler.analysis;
+import compiler.analysis.dataflow;
 import compiler.ast.Tree;
-import compiler.grammar;
-import compiler.ir.frontend;
-import compiler.ir.lowering;
-import compiler.sema.Model;
-import compiler.sema.Project;
+import compiler.parser.grammar;
+import compiler.translater.Source;
+import compiler.ir.ssa.Scalar;
+import compiler.ir.typed.Model;
+import compiler.translater.declarations.Scope;
+import compiler.translater.Project;
 import compiler.source;
 import std.process;
 import std.io;

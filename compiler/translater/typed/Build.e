@@ -1,0 +1,440 @@
+import compiler.ir.typed.Module;
+import compiler.translater.typed.Types;
+import compiler.ir.typed.Model;
+import compiler.translater.declarations.Scope;
+import compiler.typesystem.types.Types;
+import compiler.typesystem.inference.Shapes;
+import compiler.ast.Tree;
+
+@private struct Builder {
+    let a: Analysis;
+    let m: TypedModule;
+    let signatures: TypeIndex;
+}
+
+@private func fail(b: Builder, site: Int, message: String) -> Int {
+    report(b.a, site, message);
+    return 0;
+}
+
+@private func emit(b: Builder, id: Int, op: String, ty: Int, decl: Int, args: IRIds,
+                   place: Int = 0, literal: Int64 = 0) -> Int {
+    if (ty == 0 || b.a.issues.size() != 0) { return 0; }
+    if (!b.m.values.push(Value(op, ty, id, decl, place, literal, args))) {
+        return fail(b, id, "Cannot allocate typed value");
+    }
+    return b.m.values.size();
+}
+
+@private func operand(b: Builder, site: Int, expected: Int) -> Int {
+    let id = expression(b, site);
+    if (id == 0) { return 0; }
+    let value = valueAt(b.m, id);
+    if (value.ty == expected) { return id; }
+    let from = typeAt(b.m, value.ty);
+    let target = typeAt(b.m, expected);
+    // B6 has checked the import policy and literal bounds. Make the conversion
+    // explicit so a backend never needs to infer the destination type.
+    if ((numericWidth(from.name) > 0 && numericWidth(target.name) > 0) ||
+        (from.kind == "ptr" && target.kind == "constptr" && from.element == target.element)) {
+        let args = makeIRIds();
+        args.push(id);
+        return emit(b, site, "convert", expected, 0, args);
+    }
+    return fail(b, site, "Typed operand mismatch: " + from.name + " vs " + target.name);
+}
+
+@private func call(b: Builder, id: Int) -> Int {
+    let t = b.a.tree;
+    let decl = b.a.bindings.getOr(childOf(t, id, "callee"), 0);
+    let ty = b.m.symbols.getOr(decl, 0);
+    let params = makeIRFields();
+    let op = "construct";
+    if (b.signatures.contains(decl)) {
+        let fn = b.m.functions.getOr(b.signatures.getOr(decl, -1), Function(0, "", 0, makeIRFields(), makeIRIds()));
+        params = fn.params;
+        op = "call";
+    } else if (decl != 0 && (kindOf(t, decl) == "StructDecl" || kindOf(t, decl) == "RecordSpecialization")) {
+        let record = typeAt(b.m, ty);
+        params = record.fields;
+    } else {
+        let callee = childOf(t, id, "callee");
+        let name = textOf(t, callee, "name");
+        let input = childOf(t, id, "arguments");
+        ty = resolveType(b.m, b.a, id, b.a.types.getOr(id, ""));
+        if (decl == 0 && name == "Int64") { return operand(b, input, ty); }
+        let items = makeIRIds();
+        if (decl == 0 && name == "len") {
+            items.push(expression(b, input));
+            let length = "Count";
+            if (b.a.types.getOr(input, "") == "String") { length = "Length"; }
+            return emit(b, id, length, ty, 0, items);
+        }
+        if (name == "Int" && textOf(t, input, "op") == "-") {
+            let left = childOf(t, input, "left");
+            if (pointerBase(b.a.types.getOr(left, "")) != "") {
+                items.push(expression(b, left));
+                items.push(expression(b, childOf(t, input, "right")));
+                return emit(b, id, "Distance", ty, 0, items);
+            }
+        }
+        items.push(expression(b, callee));
+        let parts = fnParts(b.a.types.getOr(callee, ""));
+        let callNode = astNode(t, id);
+        for (let j = 0; j < callNode.count; j++) {
+            let actual = astAt(t, id, j);
+            if (actual.field != "arguments") { continue; }
+            let expected = resolveType(b.m, b.a, id, parts.getOr(items.size() - 1, ""));
+            items.push(operand(b, actual.child, expected));
+        }
+        return emit(b, id, "indirect", ty, 0, items);
+    }
+    let args = makeIRIds();
+    let node = astNode(t, id);
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field != "arguments") { continue; }
+        let param = params.getOr(args.size(), IRField(0, "", 0));
+        if (param.ty == 0) { return fail(b, id, "Too many arguments"); }
+        let arg = operand(b, item.child, param.ty);
+        if (arg == 0 || !args.push(arg)) { return 0; }
+    }
+    if (args.size() != params.size()) { return fail(b, id, "Typed IR requires all arguments"); }
+    return emit(b, id, op, ty, decl, args);
+}
+
+@private func addPlace(b: Builder, p: Place) -> Int {
+    if (p.ty == 0 || b.a.issues.size() != 0) { return 0; }
+    if (!b.m.places.push(p)) { return fail(b, p.source, "Cannot allocate place"); }
+    return b.m.places.size();
+}
+
+@private func rootPlace(b: Builder, id: Int, ty: Int, kind: String, writable: Bool) -> Int {
+    let p = addPlace(b, Place(kind, ty, id, writable, id, 0, 0, 0));
+    if (p == 0 || !b.m.roots.put(id, p)) { return fail(b, id, "Cannot bind storage"); }
+    return p;
+}
+
+@private func location(b: Builder, id: Int) -> Int {
+    let a = b.a;
+    let t = a.tree;
+    let kind = kindOf(t, id);
+    if (kind == "Identifier") {
+        let decl = a.bindings.getOr(id, 0);
+        let root = b.m.roots.getOr(decl, 0);
+        if (root == 0) { return fail(b, id, "Unbound typed local"); }
+        return root;
+    }
+    if (kind == "UnaryExpr" && textOf(t, id, "op") == "*") {
+        let input = expression(b, childOf(t, id, "operand"));
+        if (input == 0) { return 0; }
+        let pointer = valueAt(b.m, input);
+        let ptr = typeAt(b.m, pointer.ty);
+        if (ptr.kind != "ptr" && ptr.kind != "constptr") { return fail(b, id, "Expected pointer"); }
+        return addPlace(b, Place("deref", ptr.element, id, ptr.kind == "ptr", 0, 0, input, 0));
+    }
+    if (kind == "MemberExpr" || kind == "IndexExpr") {
+        let object = childOf(t, id, "object");
+        let base = 0;
+        if (kind == "MemberExpr" && pointerBase(a.types.getOr(object, "")) != "") {
+            let input = expression(b, object);
+            if (input == 0) { return 0; }
+            let pointer = valueAt(b.m, input);
+            let ptr = typeAt(b.m, pointer.ty);
+            base = addPlace(b, Place("deref", ptr.element, object, ptr.kind == "ptr", 0, 0, input, 0));
+        } else { base = location(b, object); }
+        if (base == 0) { return 0; }
+        let parent = placeAt(b.m, base);
+        let info = typeAt(b.m, parent.ty);
+        if (kind == "IndexExpr") {
+            if (info.kind != "array") { return fail(b, id, "Expected typed array"); }
+            let index = expression(b, childOf(t, id, "indices"));
+            if (index == 0) { return 0; }
+            return addPlace(b, Place("index", info.element, id, parent.writable, 0, base, index, 0));
+        }
+        let decl = a.bindings.getOr(childOf(t, id, "member"), 0);
+        for (let i = 0; i < info.fields.size(); i++) {
+            let f = info.fields.getOr(i, IRField(0, "", 0));
+            if (f.decl == decl) {
+                let writable = parent.writable && kindOf(t, childOf(t, decl, "type")) != "ConstType";
+                return addPlace(b, Place("field", f.ty, id, writable, decl, base, 0, i));
+            }
+        }
+        return fail(b, id, "Field does not belong to " + info.name);
+    }
+    // A projection on a constructor or call may read a temporary, never write it.
+    let input = expression(b, id);
+    if (input == 0) { return 0; }
+    let value = valueAt(b.m, input);
+    return addPlace(b, Place("temporary", value.ty, id, false, 0, 0, input, 0));
+}
+
+@private func update(b: Builder, id: Int, post: Bool) -> Int {
+    let t = b.a.tree;
+    let target = childOf(t, id, "target");
+    if (post) { target = childOf(t, id, "operand"); }
+    let p = location(b, target);
+    if (p == 0) { return 0; }
+    let dest = placeAt(b.m, p);
+    if (!dest.writable) { return fail(b, id, "Cannot store into read-only place"); }
+    let op = textOf(t, id, "op");
+    let args = makeIRIds();
+    if (op != "=") {
+        args.push(emit(b, target, "load", dest.ty, 0, makeIRIds(), p));
+    }
+    let rhs = 0;
+    if (post) { rhs = emit(b, id, "literal", dest.ty, 0, makeIRIds(), 0, 1); }
+    else { rhs = operand(b, childOf(t, id, "value"), dest.ty); }
+    if (rhs == 0 || !args.push(rhs)) { return 0; }
+    if (op != "=") {
+        let result = emit(b, id, op[0:len(op) - 1], dest.ty, 0, args);
+        args = makeIRIds();
+        args.push(result);
+    }
+    if (post) { return emit(b, id, "postStore", dest.ty, 0, args, p); }
+    return emit(b, id, "store", dest.ty, 0, args, p);
+}
+
+@private func expression(b: Builder, id: Int) -> Int {
+    let a = b.a;
+    let t = a.tree;
+    let kind = kindOf(t, id);
+    let args = makeIRIds();
+    if (kind == "BlockExpr") { return expression(b, childOf(t, id, "result")); }
+    let binding = a.bindings.getOr(id, 0);
+    if (kind == "LambdaExpr" || (kind == "Identifier" && kindOf(t, binding) == "FunctionDecl")) {
+        if (kind == "LambdaExpr") { binding = id; }
+        let slots = a.captures.getOr(id, makeSymbols());
+        for (let i = 0; i < slots.size(); i++) {
+            let root = b.m.roots.getOr(slots.getOr(i, 0), 0);
+            if (root == 0) { return fail(b, id, "Missing capture binding"); }
+            let loc = placeAt(b.m, root);
+            args.push(emit(b, id, "load", loc.ty, 0, makeIRIds(), root));
+        }
+        return emit(b, id, "closure", resolveType(b.m, a, id, a.types.getOr(id, "")), binding, args);
+    }
+    if (kind == "CallExpr") { return call(b, id); }
+    if (kind == "AssignExpr" || kind == "PostfixExpr") { return update(b, id, kind == "PostfixExpr"); }
+    if (kind == "MemberExpr" || kind == "IndexExpr" || kind == "Identifier" ||
+        (kind == "UnaryExpr" && textOf(t, id, "op") == "*")) {
+        let p = location(b, id);
+        if (p == 0) { return 0; }
+        let place = placeAt(b.m, p);
+        return emit(b, id, "load", place.ty, 0, args, p);
+    }
+    let ty = resolveType(b.m, a, id, a.types.getOr(id, ""));
+    if (kind == "IfExpr") {
+        args.push(expression(b, childOf(t, id, "condition")));
+        args.push(operand(b, childOf(t, id, "thenValue"), ty));
+        args.push(operand(b, childOf(t, id, "elseValue"), ty));
+        return emit(b, id, "select", ty, 0, args);
+    }
+    if (kind == "SliceExpr") {
+        args.push(expression(b, childOf(t, id, "object")));
+        let lo = childOf(t, id, "lower");
+        let hi = childOf(t, id, "upper");
+        if (lo == 0) { args.push(emit(b, id, "literal", resolveType(b.m, a, id, "Int"), 0, makeIRIds())); }
+        else { args.push(expression(b, lo)); }
+        if (hi != 0) { args.push(expression(b, hi)); }
+        return emit(b, id, "Slice", ty, 0, args);
+    }
+    if (kind == "ListNode") {
+        let array = typeAt(b.m, ty);
+        let node = astNode(t, id);
+        if (array.kind != "array" || node.count != array.extent) {
+            return fail(b, id, "Invalid array shape");
+        }
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(t, id, i);
+            let element = operand(b, item.child, array.element);
+            if (element == 0 || !args.push(element)) { return 0; }
+        }
+        return emit(b, id, "array", ty, 0, args);
+    }
+    if (kind == "UnaryExpr") {
+        let op = textOf(t, id, "op");
+        let input = childOf(t, id, "operand");
+        if (op == "!" || op == "-" || op == "+" || op == "~") {
+            let x = expression(b, input);
+            if (x == 0 || !args.push(x)) { return 0; }
+            return emit(b, id, "unary" + op, ty, 0, args);
+        }
+        if (op == "&") {
+            let p = location(b, input);
+            if (p == 0) { return 0; }
+            let place = placeAt(b.m, p);
+            let ptr = typeAt(b.m, ty);
+            if (place.ty != ptr.element || (ptr.kind == "ptr" && !place.writable)) {
+                return fail(b, id, "Invalid address operand");
+            }
+            return emit(b, id, "addressOf", ty, 0, args, p);
+        }
+    }
+    if (kind == "StringLiteral") {
+        let index = b.m.strings.size();
+        if (!b.m.strings.push(textOf(t, id, "value"))) { return fail(b, id, "Cannot allocate string"); }
+        return emit(b, id, "string", ty, 0, args, 0, Int64(index));
+    }
+    if (kind == "IntLiteral" || kind == "BoolLiteral") {
+        let v = astGet(t, id, "value");
+        return emit(b, id, "literal", ty, 0, args, 0, v.number);
+    }
+    if (kind == "BinaryExpr") {
+        let left = childOf(t, id, "left");
+        let right = childOf(t, id, "right");
+        let op = textOf(t, id, "op");
+        if (pointerBase(a.types.getOr(id, "")) != "") {
+            args.push(expression(b, left));
+            args.push(expression(b, right));
+            let action = "Advance";
+            if (op == "-") { action = "Retreat"; }
+            else if (a.types.getOr(left, "") == "Int") { action = "OffsetFirst"; }
+            return emit(b, id, action, ty, 0, args);
+        }
+        if (op == "<" || op == ">" || op == "<=" || op == ">=" || op == "==" || op == "!=" ||
+            op == "&&" || op == "||") {
+            if (a.types.getOr(left, "") == "Int64" || a.types.getOr(right, "") == "Int64") {
+                let wide = resolveType(b.m, a, id, "Int64");
+                args.push(operand(b, left, wide));
+                args.push(operand(b, right, wide));
+                return emit(b, id, op, ty, 0, args);
+            }
+            let x = expression(b, left);
+            let y = expression(b, right);
+            if (x == 0 || y == 0) { return 0; }
+            let lhs = valueAt(b.m, x);
+            let rhs = valueAt(b.m, y);
+            if (lhs.ty != rhs.ty) { return fail(b, id, "Mixed comparison types in Typed IR"); }
+            args.push(x);
+            args.push(y);
+            return emit(b, id, op, ty, 0, args);
+        }
+        if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%" ||
+            op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>") {
+            let x = operand(b, left, ty);
+            let y = operand(b, right, ty);
+            if (x == 0 || y == 0) { return 0; }
+            args.push(x);
+            args.push(y);
+            return emit(b, id, op, ty, 0, args);
+        }
+        return fail(b, id, "Unsupported scalar operator " + op);
+    }
+    return fail(b, id, "Unsupported Typed IR expression: " + kind);
+}
+
+@private func signature(b: Builder, id: Int) -> Bool {
+    let t = b.a.tree;
+    let name = annotation(t, id, "result");
+    if (kindOf(t, id) == "LambdaExpr") {
+        let parts = fnParts(b.a.types.getOr(id, ""));
+        name = parts.getOr(parts.size() - 1, "");
+    }
+    let result = resolveType(b.m, b.a, id, name);
+    if (result == 0) { return false; }
+    let fn = Function(id, declName(t, id), result, makeIRFields(), makeIRIds());
+    let params = parameters(t, id);
+    for (let i = 0; i < params.size(); i++) {
+        let p = params.getOr(i, 0);
+        let ty = resolveType(b.m, b.a, p, b.a.types.getOr(p, annotation(t, p, "type")));
+        if (ty == 0 || !fn.params.push(IRField(p, declName(t, p), ty))) { return false; }
+        b.m.symbols.put(p, ty);
+        if (rootPlace(b, p, ty, "parameter", false) == 0) { return false; }
+    }
+    b.m.symbols.put(id, result);
+    b.signatures.put(id, b.m.functions.size());
+    return b.m.functions.push(fn);
+}
+
+@private func statement(b: Builder, fn: Function, id: Int) -> Int {
+    let t = b.a.tree;
+    let kind = kindOf(t, id);
+    let args = makeIRIds();
+    if (kind == "DeferStmt") {
+        args.push(expression(b, childOf(t, childOf(t, id, "action"), "expression")));
+        return emit(b, id, "defer", resolveType(b.m, b.a, id, "Void"), 0, args);
+    }
+    if (kind == "ExprStmt") {
+        let v = expression(b, childOf(t, id, "expression"));
+        if (v == 0 || !args.push(v)) { return 0; }
+        return emit(b, id, "discard", resolveType(b.m, b.a, id, "Void"), 0, args);
+    }
+    if (kind == "Block") {
+        let node = astNode(t, id);
+        for (let i = 0; i < node.count; i++) {
+            let child = astAt(t, id, i);
+            let v = statement(b, fn, child.child);
+            if (v == 0 || !args.push(v)) { return 0; }
+        }
+        return emit(b, id, "block", resolveType(b.m, b.a, id, "Void"), 0, args);
+    }
+    if (kind == "BreakStmt" || kind == "ContinueStmt") {
+        return emit(b, id, kind, resolveType(b.m, b.a, id, "Void"), 0, args);
+    }
+    if (kind == "IfStmt" || kind == "WhileStmt" || kind == "ForStmt") {
+        if (kind == "ForStmt") { args.push(statement(b, fn, childOf(t, id, "init"))); }
+        args.push(expression(b, childOf(t, id, "condition")));
+        if (kind == "IfStmt") {
+            args.push(statement(b, fn, childOf(t, id, "thenBranch")));
+            let other = childOf(t, id, "elseBranch");
+            if (other != 0) { args.push(statement(b, fn, other)); }
+        } else {
+            args.push(statement(b, fn, childOf(t, id, "body")));
+            if (kind == "ForStmt") { args.push(expression(b, childOf(t, id, "step"))); }
+        }
+        return emit(b, id, kind, resolveType(b.m, b.a, id, "Void"), 0, args);
+    }
+    if (kind == "ReturnStmt") {
+        let site = childOf(t, id, "value");
+        if (site != 0) {
+            let v = operand(b, site, fn.result);
+            if (v == 0 || !args.push(v)) { return 0; }
+        }
+        return emit(b, id, "return", fn.result, fn.decl, args);
+    }
+    if (kind == "VarDecl" || kind == "ConstDecl") {
+        let init = childOf(t, id, "initializer");
+        if (init == 0) { return fail(b, id, "Scalar locals require an initializer"); }
+        let ty = resolveType(b.m, b.a, id, b.a.types.getOr(id, ""));
+        if (ty == 0) { return 0; }
+        let v = operand(b, init, ty);
+        if (v == 0 || !args.push(v)) { return 0; }
+        b.m.symbols.put(id, ty);
+        let writable = kind == "VarDecl" && kindOf(t, childOf(t, id, "type")) != "ConstType";
+        let p = rootPlace(b, id, ty, "local", writable);
+        if (p == 0) { return 0; }
+        return emit(b, id, "init", ty, id, args, p);
+    }
+    return fail(b, id, "Unsupported Typed IR statement: " + kind);
+}
+
+// Collect signatures before bodies so calls can refer forward and recurse.
+func buildTyped(a: Analysis, m: TypedModule) -> Bool {
+    if (a.issues.size() != 0 || !declareTypes(m, a)) { return false; }
+    let b = Builder(a, m, makeTypeIndex());
+    for (let i = 0; i < a.functions.size(); i++) {
+        if (!signature(b, a.functions.getOr(i, 0))) { return false; }
+    }
+    for (let i = 0; i < a.captures.size(); i++) {
+        if (!signature(b, a.captures.keyOr(i, 0))) { return false; }
+    }
+    for (let i = 0; i < m.functions.size(); i++) {
+        let fn = m.functions.getOr(i, Function(0, "", 0, makeIRFields(), makeIRIds()));
+        let body = childOf(a.tree, fn.decl, "body");
+        if (body == 0) { report(a, fn.decl, "Expected function body"); return false; }
+        if (i >= a.functions.size()) {
+            let args = makeIRIds();
+            let result = operand(b, body, fn.result);
+            if (result == 0 || !args.push(result)) { return false; }
+            if (!fn.body.push(emit(b, body, "return", fn.result, fn.decl, args))) { return false; }
+            continue;
+        }
+        let node = astNode(a.tree, body);
+        for (let j = 0; j < node.count; j++) {
+            let item = astAt(a.tree, body, j);
+            let v = statement(b, fn, item.child);
+            if (v == 0 || !fn.body.push(v)) { return false; }
+        }
+    }
+    return a.issues.size() == 0;
+}
