@@ -431,7 +431,7 @@ const ValueExpr& constant(IRContext& ctx, Origin origin, const Type& type, const
 }
 
 CT::Value& CT::writableElement(Storage& storage, size_t index, unsigned& budget) {
-    if (!storage.unique()) {
+    if (storage.use_count() != 1) {
         charge(budget, storage->items.size());
         for (auto& item : storage->items)
             if (auto text = std::get_if<std::string>(&item)) charge(budget, text->size());
