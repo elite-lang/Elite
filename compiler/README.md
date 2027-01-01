@@ -25,7 +25,9 @@ ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 
 ## B9 代码生成实验
 
-在启用测试和 LLVM 23 的 Linux 本机构建中，[Elite 翻译器](codegen/Lower.e)通过[只读适配器](../bootstrap/TypedIR.cpp)读取 Stage 0 的类型化 IR，使用 [LLVM C API](llvm/Core.e) 生成代码。独立入口接受一个源文件，入口函数为 `func main() -> Int`。其他公开函数的参数和返回值支持 Int、Bool 以及由它们组成的非空嵌套结构体。支持结构体构造、按值复制、字段读写、局部变量、赋值、整数后缀自增自减、加减乘、整数比较、布尔取反和短路求值、直接调用、递归及条件表达式。语句支持 if、for、while、do-while、do-until、break、continue、return 和 defer。清理动作只能使用已支持的语句和表达式。失败时向标准错误报告原因，不输出部分 IR。
+在启用测试和 LLVM 23 的 Linux 本机构建中，[Elite 翻译器](codegen/Lower.e)通过[只读适配器](../bootstrap/TypedIR.cpp)读取 Stage 0 的类型化 IR，使用 [LLVM C API](llvm/Core.e) 生成代码。独立入口接受一个源文件，入口函数为 `func main() -> Int`。其他公开函数的参数和返回值支持 Int、Bool、裸指针、`CFn` 函数指针以及由它们组成的非空嵌套结构体。支持结构体构造、按值复制、字段读写、局部变量、赋值、整数后缀自增自减、加减乘、整数比较、布尔取反和短路求值、直接调用、递归及条件表达式。语句支持 if、for、while、do-while、do-until、break、continue、return 和 defer。清理动作只能使用已支持的语句和表达式。失败时向标准错误报告原因，不输出部分 IR。
+
+支持取地址、解引用、通过指针读写结构体字段和空指针比较。`CFn` 可保存匹配 C 调用约定的函数引用。间接调用先求值一次被调表达式，再按声明的 C 签名传参。解引用空指针或调用空回调会触发 `llvm.trap`。指针算术、带环境的 `Fn` 和闭包尚未接入。以上能力只用于 B9 类型化 IR 后端，B8 标量 SSA 仍限于 Int 和 Bool。
 
 普通 Elite 函数直接按值传递结构体。在 x86-64 Linux 上，`@c` 函数按 SysV ABI 传递上述结构体。大小不超过 16 字节时最多使用两个整数寄存器，寄存器不足时整体转入栈上。更大的参数使用 `byval`，更大的返回值使用 `sret`。联合体和浮点字段暂不支持。
 
