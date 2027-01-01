@@ -137,6 +137,17 @@ struct Engine::Impl {
         runtime("elite_fs_entry", &elite_fs_entry);
         runtime("elite_fs_release", &elite_fs_release);
         runtime("elite_fs_change", &elite_fs_change);
+        runtime("elite_errno", &elite_errno);
+        runtime("elite_io_einval", &elite_io_einval);
+        runtime("elite_io_eio", &elite_io_eio);
+        runtime("elite_io_enomem", &elite_io_enomem);
+        runtime("elite_io_open", &elite_io_open);
+        runtime("elite_io_close", &elite_io_close);
+        runtime("elite_io_read", &elite_io_read);
+        runtime("elite_io_write", &elite_io_write);
+        runtime("elite_io_tell", &elite_io_tell);
+        runtime("elite_io_seek", &elite_io_seek);
+        runtime("elite_io_flush", &elite_io_flush);
         if (lifecycleJit) {
             auto& jd = lifecycleJit->getMainJITDylib();
             llvm::orc::SymbolMap defs;

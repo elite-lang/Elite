@@ -69,6 +69,33 @@ func main() -> Int {
 - `size()` 返回已用字节数，`capacity()` 返回容量，`reserve(n)` 按需扩容，负数返回 false。`clear()` 保留容量。
 - `toString()` 得到不可变快照，后续修改不影响它。字符串仍会驻留到进程退出，建议在完成拼接时才取快照。要浏览快照可调用 `view(b.toString())`。
 
+## 字节缓冲区
+
+导入 [std.bytes](../library/std/modules/bytes.e)。`Bytes` 用共享的 `[UInt8;]` 保存原始字节，可以包含 NUL 和 255。赋值共享状态，`clone()` 与 `copy()` 复制当前内容并独立管理。最后一个持有者离开作用域时释放缓冲区。
+
+```elite
+import std.bytes;
+import std.io;
+
+func main() -> Int {
+    let payload = bytes();
+    if (!payload.append(0) || !payload.append(255)) { return 1; }
+    let stored = writeFileBytes("payload", payload);
+    if (!stored.ok) { return 2; }
+    let loaded = readFileBytes("payload");
+    let data = loaded.bytes;
+    if (!loaded.ok || data.get(0) != 0 || data.get(1) != 255) { return 3; }
+    return 0;
+}
+```
+
+- `bytes()` 创建空缓冲区。`bytes(n)` 创建 n 个零字节，n ≤ 0 时得到空缓冲区。
+- `size()`、`capacity()`、`reserve(n)`、`clear()` 与 StringBuilder 同类。`reserve` 拒绝负数。
+- `get(i)` 返回 0 至 255，越界返回 -1。`set(i, byte)` 要求下标有效且字节在 0 至 255。
+- `append(byte)` 允许 0。`append(other)` 追加另一段字节。失败返回 false。
+- `copy()` 复制全部内容。`copy(start, end)` 与 `slice(start, end)` 复制左闭右开区间，非法区间得到空缓冲区。切片是独立副本，不借用可变存储。
+- 文件读写见 `std.io` 的 `readBytes`、`writeBytes`、`readFileBytes` 和 `writeFileBytes`。不要把可能含 NUL 的数据放进 String。
+
 ## 文件系统
 
 导入 [std.fs](../library/std/modules/fs.e)。在仓库根目录运行 `build/bin/elite --run examples/stdlib/sources.e`。这个[可运行示例](../examples/stdlib/sources.e)按文件名顺序列出`library/std/modules` 目录中的 Elite 模块，排除子目录和符号链接。
@@ -208,7 +235,7 @@ func main() -> Int {
 
 `eprint(text)` 和 `eprintln(text)` 写入并刷新标准错误流，后者追加换行。两者返回 Bool。
 
-[std.io](../library/std/modules/io.e) 的 `print(text)` 和 `println(text)` 写入并刷新标准输出，返回 Bool。`readLine()` 读取一行标准输入。文本结果为 TextResult。
+[std.io](../library/std/modules/io.e) 的 `print(text)` 和 `println(text)` 写入并刷新标准输出，返回 Bool。`readLine()` 读取一行标准输入。文本结果为 TextResult。成功时 `.code` 为 0。失败时 `.code` 为宿主错误码，`.position` 为相关字节位置。原有的 `.ok`、`.eof` 和 `.text` 保持不变。`readFile` 仍拒绝含 NUL 的文件。
 
 | 情况 | ok | eof | text |
 | --- | --- | --- | --- |
@@ -216,9 +243,11 @@ func main() -> Int {
 | 逐行读到末尾且没有新数据 | false | true | 空串 |
 | 打开、读取失败或遇到 NUL | false | false | 空串 |
 
-`f.readChunk(limit)` 读取最多 limit 个字节，保留换行，可能在 UTF-8 字符内部切分。最后一块即使不足 limit 字节也返回成功，读不到更多内容才返回 eof。非正长度、文件关闭、只写文件、I/O 错误或块内含 NUL 均返回错误。出错时流可能已前进。二进制数据请用 readByte。各块字符串仍会驻留到进程退出。
+`f.readChunk(limit)` 读取最多 limit 个字节，保留换行，可能在 UTF-8 字符内部切分。最后一块即使不足 limit 字节也返回成功，读不到更多内容才返回 eof。非正长度、文件关闭、只写文件、I/O 错误或块内含 NUL 均返回错误。出错时流可能已前进。二进制数据请用 `readByte`、`readBytes` 或 `Bytes`。各块字符串仍会驻留到进程退出。
 
-逐行读取去掉 LF 或 CRLF，保留最后一个未以换行结尾的非空行。`readFile(path)` 保留原始换行，空文件读取成功。`writeFile(path, text)` 覆盖文件，`appendFile(path, text)` 追加。两者返回 Bool，包含关闭时的错误。
+`f.readBytes(limit)` 把最多 limit 个原始字节读入 `Bytes`，允许 NUL。规则与 `readChunk` 类似：短读成功，没有更多数据时 `.eof` 为 true。`f.writeBytes(data)` 写入全部字节。`readFileBytes(path)` 读取整个文件，空文件成功。`writeFileBytes(path, data)` 和 `appendFileBytes(path, data)` 返回 IoStatus，检查 `.ok` 后可读取 `.code`。
+
+逐行读取去掉 LF 或 CRLF，保留最后一个未以换行结尾的非空行。`readFile(path)` 保留原始换行，空文件读取成功。`writeFile(path, text)` 覆盖文件，`appendFile(path, text)` 追加。两者返回 Bool，包含关闭时的错误。需要错误码时使用 `writeFileStatus` 和 `appendFileStatus`。
 
 ```elite
 import std.io;
@@ -235,12 +264,13 @@ func main() -> Int {
 }
 ```
 
-- `openRead(path)`、`openWrite(path)`、`openAppend(path)` 分别以只读、覆盖写、追加写模式打开。`openExclusive(path)` 以独占创建模式写入，路径已存在时打开失败。用 `isOpen()` 检查结果。
+- `openRead(path)`、`openWrite(path)`、`openAppend(path)` 分别以只读、覆盖写、追加写模式打开。`openExclusive(path)` 以独占创建模式写入，路径已存在时打开失败。用 `isOpen()` 检查结果。打开失败时 `code()` 为非零宿主错误码，`error()` 给出 `std.errors.Error`。
 - `nextLine()` 读取一行。`readByte()` 返回 0 至 255，末尾返回 -1，错误返回 -2。
 - `write(text)`、`writeByte(n)`、`flush()` 返回 Bool。字节值必须在 0 至 255 之间。
-- `close()` 关闭所有别名共享的流，重复关闭返回 false。需要检查写入是否落到操作系统时，显式检查 `flush()` 和 `close()` 的结果。
+- `tell()` 返回当前字节偏移，失败返回 -1。`seek(offset, origin = 0)` 定位，origin 为 0、1、2 时分别相对文件开头、当前位置和末尾。`tellStatus` 与 `seekStatus` 返回 SeekResult。
+- `close()` 关闭所有别名共享的流，重复关闭返回 false。需要检查写入是否落到操作系统时，显式检查 `flush()` 和 `close()` 的结果。失败后仍可通过 `code()` 查看宿主错误码。不要假定不同平台的错误码数值相同。
 
-Elite 字符串以 NUL 结尾，二进制内容请使用字节 API。运行时会保留不同的字符串结果直到进程退出。逐行读取不需要一次读入整个文件，但大量不同文本仍可能持续占用内存。
+Elite 字符串以 NUL 结尾，二进制内容请使用 `Bytes` 与字节 API。运行时会保留不同的字符串结果直到进程退出。逐行读取不需要一次读入整个文件，但大量不同文本仍可能持续占用内存。
 
 ## Result 错误传播
 
@@ -259,7 +289,7 @@ func measure(input: Text) -> Size {
 
 [Elite 规则](../library/result/src/rules.e)将操作数保存到临时变量中，只求值一次。成功时保留原声明的类型标注并取出值，失败时调用当前函数返回类型对应的 `errSize` 并提前返回，照常执行作用域清理。可通过重载 `errSize` 转换错误类型。问号只支持块内局部变量的完整初始化表达式。手动分支可用 `isOk()` 和 `isError()`。
 
-`import std.errors;` 提供 `Error(code, message)`。调用 `error.withContext("loading source")` 生成新错误，保留原错误码，并把上下文和原消息合并为多行文本。该操作不输出日志。
+`import std.errors;` 提供 `Error(code, message)`。调用 `error.withContext("loading source")` 生成新错误，保留原错误码，并把上下文和原消息合并为多行文本。该操作不输出日志。文件失败可用 `file.error()` 得到带宿主错误码的 `Error`，再附加上下文。
 
 ## 分区分配器 Arena
 
