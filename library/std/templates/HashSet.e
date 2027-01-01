@@ -1,7 +1,6 @@
 template HashSet(K: Type) {
-    specialize __Storage = std.HashMap(K, Bool);
-    struct Self { let entries: __Storage; }
-    func makeSelf() -> Self { return Self(make__Storage()); }
+    struct Self { let entries: std.HashMap(K, Bool); }
+    func makeSelf() -> Self { return Self(std.HashMap(K, Bool)()); }
     func size(s: Self) -> Int { return size(s.entries); }
     func capacity(s: Self) -> Int { return capacity(s.entries); }
     func reserve(s: Self, n: Int) -> Bool { return reserve(s.entries, n); }

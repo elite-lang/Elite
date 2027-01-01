@@ -212,7 +212,11 @@ struct Translation::LambdaProbe {
         } else {
             choices = env.candidates(name, package);
             if (choices.empty()) return nullptr;
-            if (!env.inference() && (choices.size() > 1 || choices.front()->generic)) return nullptr;
+            if (choices.size() == 1 && choices.front()->parameter &&
+                choices.front()->parameters.size() == inputs.size() + 1) {
+                local = env.runtimePattern(*choices.front());
+                choices = {&local};
+            }
             for (auto c : choices)
                 for (auto& param : c->parameters)
                     if (!param.mode.empty()) return nullptr;
@@ -228,6 +232,7 @@ struct Translation::LambdaProbe {
         }
         if (indirect) return &indirect->result;
         if (best->record) return best->record;
+        if (best->parameter && best->resultPattern == best->parameter) return selection.bindings.front();
         if (!best->generic) return &best->function->signature.result;
         Translation signature(*best->definingUnit);
         for (size_t i = 0; i < selection.bindings.size(); ++i)

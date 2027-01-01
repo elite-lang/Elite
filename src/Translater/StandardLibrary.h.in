@@ -2,13 +2,18 @@
 #include <map>
 #include <set>
 #include <string_view>
+#include <string>
 
 namespace Elite::Translater {
+inline constexpr std::string_view defaultConstraints = R"elite(@ELITE_CONSTRAINT_RULES@)elite";
 inline const std::map<std::string_view, std::string_view> standardLibrary{
 @ELITE_STD_MODULES@};
 inline const std::map<std::string_view, std::string_view> standardTemplates{
 @ELITE_STD_TEMPLATES@};
-// Hash containers and Arena depend on functions supplied by the importing unit.
+// Only these embedded providers have a stable identity across projects.
+inline const std::map<std::string, std::string> templateProviders{
+    {"std.HashMap", "@std.hash"}, {"std.HashSet", "@std.hash"}, {"std.Arena", "@std.memory"}
+};
 inline const std::set<std::string_view> closedTemplates{
     "std.Vector", "std.Deque", "std.Pair", "std.Option", "std.Result", "std.Map", "std.Set"
 };

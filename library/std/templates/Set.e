@@ -1,7 +1,6 @@
 template Set(K: Type) {
-    specialize __Storage = std.Vector(K);
-    struct Self { let entries: __Storage; }
-    func makeSelf() -> Self { return Self(make__Storage()); }
+    struct Self { let entries: std.Vector(K); }
+    func makeSelf() -> Self { return Self(std.Vector(K)()); }
     func size(s: Self) -> Int { return size(s.entries); }
     func clear(s: Self) -> Void { clear(s.entries); }
     func clone(s: Self) -> Self { return Self(clone(s.entries)); }
