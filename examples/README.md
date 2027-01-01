@@ -12,6 +12,7 @@ echo $?
 | 类型计算 | [从字段类型生成矩阵](comptime/types/main.e) · [生成结构体](comptime/projection/main.e) · [循环筛选并重命名字段](comptime/columns/main.e) | 返回 42 |
 | 编译期计算 | [构造和读取定长数组](comptime/main.e) · [生成结构体和数组](comptime/records/main.e) | 各返回 42 |
 | 编译期求值 | [选择 match 分支并执行 defer](compiler/fold_match.e) | 返回 42 |
+| 编译期求值 | [用 Elite 求值器执行 eval](compiler/eval.e) | 返回 42 |
 | 编译期求值 | [复制记录并修改嵌套数组](compiler/fold_aggregate.e) | 返回 42 |
 | 编译期求值 | [逐项初始化记录中的数组](compiler/fold_partial.e) | 返回 42 |
 | 编译期求值 | [折叠字符串、窄整数和浮点转换](compiler/fold_scalar.e) | 返回 42 |

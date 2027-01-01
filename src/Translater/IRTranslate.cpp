@@ -4067,6 +4067,28 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
                 auto previous = std::exchange(interpreting, true);
                 const auto& input = expression(args.front());
                 interpreting = previous;
+                // Only an explicit evaluator import opts this scope into the bootstrap path.
+                auto kind = input.type.kind;
+                if (kind == I::TypeKind::Bool || kind == I::TypeKind::Integer ||
+                    kind == I::TypeKind::Float || kind == I::TypeKind::String) {
+                    for (auto path : {"library.compiler.evaluator", "compiler.evaluator"}) {
+                        if (!visible.qualifiers.contains(path)) continue;
+                        auto owner = generator("evaluateBoundIR", path, GeneratorKind::Metadata);
+                        if (!owner) throw std::invalid_argument("Missing evaluateBoundIR in evaluator module");
+                        CT::Node bound{&input, [source = &run, imports = visible](const I::FunctionSymbol& fn)
+                            -> const I::FunctionDecl& {
+                            Translation compiler(*source);
+                            compiler.visible = imports;
+                            return compiler.resolveBody(fn, true);
+                        }};
+                        auto result = invokeGenerator(*owner, "evaluateBoundIR", {bound}, syntax.node()->source);
+                        auto node = std::get_if<CT::Node>(&result);
+                        auto value = node ? dynamic_cast<const I::ConstantExpr*>(node->value) : nullptr;
+                        if (!value || &value->type != &input.type)
+                            throw std::invalid_argument("Expected an eval constant of the original type");
+                        return *value;
+                    }
+                }
                 return fold(input);
             }
             if (args.size() != 2) throw std::invalid_argument("Expected cast(Type, value)");

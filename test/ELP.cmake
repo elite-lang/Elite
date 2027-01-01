@@ -579,6 +579,59 @@ endif()
 elite(0 --lib "${root}/library/compiler/ir.e" -o compiler/ir.elp)
 # The source examples qualify library.compiler.ir to avoid the compiler/ir directory.
 configure_file("${work}/compiler/ir.elp" "${work}/library/compiler/ir.elp" COPYONLY)
+# Ordinary eval opts in through a direct import, including from binary packages.
+elite(0 --lib "${root}/library/compiler/evaluator.e" -o library/compiler/evaluator.elp)
+configure_file("${root}/examples/compiler/eval.e" "${work}/client/eval.e" COPYONLY)
+elite(0 --emit-ir client/eval.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "DirectCallExpr")
+    message(FATAL_ERROR "Expected folded sum calls: ${log}")
+endif()
+# The generator must resolve nested calls using imports visible at the call site.
+file(WRITE "${work}/client/libsum.e" [=[func twice(x: Int) -> Int { return x * 2; }
+func answer(x: Int) -> Int { return twice(x + 1); }
+]=])
+elite(0 --lib client/libsum.e -o arithmetic.elp)
+file(WRITE "${work}/client/eval_scoped.e" [=[func main() -> Int {
+    import library.compiler.evaluator;
+    import arithmetic;
+    return eval(answer(20));
+}
+]=])
+elite(0 --emit-ir client/eval_scoped.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Expected a folded block-local package call: ${log}")
+endif()
+file(WRITE "${work}/client/eval_types.e" [=[import library.compiler.evaluator;
+func valid(x: Int) -> Bool { return x > 3; }
+func yes() -> Bool { return eval(valid(5)); }
+func label() -> String { return eval("hello"); }
+func scale() -> Float64 { return eval(1.5 * 2.0); }
+func main() -> Int { return eval(6 * 7); }
+]=])
+elite(0 --emit-ir client/eval_types.e)
+foreach(result "BoolConstant : Bool true" "StringConstant : String" "FloatConstant : Float64 3")
+    if(NOT log MATCHES "${result}")
+        message(FATAL_ERROR "Missing scalar eval result ${result}: ${log}")
+    endif()
+endforeach()
+file(WRITE "${work}/client/eval_zero.e" [=[import library.compiler.evaluator; func main() -> Int { return eval(1 / 0); }
+]=])
+elite(1 --check client/eval_zero.e)
+if(NOT log MATCHES "ir.elp" OR NOT log MATCHES "division by zero")
+    message(FATAL_ERROR "Expected a diagnostic from the packaged Elite evaluator: ${log}")
+endif()
+# A replacement evaluator cannot pass a residual expression through as a constant.
+file(WRITE "${work}/compiler/evaluator.e" [=[func evaluateBoundIR(input: IRNode) -> IRNode {
+    return input;
+}
+]=])
+file(WRITE "${work}/client/eval_bad.e" [=[import compiler.evaluator; func main() -> Int { return eval(40 + 2); }
+]=])
+elite(1 --check client/eval_bad.e)
+if(NOT log MATCHES "Expected an eval constant of the original type")
+    message(FATAL_ERROR "Expected rejection of residual eval result: ${log}")
+endif()
+file(REMOVE "${work}/compiler/evaluator.e")
 configure_file("${root}/examples/compiler/fold.e" "${work}/client/fold.e" COPYONLY)
 elite(0 --emit-ir client/fold.e)
 if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRInt#")
