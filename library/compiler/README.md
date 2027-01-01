@@ -60,6 +60,10 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 
 `foldIRInt` 从空环境开始，接受 `Int` 常量、一元负号和按位取反、二元运算及直接调用。求值使用 `n.operation`（如 `Add`）、`n.left` 和 `n.right`。`n.op` 仍可读取源码拼写。条件表达式只求选中分支的值，块表达式先保存尾表达式的值，再执行清理。支持四则运算、取余、位运算、移位和扩展语法产生的整数幂。负指数会报错，零次幂为 1。普通 `eval` 仍由宿主编译器处理。
 
+### 枚举直接调用依赖
+
+`let functions = irOf(entry).directCallClosure;` 返回编译期节点数组。使用 `functions.length` 和 `functions[i]` 读取函数声明。下标 0 是传入的声明，保留对函数副本的改写。随后按广度优先、函数体内结构先序的顺序加入首次看到的直接调用目标，按符号身份去重。每个节点保留原有的模块解析环境。外部声明缺少函数体时会报错，遍历计入编译期预算。内建、虚、泛型和间接调用不作为直接依赖展开。
+
 ### 调用帧和控制流
 
 [fold_loop.e](../../examples/compiler/fold_loop.e) 中的 `compute` 调用 `sum(6)`。求值器在 `for` 中跳过 0，依次调用 `twice(1)` 到 `twice(5)` 得到总和 30，再用 `while` 累加 6 次，每次加 2。最终生成的 `main` 直接返回 42。
