@@ -7,7 +7,7 @@ function(check status out err)
     endif()
 endfunction()
 
-set(usage "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file>\n")
+set(usage "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --ast <grammar> <file>\n")
 check(0 "${usage}" "" --help)
 check(0 "Elite bootstrap driver B0\n" "" --version)
 check(2 "" "${usage}")
@@ -73,3 +73,26 @@ parse_case("lexical syntax\nS = Missing" "" 1 "" "${grammar}: invalid or unsuppo
 parse_case("lexical syntax\nS = [z-a]" "" 1 "" "${grammar}: invalid or unsupported grammar\n")
 parse_case("lexical syntax\nS = [a-ca]" "a" 0 "accepted\n" "")
 parse_case("lexical syntax\nS = \"!\" A\nA = A A\nA = \"x\"" "!xxx" 1 "" "${input}:1:2: ambiguous input\n")
+
+# Parse through the same SDF declaration reader as --sdf.
+parse_case("lexical syntax S = [a-z]+ // letters\nS = \"if\" {reject}" "if" 1 "" "${input}:1:3: unexpected input\n")
+parse_case("lexical syntax S = [a-z]+\nS = \"if\" {reject}" "iffy" 0 "accepted\n" "")
+parse_case("lexical syntax\nID = [a-z]+\nS = ID ID\nlexical restrictions\nID -/- [a-z]" "ab" 1 "" "${input}:1:3: unexpected input\n")
+parse_case("lexical syntax\nS = [\\x41-\\x5A]" "Z" 0 "accepted\n" "")
+parse_case("lexical syntax\nN = [0-9]+\ncontext-free syntax\nS = {N \",\"}+" "1,2,3" 0 "accepted\n" "")
+set(operators [=[lexical syntax
+N = [0-9]+
+context-free syntax
+S = N
+S.Add = S "+" S {group Sum, left}
+S.Mul = S "*" S {group Product, left}
+S = "(" S ")" {bracket}
+context-free priorities
+Product > Sum]=])
+parse_case("${operators}" "(1+2)*3+4*5+6" 0 "accepted\n" "")
+
+# Reject import cycles and malformed operator tables before parsing input.
+file(WRITE "${root}/Other.sdf3" "module Other\nimports Test\n")
+file(WRITE "${root}/Test.sdf3" "module Test\nimports Other\ncontext-free start-symbols S\nlexical syntax S = \"x\"\n")
+check(1 "" "${root}/Test.sdf3: invalid or unsupported grammar\n" --parse "${root}/Test.sdf3" "${input}")
+parse_case("${operators}\nSum > Product" "1" 1 "" "${grammar}: invalid or unsupported grammar\n")

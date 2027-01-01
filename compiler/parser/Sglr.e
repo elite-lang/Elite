@@ -3,22 +3,28 @@ import std.bitset;
 
 // Terminals are unsigned bytes. Sort 256 is reserved for the augmented start.
 // Binary rules bound the number of GSS edges visited by each reduction.
+// -1 ends a rule, -2 ends a diagnostic-only path without a reduction.
 struct Rule { let lhs: Int; let first: Int; let second: Int; }
 specialize Rules = std.Vector(Rule);
 specialize Indices = std.Vector(Int);
+
+// Follow restrictions look at the next byte. Rejections apply to the
+// complete reduced span, never to prefixes of a longer identifier.
+struct LexicalFilter { let symbol: Int; let follow: BitSet; let rejected: String; }
+specialize LexicalFilters = std.Vector(LexicalFilter);
+specialize SymbolNames = std.Vector(String);
+struct ParseTable {
+    let rules: Rules;
+    let filters: LexicalFilters;
+    let names: SymbolNames;
+    let layout: Int;
+}
 
 func ruleAt(rules: Rules, index: Int) -> Rule {
     return rules.getOr(index, Rule(-1, -1, -1));
 }
 
 func at(xs: Indices, i: Int) -> Int { return xs.getOr(i, -1); }
-
-@private func includeIndex(xs: Indices, value: Int) -> Bool {
-    for (let i = 0; i < xs.size(); i++) {
-        if (at(xs, i) == value) { return false; }
-    }
-    return xs.push(value);
-}
 
 // Item 3*r+d denotes rule r with the dot at position d.
 @private func afterDot(rules: Rules, item: Int) -> Int {
@@ -33,17 +39,29 @@ struct Automaton {
     let starts: Indices;
     let items: Indices;
     let transitions: Indices;
+    let firstTransition: Indices;
+    let reductionStarts: Indices;
+    let reductions: Indices;
+    let filters: LexicalFilters;
+    let input: StringView;
+    let bySort: Indices;
+    let nextRule: Indices;
+    let firstFilter: Indices;
+    let nextFilter: Indices;
+    let emptyFilter: LexicalFilter;
 }
 
 func lessItem(a: Int, b: Int) -> Bool { return a < b; }
 
 @private func internState(t: Automaton, items: Indices) -> Int {
-    let expanded = makeIndices();
+    let expanded = bitSet(t.bySort.size());
     for (let i = 0; i < items.size(); i++) {
         let sym = afterDot(t.rules, at(items, i));
-        if (sym < 256 || !includeIndex(expanded, sym)) { continue; }
-        for (let j = 1; j < t.rules.size(); j++) {
-            if (ruleAt(t.rules, j).lhs == sym) { includeIndex(items, j * 3); }
+        if (sym < 256 || !expanded.add(sym - 256)) { continue; }
+        // Kernel items have a nonzero dot. Each expanded sort contributes
+        // its zero-dot items once, even for left-recursive productions.
+        for (let j = at(t.bySort, sym - 256); j >= 0; j = at(t.nextRule, j)) {
+            items.push(j * 3);
         }
     }
     items.sortBy(lessItem);
@@ -55,16 +73,25 @@ func lessItem(a: Int, b: Int) -> Bool { return a < b; }
         while (j < items.size() && at(items, j) == at(t.items, start + j)) { j++; }
         if (j == items.size()) { return s; }
     }
-    for (let j = 0; j < items.size(); j++) { t.items.push(at(items, j)); }
+    // Cache completed productions so each frontier pass visits reductions
+    // only, independent of the number of possible shifts in this state.
+    for (let j = 0; j < items.size(); j++) {
+        let item = at(items, j);
+        t.items.push(item);
+        if (item >= 3 && afterDot(t.rules, item) == -1) { t.reductions.push(item / 3); }
+    }
+    t.reductionStarts.push(t.reductions.size());
     t.starts.push(t.items.size());
+    t.firstTransition.push(-1);
     return n;
 }
 
 // Construct LR(0) goto sets lazily. All completed items remain available
 // for reduction even when the same state also permits a shift.
 @private func transition(t: Automaton, state: Int, sym: Int) -> Int {
-    for (let i = 0; i < t.transitions.size(); i += 3) {
-        if (at(t.transitions, i) == state && at(t.transitions, i + 1) == sym) {
+    let head = at(t.firstTransition, state);
+    for (let i = head; i >= 0; i = at(t.transitions, i)) {
+        if (at(t.transitions, i + 1) == sym) {
             return at(t.transitions, i + 2);
         }
     }
@@ -75,7 +102,8 @@ func lessItem(a: Int, b: Int) -> Bool { return a < b; }
     }
     let target = -1;
     if (next.size() > 0) { target = internState(t, next); }
-    t.transitions.push(state);
+    t.firstTransition.set(state, t.transitions.size());
+    t.transitions.push(head);
     t.transitions.push(sym);
     t.transitions.push(target);
     return target;
@@ -153,24 +181,38 @@ func choiceAt(g: StackGraph, i: Int) -> Alternative {
     g.choices.push(Alternative(rule, left, right, -1));
 }
 
+@private func reduceEdge(t: Automaton, g: StackGraph, base: Int, prev: Int,
+                         symbol: Int, id: Int, left: Int, right: Int) -> Void {
+    let begin = at(g.offsets, prev);
+    let end = at(g.offsets, base);
+    for (let k = at(t.firstFilter, symbol - 256); k >= 0; k = at(t.nextFilter, k)) {
+        let filter = t.filters.getOr(k, t.emptyFilter);
+        if (filter.follow.size() > 0) {
+            if (filter.follow.contains(t.input.byteAt(end))) { return; }
+        } else if (end - begin == len(filter.rejected) &&
+                   toString(t.input.subview(begin, end)) == filter.rejected) { return; }
+    }
+    connect(g, base, transition(t, at(g.states, prev), symbol), prev, symbol, id, left, right);
+}
+
 @private func reduceRule(t: Automaton, g: StackGraph, base: Int, node: Int, id: Int) -> Void {
     let r = ruleAt(t.rules, id);
     if (r.first < 0) {
-        connect(g, base, transition(t, at(g.states, node), r.lhs), node, r.lhs, id, -1, -1);
+        reduceEdge(t, g, base, node, r.lhs, id, -1, -1);
         return;
     }
     let i = at(g.heads, node);
     while (i >= 0) {
         let a = linkAt(g, i);
         if (r.second < 0 && a.symbol == r.first) {
-            connect(g, base, transition(t, at(g.states, a.prev), r.lhs), a.prev, r.lhs, id, i, -1);
+            reduceEdge(t, g, base, a.prev, r.lhs, id, i, -1);
         }
         if (a.symbol == r.second) {
             let j = at(g.heads, a.prev);
             while (j >= 0) {
                 let b = linkAt(g, j);
                 if (b.symbol == r.first) {
-                    connect(g, base, transition(t, at(g.states, b.prev), r.lhs), b.prev, r.lhs, id, j, i);
+                    reduceEdge(t, g, base, b.prev, r.lhs, id, j, i);
                 }
                 j = b.sibling;
             }
@@ -184,6 +226,42 @@ struct ParseResult {
     let offset: Int;
     let root: Int;
     let graph: StackGraph;
+    let layout: Int;
+}
+
+// Empty options between layout symbols can move the same whitespace
+// from one side to the other. Compare production identities and terminal
+// offsets, ignoring only layout. Bound work on cyclic nullable forests.
+@private func sameDerivation(parsed: ParseResult, a: Alternative, b: Alternative) -> Bool {
+    if (a.rule != b.rule) { return false; }
+    let todo = makeIndices();
+    todo.push(a.left);
+    todo.push(b.left);
+    todo.push(a.right);
+    todo.push(b.right);
+    let graph = parsed.graph;
+    for (let i = 0; i < todo.size(); i += 2) {
+        let x = at(todo, i);
+        let y = at(todo, i + 1);
+        if (x == y) { continue; }
+        if (x < 0 || y < 0 || i / 4 > graph.links.size()) { return false; }
+        let first = linkAt(graph, x);
+        let second = linkAt(graph, y);
+        if (first.symbol != second.symbol) { return false; }
+        if (first.symbol == parsed.layout) { continue; }
+        if (first.symbol < 256) {
+            if (first.begin != second.begin) { return false; }
+            continue;
+        }
+        let u = choiceAt(graph, first.choices);
+        let v = choiceAt(graph, second.choices);
+        if (u.rule != v.rule) { return false; }
+        todo.push(u.left);
+        todo.push(v.left);
+        todo.push(u.right);
+        todo.push(v.right);
+    }
+    return true;
 }
 
 // Only report alternatives reachable from the accepted root. Cyclic
@@ -197,17 +275,46 @@ func ambiguityOffset(parsed: ParseResult) -> Int {
         let id = at(pending, i);
         if (!seen.add(id)) { continue; }
         let edge = linkAt(parsed.graph, id);
-        let a = choiceAt(parsed.graph, edge.choices);
-        if (a.next >= 0) { return edge.begin; }
-        if (a.left >= 0) { pending.push(a.left); }
-        if (a.right >= 0) { pending.push(a.right); }
+        if (edge.symbol == parsed.layout) { continue; }
+        let first = choiceAt(parsed.graph, edge.choices);
+        let k = edge.choices;
+        while (k >= 0) {
+            let a = choiceAt(parsed.graph, k);
+            if (k != edge.choices && !sameDerivation(parsed, first, a)) { return edge.begin; }
+            if (a.left >= 0) { pending.push(a.left); }
+            if (a.right >= 0) { pending.push(a.right); }
+            k = a.next;
+        }
     }
     return -1;
 }
 
-func parseBytes(rules: Rules, text: String) -> ParseResult {
-    let t = Automaton(rules, makeIndices(), makeIndices(), makeIndices());
+func parseBytes(table: ParseTable, text: String) -> ParseResult {
+    let rules = table.rules;
+    let bySort = makeIndices();
+    let nextRule = makeIndices();
+    let firstFilter = makeIndices();
+    let nextFilter = makeIndices();
+    let emptyFilter = LexicalFilter(-1, bitSet(0), "");
+    for (let i = 0; i < table.names.size(); i++) {
+        bySort.push(-1);
+        firstFilter.push(-1);
+    }
+    for (let i = 0; i < rules.size(); i++) {
+        let sort = ruleAt(rules, i).lhs - 256;
+        nextRule.push(at(bySort, sort));
+        if (i > 0) { bySort.set(sort, i); }
+    }
+    for (let i = 0; i < table.filters.size(); i++) {
+        let filter = table.filters.getOr(i, emptyFilter);
+        nextFilter.push(at(firstFilter, filter.symbol - 256));
+        firstFilter.set(filter.symbol - 256, i);
+    }
+    let t = Automaton(rules, makeIndices(), makeIndices(), makeIndices(), makeIndices(),
+                      makeIndices(), makeIndices(), table.filters, view(text),
+                      bySort, nextRule, firstFilter, nextFilter, emptyFilter);
     t.starts.push(0);
+    t.reductionStarts.push(0);
     let initial = makeIndices();
     initial.push(0);
     let g = StackGraph(makeIndices(), makeIndices(), makeIndices(), makeLinks(), makeAlternatives());
@@ -223,11 +330,8 @@ func parseBytes(rules: Rules, text: String) -> ParseResult {
             before = g.links.size();
             for (let node = base; node < g.states.size(); node++) {
                 let s = at(g.states, node);
-                for (let j = at(t.starts, s); j < at(t.starts, s + 1); j++) {
-                    let item = at(t.items, j);
-                    if (item >= 3 && afterDot(rules, item) < 0) {
-                        reduceRule(t, g, base, node, item / 3);
-                    }
+                for (let j = at(t.reductionStarts, s); j < at(t.reductionStarts, s + 1); j++) {
+                    reduceRule(t, g, base, node, at(t.reductions, j));
                 }
             }
         }
@@ -238,7 +342,7 @@ func parseBytes(rules: Rules, text: String) -> ParseResult {
                 while (i >= 0) {
                     let e = linkAt(g, i);
                     if (e.prev == 0 && e.symbol == ruleAt(rules, 0).first) {
-                        return ParseResult(true, pos, i, g);
+                        return ParseResult(true, pos, i, g, table.layout);
                     }
                     i = e.sibling;
                 }
@@ -247,8 +351,8 @@ func parseBytes(rules: Rules, text: String) -> ParseResult {
                 connect(g, next, target, node, bytes.byteAt(pos), -1, -1, -1);
             }
         }
-        if (next == g.states.size()) { return ParseResult(false, pos, -1, g); }
+        if (next == g.states.size()) { return ParseResult(false, pos, -1, g, table.layout); }
         base = next;
     }
-    return ParseResult(false, len(text), -1, g);
+    return ParseResult(false, len(text), -1, g, table.layout);
 }

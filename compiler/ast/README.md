@@ -1,6 +1,6 @@
 # 自举编译器的 AST
 
-`import compiler.ast;` 让 Elite 程序在运行时构造和改写树。与编译期的 [compiler.model](../../library/compiler/README.md) 分工不同，本模块无需取得宿主的 `Syntax` 对象。当前由调用方提供已识别的节点和字段。解析森林到 AST 的转换尚未接入。
+`import compiler.ast;` 让 Elite 程序在运行时构造和改写树。与编译期的 [compiler.model](../../library/compiler/README.md) 分工不同，本模块无需取得宿主的 `Syntax` 对象。可手工提供节点与字段，也可以用 [implodeElite](Implode.e) 将无歧义的解析森林转换成带有字节区间的树。命令行示例见[自举驱动](../README.md#sglr)。
 
 ## 构造与查询
 

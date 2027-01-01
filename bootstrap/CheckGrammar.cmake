@@ -39,3 +39,15 @@ foreach(text IN ITEMS "context-free syntax\n  E.Bad missing"
     file(WRITE "${input}" "module T\ncontext-free sorts E\ncontext-free start-symbols E\ncontext-free syntax\n E.Ok = \"ok\"\n${text}\n")
     compare("${input}" 1 --link)
 endforeach()
+
+function(compare_tree source)
+    execute_process(COMMAND "${REFERENCE}" "${source}" --ast OUTPUT_VARIABLE expected COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${DRIVER}" --ast "${root}/src/Parser/Elite.sdf3" "${source}"
+        OUTPUT_VARIABLE actual COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT actual STREQUAL expected)
+        message(FATAL_ERROR "${source}: tree mismatch\n${actual}\nExpected\n${expected}")
+    endif()
+endfunction()
+compare_tree("${root}/compiler/main.e")
+file(WRITE "${work}/records.e" "struct Box(T: Type) { let value: T; }\nstruct Row(n: Int) { let key: Int; }")
+compare_tree("${work}/records.e")

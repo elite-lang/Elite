@@ -1,4 +1,6 @@
 #include "SdfModule.h"
+#include "Parser/EliteGrammar.h"
+#include "AST/Print.h"
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -10,6 +12,11 @@ int main(int argc, char** argv) {
     contents << file.rdbuf();
     if (!file || file.bad()) return 2;
     try {
+        if (argc == 3 && std::string_view(argv[2]) == "--ast") {
+            auto parser = Elite::Sdf::eliteParser();
+            std::cout << Elite::AST::print(*parser.parse(contents.str())) << '\n';
+            return 0;
+        }
         auto m = Elite::Sdf::readModule({argv[1], contents.str()});
         if (argc == 3) {
             Elite::Sdf::Grammar grammar;

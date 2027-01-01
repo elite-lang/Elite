@@ -17,7 +17,7 @@
 | B1 已实现 | [source](../../compiler/source/) 源文件、位置和诊断 | 同一字节区间可还原文件、行列和源码片段，覆盖空文件、换行、UTF-8 和文件末尾 |
 | B2 源码包已实现 | [包加载与导入解析](../../compiler/package/Loader.e) | 复用[源码扫描示例](../../examples/stdlib/sources.e)，按 P0b 与 [C++ 加载器](../../src/Translater/SourcePackages.cpp)对照文件顺序、依赖和失败位置 |
 | B3 单模块读取已实现 | [SDF 读取器](../../compiler/grammar/Reader.e) | 读取 [Elite.sdf3](../../src/Parser/Elite.sdf3) 和库文法，与 [Sdf.cpp](../../src/Parser/Sdf.cpp) 对照产生式、优先级、限制及无效输入诊断 |
-| B4 | `grammar/` 解析表与 `parser/` SGLR、恢复 | 文法与源文件组合相同，接受、拒绝、歧义和错误恢复位置可对照 |
+| B4 部分实现 | `grammar/` 解析表与 `parser/` SGLR、恢复 | 文法与源文件组合相同，接受、拒绝、歧义和错误恢复位置可对照 |
 | B5 部分实现 | [AST 节点、Schema、语法树构造和改写](#bootstrap-ast) | 通过 AST 黄金测试，保留源码区间、绑定和展开来源，记录重复解析的峰值内存 |
 | B6 | `sema/` 名称解析、类型、推断和约束 | 对照符号可见性、重载选择和类型错误，覆盖跨包调用 |
 | B7 | `eval/` 编译期求值、特化和扩展执行 | 从源码重建并运行 Variant、OO、Result 规则，验证组合导入和失败诊断 |
@@ -92,7 +92,7 @@ B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 
 
 [Elite AST 模块](../../compiler/ast/README.md)可单独用 Stage 0 编译。当前从 `EliteNodes.def` 生成 86 个内建节点的字段描述，运行时检查类别、具体种类、字段顺序、数量和引用域。使用两组向量存储节点及连续字段值，保留文件编号和字节区间。相同节点在两个位置出现时，按路径改写可以保留另一处的绑定。代价是改写大列表要复制所在节点的字段，旧版本也会保留到整棵树释放。
 
-`BootstrapAstSchema` 在有 Python 3 时检查生成物。`BootstrapAst` 在 JIT 与原生构建下把手工构造的两棵调用树与 [access.golden](../../test/golden/access.golden) 对照，另测非法字段、共享子树和 600 层路径改写。改写前身编号只描述树内版本。接下来还需对接 B1 文件表与 B4 解析结果，支持扩展 Schema、绑定与生成来源映射，扩大黄金用例覆盖，并测量重复解析时的峰值内存。
+`BootstrapAstSchema` 在有 Python 3 时检查生成物。`BootstrapAst` 在 JIT 与原生构建下把手工构造的两棵调用树与 [access.golden](../../test/golden/access.golden) 对照，另测非法字段、共享子树和 600 层路径改写。改写前身编号只描述树内版本。[解析森林转换](../../compiler/ast/Implode.e)已接入命令行，`BootstrapParsedAst` 对照已有 AST 黄金样例，包括 Power 扩展。后续需完善多文件来源、扩展 Schema、绑定与生成来源映射，并测量重复解析时的峰值内存。
 
 ## P0a 后续进展
 
