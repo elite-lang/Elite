@@ -13,18 +13,24 @@
 
 | 里程碑 | 交付物 | 通过条件 |
 |---|---|---|
-| B0 | `compiler/main.e` 与构建入口 | Stage 0 能构建独立可执行文件，在仓库外启动并报告参数错误 |
-| B1 | `source/` 源文件、位置和诊断 | 同一字节区间可还原文件、行列和源码片段，覆盖空文件、换行、UTF-8 和文件末尾 |
-| B2 | `package/` 包加载与导入解析 | 复用[源码扫描示例](../../examples/stdlib/sources.e)，按 P0b 与 [C++ 加载器](../../src/Translater/SourcePackages.cpp)对照文件顺序、依赖和失败位置 |
-| B3 | `grammar/` SDF 读取器 | 读取 [Elite.sdf3](../../src/Parser/Elite.sdf3) 和库文法，与 [Sdf.cpp](../../src/Parser/Sdf.cpp) 对照产生式、优先级、限制及无效输入诊断 |
+| B0 已实现 | [入口](../../compiler/main.e)与[构建说明](../../compiler/README.md) | Stage 0 能构建独立可执行文件，在仓库外启动并报告参数错误 |
+| B1 已实现 | [source](../../compiler/source/) 源文件、位置和诊断 | 同一字节区间可还原文件、行列和源码片段，覆盖空文件、换行、UTF-8 和文件末尾 |
+| B2 源码包已实现 | [包加载与导入解析](../../compiler/package/Loader.e) | 复用[源码扫描示例](../../examples/stdlib/sources.e)，按 P0b 与 [C++ 加载器](../../src/Translater/SourcePackages.cpp)对照文件顺序、依赖和失败位置 |
+| B3 单模块读取已实现 | [SDF 读取器](../../compiler/grammar/Reader.e) | 读取 [Elite.sdf3](../../src/Parser/Elite.sdf3) 和库文法，与 [Sdf.cpp](../../src/Parser/Sdf.cpp) 对照产生式、优先级、限制及无效输入诊断 |
 | B4 | `grammar/` 解析表与 `parser/` SGLR、恢复 | 文法与源文件组合相同，接受、拒绝、歧义和错误恢复位置可对照 |
-| B5 | `ast/` 节点、Schema、语法树构造和改写 | 通过 AST 黄金测试，保留源码区间、绑定和展开来源，记录重复解析的峰值内存 |
+| B5 部分实现 | [AST 节点、Schema、语法树构造和改写](#bootstrap-ast) | 通过 AST 黄金测试，保留源码区间、绑定和展开来源，记录重复解析的峰值内存 |
 | B6 | `sema/` 名称解析、类型、推断和约束 | 对照符号可见性、重载选择和类型错误，覆盖跨包调用 |
 | B7 | `eval/` 编译期求值、特化和扩展执行 | 从源码重建并运行 Variant、OO、Result 规则，验证组合导入和失败诊断 |
 | B8 | `ir/`、`analysis/` 类型化 IR 和验证 | 对照规范化 IR 与程序行为，覆盖所有权、分支、短路和各退出路径的清理 |
 | B9 | `codegen/` 与 `driver/` 原生构建 | 独立编译、链接并运行测试程序，覆盖运行库依赖和 C ABI |
 | B10 | 首次自编译 | Stage 1 在找不到 Stage 0 的环境中构建 Stage 2，后者通过编译器测试 |
 | B11 | 固定点验证 | Stage 2 构建 Stage 3，按下文比较两代产物、诊断和程序行为 |
+
+**B8 的独立实验**　[控制流图](../../compiler/ir/flow/Graph.e) 和[验证器](../../compiler/analysis/Flow.e) 先用 Elite 验证局部槽的确定初始化。对每个被读取的槽，从入口搜索尚未写入该槽的路径，在第一次写入处停止。若搜索到读取，便存在未初始化路径。例如循环体内的写入无法保证零次迭代时的退出读取安全。每轮按块去重，处理回边无需展开循环。对 K 个被读槽、B 个块和 E 条边，搜索耗时 O((K+1)(B+E))。后续可与批量位集传播比较。当前仅有手工构图的[正反例](../../bootstrap/Flow.e)，尚需接入前端、对照 Stage 0 并覆盖所有权和退出清理。
+
+**SSA 验证实验**　[指令表](../../compiler/ir/flow/Values.e) 用下标保证单一定义。普通使用要求同块先定义，或定义块支配使用块。对可达图，临时跳过定义块后仍能到达使用块，就找到了绕过定义的路径。每个跨块使用最多遍历一次图，适合小图，后续可用支配树替换。双前驱 phi 必须在块首，按前驱出口检查各自的输入。若统一在汇合块检查，就会误拒绝只在各自分支中定义的值。
+
+**槽到 SSA 的转换**　[buildSSA](../../compiler/analysis/Flow.e) 复用跳过单块的可达性搜索。被断开的集合恰为该块的支配子树，严格支配者中子树最小的就是直接支配者。沿前驱向上走到直接支配者之前可求支配边界。按槽逆向传播活跃性，只有入口仍需旧值的汇合块才插入 phi，并继续计算新定义的边界。先为全部 phi 分配编号，再沿支配树查找每条入边上的定义，可处理循环回边。转换保留块编号，要求所有块可达。当前每个 phi 限两个不同前驱，多路汇合需要扩展输入表示。测试检查具体入边和值，另由独立的可达性验证器检查输出。
 
 **每个模块如何切换**　先让两个实现读取同一份输入，差异缩减成可复现的测试。再通过结构化文件或窄 C ABI 接入实际流水线，明确数据所有权和错误传递。通过对照后切换默认实现。若发现旧实现与语言规则不一致，先用规范和回归用例裁决，避免把旧错误固化。迁移期允许混合构建，验收时列出残留的宿主调用。
 
@@ -77,9 +83,16 @@ ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 ctest --test-dir build -LE bootstrap --parallel 2 --output-on-failure --no-tests=error
 ```
 
-B0 交付后，增加独立驱动构建和仓库外启动测试。
+[BootstrapDriver](../../bootstrap/CheckDriver.cmake) 从仓库外启动 `elite-bootstrap`，验证参数错误、目录枚举、源码位置和 [SGLR 子集](../../compiler/README.md#sglr)。默认用当前 Stage 0 构建，允许通过 `ELITE_BOOTSTRAP_SEED` 指定外部编译器。CI 目前未固定历史种子版本。[BootstrapSourceSpans](../../bootstrap/SourceTest.e) 验证文件编号、行索引、区间还原和越界处理。[BootstrapPackages](../../bootstrap/CheckPackages.cmake) 对照 Stage 0 验证源码包依赖和诊断。[BootstrapGrammar](../../bootstrap/CheckGrammar.cmake) 对照模块声明、词元、字节位置和错误诊断。跨模块文法链接和完整解析表尚待实现。
 
 B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 比较。
+
+<a id="bootstrap-ast"></a>
+## B5 节点模型与改写
+
+[Elite AST 模块](../../compiler/ast/README.md)可单独用 Stage 0 编译。当前从 `EliteNodes.def` 生成 86 个内建节点的字段描述，运行时检查类别、具体种类、字段顺序、数量和引用域。使用两组向量存储节点及连续字段值，保留文件编号和字节区间。相同节点在两个位置出现时，按路径改写可以保留另一处的绑定。代价是改写大列表要复制所在节点的字段，旧版本也会保留到整棵树释放。
+
+`BootstrapAstSchema` 在有 Python 3 时检查生成物。`BootstrapAst` 在 JIT 与原生构建下把手工构造的两棵调用树与 [access.golden](../../test/golden/access.golden) 对照，另测非法字段、共享子树和 600 层路径改写。改写前身编号只描述树内版本。接下来还需对接 B1 文件表与 B4 解析结果，支持扩展 Schema、绑定与生成来源映射，扩大黄金用例覆盖，并测量重复解析时的峰值内存。
 
 ## P0a 后续进展
 
@@ -87,13 +100,13 @@ B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 
 
 首轮扫描之后已合入重载和编译期求值改动，并实现[标准库具名特化](../standard-library.md)。下方计数和差距按原始扫描基线保留。当前 Vector 可存记录，Map、Set 支持有序复合键，Pair、Option、Result 提供具名值类型。验证用例包括 [Token 扩容与独立复制](../../test/fixtures/stdlib/collections.e)、[复合键与错误载荷](../../test/fixtures/stdlib/values.e)和[嵌套集合快照](../../examples/stdlib/snapshots.e)。它们覆盖原计划中的部分数据结构，尚未迁移实际解析器。[Result 传播示例](../../examples/stdlib/results.e)已支持局部初始化时提前返回和错误类型适配。后续仍需为现有 I/O 接口提供更多适配及规模测试。
 
-[工作队列示例](../../examples/stdlib/worklist.e)组合 BitSet、Deque 和 Vector 排序。位集适用于固定字节域，稀疏编号宜用集合。双端队列扩容只搬移槽位。堆排序节省辅助空间，但同键记录的顺序可能改变。生成确定性解析表时，比较器应补齐决定输出顺序的字段。实际 SGLR 迁移和峰值内存验证仍待完成。
+[工作队列示例](../../examples/stdlib/worklist.e)组合 BitSet、Deque 和 Vector 排序。位集适用于固定字节域，稀疏编号宜用集合。双端队列扩容只搬移槽位。堆排序节省辅助空间，但同键记录的顺序可能改变。生成确定性解析表时，比较器应补齐决定输出顺序的字段。完整 Elite 文法的 SGLR 迁移和峰值内存验证仍待完成。
 
 ## P0b 后续进展
 
 [源码扫描示例](../../examples/stdlib/sources.e)已经能用 Elite 从目录快照中选出直接子文件，过滤链接与非源码项，检查规范路径并按确定顺序输出模块名。StringView 可借用原文并记录字节范围，StringBuilder 可在生成最终文本前复用缓冲区。路径、文件操作与目录枚举目前通过[宿主适配层](../../runtime/src/filesystem.cpp)调用 C++ 文件系统库。
 
-仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。实际包加载器仍由 C++ 实现，尚需导入优先级、循环检测和与现有加载器的对照测试。下一步应测量大量目录及重复扫描时的驻留字符串增长。
+仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。Elite 驱动已实现顶层源码导入、路径优先级和循环检测。二进制包和完整语法解析仍依赖 Stage 0。下一步应测量大量目录及重复扫描时的驻留字符串增长。
 
 [命令行与 I/O](../standard-library.md) 已支持用户参数、标准错误和按字节分块读取文本。JIT 用 `--` 隔开编译器和用户参数，Linux 原生构建通过链接器包装入口，保持 Elite 的无参 main。参数越界与合法空串分别报告。文本块复用驻留字符串，限制单次读取量无法限制累计驻留量。后续应以大型源码验证内存开销。
 
