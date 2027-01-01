@@ -67,7 +67,7 @@ import std.strings;
     if (hasObjects(a)) {
         let bodies = scalarLLVM(program, -1);
         if (bodies == "") { eprintln(path + ": cannot emit object bodies"); return 1; }
-        let moduleText = bodies + objectLLVM(a, program, entry);
+        let moduleText = bodies + objectLLVM(objectIR(a), program, entry);
         if (options.command != "--emit-llvm") { return compileText(moduleText, options); }
         if (!print(moduleText)) { return 1; }
         return 0;

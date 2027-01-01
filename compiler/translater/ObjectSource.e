@@ -1,3 +1,4 @@
+import compiler.ir.typed.Objects;
 import compiler.typesystem.inference.Shapes;
 import compiler.ir.flow;
 import compiler.ast.Tree;
@@ -502,4 +503,45 @@ func lowerObjectSource(a: Analysis, files: SourceFiles, program: ScalarProgram) 
         return FlowCheck(false, -1, -1, issue.message, 0);
     }
     return linkEvents(streams, program, helpers);
+}
+
+// A field keeps the same slot in each derived layout. Methods dispatch
+// through the concrete receiver's implementation of the declared name.
+func objectIR(a: Analysis) -> ObjectIR {
+    let t = a.tree;
+    let retain = t.nodes.size() + a.instances.size() + 1;
+    let ir = ObjectIR(makeObjectLayouts(), makeAssigned(), makeNodeRefs(), makeNodeRefs(),
+                      makeDispatchTables(), retain, retain + 1);
+    for (let i = 0; i < a.records.size(); i++) {
+        let owner = a.records.getOr(i, 0);
+        if (kindOf(t, owner) != "OOClassDecl") { continue; }
+        let fields = objectFields(a, owner);
+        ir.fields.put(owner, fields);
+        for (let j = 0; j < fields.size(); j++) {
+            let field = fields.getOr(j, 0);
+            let ty = annotation(t, field, "type");
+            if (representation(a, ty) != ty) { ir.managed.add(field); }
+            ir.getters.put(field, j + 2);
+            ir.setters.put(childOf(t, field, "name"), field);
+        }
+    }
+    for (let i = 0; i < a.records.size(); i++) {
+        let owner = a.records.getOr(i, 0);
+        if (!objectKind(kindOf(t, owner))) { continue; }
+        let body = childOf(t, owner, "body");
+        let members = astNode(t, body);
+        for (let j = 0; j < members.count; j++) {
+            let method = astAt(t, body, j).child;
+            if (kindOf(t, method) != "FunctionDecl") { continue; }
+            let targets = makeNodeRefs();
+            for (let k = 0; k < ir.fields.size(); k++) {
+                let leaf = ir.fields.keyOr(k, 0);
+                if (projectsTo(a, leaf, owner)) {
+                    targets.put(leaf, objectMember(a, leaf, declName(t, method)));
+                }
+            }
+            ir.targets.put(childOf(t, method, "name"), targets);
+        }
+    }
+    return ir;
 }
