@@ -43,8 +43,10 @@ import std.strings;
 @private func printNode(out: StringBuilder, tree: AstTree, id: Int, depth: Int) -> Bool {
     if (depth > 512) { return false; }
     let node = astNode(tree, id);
-    if (node.kind == "" || !out.append("Elite.") || !out.append(node.kind) || !out.append("(")) { return false; }
-    let rule = view(astSchema(node.kind));
+    if (node.kind == "") { return false; }
+    if (!tree.extensions.contains(node.kind) && !out.append("Elite.")) { return false; }
+    if (!out.append(node.kind) || !out.append("(")) { return false; }
+    let rule = view(nodeSchema(tree, node.kind));
     let start = rule.find("|") + 1;
     let pos = start;
     let used = 0;

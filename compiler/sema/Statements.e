@@ -300,11 +300,11 @@ import std.strings;
     }
 }
 
-func checkUnit(a: Analysis, root: Int, visible: Assigned) -> Void {
+func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = false) -> Void {
     let t = a.tree;
     a.imports.put(fileOf(t, root), visible);
     let node = astNode(t, root);
-    let inference = false;
+    let inference = inherited;
     let globals = makeSymbols();
     let ready = makeAssigned();
     // Check file-level data before any function uses it.
@@ -318,7 +318,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned) -> Void {
         if (kind == "StructDecl" || kind == "GenericStructDecl") { checkRecord(s, id); }
         if (a.issues.size() > 0) { return; }
     }
-    inference = false;
+    inference = inherited;
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
         let id = item.child;
@@ -326,6 +326,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned) -> Void {
         if (kind == "ImportDecl") {
             if (textOf(t, id, "path") == "inference") { inference = true; }
         } else if (kind == "FunctionDecl") { checkFunction(a, id, visible, inference, makeTypeArgs()); }
+        else if (kind == "NamespaceDecl") { checkUnit(a, childOf(t, id, "body"), visible, inference); }
         else if (kind != "StructDecl" && kind != "GenericStructDecl" && kind != "ConstDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
         if (a.issues.size() > 0) { return; }
     }
@@ -343,7 +344,7 @@ func checkInstances(a: Analysis) -> Void {
             let id = a.constants.getOr(j, 0);
             local.types.put(id, a.types.getOr(id, ""));
         }
-        let isolated = Analysis(local.captures, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
+        let isolated = Analysis(local.captures, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
                                 a.functions, a.records, a.constants, a.issues);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }

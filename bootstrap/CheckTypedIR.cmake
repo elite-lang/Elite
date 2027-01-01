@@ -230,18 +230,95 @@ func main() -> Int {
 }
 ]=])
 
+check_program(pointer_callback 42 [=[
+struct Pair { let x: Int; let y: Int; }
+struct Task { let pair: *Pair; let run: CFn(*Int, Int); }
+func bump(p: *Int) -> Int { *p = *p + 1; return *p; }
+func apply(t: Task) -> Int {
+    let f = t.run;
+    if (f == null) { return 0; }
+    return f(&t.pair.x) + t.pair.y;
+}
+func main() -> Int {
+    let p = Pair(19, 22);
+    let t = Task(&p, bump);
+    return apply(t);
+}
+]=])
+file(READ "${work}/pointer_callback.ll" callback_ir)
+if(NOT callback_ir MATCHES "call i32 %" OR NOT callback_ir MATCHES "call void @llvm.trap")
+    message(FATAL_ERROR "Expected a guarded indirect call")
+endif()
+
+check_program(pointer_cursor 42 [=[
+struct Pair { let x: Int; let y: Int; }
+struct Cursor { let pos: *Pair; }
+func locate(c: *Cursor, count: *Int) -> *Cursor {
+    *count = *count + 1;
+    return c;
+}
+func main() -> Int {
+    let p = Pair(20, 22);
+    let start = &p;
+    let c = Cursor(start);
+    let calls = 0;
+    let after = (locate(&c, &calls).pos += 1);
+    if (calls != 1 || after != c.pos || Int(start - after) != 0 - 1) { return 1; }
+    let end = c.pos--;
+    if (end != after || c.pos != start) { return 2; }
+    let old = c.pos++;
+    let reset = (c.pos -= Int64(1));
+    if (old != start || reset != start || c.pos != start) { return 3; }
+    let q = 1 + start;
+    let back = q - 1;
+    return back.x + (q + (0 - 1)).y;
+}
+]=])
+file(READ "${work}/pointer_cursor.ll" cursor_ir)
+if(NOT cursor_ir MATCHES "getelementptr %Pair," OR cursor_ir MATCHES "getelementptr inbounds %Pair, ptr [^,]+, i64 ")
+    message(FATAL_ERROR "Pointer offsets require non-inbounds element GEPs")
+endif()
+
+reject(unsupported_stride "Unsupported function body" [=[
+func shift(p: *Float) -> *Float { return p + 1; }
+func main() -> Int { return 0; }
+]=])
+
+reject(closure_signature "Unsupported function signature" [=[
+func invoke(f: Fn(Int, Int)) -> Int { return f(1); }
+func main() -> Int { return 0; }
+]=])
+
 reject(layout "Unsupported record layout" [=[
 struct Bad { let n: Float; }
 func main() -> Int { return 0; }
 ]=])
 
 if(ARCH MATCHES "^(x86_64|amd64|AMD64)$")
+    check_program(large_callback 42 [=[
+struct Big { let x: Int; let y: Int; let z: Int; let w: Int; let n: Int; }
+@c func change(b: Big, flag: Bool) -> Big {
+    let c = b;
+    if (flag) { c.n = c.n + c.x; }
+    return c;
+}
+func invoke(f: CFn(Big, Bool, Big), b: Big) -> Big { return f(b, true); }
+func main() -> Int { return invoke(change, Big(2, 0, 0, 0, 40)).n; }
+]=])
     check_program(record_abi 42 [=[
 struct Flag { let ready: Bool; let value: Int; }
 struct Pair { let x: Int; let y: Int; }
 struct Bits { let x: Bool; let y: Bool; let z: Bool; }
 @c func change(p: Bits) -> Bits { return Bits(p.z, !p.y, p.x); }
 @c func toggle(p: Flag, n: Int) -> Flag { return Flag(!p.ready, p.value + n); }
+@c func step(p: *Pair, n: Int, action: CFn(*Pair, Int)) -> Int {
+    let q = p + n;
+    return action(q) + Int(q - p);
+}
+@c func transform(f: CFn(Pair, *Int, Pair), p: Pair, n: *Int) -> Pair {
+    if (f == null || n == null) { return p; }
+    return f(p, n);
+}
 @c func swap(p: Pair) -> Pair { return Pair(p.y, p.x); }
 func main() -> Int {
     let f = toggle(Flag(false, 37), 3);
@@ -261,11 +338,25 @@ typedef struct { bool x, y, z; } Bits;
 extern Bits change(Bits);
 extern Flag toggle(Flag, int32_t);
 extern Pair swap(Pair);
+extern int32_t step(Pair *, int32_t, int32_t (*)(Pair *));
+static int32_t bump(Pair *p) { return ++p->y; }
+extern Pair transform(Pair (*)(Pair, int32_t *), Pair, int32_t *);
+static Pair adjust(Pair p, int32_t *n) {
+    *n += p.y;
+    return (Pair){p.x + *n, p.y};
+}
 int main(void) {
     Bits bits = change((Bits){true, false, false});
     if (bits.x || !bits.y || !bits.z) return 1;
     Flag a = toggle((Flag){true, -17}, 10);
     Flag b = toggle(a, 49);
+    Pair items[] = {{1, 42}, {2, 0}, {3, 39}};
+    if (step(items, 2, bump) != 42 || items[2].y != 40) return 4;
+    if (step(items + 1, -1, bump) != 42 || items[0].y != 43) return 5;
+    int32_t n = 30;
+    Pair r = transform(adjust, (Pair){7, 5}, &n);
+    if (n != 35 || r.x != 42 || r.y != 5) return 2;
+    if (transform(NULL, r, &n).x != 42 || transform(adjust, r, NULL).y != 5) return 3;
     Pair p = swap((Pair){-123, 789});
     return a.ready || a.value != -7 || !b.ready || b.value != 42 || p.x != 789 || p.y != -123;
 }

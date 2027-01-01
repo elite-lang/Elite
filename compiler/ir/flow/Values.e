@@ -51,3 +51,30 @@ func boolValue(block: Int, literal: Bool) -> Instruction {
 func callValue(block: Int, kind: String, target: Int, args: CallArguments) -> Instruction {
     return Instruction(block, "DirectCall", kind, target, -1, makePhiInputs(), args);
 }
+
+// Only call results cross SSA boundaries as tuples. B6 checks nominal
+// identity. The internal ABI records flattened Int/Bool leaves in order.
+func tupleElement(kind: String, index: Int) -> String {
+    if (index < 0 || index >= len(kind) - 6 || kind[0:6] != "Tuple:") { return ""; }
+    let tag = kind[index + 6:index + 7];
+    if (tag == "I") { return "Int"; }
+    if (tag == "B") { return "Bool"; }
+    return "";
+}
+
+func tupleWidth(kind: String) -> Int {
+    let width = len(kind) - 6;
+    if (width <= 0 || width > 1024) { return 0; }
+    for (let i = 0; i < width; i++) {
+        if (tupleElement(kind, i) == "") { return 0; }
+    }
+    return width;
+}
+
+func packValue(block: Int, kind: String, fields: CallArguments) -> Instruction {
+    return Instruction(block, "Pack", kind, -1, -1, makePhiInputs(), fields);
+}
+
+func extractValue(block: Int, kind: String, source: Int, index: Int) -> Instruction {
+    return Instruction(block, "Extract", kind, source, index, makePhiInputs(), makeCallArguments());
+}

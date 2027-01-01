@@ -176,6 +176,9 @@ func bindRequirements(a: Analysis, root: Int, unit: PackageUnit, graph: PackageG
     let node = astNode(t, root);
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
+        if (kindOf(t, item.child) == "NamespaceDecl") {
+            bindRequirements(a, childOf(t, item.child, "body"), unit, graph);
+        }
         if (kindOf(t, item.child) != "FunctionDecl") { continue; }
         let params = parameters(t, item.child);
         for (let j = 0; j < params.size(); j++) {

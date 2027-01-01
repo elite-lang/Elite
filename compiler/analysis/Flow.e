@@ -149,6 +149,23 @@ func flowValueType(kind: String) -> Bool {
 
 @private func checkInstruction(blocks: FlowBlocks, code: Instructions, types: SlotTypes,
                                id: Int, inst: Instruction, signatures: Signatures) -> String {
+    if (inst.op == "Pack") {
+        let width = tupleWidth(inst.kind);
+        if (width == 0 || inst.arguments.size() != width || inst.inputs.size() != 0 ||
+            inst.left != -1 || inst.right != -1) { return "invalid tuple operands"; }
+        for (let j = 0; j < width; j++) {
+            let arg = inst.arguments.getOr(j, -1);
+            if (!available(blocks, code, arg, inst.block, id)) { return "tuple field unavailable"; }
+            if (types.getOr(arg, "") != tupleElement(inst.kind, j)) { return "tuple field type mismatch"; }
+        }
+        return "";
+    }
+    if (inst.op == "Extract") {
+        if (inst.inputs.size() != 0 || inst.arguments.size() != 0 ||
+            !available(blocks, code, inst.left, inst.block, id)) { return "invalid tuple source"; }
+        if (tupleElement(types.getOr(inst.left, ""), inst.right) != inst.kind) { return "invalid tuple projection"; }
+        return "";
+    }
     if (inst.op == "DirectCall" || inst.op == "Closure" || inst.op == "IndirectCall") {
         if (inst.inputs.size() != 0 || inst.right != -1) { return "invalid call operands"; }
         let expected = makeSlotTypes();
@@ -237,7 +254,7 @@ func verifySSA(blocks: FlowBlocks, code: Instructions, result: String) -> FlowCh
 
 func verifyLinkedSSA(blocks: FlowBlocks, code: Instructions, result: String, signatures: Signatures) -> FlowCheck {
     if (blocks.size() == 0) { return invalidFlow(-1, -1, "missing entry"); }
-    if (!flowValueType(result)) { return invalidFlow(-1, -1, "invalid result type"); }
+    if (!flowValueType(result) && tupleWidth(result) == 0) { return invalidFlow(-1, -1, "invalid result type"); }
     let types = makeSlotTypes();
     let started = bitSet(blocks.size());
     let parameters = true;
@@ -252,7 +269,8 @@ func verifyLinkedSSA(blocks: FlowBlocks, code: Instructions, result: String, sig
         if (inst.op == "phi") {
             if (started.contains(inst.block)) { return invalidFlow(inst.block, i, "late phi"); }
         } else { started.add(inst.block); }
-        if (!flowValueType(inst.kind) || !types.push(inst.kind)) {
+        let aggregate = (inst.op == "Pack" || inst.op == "DirectCall") && tupleWidth(inst.kind) > 0;
+        if ((!flowValueType(inst.kind) && !aggregate) || !types.push(inst.kind)) {
             return invalidFlow(inst.block, i, "invalid value type");
         }
     }

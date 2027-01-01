@@ -1,8 +1,9 @@
 import compiler.analysis;
+import compiler.parser;
+import compiler.implode;
 import compiler.codegen.Scalar;
 import std.fs;
 import compiler.ast.Tree;
-import compiler.grammar;
 import compiler.sema.Model;
 import compiler.sema.Project;
 import compiler.source;
@@ -21,8 +22,9 @@ import std.strings;
         }
         return text;
     }
-    if (inst.op == "DirectCall" || inst.op == "IndirectCall" || inst.op == "Closure") {
-        text = " @" + toString(inst.left);
+    if (inst.op == "Extract") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
+    if (inst.op == "Pack" || inst.op == "DirectCall" || inst.op == "IndirectCall" || inst.op == "Closure") {
+        if (inst.op != "Pack") { text = " @" + toString(inst.left); }
         if (inst.op == "IndirectCall") { text = " %" + toString(inst.left); }
         for (let i = 0; i < inst.arguments.size(); i++) {
             text = text + " %" + toString(inst.arguments.getOr(i, -1));
@@ -54,10 +56,10 @@ import std.strings;
     return 0;
 }
 
-func dumpSourceSSA(grammar: Grammar, grammarPath: String, path: String, llvm: Bool) -> Int {
+func dumpSourceSSA(grammar: LR, bindings: Bindings, path: String, llvm: Bool) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
-    if (analyzeProject(grammar, grammarPath, path, a, files) != 0) { return 1; }
+    if (analyzeProject(grammar, bindings, path, a, files) != 0) { return 1; }
     let program = scalarProgram();
     let check = lowerSource(a, files, program);
     if (!check.ok) {

@@ -57,6 +57,92 @@ function(compare source expected)
 endfunction()
 
 compare([=[
+struct Point { let x: Int; let y: Int; }
+struct Item { let pt: Point; let active: Bool; }
+func make(n: Int) -> Item {
+    if (n < 0) { return Item(Point(1, 2), false); }
+    return Item(Point(n, n + 2), true);
+}
+func relay(n: Int) -> Item {
+    if (n == 20) { return make(n); }
+    return relay(n + 1);
+}
+func total(p: Item) -> Int {
+    if (p.active) { return p.pt.x + p.pt.y; }
+    return 0;
+}
+func main() -> Int { return total(relay(17)) + total(make(-1)); }
+]=] 42 "Tuple:IIB = Pack" "Tuple:IIB = DirectCall" "Extract")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func pair(n: Int) -> Pair { return Pair(n, n + 1); }
+func main() -> Int {
+    let n = 1;
+    let a = pair(n++);
+    let b = pair(n++).y;
+    return a.x + a.y + b + n;
+}
+]=] 9 "Tuple:II = Pack" "Tuple:II = DirectCall" "Extract")
+
+compare([=[
+struct Flag { let ok: Bool; }
+func ready(x: Int) -> Flag { return Flag(x > 2); }
+func main() -> Int {
+    let f = ready(0);
+    let n = 0;
+    while (!f.ok) {
+        n++;
+        f = ready(n);
+    }
+    return n;
+}
+]=] 3 "Tuple:B = Pack" "Tuple:B = DirectCall" "Extract")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+struct Item { let pair: Pair; let active: Bool; }
+func sum(a: Item, b: Int) -> Int {
+    if (a.active) { return a.pair.x + a.pair.y + b; }
+    return b;
+}
+func main() -> Int {
+    let a = Item(Pair(10, 20), true);
+    let copy = a;
+    a.pair.x += 2;
+    return sum(copy, a.pair.x);
+}
+]=] 42 "Bool = parameter")
+
+compare([=[
+struct Point { let x: Int; let y: Int; }
+func main() -> Int {
+    let p = Point(1, 2);
+    if (p.x < p.y) { p.x = 40; } else { p.y = 20; }
+    return p.x + p.y;
+}
+]=] 42 "phi")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func main() -> Int {
+    let p = Pair(1, 2);
+    for (let i = 0; i < 5; i++) { p = Pair(p.y, p.x + p.y); }
+    return p.x + p.y;
+}
+]=] 34 "phi")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func sub(p: Pair) -> Int { return p.y - p.x; }
+func main() -> Int {
+    let n = 0;
+    let v = Pair(n++, n++).x;
+    return n * 10 + sub(Pair(n++, n++)) + v;
+}
+]=] 21 "DirectCall")
+
+compare([=[
 func main() -> Int {
     let total = 0;
     for (let i = 0; i < 7; i++) {
@@ -131,6 +217,10 @@ function(reject source expected)
         message(FATAL_ERROR "Expected ${expected} with no partial output, got ${status} ${ir} ${error}")
     endif()
 endfunction()
+reject("struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }" "Field assignment requires a mutable local")
+reject("struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; return p.x; }" "Field assignment type mismatch")
+reject("struct P { let x: Int64; } func main() -> Int { let p = P(1); return 1; }" "Expected Int, Bool or nonempty plain record")
+reject("func main() -> Int { if (2147483648 > 2147483647) { return 1; } return 0; }" "Expected Int, Bool or nonempty plain record")
 reject("func main() -> Int { return true; }" "Return type mismatch")
 reject("func main() -> Int { return 12 / 2; }" "Unsupported scalar operator")
 reject("func main() -> Int { let x: Int; x = 7; return x; }" "Scalar locals require")
@@ -209,3 +299,15 @@ reject_llvm("cannot emit LLVM IR")
 # Even an unused function parameter must not silently become i32.
 file(WRITE "${path}" "func ignore(f: Fn(Int, Int)) -> Int { return 1; } func main() -> Int { return 0; }")
 reject_llvm("cannot emit LLVM IR")
+
+# A tuple result and an escaping closure have independent snapshot lifetimes.
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func pair(n: Int) -> Pair { return Pair(n, 2); }
+func add(n: Int) -> Fn(Int, Int) { return (x: Int) => x + n; }
+func main() -> Int {
+    let f = add(10);
+    let p = pair(30);
+    return f(p.x) + p.y;
+}
+]=] 42 SSA_ONLY "Tuple:II = Pack" "Extract" "Closure" "IndirectCall")
