@@ -20,6 +20,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
     if (count > 0) { return "<" + toString(count) + " x ptr>"; }
     if (kind == "String" || kind == "Array") { return "ptr"; }
     if (kind == "Bool") { return "i1"; }
+    if (kind == "Void") { return "void"; }
     let width = tupleWidth(kind);
     if (width == 0) { return "i32"; }
     let text = stringBuilder();
@@ -42,6 +43,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
     if (inst.op == "int" || inst.op == "bool") { return toString(inst.left); }
     if (inst.op == "int64") { return wideText(UInt64(wideLiteral(inst))); }
     if (inst.op == "string") { return "@.str." + toString(inst.left); }
+    if (inst.op == "null") { return "null"; }
     return "%v" + toString(id);
 }
 
@@ -164,7 +166,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
 
 @private func instruction(out: StringBuilder, f: ScalarFlow, id: Int, entry: Int, program: ScalarProgram, owner: Int) -> Bool {
     let inst = f.code.getOr(id, intValue(-1, 0));
-    if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool" || inst.op == "string" || inst.op == "int64") { return true; }
+    if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool" || inst.op == "string" || inst.op == "int64" || inst.op == "null") { return true; }
     let result = "%v" + toString(id);
     if (inst.op == "Alloca") { return true; }
     if (inst.op == "Store") {
@@ -269,7 +271,8 @@ func scalarFunctionPointer(kind: String) -> Bool {
     let indirectFn = inst.op == "IndirectCall" && startsWith(lhs.kind, "Fn(");
     if (indirectFn && !out.append("  " + tmp + ".code = extractvalue " + typed(f, inst.left) + ", 0\n" +
         "  " + tmp + ".env = extractvalue " + typed(f, inst.left) + ", 1\n")) { return false; }
-    if (!out.append(dest)) { return false; }
+    if (inst.kind != "Void" && !out.append(dest)) { return false; }
+    if (inst.kind == "Void" && !out.append("  ")) { return false; }
     if (inst.op == "Extract") {
         return out.append("extractvalue " + typed(f, inst.left) + ", " + toString(inst.right) + "\n");
     }
@@ -306,7 +309,8 @@ func scalarFunctionPointer(kind: String) -> Bool {
                 return out.append("select i1 true, ptr " + target + ", ptr null\n");
             }
         }
-        if (!out.append("call " + llvmType(inst.kind) + " " + signature + target + "(")) { return false; }
+        if (inst.kind == "Void" && !out.append("call void " + signature + target + "(")) { return false; }
+        if (inst.kind != "Void" && !out.append("call " + llvmType(inst.kind) + " " + signature + target + "(")) { return false; }
         if (indirectFn && !out.append("ptr " + tmp + ".env")) { return false; }
         for (let i = 0; i < inst.arguments.size(); i++) {
             if ((i > 0 || indirectFn) && !out.append(", ")) { return false; }
@@ -324,7 +328,10 @@ func scalarFunctionPointer(kind: String) -> Bool {
 
 @private func terminator(out: StringBuilder, f: ScalarFlow, block: Block) -> Bool {
     if (block.op == "trap") { return out.append("  call void @llvm.trap()\n  unreachable\n"); }
-    if (block.op == "return") { return out.append("  ret " + typed(f, block.operand) + "\n"); }
+    if (block.op == "return") {
+        if (block.operand < 0) { return out.append("  ret void\n"); }
+        return out.append("  ret " + typed(f, block.operand) + "\n");
+    }
     if (block.op == "jump") { return out.append("  br label %b" + toString(block.first) + "\n"); }
     return block.op == "branch" && out.append("  br " + typed(f, block.operand) +
         ", label %b" + toString(block.first) + ", label %b" + toString(block.second) + "\n");
@@ -366,7 +373,9 @@ specialize BlockValues = std.Vector(FlowQueue);
         if (i == 0) {
             for (let j = 0; j < f.code.size(); j++) {
                 let local = f.code.getOr(j, intValue(-1, 0));
-                if (local.op == "Alloca" && !out.append("  %v" + toString(j) +
+                if (local.op == "Alloca" && local.kind == "*P" && !out.append("  %v" + toString(j) +
+                    " = alloca ptr\n")) { return false; }
+                if (local.op == "Alloca" && local.kind != "*P" && !out.append("  %v" + toString(j) +
                     " = alloca i32, i32 " + toString(len(local.kind) - 1) + "\n")) { return false; }
             }
         }

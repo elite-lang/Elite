@@ -241,21 +241,58 @@ import std.strings;
     }
     if (kind == "MatchStmt") { return checkMatch(s, id); }
     if (kind == "IfStmt") { return branch(s, id); }
-    if (kind == "WhileStmt" || kind == "ForStmt") {
+    if (kind == "WhileStmt" || kind == "ForStmt" || kind == "DoWhileStmt" || kind == "DoUntilStmt") {
         let base = s.locals.size();
         if (kind == "ForStmt") { statement(s, childOf(t, id, "init"), base); }
-        condition(s, childOf(t, id, "condition"));
+        let post = kind == "DoWhileStmt" || kind == "DoUntilStmt";
+        if (!post) { condition(s, childOf(t, id, "condition")); }
         let body = nested(s, s.assigned.clone(), s.inference, s.loops + 1);
         statement(body, childOf(t, id, "body"), s.locals.size());
         if (kind == "ForStmt") { inferExpr(body, childOf(t, id, "step")); }
+        if (post) { condition(s, childOf(t, id, "condition")); }
         popLocals(s, base);
-        return false;
+        return post && returnsAlways(t, childOf(t, id, "body"));
     }
     if (kind == "BreakStmt" || kind == "ContinueStmt") {
         if (s.loops == 0) { reject(s, id, "Loop control outside loop"); }
         return true;
     }
     reject(s, id, "Unsupported statement: " + kind);
+    return false;
+}
+
+// Break and continue leave a post-tested loop, so they do not satisfy a missing return.
+@private func returnsAlways(t: AstTree, id: Int) -> Bool {
+    if (id == 0) { return false; }
+    let kind = kindOf(t, id);
+    if (kind == "ReturnStmt") { return true; }
+    if (kind == "Block") {
+        let node = astNode(t, id);
+        let stops = false;
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(t, id, i);
+            if (returnsAlways(t, item.child)) { stops = true; }
+        }
+        return stops;
+    }
+    if (kind == "IfStmt") {
+        let other = childOf(t, id, "elseBranch");
+        return other != 0 && returnsAlways(t, childOf(t, id, "thenBranch")) && returnsAlways(t, other);
+    }
+    if (kind == "DoWhileStmt" || kind == "DoUntilStmt") {
+        return returnsAlways(t, childOf(t, id, "body"));
+    }
+    if (kind == "MatchStmt") {
+        let node = astNode(t, id);
+        let arms = 0;
+        for (let i = 0; i < node.count; i++) {
+            let arm = astAt(t, id, i);
+            if (arm.field != "arms") { continue; }
+            arms++;
+            if (!returnsAlways(t, childOf(t, arm.child, "body"))) { return false; }
+        }
+        return arms > 0;
+    }
     return false;
 }
 

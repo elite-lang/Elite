@@ -129,6 +129,25 @@ import std.strings;
     return annotation(t, selected, "result");
 }
 
+@private func unaryResult(s: Scope, id: Int, op: String, x: String) -> String {
+    let a = s.analysis;
+    let t = a.tree;
+    let selected = 0;
+    let tied = false;
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (declName(t, fn) != op || !visibleDecl(s, fn) || hasModifier(t, fn, "comptime")) { continue; }
+        let params = parameters(t, fn);
+        if (params.size() != 1 || annotation(t, params.getOr(0, 0), "type") != x) { continue; }
+        if (selected != 0 && fileOf(t, selected) == s.unit && fileOf(t, fn) != s.unit) { continue; }
+        tied = selected != 0 && (fileOf(t, selected) == s.unit) == (fileOf(t, fn) == s.unit);
+        selected = fn;
+    }
+    if (selected == 0 || tied) { return ""; }
+    if (id != 0) { a.bindings.put(id, selected); }
+    return annotation(t, selected, "result");
+}
+
 @private func capability(s: Scope, ty: String, id: Int, kind: String, name: String) -> String {
     if (kind == "Operator") { return binaryResult(s, 0, name, ty, ty); }
     if (kind == "Member") { return fieldType(s, 0, ty, name); }
@@ -246,7 +265,7 @@ import std.strings;
 @private func inferArgument(s: Scope, arg: Int) -> Void {
     let a = s.analysis;
     let kind = kindOf(a.tree, arg);
-    if (kind == "LambdaExpr") { return; }
+    if (kind == "LambdaExpr" || kind == "NullLiteral") { return; }
     if (kind != "CallExpr" || !s.inference) { inferExpr(s, arg); return; }
     let nested = Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
                           a.bindings, a.functions, a.records, a.layouts, a.constants, makeIssues());
@@ -397,7 +416,11 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
             continue;
         }
         let actual = a.types.getOr(arg, "");
-        if (pendingCall(a, arg)) {
+        if (kindOf(t, arg) == "NullLiteral") {
+            if (pointerBase(target) == "") { return bad; }
+            if (unique) { actual = inferExpected(s, arg, target); }
+            else { actual = target; }
+        } else if (pendingCall(a, arg)) {
             // A unique callee can commit immediately. Replaying its entire
             // argument tree at every level would be exponential for id(id(...)).
             if (unique) { actual = inferExpected(s, arg, target); }
@@ -876,7 +899,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     let builtin = name == "len" || numericWidth(canonicalType(name)) > 0 || record != 0;
     for (let i = 0; i < args.size(); i++) {
         let arg = args.getOr(i, 0);
-        if (!builtin && kindOf(t, arg) == "NamedArg") {
+        if ((record != 0 || !builtin) && kindOf(t, arg) == "NamedArg") {
             named = true;
             let label = textOf(t, arg, "name");
             for (let j = 0; j < i; j++) {
@@ -886,6 +909,8 @@ func typeOperand(s: Scope, id: Int) -> String {
                 }
             }
             arg = childOf(t, arg, "value");
+        } else if (named && record != 0) {
+            return reject(s, arg, "Positional argument after named argument");
         }
         if (builtin) { inferExpr(s, arg); }
         else { inferArgument(s, arg); }
@@ -912,6 +937,19 @@ func typeOperand(s: Scope, id: Int) -> String {
         for (let i = 0; i < fields.count; i++) {
             let field = astAt(t, body, i);
             let arg = args.getOr(i, 0);
+            if (named) {
+                arg = 0;
+                for (let j = 0; j < args.size(); j++) {
+                    let item = args.getOr(j, 0);
+                    if (kindOf(t, item) == "NamedArg" && textOf(t, item, "name") == declName(t, field.child)) {
+                        arg = childOf(t, item, "value");
+                        break;
+                    }
+                }
+                if (arg == 0) { return reject(s, id, "Missing argument: " + declName(t, field.child)); }
+            } else if (kindOf(t, arg) == "NamedArg") {
+                return reject(s, arg, "Positional argument after named argument");
+            }
             requireType(s, arg, a.types.getOr(arg, ""), recordField(t, layout, field.child), "Argument type mismatch: " + declName(t, field.child));
         }
         a.bindings.put(callee, record);
@@ -971,7 +1009,9 @@ func typeOperand(s: Scope, id: Int) -> String {
         let formal = signatureType(a, selectedParams.getOr(i, 0), "type");
         if (formal == "Type" && !a.names.metadata.contains(selected)) { continue; }
         let arg = selectedArgs.getOr(used, 0);
-        if (kindOf(t, arg) == "LambdaExpr" || cSignature(formal) || pendingCall(a, arg)) { inferExpected(s, arg, applyTypes(instance, formal)); }
+        if (kindOf(t, arg) == "LambdaExpr" || kindOf(t, arg) == "NullLiteral" || cSignature(formal) || pendingCall(a, arg)) {
+            inferExpected(s, arg, applyTypes(instance, formal));
+        }
         used++;
     }
     return bindFunction(s, callee, selected, instance, result);
@@ -1340,6 +1380,10 @@ func typeOperand(s: Scope, id: Int) -> String {
     }
     if (kind == "WideIntLiteral") { return "UInt64"; }
     if (kind == "BoolLiteral") { return "Bool"; }
+    if (kind == "NullLiteral") {
+        if (pointerBase(expected) != "") { return expected; }
+        return reject(s, id, "Expected pointer type");
+    }
     if (kind == "StringLiteral") { return "String"; }
     if (kind == "FloatLiteral") {
         if (expected == "Float32") { return expected; }
@@ -1489,7 +1533,14 @@ func typeOperand(s: Scope, id: Int) -> String {
             s.analysis.types.put(right, "Type");
             return "Bool";
         }
-        let x = inferExpr(s, left);
+        let x = "";
+        let y = "";
+        if (kindOf(t, left) == "NullLiteral") {
+            y = inferExpr(s, right);
+            x = inferExpected(s, left, y);
+        } else {
+            x = inferExpr(s, left);
+        }
         let rhs = s;
         if (op == "&&" || op == "||") {
             let always = false;
@@ -1499,7 +1550,10 @@ func typeOperand(s: Scope, id: Int) -> String {
             }
             if (!always) { rhs = conditionalScope(s); }
         }
-        let y = inferExpr(rhs, right);
+        if (y == "") {
+            if (kindOf(t, right) == "NullLiteral") { y = inferExpected(rhs, right, x); }
+            else { y = inferExpr(rhs, right); }
+        }
         if (kindOf(t, left) == "IntLiteral" && argumentCost(s, left, x, y) == 1) { x = y; }
         if (kindOf(t, right) == "IntLiteral" && argumentCost(s, right, y, x) == 1) { y = x; }
         let result = binaryResult(s, id, op, x, y);
@@ -1560,6 +1614,8 @@ func typeOperand(s: Scope, id: Int) -> String {
                 if (kindOf(t, decl) == "VarDecl" && kindOf(t, childOf(t, decl, "type")) != "ConstType") { return ty; }
             }
         }
+        let overloaded = unaryResult(s, id, op, ty);
+        if (overloaded != "") { return overloaded; }
         return reject(s, id, "Invalid operand for " + op);
     }
     return reject(s, id, "Unsupported expression: " + kind);
