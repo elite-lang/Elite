@@ -3200,12 +3200,18 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
     std::vector<Insertion> insertions;
     std::vector<std::string> stack;
     std::function<void(const std::string&)> visit = [&](const std::string& name) {
-        if (modules.contains(name)) return;
-        if (scopes.contains(name)) {
+        const int state = io && io->visit ? io->visit(name, false)
+                        : modules.contains(name) ? 1 : scopes.contains(name) ? -1 : 0;
+        if (state == 1) {
+            if (!modules.contains(name)) throw std::logic_error("Unfinished import: " + name);
+            return;
+        }
+        if (state == -1) {
             std::string chain;
             for (const auto& item : stack) chain += item + " -> ";
             throw std::invalid_argument("Import cycle: " + chain + name);
         }
+        if (state != 0 || scopes.contains(name)) throw std::logic_error("Invalid import state: " + name);
         stack.push_back(name);
         auto root = A::Syntax(load(name));
         const auto& symbol = ctx.create<I::ModuleSymbol>({}, name);
@@ -3306,6 +3312,7 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
         } catch (const std::invalid_argument& error) {
             throw std::invalid_argument(name + ": " + error.what());
         }
+        if (io && io->visit) io->visit(name, true);
         stack.pop_back();
     };
     for (const auto& entry : entries) visit(entry);

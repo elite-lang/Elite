@@ -77,17 +77,39 @@ fs::path importRoot(const fs::path& entry) {
 }
 
 IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry,
-                                   const Sdf::Grammar::Parser& parser, ELP::Package* output) {
+                                   const Sdf::Grammar::Parser& parser, ELP::Package* output, const SourceLoader* loader) {
     auto path = fs::canonical(entry);
     auto directory = fs::is_directory(path) ? path : path.parent_path();
-    auto root = importRoot(path);
+    auto root = loader ? loader->root : importRoot(path);
+    auto read = [&](const fs::path& file) {
+        return loader ? loader->read(file) : readFile(file);
+    };
+    auto extensionsIn = [&](const fs::path& dir) {
+        if (!loader) return grammars(dir);
+        Sdf::Extensions result;
+        for (auto& file : loader->files(dir, ".sdf3"))
+            result.emplace(file.filename().string(), read(file));
+        return result;
+    };
+    auto members = [&](const fs::path& target) {
+        if (!loader) return sources(root, target);
+        IRTranslate::Units units;
+        for (auto& file : loader->files(target, ".e")) {
+            auto relative = file.lexically_relative(root);
+            if (relative.empty() || *relative.begin() == "..")
+                throw std::invalid_argument("Source outside import root: " + file.string());
+            units.push_back(relative.generic_string());
+        }
+        if (units.empty()) throw std::invalid_argument("No .e files in " + target.string());
+        return units;
+    };
     auto packageParent = directory == root ? root : directory.parent_path();
     IRTranslate::Units entries;
     auto publishing = [&](const std::string& unit) {
         return output && std::binary_search(entries.begin(), entries.end(), unit);
     };
     if (output && fs::is_directory(path)) {
-        auto extensions = grammars(path);
+        auto extensions = extensionsIn(path);
         if (!extensions.empty()) {
             // Validate the exported grammar and constructor bindings before publication.
             Sdf::parseSource(parser, "import validation;", root, path, extensions);
@@ -97,7 +119,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             output->add("grammar/" + name, {1, true, std::move(text)});
     }
 
-    entries = sources(root, path);
+    entries = members(path);
 
     // Archive units use virtual names and never need extraction to disk.
     std::set<std::string> ownershipProviders;
@@ -111,20 +133,27 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         return packages.emplace(file, std::move(package)).first->second;
     };
     auto locate = [&](const std::string& unit, const std::string& name) -> fs::path {
-        static const std::regex valid(R"([a-zA-Z_][a-zA-Z_0-9]*(\.[a-zA-Z_][a-zA-Z_0-9]*)*)");
-        if (!std::regex_match(name, valid))
-            throw std::invalid_argument(unit + ": invalid import " + name);
-        auto relative = name;
-        std::replace(relative.begin(), relative.end(), '.', '/');
         auto local = owners.contains(unit) ? owners.at(unit).parent_path() : (root / unit).parent_path();
-        for (const auto& base : Imports::searchPaths(root, local, packageParent, name)) {
-            for (auto suffix : {".e", "", ".elp"}) {
-                auto file = base / (relative + suffix);
-                if (*suffix ? !fs::is_regular_file(file) : !fs::is_directory(file)) continue;
-                auto resolved = fs::canonical(file);
-                if (*resolved.lexically_relative(root).begin() == "..")
-                    throw std::invalid_argument("Package outside import root: " + name);
-                return resolved;
+        if (loader) {
+            auto result = loader->locate(local, packageParent, name);
+            if (result == "!invalid") throw std::invalid_argument(unit + ": invalid import " + name);
+            if (result == "!outside") throw std::invalid_argument("Package outside import root: " + name);
+            if (!result.empty()) return result;
+        } else {
+            static const std::regex valid(R"([a-zA-Z_][a-zA-Z_0-9]*(\.[a-zA-Z_][a-zA-Z_0-9]*)*)");
+            if (!std::regex_match(name, valid))
+                throw std::invalid_argument(unit + ": invalid import " + name);
+            auto relative = name;
+            std::replace(relative.begin(), relative.end(), '.', '/');
+            for (const auto& base : Imports::searchPaths(root, local, packageParent, name)) {
+                for (auto suffix : {".e", "", ".elp"}) {
+                    auto file = base / (relative + suffix);
+                    if (*suffix ? !fs::is_regular_file(file) : !fs::is_directory(file)) continue;
+                    auto resolved = fs::canonical(file);
+                    if (*resolved.lexically_relative(root).begin() == "..")
+                        throw std::invalid_argument("Package outside import root: " + name);
+                    return resolved;
+                }
             }
         }
         if (name == "std" || standardLibrary.contains(name)) return {};
@@ -139,7 +168,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
                 if (package.find("ast/" + name)) return package.unit(name, parser.astRegistry());
                 return parser.astRegistry().make("Elite.Program", AST::Fields(1));
             }
-            auto text = readFile(root / unit);
+            auto text = read(root / unit);
             Sdf::Extensions extensions;
             for (const auto& [name, offset] : Sdf::packageImportSites(text)) {
                 fs::path file;
@@ -156,7 +185,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
                     for (const auto& key : package.grammars())
                         extensions.emplace(file.string() + "/" + key, package.find("grammar/" + key)->bytes);
                 } else if (fs::is_directory(file)) {
-                    for (auto& [key, source] : grammars(file))
+                    for (auto& [key, source] : extensionsIn(file))
                         extensions.emplace((file / key).string(), std::move(source));
                 }
             }
@@ -196,8 +225,8 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         if (publishing(unit) && !publishing(file.lexically_relative(root).generic_string()) && !output->find("import/" + name))
             output->add("import/" + name, {1, true, {}});
         if (file.extension() != ".elp") {
-            auto units = sources(root, file);
-            if (fs::is_directory(file) && requestsOwnership(grammars(file)))
+            auto units = members(file);
+            if (fs::is_directory(file) && requestsOwnership(extensionsIn(file)))
                 ownershipProviders.insert(units.begin(), units.end());
             return units;
         }
@@ -288,6 +317,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             throw std::invalid_argument(unit + ": " + e.what());
         }
     };
+    if (loader) io.visit = loader->visit;
     io.publishing = publishing;
     io.loadIR = [&](const std::string& unit) -> std::string_view {
         if (!owners.contains(unit)) return {};

@@ -1,0 +1,94 @@
+import std.fs;
+import std.io;
+import std.strings;
+
+func projectRoot(entry: String) -> String {
+    let directory = entry;
+    if (!isDirectory(entry)) { directory = parentPath(entry); }
+    let base = directory;
+    while (!isFile(joinPath(base, ".elite-root"))) {
+        let parent = parentPath(base);
+        if (parent == base) { return parentPath(directory); }
+        base = parent;
+    }
+    return base;
+}
+
+// The host consumes each chunk before the next read. Empty files are valid.
+func readSource(path: String, context: *Void, emit: CFn(*Void, String, Int)) -> Int {
+    let file = openRead(path);
+    let chunk = file.readChunk(65536);
+    while (!chunk.eof) {
+        if (!chunk.ok || emit(context, chunk.text) != 0) { return 1; }
+        chunk = file.readChunk(65536);
+    }
+    if (!file.close()) { return 1; }
+    return 0;
+}
+
+// listDirectory returns a sorted snapshot. Nested directories and links are not members.
+func packageFiles(path: String, suffix: String, context: *Void, emit: CFn(*Void, String, Int)) -> Int {
+    if (isFile(path) && extension(path) == suffix) { return emit(context, path); }
+    let files = listDirectory(path);
+    if (!files.ok) { return 1; }
+    for (let i = 0; i < files.size(); i++) {
+        let name = files.entryName(i);
+        if (extension(name) != suffix) { continue; }
+        let member = joinPath(path, name);
+        let info = fileInfo(member, false);
+        if (!info.ok) { return 1; }
+        if (info.regular && emit(context, member) != 0) { return 1; }
+    }
+    return 0;
+}
+
+@private func modulePath(name: String) -> String {
+    let text = view(name);
+    let path = stringBuilder();
+    let first = true;
+    for (let i = 0; i < text.size(); i++) {
+        let c = text.byteAt(i);
+        if (c == 46 && !first) {
+            if (!path.appendByte(47)) { return ""; }
+            first = true;
+            continue;
+        }
+        let letter = c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+        if (!letter && (first || c < 48 || c > 57)) { return ""; }
+        if (!path.appendByte(c)) { return ""; }
+        first = false;
+    }
+    if (first) { return ""; }
+    return path.toString();
+}
+
+// Successful paths are absolute. A rejected link must stop the search.
+@private func candidate(root: String, base: String, relative: String) -> String {
+    let path = joinPath(base, relative);
+    if (isFile(path + ".e")) { path = path + ".e"; }
+    else if (!isDirectory(path)) {
+        if (!isFile(path + ".elp")) { return ""; }
+        path = path + ".elp";
+    }
+    let resolved = canonicalPath(path);
+    if (!resolved.ok) { return "!outside"; }
+    if (root != "/" && resolved.path != root && !startsWith(resolved.path, root + "/")) {
+        return "!outside";
+    }
+    return resolved.path;
+}
+
+func locateImport(root: String, local: String, parent: String, name: String) -> String {
+    let relative = modulePath(name);
+    if (relative == "") { return "!invalid"; }
+    let file = candidate(root, local, relative);
+    if (file == "" && parent != local && parent != root) {
+        file = candidate(root, parent, relative);
+    }
+    if (file == "" && root != local) { file = candidate(root, root, relative); }
+    if (file == "" && name != "std" && !startsWith(name, "std.") &&
+        !startsWith(name, "library.") && isFile(joinPath(root, ".elite-root"))) {
+        file = candidate(root, joinPath(root, "library"), relative);
+    }
+    return file;
+}

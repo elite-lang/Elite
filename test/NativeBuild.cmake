@@ -70,3 +70,106 @@ execute_process(COMMAND "${app}" RESULT_VARIABLE status)
 if(NOT status EQUAL 42)
     message(FATAL_ERROR "Nested template executable returned ${status}")
 endif()
+
+# Bootstrap the driver from source at every stage, starting in the JIT.
+set(driver "${CMAKE_CURRENT_LIST_DIR}/../examples/compiler/link.e")
+execute_process(COMMAND "${ELITE}" --run "${driver}" -- "${driver}" "${work}/stage A"
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${work}/stage A" "${driver}" "${work}/stage B" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${work}/stage B" "${driver}" "${work}/stage C" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${work}/stage A" "${work}/stage B"
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${work}/stage B" "${work}/stage C"
+    COMMAND_ERROR_IS_FATAL ANY)
+set(input "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/process.e")
+set(program "${work}/final app")
+execute_process(COMMAND "${work}/stage C" "${input}" "${program}" COMMAND_ERROR_IS_FATAL ANY)
+include("${CMAKE_CURRENT_LIST_DIR}/ProcessArgs.cmake")
+
+file(SHA256 "${program}" before)
+file(WRITE "${work}/bad.ll" "invalid IR")
+file(WRITE "${work}/broken source.e" "func main() -> Int { return unknownName; }")
+foreach(input "${work}/bad.ll" "${work}/broken source.e" "${work}/invalid.e" "${root}/operations.e")
+    execute_process(COMMAND "${work}/stage C" "${input}" "${program}"
+        RESULT_VARIABLE status ERROR_VARIABLE diagnostic)
+    file(SHA256 "${program}" after)
+    file(GLOB staging "${work}/.elite-*")
+    if(NOT status STREQUAL "1" OR NOT diagnostic OR NOT before STREQUAL after OR staging)
+        message(FATAL_ERROR "Failed compilation of ${input} did not preserve the executable: ${diagnostic}")
+    endif()
+endforeach()
+
+# Retain the explicit IR path and check package entry selection.
+execute_process(COMMAND "${ELITE}" --emit-llvm "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/process.e"
+    OUTPUT_FILE "${work}/process.ll" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${work}/stage C" "${work}/process.ll" "${program}" COMMAND_ERROR_IS_FATAL ANY)
+include("${CMAKE_CURRENT_LIST_DIR}/ProcessArgs.cmake")
+execute_process(COMMAND "${work}/stage C" "${CMAKE_CURRENT_LIST_DIR}/fixtures/packages/app"
+    "${program}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${program}" RESULT_VARIABLE status)
+if(NOT status STREQUAL "12")
+    message(FATAL_ERROR "Driver-built package returned ${status}")
+endif()
+
+# Compare both loaders on the same project. Two imports share a dependency.
+set(project "${work}/loader project")
+file(MAKE_DIRECTORY "${project}/apps/demo" "${project}/library" "${project}/apps/other"
+    "${project}/apps/demo/choice" "${project}/empty")
+file(WRITE "${project}/.elite-root" "")
+file(WRITE "${project}/apps/demo/main.e" [=[
+import choice;
+import other;
+func main() -> Int { return leftValue() + rightValue(); }
+]=])
+file(WRITE "${project}/apps/demo/choice.e" "import common; func leftValue() -> Int { return shared(); }")
+file(WRITE "${project}/apps/other/right.e" "import common; func rightValue() -> Int { return shared(); }")
+file(WRITE "${project}/apps/demo/choice/wrong.e" "invalid")
+file(WRITE "${project}/apps/choice.e" "invalid")
+file(WRITE "${project}/other.e" "invalid")
+file(WRITE "${project}/library/common.e" "func shared() -> Int { return 21; }")
+file(CREATE_LINK "${project}/other.e" "${project}/apps/other/ignored.e" SYMBOLIC)
+set(entry "${project}/apps/demo/main.e")
+execute_process(COMMAND "${ELITE}" --build "${entry}" -o "${work}/reference" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${work}/stage C" "${entry}" "${program}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${work}/reference" "${program}"
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${program}" RESULT_VARIABLE status)
+if(NOT status STREQUAL "42")
+    message(FATAL_ERROR "Shared dependency returned ${status}")
+endif()
+
+function(reject_import input expected)
+    foreach(compiler "${ELITE}" "${work}/stage C")
+        if(compiler STREQUAL "${ELITE}")
+            set(args --build "${input}" -o "${program}")
+        else()
+            set(args "${input}" "${program}")
+        endif()
+        execute_process(COMMAND "${compiler}" ${args} RESULT_VARIABLE status ERROR_VARIABLE diagnostic)
+        if(NOT status STREQUAL "1" OR NOT diagnostic MATCHES "${expected}")
+            message(FATAL_ERROR "${compiler} expected ${expected}, got ${status} ${diagnostic}")
+        endif()
+    endforeach()
+endfunction()
+file(WRITE "${project}/a.e" "import b; func main() -> Int { return 0; }")
+file(WRITE "${project}/b.e" "import a;")
+reject_import("${project}/a.e" "Import cycle: a.e -> b.e -> a.e")
+reject_import("${project}/empty" "No .e files")
+file(WRITE "${project}/isolated.e" "import absent;")
+reject_import("${project}/isolated.e" "package or file not found: absent")
+file(WRITE "${work}/outside.e" "func outside() -> Int { return 0; }")
+file(CREATE_LINK "${work}/outside.e" "${project}/escape.e" SYMBOLIC)
+file(WRITE "${project}/isolated.e" "import escape;")
+reject_import("${project}/isolated.e" "Package outside import root: escape")
+
+# Cross the 64 KiB read boundary before an archive import.
+file(WRITE "${work}/original.e" "@public func answer() -> Int { return 42; }")
+execute_process(COMMAND "${ELITE}" --lib "${work}/original.e" -o "${project}/helper.elp"
+    COMMAND_ERROR_IS_FATAL ANY)
+string(REPEAT "x" 68000 padding)
+file(WRITE "${project}/chunks.e" "//${padding}\nimport helper; func main() -> Int { return answer(); }")
+execute_process(COMMAND "${work}/stage C" "${project}/chunks.e" "${program}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${program}" RESULT_VARIABLE status)
+if(NOT status STREQUAL "42")
+    message(FATAL_ERROR "Chunked source with ELP import returned ${status}")
+endif()
