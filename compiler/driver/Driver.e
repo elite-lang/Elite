@@ -1,3 +1,4 @@
+import compiler.driver.SSA;
 import compiler.sema.Project;
 import compiler.ast;
 import compiler.parser;
@@ -9,7 +10,7 @@ import std.process;
 import std.strings;
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --check <grammar> <entry> | --types <grammar> <entry>";
+    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry>";
 }
 
 @private func failure(path: String, message: String) -> Int {
@@ -65,6 +66,7 @@ import std.strings;
         if (cmd == "--parse") { return failure(grammarPath, "invalid or unsupported grammar"); }
         return failure(grammarPath, error);
     }
+    if (cmd == "--ssa") { return dumpSourceSSA(linked, grammarPath, path); }
     if (cmd == "--check" || cmd == "--types") { return analyzeEntry(linked, grammarPath, path, cmd == "--types"); }
     let file = loadSource(path);
     if (!file.ok) { return failure(path, "cannot read source"); }
@@ -137,7 +139,7 @@ func runDriver() -> Int {
     }
     if (count == 2 && cmd == "--sources") { return sources(argument(1).text); }
     if (count == 3 && (cmd == "--parse" || cmd == "--tree" || cmd == "--ast" || cmd == "--recover"
-        || cmd == "--check" || cmd == "--types")) {
+        || cmd == "--check" || cmd == "--types" || cmd == "--ssa")) {
         return parseFile(cmd, argument(1).text, argument(2).text);
     }
     if (count == 3 && cmd == "--locate") { return location(argument(1).text, argument(2).text); }

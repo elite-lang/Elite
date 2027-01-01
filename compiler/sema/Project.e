@@ -14,7 +14,7 @@ import std.strings;
     return files.getOr(id - 1, SourceFile("", "", 0, makeLineStarts(), false));
 }
 
-@private func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
+func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
     let node = astNode(a.tree, id);
     let file = snapshot(files, node.span.file);
     return formatLocation(file, locate(file, node.span.begin));
@@ -38,13 +38,11 @@ import std.strings;
 
 // Signatures are collected before bodies. Imports expose only direct
 // dependencies; loading a dependency does not re-export its own imports.
-func analyzeEntry(grammar: Grammar, grammarPath: String, entry: String, dump: Bool) -> Int {
+func analyzeProject(grammar: Grammar, grammarPath: String, entry: String, a: Analysis, files: SourceFiles) -> Int {
     let graph = makePackageGraph();
-    let files = makeSourceFiles();
     let order = makeSourceNames();
     let error = loadPackage(entry, files, graph, order);
     if (error != "") { eprintln(error); return 1; }
-    let a = analysis(astTree());
     let roots = makeNodeRefs();
     let parserDir = parentPath(absolutePath(grammarPath).path);
     let policyPath = joinPath(parentPath(parentPath(parserDir)), "library/inference/rules.e");
@@ -91,6 +89,13 @@ func analyzeEntry(grammar: Grammar, grammarPath: String, entry: String, dump: Bo
         eprintln(locationOf(a, files, issue.node) + ": " + issue.message);
         return 1;
     }
+    return 0;
+}
+
+func analyzeEntry(grammar: Grammar, grammarPath: String, entry: String, dump: Bool) -> Int {
+    let a = analysis(astTree());
+    let files = makeSourceFiles();
+    if (analyzeProject(grammar, grammarPath, entry, a, files) != 0) { return 1; }
     if (!dump) { println("checked"); return 0; }
     for (let i = 0; i < a.types.size(); i++) {
         let id = a.types.keyOr(i, 0);
