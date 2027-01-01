@@ -1,3 +1,5 @@
+import compiler.grammar.Lower;
+import std.bitset;
 import compiler.grammar.Reader;
 import std.strings;
 
@@ -22,4 +24,40 @@ func dumpSdf(m: SdfModule) -> String {
         }
     }
     return toString(out);
+}
+
+@private func dumpRules(out: StringBuilder, rules: SdfRules, tag: String) -> Void {
+    for (let i = 0; i < rules.size(); i++) {
+        let r = sdfRuleAt(rules, i);
+        out.append("\n" + tag + " " + r.loc.moduleName + "@" + toString(r.loc.start) + "-" + toString(r.loc.end) + " " + r.sort + " " + r.ctor + " " + r.group + " " + r.assoc);
+        if (r.lexical) { out.append(" lex"); }
+        if (r.bracket) { out.append(" bracket"); }
+        if (r.expected != "") { out.append(" expected=" + r.expected); }
+        out.append(" =");
+        for (let j = 0; j < r.rhs.size(); j++) {
+            let sym = r.rhs.getOr(j, reference(""));
+            if (sym.sort != "") { out.append(" " + sym.sort); continue; }
+            out.append(" [");
+            for (let b = 0; b < 256; b++) {
+                if (sym.bytes.contains(b)) { out.append(toString(b) + ","); }
+            }
+            out.append("]");
+            if (sym.insertable != 0) { out.append("!"); }
+        }
+    }
+}
+
+@private func dumpKeys(out: StringBuilder, keys: SdfNames, tag: String) -> Void {
+    for (let i = 0; i < keys.size(); i++) { out.append("\n" + tag + " " + keys.getOr(i, "")); }
+}
+
+func dumpTable(t: SdfTable) -> String {
+    let out = stringBuilder();
+    out.append("rules " + toString(t.rules.size()));
+    dumpRules(out, t.rules, "rule");
+    dumpRules(out, t.repairs, "repair");
+    dumpKeys(out, t.rejected, "reject");
+    dumpKeys(out, t.forbidden, "forbid");
+    dumpKeys(out, t.tighter, "priority");
+    return out.toString();
 }

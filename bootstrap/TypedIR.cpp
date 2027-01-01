@@ -16,13 +16,18 @@ static bool i32(const Type& t) {
     return i && i->bits == 32 && i->isSigned;
 }
 
+static bool i64(const Type& t) {
+    auto* i = dynamic_cast<const IntegerType*>(&t);
+    return i && i->bits == 64 && i->isSigned;
+}
+
 static bool pointer(const Type& t) {
     auto* fn = dynamic_cast<const FunctionType*>(&t);
     return t.kind == TypeKind::Pointer || (fn && fn->convention == Convention::CPointer);
 }
 
 static bool scalar(const Type& t) {
-    return i32(t) || t.kind == TypeKind::Bool || pointer(t);
+    return i32(t) || i64(t) || t.kind == TypeKind::Bool || pointer(t);
 }
 
 static const FunctionType* signatureOf(const IRNode* node) {
@@ -73,6 +78,14 @@ const IRNode* elite_ir_type(const IRNode* node, int index) {
     }
     if (type && type->kind == TypeKind::Struct) return recordOf(*type);
     return type;
+}
+
+const IRNode* elite_ir_pointee(const IRNode* node) {
+    auto* expr = dynamic_cast<const Expr*>(node);
+    auto* ptr = expr ? dynamic_cast<const PointerType*>(&expr->type) : nullptr;
+    if (!ptr) return nullptr;
+    if (ptr->element.kind == TypeKind::Struct) return recordOf(ptr->element);
+    return &ptr->element;
 }
 
 int elite_ir_c_abi(const IRNode* node) {
@@ -135,6 +148,7 @@ const IRNode* elite_ir_place(const IRNode* node) {
     if (auto* addr = dynamic_cast<const AddressOfExpr*>(node)) return &addr->place;
     if (auto* load = dynamic_cast<const LoadExpr*>(node)) return &load->place;
     if (auto* assign = dynamic_cast<const AssignExpr*>(node)) return &assign->target;
+    if (auto* update = dynamic_cast<const PointerUpdateExpr*>(node)) return &update->target;
     if (auto* post = dynamic_cast<const PostfixExpr*>(node)) return &post->target;
     return nullptr;
 }
@@ -151,6 +165,7 @@ const IRNode* elite_ir_cleanup(const IRNode* node, int index) {
 const char* elite_ir_op(const IRNode* node) {
     if (auto* type = dynamic_cast<const Type*>(node)) {
         if (pointer(*type)) return "ptr";
+        if (i64(*type)) return "i64";
         if (i32(*type)) return "i32";
         return type->kind == TypeKind::Bool ? "bool" : "unsupported";
     }
@@ -173,6 +188,15 @@ const char* elite_ir_op(const IRNode* node) {
     if (dynamic_cast<const ContinueStmt*>(node)) return "continue";
     if (dynamic_cast<const VariableDeclStmt*>(node)) return "local";
     if (dynamic_cast<const AssignExpr*>(node)) return "assign";
+    if (auto* op = dynamic_cast<const PointerExpr*>(node)) {
+        if (op->operation == PointerOp::Difference) return "distance";
+        if (op->left.type.kind != TypeKind::Pointer) return "offsetFirst";
+        return op->operation == PointerOp::Add ? "advance" : "retreat";
+    }
+    if (auto* update = dynamic_cast<const PointerUpdateExpr*>(node))
+        return update->subtract ? "retreatAssign" : "advanceAssign";
+    if (auto* post = dynamic_cast<const PostfixExpr*>(node); post && post->type.kind == TypeKind::Pointer)
+        return post->operation == BinaryOp::Add ? "postAdvance" : "postRetreat";
     if (auto* post = dynamic_cast<const PostfixExpr*>(node); post && i32(post->type))
         return post->operation == BinaryOp::Add ? "increment" : "decrement";
     if (auto* flag = dynamic_cast<const BoolConstant*>(node)) return flag->value ? "true" : "false";
@@ -184,7 +208,7 @@ const char* elite_ir_op(const IRNode* node) {
         if (scalar(cmp->left.type) && &cmp->left.type == &cmp->right.type) {
             if (cmp->operation == CompareOp::Equal) return "eq";
             if (cmp->operation == CompareOp::NotEqual) return "ne";
-            if (!i32(cmp->left.type)) return "unsupported";
+            if (!i32(cmp->left.type) && !i64(cmp->left.type)) return "unsupported";
             if (cmp->operation == CompareOp::Greater) return "gt";
             if (cmp->operation == CompareOp::GreaterEqual) return "ge";
             if (cmp->operation == CompareOp::LessEqual) return "le";
@@ -199,6 +223,9 @@ const char* elite_ir_op(const IRNode* node) {
     if (dynamic_cast<const NullConstant*>(node) && pointer(value->type)) return "null";
     if (auto* call = dynamic_cast<const IndirectCallExpr*>(node))
         return call->signature.convention == Convention::CPointer ? "indirect" : "unsupported";
+    if (auto* cast = dynamic_cast<const ConversionExpr*>(node); cast && cast->operation == Conversion::Numeric &&
+        (i32(cast->type) || i64(cast->type)) && (i32(cast->operand.type) || i64(cast->operand.type)))
+        return "signedCast";
     if (dynamic_cast<const IntegerConstant*>(node)) return "integer";
     if (dynamic_cast<const LoadExpr*>(node)) return "read";
     if (auto* block = dynamic_cast<const BlockExpr*>(node))
@@ -222,6 +249,8 @@ const IRNode* elite_ir_callee(const IRNode* node) {
 const IRNode* elite_ir_operand(const IRNode* node, int index) {
     if (auto* construct = dynamic_cast<const ConstructExpr*>(node))
         return index >= 0 && static_cast<size_t>(index) < construct->elements.size() ? construct->elements[index] : nullptr;
+    if (auto* update = dynamic_cast<const PointerUpdateExpr*>(node))
+        return index == 0 ? &update->offset : nullptr;
     if (auto* deref = dynamic_cast<const DereferenceExpr*>(node))
         return index == 0 ? &deref->pointer : nullptr;
     if (auto* call = dynamic_cast<const CallExpr*>(node))

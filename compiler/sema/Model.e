@@ -24,7 +24,16 @@ specialize Qualifiers = std.Map(String, Assigned);
 struct ReflectedRule { let kind: String; let field: String; let expected: String; let fn: Int; }
 specialize ReflectedRules = std.Map(Int, ReflectedRule);
 
+// Shared by overload probes and generic instances. A package qualifier
+// is valid only for a direct import in the file containing the use.
+struct Names {
+    let functions: NodeTypes;
+    let files: NodeTypes;
+    let imports: TypeArgs;
+}
+
 struct Analysis {
+    let names: Names;
     let rules: ReflectedRules;
     let instances: Instances;
     let imports: ImportsByFile;
@@ -40,7 +49,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
+    return Analysis(Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {
@@ -136,13 +145,27 @@ func report(a: Analysis, id: Int, message: String) -> String {
     return "";
 }
 
-func registerUnit(a: Analysis, root: Int) -> Void {
+func callName(t: AstTree, id: Int) -> String {
+    if (kindOf(t, id) == "Identifier") { return textOf(t, id, "name"); }
+    if (kindOf(t, id) != "MemberExpr") { return ""; }
+    let base = callName(t, childOf(t, id, "object"));
+    if (base == "") { return ""; }
+    return base + "." + textOf(t, childOf(t, id, "member"), "name");
+}
+
+func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
     let t = a.tree;
     let node = astNode(t, root);
     for (let i = 0; i < node.count; i++) {
         let stmt = astAt(t, root, i);
         let id = stmt.child;
         let kind = kindOf(t, id);
+        if (kind == "NamespaceDecl") {
+            let space = declName(t, id);
+            if (space != "") { space = space + "."; }
+            registerUnit(a, childOf(t, id, "body"), prefix + space);
+            continue;
+        }
         if (kind == "StructDecl" || kind == "GenericStructDecl" || kind == "RecordSpecialization") {
             for (let j = 0; j < a.records.size(); j++) {
                 let other = a.records.getOr(j, 0);
@@ -162,10 +185,11 @@ func registerUnit(a: Analysis, root: Int) -> Void {
                 if (info.error != "") { report(a, id, info.error); }
             }
         }
-        let name = declName(t, id);
+        let name = prefix + declName(t, id);
+        a.names.functions.put(id, name);
         for (let j = 0; j < a.functions.size(); j++) {
             let other = a.functions.getOr(j, 0);
-            if (fileOf(t, id) != fileOf(t, other) || name != declName(t, other)) { continue; }
+            if (fileOf(t, id) != fileOf(t, other) || name != a.names.functions.getOr(other, "")) { continue; }
             let prev = parameters(t, other);
             if (prev.size() != params.size()) { continue; }
             let same = true;
@@ -218,6 +242,16 @@ func substitute(s: Scope, name: String) -> String {
 func visibleDecl(s: Scope, id: Int) -> Bool {
     let owner = fileOf(s.analysis.tree, id);
     return owner == s.unit || (s.visible.contains(owner) && !privateDecl(s.analysis.tree, id));
+}
+
+func matchesFunction(s: Scope, fn: Int, name: String) -> Bool {
+    if (!visibleDecl(s, fn)) { return false; }
+    let a = s.analysis;
+    let declared = a.names.functions.getOr(fn, "");
+    if (name == declared) { return true; }
+    let key = toString(s.unit) + ":" + toString(fileOf(a.tree, fn));
+    let qualifier = a.names.imports.getOr(key, "");
+    return qualifier != "" && name == qualifier + "." + declared;
 }
 
 func recordFor(s: Scope, name: String) -> Int {

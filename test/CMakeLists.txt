@@ -48,7 +48,9 @@ if(Python3_Interpreter_FOUND)
         "${PROJECT_SOURCE_DIR}/tools/bootstrap_ast.py" --check)
     add_test(NAME BootstrapStandardIndex COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tools/bootstrap_stdlib.py" --check)
-    set_tests_properties(BootstrapAstSchema BootstrapStandardIndex PROPERTIES LABELS "bootstrap")
+    add_test(NAME BootstrapGrammarSource COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tools/bootstrap_grammar.py" --check)
+    set_tests_properties(BootstrapAstSchema BootstrapStandardIndex BootstrapGrammarSource PROPERTIES LABELS "bootstrap")
 endif()
 
 if(TARGET EliteCodeGen)
@@ -89,6 +91,28 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         endif()
         add_executable(sdf_reference ../bootstrap/SdfReference.cpp)
         target_link_libraries(sdf_reference PRIVATE Elite)
+        add_executable(lr_reference ../bootstrap/LrSdfReference.cpp)
+        target_link_libraries(lr_reference PRIVATE Elite)
+        add_test(NAME BootstrapAstImplode COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DREFERENCE=$<TARGET_FILE:lr_reference> -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckImplode.cmake")
+        set_tests_properties(BootstrapAst BootstrapAstImplode PROPERTIES LABELS "bootstrap" TIMEOUT 90)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME BootstrapAstGoldens COMMAND "${Python3_EXECUTABLE}"
+                "${PROJECT_SOURCE_DIR}/bootstrap/CheckAst.py" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap")
+            set_tests_properties(BootstrapAstGoldens PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        endif()
+        add_test(NAME BootstrapLrGrammar COMMAND ${CMAKE_COMMAND} -DREFERENCE=$<TARGET_FILE:lr_reference>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/LrCheckGrammar.cmake")
+        add_test(NAME BootstrapParser COMMAND ${CMAKE_COMMAND} -DREFERENCE=$<TARGET_FILE:lr_reference>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckParser.cmake")
+        add_test(NAME BootstrapLrSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/LrCheckSema.cmake")
+        set_tests_properties(BootstrapLrGrammar BootstrapParser BootstrapLrSema
+            PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckPackages.cmake")

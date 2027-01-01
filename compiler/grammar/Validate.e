@@ -19,6 +19,7 @@ func decodeByte(text: StringView, i: Int) -> SdfByte {
     if (escaped == 114) { return SdfByte(13, i + 2); }
     if (escaped == 116) { return SdfByte(9, i + 2); }
     if (escaped != 120) { return SdfByte(escaped, i + 2); }
+    if (i + 4 >= text.size()) { return SdfByte(-2, i + 4); }
     let hi = hexDigit(text.byteAt(i + 2));
     let lo = hexDigit(text.byteAt(i + 3));
     if (hi < 0 || lo < 0) { return SdfByte(-1, i + 4); }
@@ -32,10 +33,12 @@ func decodeByte(text: StringView, i: Int) -> SdfByte {
     let i = 1;
     while (i < text.size() - 1) {
         let first = decodeByte(text, i);
+        if (first.value == -2) { return "Incomplete hex escape"; }
         if (first.value < 0) { return "Invalid hex escape"; }
         i = first.next;
         if (range && i + 2 < text.size() && text.byteAt(i) == 45) {
             let last = decodeByte(text, i + 1);
+            if (last.value == -2) { return "Incomplete hex escape"; }
             if (last.value < 0) { return "Invalid hex escape"; }
             if (last.value < first.value) { return "reversed character range"; }
             i = last.next;
@@ -44,7 +47,7 @@ func decodeByte(text: StringView, i: Int) -> SdfByte {
     return "";
 }
 
-@private func checkLine(w: SdfWords, line: SdfLine) -> String {
+func checkLine(w: SdfWords, line: SdfLine) -> String {
     let start = line.first;
     let end = line.limit;
     if (line.section == "restrictions") {
@@ -99,13 +102,17 @@ func decodeByte(text: StringView, i: Int) -> SdfByte {
     return "";
 }
 
-// Validate individual declarations before resolving names in the linker.
+func hexError(message: String) -> Bool {
+    return message == "Incomplete hex escape" || message == "Invalid hex escape";
+}
+
 func validateSdf(file: SourceFile, m: SdfModule) -> String {
     if (m.error != "") { return m.error; }
     let lines = m.lines;
     for (let i = 0; i < lines.size(); i++) {
         let line = lines.getOr(i, SdfLine("", 0, 0, 0, 0));
         let error = checkLine(m.words, line);
+        if (hexError(error)) { return error; }
         if (error != "") {
             return formatLocation(file, locate(file, line.start)) + " (" + m.name + "): " + error;
         }
