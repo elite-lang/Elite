@@ -94,6 +94,20 @@ B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 
 
 `BootstrapAstSchema` 在有 Python 3 时检查生成物。`BootstrapAst` 在 JIT 与原生构建下把手工构造的两棵调用树与 [access.golden](../../test/golden/access.golden) 对照，另测非法字段、共享子树和 600 层路径改写。改写前身编号只描述树内版本。接下来还需对接 B1 文件表与 B4 解析结果，支持扩展 Schema、绑定与生成来源映射，扩大黄金用例覆盖，并测量重复解析时的峰值内存。
 
+## B9 LLVM 代码生成实验（D01）
+
+**已验证的边界**　在 x86-64 Linux、LLVM 23.1.9 下，[Elite 生成器](../../examples/bootstrap/llvm.e)直接声明和调用 LLVM C API。它把一个整数条件选择记录翻译为含比较、分支和 PHI 的函数，再生成调用两个分支的 main。故意留出缺失终结指令的块，检查验证器返回诊断后补齐返回指令。生成器在成功和失败路径均释放消息，并按构建器、模块、上下文的顺序释放资源。
+
+[BootstrapLLVM](../../test/BootstrapLLVM.cmake) 用原生程序和 JIT 分别运行生成器，逐字节比较输出的 LLVM IR，再用 llc 和 elite-jit 分别执行生成的程序，两者都应返回 42。该测试需要 Linux 本机、LLVM 共享库、llc 和 C 编译器。开启 `ELITE_BUILD_CODEGEN` 和测试、完成构建后执行 `ctest -R '^BootstrapLLVM$' --output-on-failure`。这是同一生成器的两种执行方式，尚未验证编译器重编自身。
+
+**现有编译器的迁移**
+
+- [指令构建](../../src/CodeGen/CBuilder.h)通过 LLVM C API 创建类型、函数、基本块、常量和指令。加载、地址计算和调用显式传入类型。字符串常量按字节长度建立，保留内部零字节。现有 C++ 表仍存放 LLVM 对象指针，适配层借用这些指针。
+- [布局和 ABI](../../src/CodeGen/CodeGen.cpp)从模块借用目标布局，查询大小、对齐和字段偏移。声明与调用点共用 sret、byval、align、signext 和 zeroext 逻辑。布局 `e-p:64:64:64:32` 中指针为 64 位，索引仅 32 位。LLVM 23 的 Target.h 不能直接查询索引宽度，保留 C++ DataLayout 查询和[越界测试](../../test/CodeGen.cpp)。
+- [ORC JIT](../../src/JIT/JIT.cpp)通过 C API 加载动态库、注册运行时符号、转移线程安全模块和查找入口。模块持有共享上下文后，调用方释放本地上下文句柄。LLVM 23 的 LLJIT C 接口缺少显式初始化和反初始化操作，含全局构造或析构函数的外部 IR 继续走 C++ LLJIT。文本解析、目标兼容性和入口签名检查也仍使用 C++。
+
+**下一步**　让 Elite 生成器消费真实的类型化 IR。现有 [lower](../../include/Elite/CodeGen/CodeGen.h) 接收 C++ 对象，仅修改链接名无法构造输入。候选方案是先为整数、局部变量、函数调用和控制流定义只读访问接口，逐项对照现有实现。再扩大到聚合、泛型、闭包和清理路径，最后按下文的 B/C 标准验证二次自编译。保留 LLVM 作为外部依赖的期限仍待决定。
+
 ## P0a 后续进展
 
 当前 `library/` 已无 C++ 实现。Variant、OO 和 Result 的展开由 Elite 规则完成。动态对象表使用标准库 HashMap，线程局部存储与原子编号由[原生运行时](../../runtime/src/thread.cpp)提供。编译器仍包含扩展加载、编译期解释、类型检查和代码生成。

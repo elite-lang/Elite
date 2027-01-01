@@ -94,6 +94,11 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/GenericABI.cmake")
     endif()
     if(ELITE_LLC AND ELITE_CC)
+        if(TARGET LLVM)
+            add_test(NAME BootstrapLLVM COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+                -DLLC=${ELITE_LLC} -DCC=${ELITE_CC} -DLLVM_LIB=$<TARGET_FILE:LLVM> -DJIT=$<TARGET_FILE:elite-jit>
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/BootstrapLLVM.cmake")
+        endif()
         add_executable(emit_interop CInterop.cpp)
         target_link_libraries(emit_interop PRIVATE EliteCodeGen)
         add_test(NAME CInterop COMMAND ${CMAKE_COMMAND} -DARCH=${CMAKE_SYSTEM_PROCESSOR} -DGEN=$<TARGET_FILE:emit_interop> -DELITE=$<TARGET_FILE:elite_cli>
