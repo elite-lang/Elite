@@ -16,6 +16,8 @@ import std.strings;
     let t = a.tree;
     let init = childOf(t, id, "initializer");
     let declared = substitute(s, annotation(t, id, "type"));
+    let typeId = childOf(t, id, "type");
+    if (kindOf(t, typeId) == "ConstType") { declared = substitute(s, annotation(t, typeId, "base")); }
     let actual = "";
     let hint = declared;
     if (s.inference && (declared == "" || mentions(declared, "_"))) {
@@ -32,7 +34,7 @@ import std.strings;
             ty = joined;
         }
     } else if (s.inference && mentions(ty, "_")) {
-        if (init == 0) { reject(s, id, "Cannot infer type: " + declName(t, id)); }
+        if (init == 0) { actual = s.hints.getOr(id, ""); }
         else if (!matchShape(makeTypeArgs(), ty, actual)) { reject(s, id, "Partial type mismatch"); }
         ty = actual;
     } else if (!knownType(s, ty)) {
@@ -211,9 +213,9 @@ import std.strings;
             let key = declName(t, param);
             if (seen.contains(key)) { report(a, param, "Duplicate type parameter: " + key); return; }
             seen.put(key, key);
-            let used = mentions(result, key);
+            let used = mentions(result, key, false);
             for (let j = 0; j < params.size(); j++) {
-                if (mentions(annotation(t, params.getOr(j, 0), "type"), key)) { used = true; }
+                if (mentions(annotation(t, params.getOr(j, 0), "type"), key, false)) { used = true; }
             }
             if (!used) { report(a, fn, "Cannot infer unused type parameter: " + key); return; }
         }
@@ -250,6 +252,13 @@ import std.strings;
     let t = s.analysis.tree;
     let body = childOf(t, id, "body");
     let node = astNode(t, body);
+    let params = parameters(t, id);
+    let placeholders = makeTypeArgs();
+    for (let i = 0; i < params.size(); i++) {
+        let key = textOf(t, params.getOr(i, 0), "name");
+        if (placeholders.contains(key)) { reject(s, id, "Duplicate type parameter: " + key); return; }
+        placeholders.put(key, key);
+    }
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, body, i);
         let field = item.child;
@@ -266,7 +275,7 @@ import std.strings;
             }
         }
         let ty = annotation(t, field, "type");
-        if (ty == "Void" || !knownType(s, ty)) {
+        if (ty == "Void" || !knownPattern(s, ty, placeholders)) {
             reject(s, field, "Unknown type: " + ty);
             return;
         }
@@ -289,7 +298,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned) -> Void {
         let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
         if (kind == "ImportDecl" && textOf(t, id, "path") == "inference") { inference = true; }
         if (kind == "ConstDecl") { local(s, id, 0); }
-        if (kind == "StructDecl") { checkRecord(s, id); }
+        if (kind == "StructDecl" || kind == "GenericStructDecl") { checkRecord(s, id); }
         if (a.issues.size() > 0) { return; }
     }
     inference = false;
@@ -300,7 +309,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned) -> Void {
         if (kind == "ImportDecl") {
             if (textOf(t, id, "path") == "inference") { inference = true; }
         } else if (kind == "FunctionDecl") { checkFunction(a, id, visible, inference, makeTypeArgs()); }
-        else if (kind != "StructDecl" && kind != "ConstDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
+        else if (kind != "StructDecl" && kind != "GenericStructDecl" && kind != "ConstDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
         if (a.issues.size() > 0) { return; }
     }
 }

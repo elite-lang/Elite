@@ -19,11 +19,23 @@ func pointerBase(name: String) -> String {
     return "";
 }
 
+func familyName(name: String) -> String {
+    let pos = view(name).find("(");
+    if (pos <= 0 || !endsWith(name, ")")) { return ""; }
+    return name[0:pos];
+}
+
 func fnParts(name: String) -> TypeParts {
+    if (!startsWith(name, "Fn(")) { return makeTypeParts(); }
+    return typeParts(name);
+}
+
+func typeParts(name: String) -> TypeParts {
     let parts = makeTypeParts();
-    if (!startsWith(name, "Fn(") || !endsWith(name, ")")) { return parts; }
+    let family = familyName(name);
+    if (family == "") { return parts; }
     let depth = 0;
-    let start = 3;
+    let start = len(family) + 1;
     for (let i = start; i < len(name); i++) {
         let ch = view(name).byteAt(i);
         if (depth == 0 && (ch == 44 || ch == 41)) {
@@ -35,9 +47,9 @@ func fnParts(name: String) -> TypeParts {
     return parts;
 }
 
-func fnName(parts: TypeParts) -> String {
+func appliedName(parts: TypeParts, family: String) -> String {
     let out = stringBuilder();
-    out.append("Fn(");
+    out.append(family + "(");
     for (let i = 0; i < parts.size(); i++) {
         if (i > 0) { out.append(","); }
         out.append(parts.getOr(i, ""));
@@ -52,23 +64,25 @@ func applyTypes(args: TypeArgs, name: String) -> String {
     if (base != "") { return name[0:len(name) - len(base)] + applyTypes(args, base); }
     let element = arrayElement(name);
     if (element != "") { return "[" + applyTypes(args, element) + name[len(element) + 1:len(name)]; }
-    let parts = fnParts(name);
+    let parts = typeParts(name);
     if (parts.size() == 0) { return name; }
     for (let i = 0; i < parts.size(); i++) {
         parts.set(i, applyTypes(args, parts.getOr(i, "")));
     }
-    return fnName(parts);
+    return appliedName(parts, familyName(name));
 }
 
-func mentions(name: String, key: String) -> Bool {
+func mentions(name: String, key: String, records: Bool = true) -> Bool {
     if (name == key) { return true; }
     let base = pointerBase(name);
-    if (base != "") { return mentions(base, key); }
+    if (base != "") { return mentions(base, key, records); }
     let element = arrayElement(name);
-    if (element != "") { return mentions(element, key); }
-    let parts = fnParts(name);
+    if (element != "") { return mentions(element, key, records); }
+    // Stage 0 treats record specializations as opaque in generic signatures.
+    if (!records && familyName(name) != "Fn") { return false; }
+    let parts = typeParts(name);
     for (let i = 0; i < parts.size(); i++) {
-        if (mentions(parts.getOr(i, ""), key)) { return true; }
+        if (mentions(parts.getOr(i, ""), key, records)) { return true; }
     }
     return false;
 }
@@ -96,8 +110,9 @@ func matchShape(args: TypeArgs, pattern: String, actual: String) -> Bool {
         if (other == "" || pattern[len(element) + 1:len(pattern)] != actual[len(other) + 1:len(actual)]) { return false; }
         return matchShape(args, element, other);
     }
-    let left = fnParts(pattern);
-    let right = fnParts(actual);
+    if (familyName(pattern) != familyName(actual)) { return false; }
+    let left = typeParts(pattern);
+    let right = typeParts(actual);
     if (left.size() == 0 || left.size() != right.size()) { return false; }
     for (let i = 0; i < left.size(); i++) {
         if (!matchShape(args, left.getOr(i, ""), right.getOr(i, ""))) { return false; }

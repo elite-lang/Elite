@@ -330,3 +330,22 @@ compare("${use} func f(b:Bool)->Int{let x:Int; match b {
     true => {x=1;} } return x;}" "Non-exhaustive match")
 compare("${use} func pick(x:Int)->Int{return 1;} func pick(x:Int64)->Int{return 2;}
     func f()->Int{let g=pick;return g(1);}" "Ambiguous function reference")
+
+# Type-only record families carry ordered type arguments through projections.
+set(pair "${use} struct Pair(A:Type, B:Type){let left:A; let right:B;}")
+compare("${pair} func f()->Int16{let p:Pair(Int16,_)=Pair(42,true);return p.left;}" ok "p: Pair\\(Int16,Bool\\)")
+compare("${pair} func f()->Bool{let p:Pair(_,_)=Pair(right:true,left:1);return p.right;}" ok)
+compare("${pair} func f()->Int16{let p:Pair(_,Pair(Int16,_))=Pair(true,Pair(42,1));return p.right.left;}" ok)
+compare("${pair} func f()->Int{let p:Pair(Fn(Int,_),_)=Pair((x:_)=>x+1,true);let g=p.left;return g(41);}" ok)
+compare("${pair} func f()->Int{let p:const Pair(Int,_)=Pair(42,true);return p.left;}" ok)
+compare("${pair} func f()->Int{let p=Pair(Int,Bool)(42,true);return p.left;}" ok)
+compare("${pair} func f(p:Pair(Int,Bool))->Int{let x:Pair(_,Bool);x=p;return x.left;}" ok)
+compare("${pair} func f(p:Pair(Int,Bool))->Int{let x:Pair(_,Int);x=p;return x.left;}" "Partial type mismatch")
+compare("${pair} func f(x:Pair(Int,Bool))->Bool{let p:Pair(Bool,_)=x;return p.right;}" "Partial type mismatch")
+compare("${pair} struct Other(T:Type){let n:T;}
+    func f(x:Other(Int))->Int{let p:Pair(_,_)=x;return 0;}" "Partial type mismatch")
+compare("${pair} func f()->Int{let p:Pair(Int,_);return 0;}" "Cannot infer type: p")
+compare("${pair} func f()->Int16{let p:Pair(Int16,_)=Pair(80000,true);return p.left;}" "Integer literal out of range")
+compare("${pair} func f()->Int{let p=Pair(xx:42,right:true);return p.left;}" "Unknown field: xx")
+compare("${pair} func f(p:Pair(Int))->Int{return 1;}" "Wrong type argument count" "Unknown type")
+compare("${pair} func left(A:Type,B:Type,p:Pair(A,B))->A{return p.left;}" "Cannot infer unused type parameter: B")
