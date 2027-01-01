@@ -23,6 +23,7 @@ specialize ReflectedRules = std.Map(Int, ReflectedRule);
 // Shared by overload probes and generic instances. A package qualifier
 // is valid only for a direct import in the file containing the use.
 struct Names {
+    let metadata: Assigned;
     let functions: NodeTypes;
     let files: NodeTypes;
     let imports: TypeArgs;
@@ -44,7 +45,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
+    return Analysis(Names(makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {
@@ -263,7 +264,7 @@ func knownType(s: Scope, name: String) -> Bool {
 }
 
 func knownPattern(s: Scope, name: String, variables: TypeArgs) -> Bool {
-    if (variables.contains(name)) { return true; }
+    if (name == "Type" || name == "Field" || name == "Fields" || variables.contains(name)) { return true; }
     let element = arrayElement(name);
     if (element != "") { return element != "Void" && knownPattern(s, element, variables); }
     let base = pointerBase(name);

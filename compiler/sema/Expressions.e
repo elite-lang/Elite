@@ -39,6 +39,7 @@ import std.strings;
                 decl = constant;
             }
         }
+        if (decl == 0 && read && typeOperand(s, id) != "") { return "Type"; }
         if (decl == 0 && read) { return functionReference(s, id, name, expected); }
         if (decl == 0) { return reject(s, id, "Unbound variable: " + name); }
         a.bindings.put(id, decl);
@@ -61,6 +62,15 @@ import std.strings;
 @private func fieldType(s: Scope, id: Int, owner: String, name: String) -> String {
     let a = s.analysis;
     let t = a.tree;
+    if (owner == "Fields" && name == "length") { return "Int"; }
+    if (owner == "Field") {
+        if (name == "name") { return "String"; }
+        if (name == "type") { return "Type"; }
+        if (name == "writable") { return "Bool"; }
+        if (name == "offset") { return "Int"; }
+    }
+    if (id != 0 && owner == "Field") { return reject(s, id, "Unknown field property: " + name); }
+    if (id != 0 && owner == "Fields") { return reject(s, id, "Unknown field list property: " + name); }
     let family = familyName(owner);
     if (family == "") { family = owner; }
     let record = recordFor(s, family);
@@ -239,7 +249,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     for (let i = 0; i < params.size(); i++) {
         let param = params.getOr(i, 0);
         let target = annotation(t, param, "type");
-        if (target == "Type") {
+        if (target == "Type" && !a.names.metadata.contains(fn)) {
             let key = declName(t, param);
             let rule = constraintName(t, param);
             let supplied = explicit.getOr(bound.size(), "");
@@ -306,7 +316,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         }
         for (let i = 0; i < params.size(); i++) {
             let p = params.getOr(i, 0);
-            if (annotation(t, p, "type") != "Type") { continue; }
+            if (a.names.metadata.contains(fn) || annotation(t, p, "type") != "Type") { continue; }
             let ty = bound.getOr(declName(t, p), "");
             let constraint = testConstraint(s, p, ty);
             if (ty == "" || !constraint.matches) {
@@ -339,7 +349,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
 }
 
 // Evaluate in source order, then align named arguments with each overload.
-@private func orderedArgs(t: AstTree, fn: Int, args: Symbols) -> Symbols {
+@private func orderedArgs(t: AstTree, fn: Int, args: Symbols, metadata: Bool) -> Symbols {
     let ordered = makeSymbols();
     let params = parameters(t, fn);
     let named = false;
@@ -354,7 +364,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     let index = 0;
     for (let i = 0; i < params.size() && ordered.size() < args.size(); i++) {
         let p = params.getOr(i, 0);
-        if (annotation(t, p, "type") == "Type") { continue; }
+        if (!metadata && annotation(t, p, "type") == "Type") { continue; }
         index++;
         if (index <= start) { continue; }
         let value = 0;
@@ -471,6 +481,54 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     return ty;
 }
 
+// Only use a statically known extent for a direct builtin call. A local
+// Fields value may have been reassigned since its initializer.
+@private func fieldExtent(s: Scope, expr: Int) -> Int {
+    let a = s.analysis;
+    let t = a.tree;
+    let callee = childOf(t, expr, "callee");
+    if (kindOf(t, expr) != "CallExpr" || callName(t, callee) != "fields" ||
+        a.bindings.contains(callee)) { return -1; }
+    let arg = childOf(t, expr, "arguments");
+    if (arg == 0) { return 0; }
+    let record = recordFor(s, typeOperand(s, arg));
+    if (record == 0) { return -1; }
+    let body = astNode(t, childOf(t, record, "body"));
+    return body.count;
+}
+
+@private func reflectionCall(s: Scope, id: Int, name: String, args: Symbols, result: String) -> String {
+    let count = args.size();
+    let valid = count == 1;
+    if (name == "fields") { valid = count <= 1; }
+    if (name == "sameType" || name == "typeArgument" || name == "Fields.append") { valid = count == 2; }
+    if (name == "hasField" || name == "hasMethod") { valid = count == 2 || count == 3; }
+    if (name == "arrayOf") { valid = count >= 2; }
+    if (name == "recordOf") { valid = count == 1 || (count > 0 && count % 2 == 0); }
+    if (!valid) { return reject(s, id, "Wrong argument count: " + name); }
+    for (let i = 0; i < count; i++) {
+        let arg = args.getOr(i, 0);
+        let target = "Type";
+        if (name == "typeOf") { inferExpr(s, arg); continue; }
+        if (name == "recordOf" && count == 1) { target = "Fields"; }
+        else if ((name == "recordOf" || name == "Fields.append") && i % 2 == 0) { target = "String"; }
+        else if ((name == "hasField" || name == "hasMethod") && i == 1) { target = "String"; }
+        else if ((name == "arrayOf" || name == "typeArgument") && i > 0) { target = "Int"; }
+        let actual = inferExpected(s, arg, target);
+        requireType(s, arg, actual, target, "Expected " + target + " for " + name);
+        if (i == 0 && (name == "fields" || name == "fieldCount" || name == "bitWidth")) {
+            let ty = typeOperand(s, arg);
+            if (ty != "" && name == "bitWidth" && numericWidth(ty) == 0) {
+                return reject(s, arg, "bitWidth expects a numeric type");
+            }
+            if (ty != "" && name != "bitWidth" && recordFor(s, ty) == 0 && familyName(ty) == "") {
+                return reject(s, arg, name + " expects a struct type");
+            }
+        }
+    }
+    return result;
+}
+
 @private func callType(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
     let t = a.tree;
@@ -506,6 +564,10 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
             return constructRecord(s, id, decl, args, appliedName(explicit, family));
         }
     }
+    if (kindOf(t, callee) == "MemberExpr" && textOf(t, childOf(t, callee, "member"), "name") == "append" && name == "") {
+        let receiver = childOf(t, callee, "object");
+        if (inferExpr(s, receiver) == "Fields") { return reflectionCall(s, id, "Fields.append", args, "Fields"); }
+    }
     if (name == "" || localId(s, name, 0) != 0) {
         let ty = inferExpr(s, callee);
         let parts = fnParts(ty);
@@ -537,13 +599,27 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     if (kindOf(t, record) == "GenericStructDecl") {
         return constructRecord(s, id, record, args, expected);
     }
+    let found = 0;
+    let only = 0;
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (!matchesFunction(s, fn, name)) { continue; }
+        found++;
+        only = fn;
+    }
+    let reflected = reflectionResult(name);
+    if (found == 0 && record == 0 && reflected != "") { return reflectionCall(s, id, name, args, reflected); }
     let explicit = makeTypeParts();
+    let runtimeArgs = args;
     if (record == 0 && name != "len" && numericWidth(canonicalType(name)) == 0) {
-        while (args.size() > 0) {
-            let ty = typeOperand(s, args.getOr(0, 0));
+        // A leading type is an explicit specialization argument for a
+        // generic overload, but a value for a metadata overload.
+        while (runtimeArgs.size() > 0) {
+            let ty = typeOperand(s, runtimeArgs.getOr(0, 0));
             if (ty == "") { break; }
             explicit.push(ty);
-            args.removeAt(0);
+            if (explicit.size() == 1) { runtimeArgs = args.clone(); }
+            runtimeArgs.removeAt(0);
         }
     }
     let named = false;
@@ -590,21 +666,17 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     let instance = makeTypeArgs();
     let result = "";
     let tied = false;
-    let found = 0;
-    let only = 0;
     for (let i = 0; i < a.functions.size(); i++) {
         let fn = a.functions.getOr(i, 0);
         if (!matchesFunction(s, fn, name)) { continue; }
-        found++;
-        only = fn;
-    }
-    for (let i = 0; i < a.functions.size(); i++) {
-        let fn = a.functions.getOr(i, 0);
-        if (!matchesFunction(s, fn, name)) { continue; }
-        let aligned = args;
-        if (named) { aligned = orderedArgs(t, fn, args); }
-        if (aligned.size() != args.size()) { continue; }
-        let matchResult = candidate(s, fn, aligned, expected, found == 1, explicit);
+        let metadata = a.names.metadata.contains(fn);
+        let values = runtimeArgs;
+        let supplied = explicit;
+        if (metadata) { values = args; supplied = makeTypeParts(); }
+        let aligned = values;
+        if (named) { aligned = orderedArgs(t, fn, values, metadata); }
+        if (aligned.size() != values.size()) { continue; }
+        let matchResult = candidate(s, fn, aligned, expected, found == 1, supplied);
         if (matchResult.score < 0) { continue; }
         if (best < 0 || matchResult.score < best) {
             best = matchResult.score;
@@ -617,6 +689,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     }
     if (found == 0) { return reject(s, callee, "Unknown function: " + name); }
     if (selected == 0 && found == 1 && !named) {
+        if (!a.names.metadata.contains(only)) { args = runtimeArgs; }
         let params = parameters(t, only);
         if (params.size() == args.size()) {
             for (let i = 0; i < args.size(); i++) {
@@ -637,9 +710,9 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     if (tied) { return reject(s, id, "Ambiguous overload: " + name); }
     let selectedParams = parameters(t, selected);
     let used = 0;
-    for (let i = 0; i < selectedParams.size() && used < args.size(); i++) {
+    for (let i = 0; i < selectedParams.size() && used < selectedArgs.size(); i++) {
         let formal = annotation(t, selectedParams.getOr(i, 0), "type");
-        if (formal == "Type") { continue; }
+        if (formal == "Type" && !a.names.metadata.contains(selected)) { continue; }
         let arg = selectedArgs.getOr(used, 0);
         if (kindOf(t, arg) == "LambdaExpr" || pendingCall(a, arg)) { inferExpected(s, arg, applyTypes(instance, formal)); }
         used++;
@@ -770,6 +843,15 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         let node = astNode(t, id);
         if (node.count != 2 || index != "Int") { return reject(s, id, "Expected one Int index"); }
         if (obj == "String") { return "UInt8"; }
+        if (obj == "Fields") {
+            let key = childOf(t, id, "indices");
+            if (kindOf(t, key) == "IntLiteral") {
+                let extent = fieldExtent(s, childOf(t, id, "object"));
+                let literal = astGet(t, key, "value");
+                if (extent >= 0 && literal.number >= Int64(extent)) { return reject(s, key, "Field index out of bounds"); }
+            }
+            return "Field";
+        }
         let element = arrayElement(obj);
         if (element == "") { return reject(s, id, "Expected array"); }
         return element;
@@ -878,7 +960,7 @@ func inferExpected(s: Scope, id: Int, expected: String) -> String {
         for (let j = 0; j < params.size(); j++) {
             let p = params.getOr(j, 0);
             let ty = annotation(t, p, "type");
-            if (ty == "Type") { bound.put(declName(t, p), ""); }
+            if (ty == "Type" && !a.names.metadata.contains(fn)) { bound.put(declName(t, p), ""); }
             else { parts.push(ty); }
         }
         parts.push(annotation(t, fn, "result"));
@@ -887,7 +969,7 @@ func inferExpected(s: Scope, id: Int, expected: String) -> String {
         let valid = true;
         for (let j = 0; j < params.size(); j++) {
             let p = params.getOr(j, 0);
-            if (annotation(t, p, "type") != "Type") { continue; }
+            if (a.names.metadata.contains(fn) || annotation(t, p, "type") != "Type") { continue; }
             let ty = bound.getOr(declName(t, p), "");
             let constraint = testConstraint(s, p, ty);
             if (ty == "" || !constraint.matches) { valid = false; break; }

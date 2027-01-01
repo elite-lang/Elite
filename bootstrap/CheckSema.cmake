@@ -458,3 +458,25 @@ compare("${use} import widths; struct Box{let value:Int;}
     func get(T:Type(widths.NamedBox,Member(value,Int)),x:T)->Int{return x.value;}
     func f()->Int{return get(Box(42));}" ok)
 compare("${use} import widths; func f(T:Type(widths.Wrong),x:T)->T{return x;}" "Expected widths.Wrong")
+
+# Metadata parameters are values. Bare Type parameters in ordinary
+# generic functions still participate in specialization.
+set(row "struct Row { let id: Int; let flag: Bool; }")
+compare("${row} func first(T: Type) -> Type { let fs = fields(T); return fs[0].type; }
+    func f() -> String { return typeName(first(Row)); }" ok "fs: Fields")
+compare("${row} func f() -> Int { let fs = fields(Row); let item = fs[1]; return fs.length + item.offset; }" ok "item: Field")
+compare("${row} func f() -> Bool { let item = fields(Row)[0]; return item.writable && item.name == \"id\" && sameType(item.type, Int); }" ok)
+compare("${row} func f(r: Row) -> Int { return sizeOf(typeOf(r)) + alignOf(Row) + fieldCount(Row); }" ok)
+compare("func build(T: Type) -> Type { let fs = fields(); fs = fs.append(\"id\", T); return recordOf(fs); }
+    func f() -> Int { return fieldCount(build(Int)); }" ok)
+compare("func build(T: Type) -> Type { return recordOf(\"items\", arrayOf(T, 3)); }
+    func f() -> Bool { return isArray(fields(build(Int))[0].type); }" ok)
+compare("${row} struct Info { let identity: Type; let members: Fields; }
+    func describe(T: Type) -> Info { return Info(T, fields(T)); }
+    func at(info: Info, i: Int) -> Field { return info.members[i]; }
+    func f() -> Int { return bitWidth(at(describe(Row), 0).type); }" ok)
+compare("func f() -> Int { return fields(Int).length; }" "fields expects a struct type")
+compare("${row} func f() -> Int { return fields(Row)[2].offset; }" "Field index out of bounds")
+compare("${row} func f() -> Int { return fields(Row)[0].bad; }" "Unknown field property")
+compare("${row} func f() -> Int { return fields(Row)[true].offset; }" "Expected non-negative" "Expected one Int index")
+compare("func f() -> Int { return fields().append(\"x\", 1).length; }" "Expected a compile-time Type" "Expected Type")
