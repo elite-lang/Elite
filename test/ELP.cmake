@@ -620,6 +620,31 @@ elite(1 --check client/eval_zero.e)
 if(NOT log MATCHES "ir.elp" OR NOT log MATCHES "division by zero")
     message(FATAL_ERROR "Expected a diagnostic from the packaged Elite evaluator: ${log}")
 endif()
+configure_file("${root}/examples/compiler/eval_aggregate.e" "${work}/client/eval_aggregate.e" COPYONLY)
+elite(0 --emit-ir client/eval_aggregate.e)
+if(NOT log MATCHES "ConstructExpr : Scores" OR NOT log MATCHES "IntegerConstant : Int32 21"
+   OR log MATCHES "DirectCallExpr")
+    message(FATAL_ERROR "Expected a constant record containing an array: ${log}")
+endif()
+file(WRITE "${work}/client/eval_array.e" [=[import library.compiler.evaluator;
+func items() -> [Int; 2] { return eval([40 + 2, 3]); }
+]=])
+elite(0 --emit-ir client/eval_array.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "BinaryExpr")
+    message(FATAL_ERROR "Expected a folded array: ${log}")
+endif()
+file(WRITE "${work}/client/eval_incomplete.e" [=[import library.compiler.evaluator;
+func make() -> [Int; 2] {
+    let a: [Int; 2];
+    a[0] = 1;
+    return a;
+}
+func test() -> [Int; 2] { return eval(make()); }
+]=])
+elite(1 --check client/eval_incomplete.e)
+if(NOT log MATCHES "Uninitialized IR read")
+    message(FATAL_ERROR "Expected incomplete array rejection in Elite: ${log}")
+endif()
 # A replacement evaluator cannot pass a residual expression through as a constant.
 file(WRITE "${work}/compiler/evaluator.e" [=[func evaluateBoundIR(input: IRNode) -> IRNode {
     return input;
@@ -630,6 +655,14 @@ file(WRITE "${work}/client/eval_bad.e" [=[import compiler.evaluator; func main()
 elite(1 --check client/eval_bad.e)
 if(NOT log MATCHES "Expected an eval constant of the original type")
     message(FATAL_ERROR "Expected rejection of residual eval result: ${log}")
+endif()
+file(WRITE "${work}/client/eval_bad_record.e" [=[import compiler.evaluator;
+struct Box { let values: [Int; 2]; }
+func make() -> Box { return eval(Box([1, 40 + 2])); }
+]=])
+elite(1 --check client/eval_bad_record.e)
+if(NOT log MATCHES "Expected an eval constant of the original type")
+    message(FATAL_ERROR "Expected rejection of a residual nested expression: ${log}")
 endif()
 file(REMOVE "${work}/compiler/evaluator.e")
 configure_file("${root}/examples/compiler/fold.e" "${work}/client/fold.e" COPYONLY)

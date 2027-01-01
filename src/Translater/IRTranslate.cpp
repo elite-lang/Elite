@@ -4069,10 +4069,13 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
                 interpreting = previous;
                 // Only an explicit evaluator import opts this scope into the bootstrap path.
                 auto kind = input.type.kind;
-                if (kind == I::TypeKind::Bool || kind == I::TypeKind::Integer ||
+                bool aggregate = kind == I::TypeKind::Array || kind == I::TypeKind::Struct;
+                if (aggregate || kind == I::TypeKind::Bool || kind == I::TypeKind::Integer ||
                     kind == I::TypeKind::Float || kind == I::TypeKind::String) {
                     for (auto path : {"library.compiler.evaluator", "compiler.evaluator"}) {
                         if (!visible.qualifiers.contains(path)) continue;
+                        if (aggregate && managed(input.type))
+                            throw std::invalid_argument("Compile-time result requires runtime lifecycle handlers");
                         auto owner = generator("evaluateBoundIR", path, GeneratorKind::Metadata);
                         if (!owner) throw std::invalid_argument("Missing evaluateBoundIR in evaluator module");
                         CT::Node bound{&input, [source = &run, imports = visible](const I::FunctionSymbol& fn)
@@ -4083,8 +4086,31 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
                         }};
                         auto result = invokeGenerator(*owner, "evaluateBoundIR", {bound}, syntax.node()->source);
                         auto node = std::get_if<CT::Node>(&result);
-                        auto value = node ? dynamic_cast<const I::ConstantExpr*>(node->value) : nullptr;
-                        if (!value || &value->type != &input.type)
+                        auto value = node ? dynamic_cast<const I::ValueExpr*>(node->value) : nullptr;
+                        // A generator can return arbitrary IR. Check every leaf before exposing
+                        // the result to runtime code, without executing any residual expression.
+                        auto closed = [&](auto& check, const I::ValueExpr& item, const I::Type& type) -> bool {
+                            chargeIR();
+                            if (&item.type != &type) return false;
+                            if (auto array = dynamic_cast<const I::ArrayType*>(&type)) {
+                                auto expr = dynamic_cast<const I::ArrayExpr*>(&item);
+                                if (!expr || expr->elements.size() != array->length) return false;
+                                for (auto element : expr->elements)
+                                    if (!check(check, *element, array->element)) return false;
+                                return true;
+                            }
+                            if (auto record = dynamic_cast<const I::StructType*>(&type)) {
+                                auto expr = dynamic_cast<const I::ConstructExpr*>(&item);
+                                const auto& layout = context.definition(record->symbol);
+                                if (!expr || layout.isUnion || expr->elements.size() != layout.fields.size())
+                                    return false;
+                                for (size_t i = 0; i < layout.fields.size(); ++i)
+                                    if (!check(check, *expr->elements[i], layout.fields[i]->type)) return false;
+                                return true;
+                            }
+                            return dynamic_cast<const I::ConstantExpr*>(&item) != nullptr;
+                        };
+                        if (!value || !closed(closed, *value, input.type))
                             throw std::invalid_argument("Expected an eval constant of the original type");
                         return *value;
                     }

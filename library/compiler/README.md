@@ -108,9 +108,9 @@ Elite 代码负责选择支持的值类型、聚合构造与路径写回、求�
 
 ### 用 Elite 执行普通 eval
 
-在调用方显式导入 [library.compiler.evaluator](evaluator.e) 后，当前作用域中返回整数、浮点数、Bool 或 String 的内建 `eval` 会把已绑定的表达式交给 `evaluateBoundIR`。参见[循环求和示例](../../examples/compiler/eval.e)。函数体按调用方可见的模块和符号解析。求值失败直接报告诊断，宿主只接受与原表达式类型相同的常量。
+在调用方显式导入 [library.compiler.evaluator](evaluator.e) 后，当前作用域中返回整数、浮点数、Bool、String、定长数组或记录的内建 `eval` 会把已绑定的表达式交给 `evaluateBoundIR`。参见[循环求和](../../examples/compiler/eval.e)和[构造含数组的记录](../../examples/compiler/eval_aggregate.e)。函数体按调用方可见的模块和符号解析。求值失败直接报告诊断，宿主检查结果类型、数组长度和字段布局，逐层确认所有元素都是常量。未完整初始化的聚合值、联合体和需要运行时生命周期处理的结果均不支持。
 
-未导入该模块、仅导入 `library.compiler.ir` 或结果为聚合类型时，普通 `eval` 保留宿主路径。使用 ELP 时同时提供 `library/compiler/evaluator.elp` 和 `library/compiler/ir.elp`。
+未导入该模块时（包括仅导入 `library.compiler.ir` 的情况），普通 `eval` 保留宿主路径。使用 ELP 时同时提供 `library/compiler/evaluator.elp` 和 `library/compiler/ir.elp`。
 
 ## 在编译期规划本地包依赖
 
