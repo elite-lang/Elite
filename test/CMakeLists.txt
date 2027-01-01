@@ -5,7 +5,7 @@ FetchContent_Declare(zeroerr
 )
 FetchContent_MakeAvailable(zeroerr)
 
-set(flow_fixtures TypedFlow LoopJumps LoopPost LoopNested FlowCalls FlowRecursion FlowClosure)
+set(flow_fixtures FlowOperators TypedFlow LoopJumps LoopPost LoopNested FlowCalls FlowRecursion FlowClosure)
 foreach(fixture IN LISTS flow_fixtures)
     add_test(NAME ${fixture}Check COMMAND $<TARGET_FILE:elite_cli> --check "${PROJECT_SOURCE_DIR}/bootstrap/${fixture}.e")
     set_tests_properties(${fixture}Check PROPERTIES LABELS "bootstrap" TIMEOUT 90)
@@ -46,9 +46,11 @@ find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME BootstrapAstSchema COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tools/bootstrap_ast.py" --check)
+    add_test(NAME BootstrapStandardIndex COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tools/bootstrap_stdlib.py" --check)
     add_test(NAME BootstrapGrammarSource COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tools/bootstrap_grammar.py" --check)
-    set_tests_properties(BootstrapAstSchema BootstrapGrammarSource PROPERTIES LABELS "bootstrap")
+    set_tests_properties(BootstrapAstSchema BootstrapStandardIndex BootstrapGrammarSource PROPERTIES LABELS "bootstrap")
 endif()
 
 if(TARGET EliteCodeGen)
@@ -83,6 +85,11 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckDriver.cmake")
         add_test(NAME BootstrapSourceSpans COMMAND $<TARGET_FILE:elite_cli> --run
             "${PROJECT_SOURCE_DIR}/bootstrap/SourceTest.e" WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME BootstrapParsedAst COMMAND "${Python3_EXECUTABLE}"
+                "${PROJECT_SOURCE_DIR}/bootstrap/CheckParsedAst.py" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap")
+            set_tests_properties(BootstrapParsedAst PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        endif()
         add_executable(sdf_reference ../bootstrap/SdfReference.cpp)
         target_link_libraries(sdf_reference PRIVATE Elite)
         if(Python3_Interpreter_FOUND)
@@ -125,12 +132,28 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_test(NAME BootstrapSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
+        add_test(NAME BootstrapStandardSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DSTANDARD_ONLY=ON
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
+        add_test(NAME BootstrapArchiveSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DARCHIVE_ONLY=ELP
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
+        add_test(NAME BootstrapRecordSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DRECORD_ONLY=Records
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
+        add_test(NAME BootstrapRuleSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DRULE_ONLY=Rule
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
+        add_test(NAME BootstrapInferenceSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DINFERENCE_ONLY=Inference
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
+        set_tests_properties(BootstrapSema BootstrapRuleSema BootstrapInferenceSema BootstrapStandardSema BootstrapArchiveSema BootstrapRecordSema PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         # Includes Stage 0 checking the entire bootstrap compiler, now including ELP ASTs.
         set_tests_properties(BootstrapPackages PROPERTIES LABELS "bootstrap" TIMEOUT 180)
-        set_tests_properties(BootstrapSema PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapSourceSSA COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DCC=${ELITE_CC} -DJIT=$<TARGET_FILE:elite-jit>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -DCXX=${CMAKE_CXX_COMPILER} -DRUNTIME=$<TARGET_FILE:runtime>
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSourceSSA.cmake")
         set_tests_properties(BootstrapSourceSSA PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapGoldenAst COMMAND ${CMAKE_COMMAND} -DGOLDEN=$<TARGET_FILE:golden_test>

@@ -1,4 +1,5 @@
 import compiler.backend.Run;
+import compiler.codegen.Scalar;
 import compiler.analysis;
 import compiler.ir.flow;
 import compiler.ir.lowering;
@@ -17,6 +18,7 @@ struct Backend {
 }
 
 @private func scalarType(ctx: *Void, kind: String) -> *Void {
+    if (startsWith(kind, "*")) { return LLVMPointerTypeInContext(ctx, 0); }
     if (kind == "Bool") { return LLVMInt1TypeInContext(ctx); }
     let width = tupleWidth(kind);
     if (width == 0) { return LLVMInt32TypeInContext(ctx); }
@@ -39,7 +41,12 @@ struct Backend {
     return LLVMAddFunction(m, name, ty);
 }
 
-@private func emitScalar(e: Backend, fn: *Void, inst: Instruction, values: [Ref;]) -> *Void {
+// Each flattened addressable field occupies one i32 cell, including Bool.
+@private func storage(ctx: *Void, kind: String) -> *Void {
+    return LLVMArrayType2(LLVMInt32TypeInContext(ctx), Int64(len(kind) - 1));
+}
+
+@private func emitScalar(e: Backend, fn: *Void, f: ScalarFlow, inst: Instruction, values: [Ref;]) -> *Void {
     let b = e.builder;
     let op = inst.op;
     if (op == "parameter") { return LLVMGetParam(fn, inst.left); }
@@ -70,11 +77,40 @@ struct Backend {
         }
         return LLVMBuildCall2(b, LLVMGlobalGetValueType(target), target, &args[0].value, count, "");
     }
+    // Closure operands are bindings, not binary register indices.
+    if (op == "Closure" || op == "IndirectCall") { return null; }
     let x = values[inst.left].value;
+    if (op == "Negate") { return LLVMBuildNeg(b, x, ""); }
+    if (op == "Not" || op == "Complement") { return LLVMBuildNot(b, x, ""); }
+    if (op == "Load") { return LLVMBuildLoad2(b, scalarType(e.ctx, inst.kind), x, ""); }
+    if (op == "Store") { return LLVMBuildStore(b, values[inst.right].value, x); }
+    if (op == "FieldGEP") {
+        let cell = LLVMInt32TypeInContext(e.ctx);
+        let offset = LLVMConstInt(cell, Int64(inst.right), 0);
+        return LLVMBuildGEP2(b, cell, x, &offset, 1, "");
+    }
+    if (op == "GEP" || op == "BackGEP") {
+        let word = LLVMIntTypeInContext(e.ctx, 64);
+        let offset = LLVMBuildIntCast2(b, values[inst.right].value, word, 1, "");
+        if (op == "BackGEP") { offset = LLVMBuildSub(b, LLVMConstInt(word, 0, 0), offset, ""); }
+        return LLVMBuildGEP2(b, storage(e.ctx, inst.kind), x, &offset, 1, "");
+    }
+    if (op == "Distance") {
+        let source = f.code.getOr(inst.left, intValue(-1, 0));
+        let diff = LLVMBuildPtrDiff2(b, storage(e.ctx, source.kind), x, values[inst.right].value, "");
+        return LLVMBuildIntCast2(b, diff, LLVMInt32TypeInContext(e.ctx), 1, "");
+    }
     let y = values[inst.right].value;
     if (op == "Add") { return LLVMBuildAdd(b, x, y, ""); }
     if (op == "Subtract") { return LLVMBuildSub(b, x, y, ""); }
     if (op == "Multiply") { return LLVMBuildMul(b, x, y, ""); }
+    if (op == "Divide") { return LLVMBuildSDiv(b, x, y, ""); }
+    if (op == "Remainder") { return LLVMBuildSRem(b, x, y, ""); }
+    if (op == "BitAnd") { return LLVMBuildAnd(b, x, y, ""); }
+    if (op == "BitOr") { return LLVMBuildOr(b, x, y, ""); }
+    if (op == "BitXor") { return LLVMBuildXor(b, x, y, ""); }
+    if (op == "ShiftLeft") { return LLVMBuildShl(b, x, y, ""); }
+    if (op == "ShiftRight") { return LLVMBuildAShr(b, x, y, ""); }
     // LLVMIntPredicate uses signed ordering for Int.
     if (op == "Equal") { return LLVMBuildICmp(b, 32, x, y, ""); }
     if (op == "NotEqual") { return LLVMBuildICmp(b, 33, x, y, ""); }
@@ -94,10 +130,18 @@ struct Backend {
     for (let i = 0; i < f.blocks.size(); i++) {
         blocks[i].value = LLVMAppendBasicBlockInContext(e.ctx, fn, "");
     }
+    // Allocate once per invocation, even for declarations inside loops.
+    LLVMPositionBuilderAtEnd(e.builder, blocks[0].value);
+    for (let i = 0; i < f.code.size(); i++) {
+        let local = f.code.getOr(i, intValue(-1, 0));
+        if (local.op == "Alloca") {
+            values[i].value = LLVMBuildAlloca(e.builder, storage(e.ctx, local.kind), "");
+        }
+    }
     for (let i = 0; i < f.code.size(); i++) {
         let inst = f.code.getOr(i, intValue(-1, 0));
         LLVMPositionBuilderAtEnd(e.builder, blocks[inst.block].value);
-        values[i].value = emitScalar(e, fn, inst, values);
+        if (inst.op != "Alloca") { values[i].value = emitScalar(e, fn, f, inst, values); }
         if (values[i].value == null) { return false; }
     }
     // Loop backedges may reference values emitted after the header.
@@ -126,10 +170,37 @@ struct ScalarOptions {
     let firstArg: Int;
 }
 
+// Keep the direct builder for scalar modules. Import the verified textual
+// lowering when globals, runtime helpers or wide values are needed.
+@private func needsText(program: ScalarProgram) -> Bool {
+    for (let i = 0; i < program.bodies.size(); i++) {
+        let f = program.bodies.getOr(i, scalarFlow());
+        for (let j = 0; j < f.code.size(); j++) {
+            let inst = f.code.getOr(j, intValue(-1, 0));
+            if (inst.kind == "String" || inst.kind == "Int64" || inst.op == "Strings") { return true; }
+        }
+    }
+    return false;
+}
+
+@private func importModule(ctx: *Void, shared: *Void, ir: String, options: ScalarOptions) -> Int {
+    if (ir == "") { eprintln("Cannot emit scalar IR"); return 1; }
+    let buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(ir, Int64(len(ir)), "scalar");
+    defer LLVMDisposeMemoryBuffer(buffer);
+    let m: *Void = null;
+    let message: *Int8 = null;
+    let invalid = LLVMParseIRInContext2(ctx, buffer, &m, &message) != 0;
+    if (message != null) { LLVMDisposeMessage(message); }
+    if (invalid) { eprintln("Cannot parse scalar IR"); return 1; }
+    defer LLVMDisposeModule(m);
+    return finishModule(m, shared, options);
+}
+
 func compileScalar(program: ScalarProgram, entry: Int, options: ScalarOptions) -> Int {
     let ctx = LLVMContextCreate();
     let shared = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(ctx);
     defer LLVMOrcDisposeThreadSafeContext(shared);
+    if (needsText(program)) { return importModule(ctx, shared, scalarLLVM(program, entry), options); }
     let m = LLVMModuleCreateWithNameInContext("scalar", ctx);
     defer LLVMDisposeModule(m);
     let b = LLVMCreateBuilderInContext(ctx);
@@ -149,6 +220,10 @@ func compileScalar(program: ScalarProgram, entry: Int, options: ScalarOptions) -
             return 1;
         }
     }
+    return finishModule(m, shared, options);
+}
+
+@private func finishModule(m: *Void, shared: *Void, options: ScalarOptions) -> Int {
     let message: *Int8 = null;
     let invalid = LLVMVerifyModule(m, 2, &message) != 0;
     if (message != null) { LLVMDisposeMessage(message); }

@@ -15,9 +15,9 @@ func scalarFlow() -> ScalarFlow {
     return ScalarFlow(makeFlowBlocks(), makeInstructions(), makeFlowLocations());
 }
 
-struct Event { let op: String; let arg: Int; let at: FlowLocation; }
+struct Event { let op: String; let arg: Int; let high: Int; let at: FlowLocation; }
 specialize Events = std.Vector(Event);
-@private func missing() -> Event { return Event("", -1, FlowLocation(0, 0)); }
+@private func missing() -> Event { return Event("", -1, 0, FlowLocation(0, 0)); }
 
 @private func decode(text: String, events: Events) -> Bool {
     let bytes = view(text);
@@ -36,7 +36,7 @@ specialize Events = std.Vector(Event);
         let column = parseInt(bytes.subview(c + 1, d));
         if (!arg.ok || !line.ok || !column.ok || line.value < 0 || column.value < 0) { return false; }
         let op = toString(bytes.subview(i, a));
-        if (!events.push(Event(op, arg.value, FlowLocation(line.value, column.value)))) { return false; }
+        if (!events.push(Event(op, arg.value, 0, FlowLocation(line.value, column.value)))) { return false; }
         i = d + 1;
     }
     return events.size() > 0;
@@ -70,7 +70,31 @@ struct State { let locals: Registers; let stack: FlowQueue; }
 }
 
 @private func emitEvent(f: ScalarFlow, s: State, block: Int, e: Event) -> Bool {
-    if (e.op == "read" || e.op == "write" || e.op == "paramInt" || e.op == "paramBool") {
+    if (startsWith(e.op, "alloc*") || startsWith(e.op, "field*")) {
+        let op = "Alloca";
+        let base = -1;
+        if (startsWith(e.op, "field*")) {
+            op = "FieldGEP";
+            base = popValue(s);
+            if (base < 0) { return false; }
+        }
+        let ty = e.op[5:len(e.op)];
+        let ref = emitValue(f, binaryValue(block, op, ty, base, e.arg), e.at);
+        return ref >= 0 && s.stack.push(ref);
+    }
+    if (e.op == "Load" || e.op == "Store") {
+        let ptr = popValue(s);
+        if (ptr < 0) { return false; }
+        if (e.op == "Store") {
+            let input = popValue(s);
+            return input >= 0 && emitValue(f, binaryValue(block, "Store", "Void", ptr, input), e.at) >= 0;
+        }
+        let ty = "Int";
+        if (valueType(f, ptr) == "*B") { ty = "Bool"; }
+        let result = emitValue(f, binaryValue(block, "Load", ty, ptr, -1), e.at);
+        return result >= 0 && s.stack.push(result);
+    }
+    if (e.op == "read" || e.op == "write" || startsWith(e.op, "param")) {
         if (e.arg < 0) { return false; }
         let index = lookup(s, e.arg);
         let prior = s.locals.getOr(index, Register(-1, -1));
@@ -86,24 +110,64 @@ struct State { let locals: Registers; let stack: FlowQueue; }
             return s.locals.set(index, Register(e.arg, id));
         }
         if (index >= 0 || block != 0 || s.locals.size() != f.code.size()) { return false; }
-        let ty = "Int";
-        if (e.op == "paramBool") { ty = "Bool"; }
+        let ty = e.op[5:len(e.op)];
         let param = Instruction(0, "parameter", ty, s.locals.size(), -1, makePhiInputs(), makeCallArguments());
         let id = emitValue(f, param, e.at);
         return id >= 0 && s.locals.push(Register(e.arg, id));
     }
     if (e.op == "discard") { return popValue(s) >= 0; }
     let inst = intValue(block, e.arg);
-    if (e.op == "bool") {
+    if (e.op == "int64") {
+        inst = binaryValue(block, "int64", "Int64", e.arg, e.high);
+    } else if (e.op == "Extend") {
+        inst = binaryValue(block, "Extend", "Int64", popValue(s), -1);
+    } else if (e.op == "Count") {
+        inst = binaryValue(block, "Count", "Int", popValue(s), -1);
+    } else if (e.op == "Strings") {
+        if (e.arg < 1 || e.arg > s.stack.size()) { return false; }
+        let args = makeCallArguments();
+        for (let i = s.stack.size() - e.arg; i < s.stack.size(); i++) {
+            if (!args.push(s.stack.getOr(i, -1))) { return false; }
+        }
+        for (let i = 0; i < e.arg; i++) { popValue(s); }
+        inst = Instruction(block, "Strings", "[String;" + toString(e.arg) + "]", -1, -1, makePhiInputs(), args);
+    } else if (e.op == "string") {
+        inst = binaryValue(block, "string", "String", e.arg, -1);
+    } else if (e.op == "Length") {
+        inst = binaryValue(block, "Length", "Int", popValue(s), -1);
+    } else if (e.op == "Slice") {
+        if (e.arg != 2 && e.arg != 3) { return false; }
+        let hi = -1;
+        if (e.arg == 3) { hi = popValue(s); }
+        let lo = popValue(s);
+        let obj = popValue(s);
+        if (e.arg == 2) {
+            hi = emitValue(f, binaryValue(block, "Length", "Int", obj, -1), e.at);
+        }
+        let args = makeCallArguments();
+        if (!args.push(obj) || !args.push(lo) || !args.push(hi)) { return false; }
+        inst = Instruction(block, "Slice", "String", -1, -1, makePhiInputs(), args);
+    } else if (e.op == "bool") {
         if (e.arg != 0 && e.arg != 1) { return false; }
         inst = boolValue(block, e.arg == 1);
+    } else if (unaryScalarType(e.op) != "") {
+        let operand = popValue(s);
+        if (operand < 0) { return false; }
+        inst = unaryValue(block, e.op, operand);
     } else if (e.op != "int") {
         let right = popValue(s);
         let left = popValue(s);
         if (left < 0 || right < 0) { return false; }
         let kind = "Bool";
-        if (e.op == "Add" || e.op == "Subtract" || e.op == "Multiply") { kind = "Int"; }
-        inst = binaryValue(block, e.op, kind, left, right);
+        if (e.op == "Concat" || e.op == "Index") { kind = "String"; }
+        if (integerBinary(e.op)) { kind = valueType(f, left); }
+        if (e.op == "Distance") { kind = "Int"; }
+        if (e.op == "OffsetFirst") { let swap = left; left = right; right = swap; }
+        if (e.op == "Advance" || e.op == "OffsetFirst" || e.op == "Retreat") {
+            let op = "GEP";
+            if (e.op == "Retreat") { op = "BackGEP"; }
+            inst = binaryValue(block, op, valueType(f, left), left, right);
+        } else { inst = binaryValue(block, e.op, kind, left, right); }
     }
     let value = emitValue(f, inst, e.at);
     return value >= 0 && s.stack.push(value);
@@ -322,10 +386,11 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
         }
         if (e.op == "arity") {
             let call = events.getOr(i + 1, missing());
-            if (!startsWith(call.op, "call")) { return failure(); }
-            let kind = call.op[4:len(call.op)];
-            let width = tupleWidth(kind);
-            if (kind != "Int" && kind != "Bool" && width == 0) { return failure(); }
+            let op = "DirectCall";
+            let prefix = 4;
+            if (startsWith(call.op, "closure")) { op = "Closure"; prefix = 7; }
+            else if (startsWith(call.op, "indirect")) { op = "IndirectCall"; prefix = 8; }
+            else if (!startsWith(call.op, "call")) { return failure(); }
             if (e.arg < 0 || e.arg > s.stack.size() || call.arg < 0) { return failure(); }
             // Nested calls consume only the top arity values, in source order.
             let args = makeCallArguments();
@@ -334,7 +399,12 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
                 if (!args.push(s.stack.getOr(j, -1))) { return failure(); }
             }
             while (s.stack.size() > first) { popValue(s); }
-            let value = emitValue(f, callValue(block, kind, call.arg, args), call.at);
+            let kind = call.op[prefix:len(call.op)];
+            let target = call.arg;
+            if (op == "IndirectCall") { target = popValue(s); }
+            let inst = Instruction(block, op, kind, target, -1, makePhiInputs(), args);
+            let value = emitValue(f, inst, call.at);
+            let width = tupleWidth(kind);
             if (value < 0 || (width == 0 && !s.stack.push(value))) { return failure(); }
             for (let j = 0; j < width; j++) {
                 let field = extractValue(block, tupleElement(kind, j), value, j);
@@ -372,13 +442,13 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
     return Exit(block, i);
 }
 
-@private func lowerBody(events: Events, f: ScalarFlow, signatures: Signatures) -> FlowCheck {
+@private func lowerBody(events: Events, f: ScalarFlow, signatures: Signatures, literalCount: Int = 0) -> FlowCheck {
     let state = State(makeRegisters(), makeFlowQueue());
     let exit = region(f, events, 1, newBlock(f), state, 0, targets(-1));
     if (exit.block != -1 || exit.next != events.size()) {
         return FlowCheck(false, exit.block, -1, "invalid scalar control flow", 0);
     }
-    return verifyLinkedSSA(f.blocks, f.code, events.getOr(0, missing()).op, signatures);
+    return verifyLinkedSSA(f.blocks, f.code, events.getOr(0, missing()).op, signatures, literalCount);
 }
 
 @private func signatureOf(events: Events) -> ScalarSignature {
@@ -386,9 +456,8 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
     let params = makeSlotTypes();
     for (let i = 1; i < events.size(); i++) {
         let op = events.getOr(i, missing()).op;
-        if (op == "paramInt") { params.push("Int"); }
-        else if (op == "paramBool") { params.push("Bool"); }
-        else { break; }
+        if (!startsWith(op, "param")) { break; }
+        params.push(op[5:len(op)]);
     }
     return ScalarSignature(header.arg, header.op, params);
 }
@@ -409,8 +478,8 @@ func lowerScalar(text: String, f: ScalarFlow) -> FlowCheck {
 specialize Projections = std.Vector(String);
 specialize EventStreams = std.Vector(Events);
 specialize ScalarBodies = std.Vector(ScalarFlow);
-struct ScalarProgram { let signatures: Signatures; let bodies: ScalarBodies; }
-func scalarProgram() -> ScalarProgram { return ScalarProgram(makeSignatures(), makeScalarBodies()); }
+struct ScalarProgram { let signatures: Signatures; let bodies: ScalarBodies; let literals: SlotTypes; }
+func scalarProgram() -> ScalarProgram { return ScalarProgram(makeSignatures(), makeScalarBodies(), makeSlotTypes()); }
 
 // Each source is one projectFlow(...).text from the same compilation.
 // Collect all signatures before resolving any calls, including recursive edges.
@@ -446,7 +515,7 @@ func lowerEvents(streams: EventStreams, program: ScalarProgram) -> FlowCheck {
     for (let i = 0; i < streams.size(); i++) {
         let events = streams.getOr(i, makeEvents());
         let f = scalarFlow();
-        let check = lowerBody(events, f, program.signatures);
+        let check = lowerBody(events, f, program.signatures, program.literals.size());
         if (!check.ok) { return check; }
         if (!program.bodies.push(f)) { return FlowCheck(false, -1, i, "body allocation failed", 0); }
         reachable = reachable + check.reachable;

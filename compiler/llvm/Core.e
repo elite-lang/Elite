@@ -1,3 +1,6 @@
+func LLVMCreateMemoryBufferWithMemoryRangeCopy(text: String, size: Int64, name: String) -> *Void;
+func LLVMDisposeMemoryBuffer(buffer: *Void) -> Void;
+func LLVMParseIRInContext2(ctx: *Void, buffer: *Void, moduleOut: **Void, message: **Int8) -> Int;
 // LLVM 23 handles are borrowed unless created here.
 func LLVMContextCreate() -> *Void;
 func LLVMContextDispose(ctx: *Void) -> Void;
@@ -58,8 +61,17 @@ func LLVMPointerTypeInContext(ctx: *Void, space: Int) -> *Void;
 func LLVMVoidTypeInContext(ctx: *Void) -> *Void;
 func LLVMStructTypeInContext(ctx: *Void, fields: **Void, count: Int, packed: Int) -> *Void;
 func LLVMBuildExtractValue(b: *Void, value: *Void, index: Int, name: String) -> *Void;
+func LLVMArrayType2(element: *Void, count: Int64) -> *Void;
 func LLVMBuildGEP2(b: *Void, ty: *Void, base: *Void, indices: **Void, count: Int, name: String) -> *Void;
 func LLVMBuildRetVoid(b: *Void) -> *Void;
 func LLVMCreateTypeAttribute(ctx: *Void, kind: Int, ty: *Void) -> *Void;
 func LLVMBuildIntCast2(b: *Void, value: *Void, ty: *Void, signedValue: Int, name: String) -> *Void;
 func LLVMBuildPtrDiff2(b: *Void, element: *Void, left: *Void, right: *Void, name: String) -> *Void;
+func LLVMBuildNeg(b: *Void, value: *Void, name: String) -> *Void;
+func LLVMBuildSDiv(b: *Void, left: *Void, right: *Void, name: String) -> *Void;
+func LLVMBuildSRem(b: *Void, left: *Void, right: *Void, name: String) -> *Void;
+func LLVMBuildAnd(b: *Void, left: *Void, right: *Void, name: String) -> *Void;
+func LLVMBuildOr(b: *Void, left: *Void, right: *Void, name: String) -> *Void;
+func LLVMBuildXor(b: *Void, left: *Void, right: *Void, name: String) -> *Void;
+func LLVMBuildShl(b: *Void, left: *Void, right: *Void, name: String) -> *Void;
+func LLVMBuildAShr(b: *Void, left: *Void, right: *Void, name: String) -> *Void;

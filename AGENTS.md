@@ -4,9 +4,10 @@
 
 - 开工前检查当前分支和工作区。继续已有任务时沿用对应分支。新任务从最新的 `origin/master` 切出短期分支，例如 `bootstrap/b1-source`、`stdlib/...` 或 `fix/...`。
 - `master` 是受保护的主线。禁止直接推送、强制推送或删除主线，也不要绕过保护规则。
-- 提交前运行与改动相关的检查。发布改动时只推送任务分支，向 `master` 创建或更新 PR，在描述中说明改动和验证结果。
+- 首次进入仓库和每次开工时，在干净的任务分支运行 `python3 tools/push.py --check` 查看主线和队列。工具会自动注册本地 pre-push 钩子，已有钩子或 hooksPath 时保留原配置。提交前运行相关测试。发布时使用 `python3 tools/push.py --pr`，只推送时省略 `--pr`。提交说明或 `--body` 应包含改动和验证结果。不要用裸 `git push` 绕过预检。
+- 预检失败先排查原因。主线冲突在任务分支解决。仅与队列冲突时协调改动或等待相关 PR 落地，禁止将队列临时提交并入任务分支。需要对合并结果运行测试时按 CONTRIBUTING.md 使用 `--run`。
 - 解决所有审查对话，确认 PR 最新提交的 `build` 通过。当前无需人工批准。获得合并授权后，按 `master` 的保护规则操作。
-- 执行 `gh pr merge <PR编号>` 加入 Merge Queue。GitHub 会将 PR 与最新主线及排在前面的改动一起验证，通过后按 Squash 方式合并。无需因主线前进而反复同步，入队后避免推送新提交。
+- 入队前在对应分支再次运行 `python3 tools/push.py --check`，确认本地 HEAD 与 PR 最新提交一致。执行 `gh pr merge <PR编号> --match-head-commit "$(git rev-parse HEAD)"` 加入 Merge Queue。GitHub 会将 PR 与最新主线及排在前面的改动一起验证，通过后按 Squash 方式合并。无需因主线前进而反复同步，入队后避免推送新提交。
 - 若 PR 被移出队列，检查原因。遇到冲突时同步最新 `master` 并解决冲突，检查失败时排查并修复。确认检查通过后重新入队。只有 GitHub 显示 `MERGED` 才算合并完成。
 
 ## 自举期间的缺陷处理
