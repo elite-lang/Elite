@@ -764,6 +764,15 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         }
         return "[" + element + ";" + toString(node.count) + "]";
     }
+    if (kind == "SliceExpr") {
+        let lo = childOf(t, id, "lower");
+        let hi = childOf(t, id, "upper");
+        if (inferExpr(s, childOf(t, id, "object")) != "String") { return reject(s, id, "Expected String slice"); }
+        if ((lo != 0 && inferExpr(s, lo) != "Int") || (hi != 0 && inferExpr(s, hi) != "Int")) {
+            return reject(s, id, "Expected Int slice bounds");
+        }
+        return "String";
+    }
     if (kind == "IndexExpr") {
         let obj = inferExpr(s, childOf(t, id, "object"));
         let index = inferExpr(s, childOf(t, id, "indices"));

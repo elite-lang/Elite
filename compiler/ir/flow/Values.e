@@ -52,12 +52,13 @@ func callValue(block: Int, kind: String, target: Int, args: CallArguments) -> In
 }
 
 // Only call results cross SSA boundaries as tuples. B6 checks nominal
-// identity. The internal ABI records flattened Int/Bool leaves in order.
+// identity. The internal ABI records flattened Int/Bool/String leaves in order.
 func tupleElement(kind: String, index: Int) -> String {
     if (index < 0 || index >= len(kind) - 6 || kind[0:6] != "Tuple:") { return ""; }
     let tag = kind[index + 6:index + 7];
     if (tag == "I") { return "Int"; }
     if (tag == "B") { return "Bool"; }
+    if (tag == "S") { return "String"; }
     return "";
 }
 
