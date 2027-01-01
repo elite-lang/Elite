@@ -253,14 +253,14 @@ func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
     for (let i = 0; i < program.bodies.size(); i++) {
         let sig = program.signatures.getOr(i, empty);
         let f = program.bodies.getOr(i, scalarFlow());
+        for (let j = 0; !trapUsed && j < f.blocks.size(); j++) {
+            let term = f.blocks.getOr(j, jump(noStore(), -1));
+            trapUsed = term.op == "trap";
+        }
         for (let j = 0; j < f.code.size(); j++) {
             let item = f.code.getOr(j, intValue(-1, 0));
             if (item.op == "Slice") { sliceUsed = true; }
             if (item.op == "Index") { indexUsed = true; }
-        }
-        for (let j = 0; !trapUsed && j < f.blocks.size(); j++) {
-            let term = f.blocks.getOr(j, jump(noStore(), -1));
-            trapUsed = term.op == "trap";
         }
         if (!functionIR(out, f, sig, entry)) { return ""; }
     }
