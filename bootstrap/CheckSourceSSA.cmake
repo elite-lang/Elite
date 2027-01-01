@@ -461,6 +461,28 @@ func main() -> Int {
     return 0;
 }
 ]=] 5 "Tuple:SI" "Extract")
+compare([=[
+func byte(s: string, i: Int) -> Int { return Int(s[i]); }
+func main() -> Int {
+    let text: string = "a猫!";
+    if (typeName(typeOf(text)) == typeName(String) && typeName(string) == "String") {
+        return byte(text[1:], 0);
+    }
+    return 0;
+}
+]=] 231 "ByteAt" "Slice")
+compare([=[
+func main() -> Int {
+    let n = 0;
+    if (typeName(typeOf(n++)) == "Int32" && typeName(Float) == "Float64" && n == 0) {
+        return 42;
+    }
+    return 0;
+}
+]=] 42 "String = string")
+reject([=[func main() -> Int { return Int("a"[1]); }]=] "String index out of bounds")
+reject([=[func main() -> Int { let string = 4; return len(typeName(string)); }]=] "Expected a type")
+reject([=[func main() -> Int { return len(typeName(NoSuchType)); }]=] "Unknown type: NoSuchType")
 reject([=[func main() -> Int { return len("x"[true:]); }]=] "Expected Int slice bounds")
 reject([=[func main() -> Int { let a = ["a", "b"]; a[0] = "c"; return 0; }]=] "Unsupported array element update")
 

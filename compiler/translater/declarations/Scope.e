@@ -249,6 +249,7 @@ func knownPattern(s: Scope, name: String, variables: TypeArgs) -> Bool {
     if (base != "") { return knownPattern(s, base, variables); }
     let family = familyName(name);
     let parts = typeParts(name);
+    if (family == "CFn") { return cSignature(name); }
     if (family != "" && family != "Fn") {
         let record = genericRecord(s, family);
         if (kindOf(s.analysis.tree, record) != "GenericStructDecl") { return false; }

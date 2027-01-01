@@ -64,13 +64,32 @@ cc answer.o -o answer
 echo "$?"  # 42
 ```
 
-`--run [--load library] <input> [-- args...]` 使用内置文法，和 C++ 驱动一样通过 LLVM ORC 在当前进程执行程序，返回 main 的退出码。只运行可信输入。可选的动态库和程序参数按 C++ 驱动的方式传入，当前标量子集尚不支持源码调用外部函数或读取参数。
+`--run [--load library] <input> [-- args...]` 使用内置文法，和 C++ 驱动一样通过 LLVM ORC 在当前进程执行程序，返回 main 的退出码。只运行可信输入。可选的动态库和程序参数按 C++ 驱动的方式传入，当前标量子集可以用无函数体的声明调用外部 C 函数，尚不支持源码读取程序参数。
 
-`--run`、`--build`、`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。`--emit-llvm` 使用[文本后端](codegen/llvm/Scalar.e)输出 IR。`--build` 使用[LLVM C API 后端](codegen/llvm/Native.e)构建并验证模块，再通过运行库调用 llc 和链接器。两条路径都无需 Stage 0 分析输入程序。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int、Int64 和 Bool 分别使用 i32、i64 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
+`--run`、`--build`、`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。`--emit-llvm` 使用[文本后端](codegen/llvm/Scalar.e)输出 IR。`--build` 使用[LLVM C API 后端](codegen/llvm/Native.e)构建并验证模块，再通过运行库调用 llc 和链接器。两条路径都无需 Stage 0 分析输入程序。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他有函数体的函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int、Int64 和 Bool 分别使用 i32、i64 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
 
-含 String、Int64 或字符串数组的程序通过 LLVM C API 解析文本后端生成的 IR，验证后交给 JIT 执行或构建原生程序。
+含 String、Int64、字符串数组、CFn 或外部声明的程序通过 LLVM C API 解析文本后端生成的 IR，验证后交给 JIT 执行或构建原生程序。
 
-String 使用以零结尾的字节串。模块按内容复用字面量，`==` 和 `!=` 按内容比较，`len` 和切片按字节计数。切片采用左闭右开区间，越界时触发陷阱。使用拼接（`+`、`+=`）或切片时需要链接运行库，例如 `c++ answer.o build/lib/libruntime.a -o answer`。
+#### C 函数指针
+
+`CFn(参数类型..., 返回类型)` 表示一个 C 函数地址。可以传入签名匹配的具名函数或无捕获 lambda，保存、返回并间接调用。使用 `--run --load ./callback.so main.e` 可将回调传给动态库中的 C 函数。
+
+```swift
+func visit(f: CFn(Int, Int), n: Int) -> Int;
+func main() -> Int {
+    return visit((x: Int) => x + 2, 40);
+}
+```
+
+这里的 C 声明为 `int visit(int (*f)(int), int n);`。在 Linux 上，当前自举驱动支持由 `Int`、`Int64` 和 `String` 组成的回调签名。外部 C 函数也可以接收和返回这样的函数指针。回调不能捕获局部变量，普通 `Fn` 闭包不能作为 C 指针传递。声明的签名须与真实 C 函数一致。
+
+直接调用外部变参函数时，固定参数后可以传入上述标量、C 函数指针和十进制浮点字面量（按 double 传递）。尚不支持变参回调、结构体按值传递或任意浮点表达式。运行 `ctest --test-dir build -R 'Bootstrap(Golden)?CFunction' --output-on-failure` 检查双向回调及共享的 [printf 用例](../test/golden/jit/run.golden)。
+
+#### 字符串和整数
+
+`string` 是 `String` 的别名。`typeName(T)` 和 `typeName(typeOf(expr))` 在编译期产生类型名称，不执行被查询的表达式。整数和浮点名称包含位宽，例如 `Int32` 和 `Float64`。
+
+String 使用以零结尾的字节串。`Int(s[i])` 检查下标并将单个无符号字节扩展为整数。模块按内容复用字面量，`==` 和 `!=` 按内容比较，`len` 和切片按字节计数。切片采用左闭右开区间，越界时触发陷阱。使用拼接（`+`、`+=`）或切片时需要链接运行库，例如 `c++ answer.o build/lib/libruntime.a -o answer`。
 
 定长 String 数组支持 1 到 1024 个元素，可在函数内构造、复制、整体赋值、用 `len` 取长度或按 Int 下标读取。LLVM 使用定长指针向量，读取前检查下标，越界时触发陷阱。尚不支持数组元素写入、数组参数或数组返回值。
 
@@ -233,6 +252,24 @@ func main() -> Int {
 [BootstrapGrammar](../bootstrap/CheckGrammar.cmake) 从仓库外启动原生驱动，与直接调用 Stage 0 读取器的 `sdf_reference` 对比输出和诊断。该对照程序只用于测试，独立驱动运行时无需加载它。
 
 [BootstrapGoldenAst](../bootstrap/CheckGoldenAst.cmake) 复用 `golden_test` 读取每个 AST 用例，包括显式指定 Power 的输入。先比较 Stage 0 的打印结果和黄金文件，再用相同的输入逐字比较自举驱动的 `--ast` 输出。失败时保留输入和预期结果，文件名中的数字为黄金文件中预期输出的行号。运行 `ctest --test-dir build -R '^BootstrapGoldenAst$' -V` 可查看对照数量。
+
+### 对照 Stage 0 的 JIT 黄金文件
+
+在启用 LLVM 和测试的 Linux 原生构建中，从仓库根目录执行：
+
+```sh
+cmake --build build --target golden_test elite_bootstrap elite-jit
+python3 bootstrap/CheckGoldenJit.py build/bin --report build/bootstrap-jit.jsonl
+```
+
+[对照脚本](../bootstrap/CheckGoldenJit.py) 通过 `golden_test FILE --json` 读取
+[test/golden/jit](../test/golden/jit) 的原始输入、命令和预期结果。
+脚本直接调用 `elite-bootstrap --run`，由自举驱动通过 LLVM ORC 执行。
+其他命令也保留原始选项，仅为 `--ast` 和 `--emit-llvm` 补充文法路径。
+只有黄金文件显式要求 `elite-jit {stdout}` 时才运行外部 JIT。
+每项比较退出码、标准输出和标准错误，按黄金文件约定替换路径前缀。
+每个用例的所有输出均匹配才算通过。报告每行一个 JSON 对象，包含原文件名、
+预期输出行号、预期与实际结果。存在差异时脚本返回 1。可用 `--jobs 2` 调整并发数。
 
 ## SDF3 文法链接
 
