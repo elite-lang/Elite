@@ -1,3 +1,4 @@
+#include "SdfModule.h"
 #include "Table.h"
 #include "Imploder.h"
 #include <algorithm>
@@ -13,21 +14,6 @@ std::string Declaration::describe() const
     return source + ":" + std::to_string(begin.line) + ":" + std::to_string(begin.column)
         + " (" + module + ")";
 }
-
-using Words = std::vector<std::string>;
-struct Line {
-    Declaration at;
-    std::string section;
-    Words words;
-};
-struct Module {
-    Declaration header;
-    std::map<std::string, Declaration> imports;
-    Words starts;
-    Declaration startDeclaration;
-    std::set<std::string> sorts;
-    std::vector<Line> lines;
-};
 
 namespace {
 
@@ -118,7 +104,9 @@ Bytes characterClass(const std::string& s, const Declaration& at)
     return bytes;
 }
 
-Module read(SourceView source)
+} // namespace
+
+Module readModule(SourceView source)
 {
     std::istringstream in{std::string(source.text)};
     Module m;
@@ -171,6 +159,8 @@ Module read(SourceView source)
         fail(at, "empty module");
     return m;
 }
+
+namespace {
 
 Symbol ref(std::string sort) { return {std::move(sort), {}}; }
 
@@ -442,7 +432,7 @@ std::string Grammar::loadSource(SourceView source)
 {
     if (source.name.empty())
         throw std::invalid_argument("missing grammar source name");
-    auto parsed = std::make_shared<Module>(read(source));
+    auto parsed = std::make_shared<Module>(readModule(source));
     const auto& header = parsed->header;
     auto [it, inserted] = modules.emplace(header.module, parsed);
     if (!inserted)

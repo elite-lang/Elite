@@ -1,6 +1,6 @@
 # Elite 自举编译器
 
-当前完成[自举计划](../doc/design/bootstrap.md#roadmap)的 B0。这个用 Elite 写的命令行程序可以枚举源码文件、读取文本和定位字节偏移。解析、类型检查和生成机器码仍由 Stage 0 提供。
+当前完成[自举计划](../doc/design/bootstrap.md#roadmap)的 B0 至 B3（源码包和单模块文法读取）。这个用 Elite 写的命令行程序可以枚举源码文件、定位字节区间、解析源码依赖和读取 SDF3 声明。Elite 程序的语法解析、类型检查和生成机器码仍由 Stage 0 提供。
 
 ## 构建与运行
 
@@ -10,8 +10,12 @@
 cmake --build build --target elite_bootstrap
 build/bin/elite-bootstrap --help
 build/bin/elite-bootstrap --sources compiler/source
+build/bin/elite-bootstrap --deps compiler
+build/bin/elite-bootstrap --sdf src/Parser/Elite.sdf3
 build/bin/elite-bootstrap --locate compiler/main.e 0
-ctest --test-dir build -R '^BootstrapDriver$' --output-on-failure --no-tests=error
+build/bin/elite-bootstrap --span compiler/main.e 0 6
+cmake --build build --target sdf_reference
+ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 ```
 
 已有可用的 Stage 0 时，可以直接执行 `elite --build compiler -o elite-bootstrap`，也可以用 `elite --run compiler -- --version` 快速调试。要验证外部种子，在单独的 CMake 构建目录配置时追加 `-DELITE_BOOTSTRAP_SEED=/absolute/path/to/elite`，再构建 `elite_bootstrap`。该编译器须能访问配套运行库、LLVM 工具和系统链接器。
@@ -19,7 +23,31 @@ ctest --test-dir build -R '^BootstrapDriver$' --output-on-failure --no-tests=err
 ## 模块和约定
 
 - [main.e](main.e) 只调用 [driver](driver/Driver.e)。驱动解析命令行、输出结果和诊断。成功返回 0，文件、位置或输出错误返回 1，参数错误返回 2。
-- [package](package/Sources.e) 提供 `collectSources`。`--sources DIR` 按名称排序，每行输出一个直接位于该目录的普通 `.e` 文件名，保留扩展名，跳过符号链接和子目录。尚未解析导入关系。
-- [source](source/SourceFile.e) 提供 `loadSource` 和 `locate`。[诊断格式化](source/Diagnostic.e) 输出 `路径:行:列`。`--locate FILE OFFSET` 使用从 0 开始的字节偏移，允许指向文件末尾。行和字节列从 1 开始，在 LF 后换行。UTF-8 多字节字符按字节计数。当前每次查询从头扫描，沿用标准库文本读取对嵌入 NUL 的限制。
+- [package](package/Sources.e) 提供 `collectSources`。`--sources DIR` 按名称排序，每行输出一个直接位于该目录的普通 `.e` 文件名，保留扩展名，跳过符号链接和子目录。查看传递依赖请用 `--deps`。
+- [source](source/SourceFile.e) 提供 `loadSource` 和 `locate`。[诊断格式化](source/Diagnostic.e) 输出 `路径:行:列`。`--locate FILE OFFSET` 使用从 0 开始的字节偏移，允许指向文件末尾。行和字节列从 1 开始，在 LF 后换行。UTF-8 多字节字符按字节计数。文件读取沿用标准库对嵌入 NUL 的限制。
 
-下一步在 source 模块增加文件编号、行索引和源码区间，再让包加载器复用它。保持命令行与模块分离，方便独立测试。
+## 源码区间
+
+`--span FILE START END` 接受从零开始的半开字节区间 `[START, END)`，输出 `路径:起始行:列-结束行:列`，下一行输出原始片段并追加换行。结束位置允许等于文件长度，空区间可用于插入点诊断。调用方需要自行选择 UTF-8 字符边界。
+
+使用 `makeSourceFiles()` 建立一组文件快照。通过 `addSource(files, loadSource(path))` 追加文件，或用 `indexSource(path, text)` 接收内存文本。编号从 1 开始，0 表示失败。编号仅在同一集合内有效，保留快照期间不要删除或重排元素。每个快照记录字节长度和各行起点，定位时二分查找行号。CRLF 中的 CR 仍计入前一行。
+
+`resolveSpan(files, SourceSpan(id, start, end))` 返回路径、起止位置和片段。检查 `ok` 后再调用 `formatSpan`。参见[跨文件测试](../bootstrap/SourceTest.e)。
+
+## 源码包依赖
+
+`--deps ENTRY` 接受目录或单个 `.e` 文件，每行输出一个项目相对路径或内置模块名（如 `@std.io`）。目录按文件名排序，同一模块只输出一次，依赖先于使用它的文件。遇到错误时仅向标准错误输出诊断。
+
+[加载器](package/Loader.e) 从入口向上寻找最近的 `.elite-root`，未找到时以入口目录的父目录为根。它依次搜索导入文件所在目录、入口目录的父目录、项目根和带标记项目的 `library/`，最后尝试内置标准库。每处优先选择同名源码文件，再查目录。规范化后越出根目录的导入会失败。
+
+调用 `loadPackage(entry, files, graph, order)` 时分别传入新建的 `makeSourceFiles()`、`makePackageGraph()`、`makeSourceNames()`。空串表示成功，此时可按 `order` 消费依赖。图节点保留直接导入、导入位置及对应的文件编号，内置模块编号为 0。失败时丢弃这三组输出。
+
+[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。它不执行宏和模板，也不负责完整语法检查。二进制 `.elp` 暂由 Stage 0 处理。内置模块名和依赖目前在加载器中显式列出，增改标准库时需同步维护。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
+
+## SDF3 文法读取
+
+`--sdf FILE` 读取单个模块，先输出模块名、去重排序的导入、按声明顺序排列的起始符号和按名称排序的非重复文法符号（sort），再按原文顺序输出声明。例如 `lex` 表示词法产生式，`syntax` 表示上下文无关产生式，`restrictions` 和 `priorities` 分别表示后继限制和优先级。每条声明以半开字节区间开头，随后是节名和逐个带字节长度的词元，保留引号、字符类和转义。
+
+[读取器](grammar/Reader.e) 的 `readSdf(file)` 返回 `SdfModule`。每条 `SdfLine` 持有源码范围 `[start, end)` 和模块词元池中的范围 `[first, limit)`。调用 [validateSdf](grammar/Validate.e) 检查读取错误、产生式结构、属性、分隔列表、优先级链和字符范围。返回空串才可继续处理。跨模块符号解析、优先级环检测和解析表生成留给后续阶段。
+
+[BootstrapGrammar](../bootstrap/CheckGrammar.cmake) 从仓库外启动原生驱动，与直接调用 Stage 0 读取器的 `sdf_reference` 对比输出和诊断。该对照程序只用于测试，独立驱动运行时无需加载它。
