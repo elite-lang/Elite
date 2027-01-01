@@ -1,3 +1,4 @@
+import compiler.driver.SSA;
 import compiler.sema.Project;
 import compiler.ast;
 import compiler.parser;
@@ -17,6 +18,7 @@ func parseExplicit(cmd: String, grammarPath: String, path: String) -> Int {
     let linked = newGrammar();
     let error = linkGrammar(linked, grammar);
     if (error != "") { return failure(grammarPath, error); }
+    if (cmd == "--ssa") { return dumpSourceSSA(linked, grammarPath, path); }
     if (cmd == "--check" || cmd == "--types") { return analyzeEntry(linked, grammarPath, path, cmd == "--types"); }
     let file = loadSource(path);
     if (!file.ok) { return failure(path, "cannot read source"); }

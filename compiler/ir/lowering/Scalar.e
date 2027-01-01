@@ -406,14 +406,26 @@ func lowerProgram(sources: Projections, program: ScalarProgram) -> FlowCheck {
         if (!decode(sources.getOr(i, ""), events)) {
             return FlowCheck(false, -1, i, "invalid scalar input", 0);
         }
+        if (!streams.push(events)) { return FlowCheck(false, -1, i, "stream allocation failed", 0); }
+    }
+    return lowerEvents(streams, program);
+}
+
+// Source analysis already has typed events and does not need the text bridge.
+func lowerEvents(streams: EventStreams, program: ScalarProgram) -> FlowCheck {
+    if (streams.size() == 0 || program.signatures.size() != 0 || program.bodies.size() != 0) {
+        return FlowCheck(false, -1, -1, "expected events and empty program", 0);
+    }
+    for (let i = 0; i < streams.size(); i++) {
+        let events = streams.getOr(i, makeEvents());
         let sig = signatureOf(events);
         if (sig.binding < 0 || signatureIndex(program.signatures, sig.binding) >= 0) {
             return FlowCheck(false, -1, i, "invalid or duplicate function binding", 0);
         }
-        if (!streams.push(events) || !program.signatures.push(sig)) { return FlowCheck(false, -1, i, "signature allocation failed", 0); }
+        if (!program.signatures.push(sig)) { return FlowCheck(false, -1, i, "signature allocation failed", 0); }
     }
     let reachable = 0;
-    for (let i = 0; i < sources.size(); i++) {
+    for (let i = 0; i < streams.size(); i++) {
         let events = streams.getOr(i, makeEvents());
         let f = scalarFlow();
         let check = lowerBody(events, f, program.signatures);

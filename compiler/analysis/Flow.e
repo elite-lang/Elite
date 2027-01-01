@@ -183,8 +183,10 @@ func signatureIndex(signatures: Signatures, binding: Int) -> Int {
     let comparison = inst.op == "Less" || inst.op == "LessEqual" || inst.op == "Equal" ||
         inst.op == "NotEqual" || inst.op == "Greater" || inst.op == "GreaterEqual";
     if (!arithmetic && !comparison) { return "unknown instruction"; }
+    let operand = types.getOr(inst.left, "");
+    let boolEquality = operand == "Bool" && (inst.op == "Equal" || inst.op == "NotEqual");
     if ((arithmetic && inst.kind != "Int") || (comparison && inst.kind != "Bool") ||
-        types.getOr(inst.left, "") != "Int" || types.getOr(inst.right, "") != "Int") {
+        (operand != "Int" && !boolEquality) || types.getOr(inst.right, "") != operand) {
         return "invalid binary types";
     }
     if (!available(blocks, code, inst.left, inst.block, id) ||
