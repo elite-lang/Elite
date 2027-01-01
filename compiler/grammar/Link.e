@@ -1,83 +1,132 @@
-import compiler.grammar.Operators;
-import compiler.grammar.Reader;
-import compiler.grammar.Validate;
-import compiler.source;
 import std.fs;
+import compiler.grammar.Reader;
+import compiler.source;
 import std.strings;
 
-// Each module exports its transitive set of qualified sorts. A shared
-// dependency contributes its productions only once, even across a diamond.
-specialize SdfScopes = std.Map(String, SdfNames);
-specialize SdfModules = std.Vector(SdfModule);
-struct SdfGraph {
-    let operators: OperatorBindings;
+specialize SdfModules = std.Map(String, SdfModule);
+struct SdfScope {
     let modules: SdfModules;
-    let scopes: SdfScopes;
+    let visible: SdfNames;
     let active: SdfNames;
 }
 
-func sdfGraph() -> SdfGraph {
-    return SdfGraph(makeOperatorBindings(), makeSdfModules(), makeSdfScopes(), makeSdfNames());
+func makeScope() -> SdfScope {
+    return SdfScope(makeSdfModules(), makeSdfNames(), makeSdfNames());
 }
 
-func resolveSort(scope: SdfNames, name: String) -> String {
-    let found = "";
-    for (let i = 0; i < scope.size(); i++) {
-        let item = scope.getOr(i, "");
-        if (item == name || endsWith(item, "." + name)) {
-            if (found != "") { return ""; }
-            found = item;
+func origin(m: SdfModule, offset: Int) -> String {
+    return formatLocation(m.file, locate(m.file, offset)) + " (" + m.name + ")";
+}
+
+func registerSdf(scope: SdfScope, m: SdfModule) -> String {
+    if (m.error != "") { return m.error; }
+    let modules = scope.modules;
+    if (modules.contains(m.name)) {
+        let prior = modules.getOr(m.name, m);
+        return origin(m, m.header) + ": duplicate module, first declared at " + origin(prior, prior.header);
+    }
+    modules.put(m.name, m);
+    return "";
+}
+
+// A module enters active only once. Its self-visibility marks DFS completion.
+func visitSdf(scope: SdfScope, m: SdfModule) -> String {
+    let active = scope.active;
+    let visible = scope.visible;
+    let prefix = m.name + ":";
+    if (visible.contains(prefix + m.name)) { return ""; }
+    active.add(m.name);
+    let imports = m.imports;
+    for (let i = 0; i < imports.size(); i++) {
+        let dep = imports.getOr(i, "");
+        let loc = origin(m, m.importAt.getOr(dep, 0));
+        if (!scope.modules.contains(dep)) { return loc + ": unknown module " + dep; }
+        if (active.contains(dep) && !visible.contains(dep + ":" + dep)) {
+            return loc + ": import cycle through " + dep;
+        }
+        let error = visitSdf(scope, scope.modules.getOr(dep, m));
+        if (error != "") { return error; }
+        for (let k = 0; k < scope.modules.size(); k++) {
+            let name = scope.modules.keyOr(k, "");
+            if (visible.contains(dep + ":" + name)) { visible.add(prefix + name); }
         }
     }
-    return found;
+    visible.add(prefix + m.name);
+    return "";
 }
 
-func sortOwner(name: String) -> String {
+func lastDot(name: String) -> Int {
     let s = view(name);
-    let end = s.size() - 1;
-    while (end >= 0 && s.byteAt(end) != 46) { end--; }
-    if (end < 0) { return name; }
-    return s.subview(0, end).toString();
+    let i = s.size() - 1;
+    while (i >= 0 && s.byteAt(i) != 46) { i--; }
+    return i;
 }
 
-func loadSdfGraph(graph: SdfGraph, file: SourceFile, m: SdfModule, directory: String) -> String {
-    let error = validateSdf(file, m);
-    if (error != "") { return error; }
-    let directive = readOperators(graph.operators, m.name, file.text);
-    if (directive != "") { return directive; }
-    if (!graph.active.add(m.name)) { return "import cycle through " + m.name; }
-    let scope = makeSdfNames();
-    for (let i = 0; i < m.imports.size(); i++) {
-        let dep = m.imports.getOr(i, "");
-        if (graph.active.contains(dep)) { return "import cycle through " + dep; }
-        if (!graph.scopes.contains(dep)) {
-            let path = resolveWithin(directory, dep + ".sdf3");
-            if (!path.ok) { return "unknown module " + dep; }
-            let source = loadSource(path.path);
-            if (!source.ok) { return "cannot read module " + dep; }
-            let child = readSdf(source);
-            if (child.error != "") { return child.error; }
-            if (child.name != dep) { return "expected module " + dep; }
-            let problem = loadSdfGraph(graph, source, child, directory);
-            if (problem != "") { return problem; }
+func beforeDot(name: String) -> String {
+    return view(name).subview(0, lastDot(name)).toString();
+}
+
+func afterDotName(name: String) -> String {
+    return view(name).subview(lastDot(name) + 1, len(name)).toString();
+}
+
+struct Resolved { let name: String; let error: String; }
+
+func resolveSort(scope: SdfScope, m: SdfModule, sort: String) -> Resolved {
+    let found = "";
+    let visible = scope.visible;
+    for (let i = 0; i < scope.modules.size(); i++) {
+        let name = scope.modules.keyOr(i, "");
+        if (!visible.contains(m.name + ":" + name)) { continue; }
+        let local = sort;
+        if (startsWith(sort, name + ".")) {
+            local = view(sort).subview(len(name) + 1, len(sort)).toString();
         }
-        let imported = graph.scopes.getOr(dep, makeSdfNames());
-        for (let j = 0; j < imported.size(); j++) { scope.add(imported.getOr(j, "")); }
+        let owner = scope.modules.getOr(name, m);
+        let sorts = owner.sorts;
+        if (!sorts.contains(local)) { continue; }
+        if (found != "") { return Resolved("", "ambiguous sort " + sort + ", qualify with module"); }
+        found = name + "." + local;
     }
-    for (let i = 0; i < m.sorts.size(); i++) {
-        scope.add(m.name + "." + m.sorts.getOr(i, ""));
-    }
-    // The original standalone --parse dialect permits implicit local sorts.
-    if (m.imports.size() == 0 && graph.active.size() == 1) {
-        for (let i = 0; i < m.lines.size(); i++) {
-            let line = m.lines.getOr(i, SdfLine("", 0, 0, 0, 0));
-            if (line.section == "syntax") {
-                scope.add(m.name + "." + sortOwner(m.words.getOr(line.first, "")));
-            }
+    if (found == "") { return Resolved("", "unknown sort " + sort); }
+    return Resolved(found, "");
+}
+
+// A scoped extension may join an existing binding group. Global filters
+// would affect parses outside the extension's source range.
+func extensionImports(m: SdfModule, result: SdfWords) -> String {
+    if (m.error != "") { return m.error; }
+    for (let i = 0; i < m.lines.size(); i++) {
+        let line = m.lines.getOr(i, SdfLine("", 0, 0, 0, 0));
+        let global = line.section == "restrictions" || line.section == "priorities";
+        for (let j = line.first; j < line.limit; j++) {
+            if (m.words.getOr(j, "") == "reject") { global = true; }
+        }
+        if (global) {
+            return origin(m, line.start) + ": global grammar constraints cannot be scoped; use an existing priority group";
         }
     }
-    graph.active.erase(m.name);
-    graph.scopes.put(m.name, scope);
-    graph.modules.push(m);
+    for (let i = 0; i < m.imports.size(); i++) { result.push(m.imports.getOr(i, "")); }
+    return "";
+}
+
+// Standalone driver commands discover imports beside the root grammar.
+// Register before descending so visitSdf can diagnose cycles consistently.
+func registerImports(scope: SdfScope, root: SdfModule, directory: String) -> String {
+    for (let i = 0; i < root.imports.size(); i++) {
+        let name = root.imports.getOr(i, "");
+        if (scope.modules.contains(name)) { continue; }
+        let path = resolveWithin(directory, name + ".sdf3");
+        if (!path.ok) { return "unknown module " + name; }
+        let file = loadSource(path.path);
+        if (!file.ok) { return "cannot read module " + name; }
+        let dep = readSdf(file);
+        if (dep.error != "") { return dep.error; }
+        if (dep.name != name) { return "expected module " + name; }
+        let error = registerSdf(scope, dep);
+        if (error != "") { return error; }
+        error = registerImports(scope, dep, directory);
+        if (error != "") { return error; }
+    }
     return "";
 }
