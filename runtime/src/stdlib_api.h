@@ -43,4 +43,15 @@ void* elite_fs_list(const char*, int32_t*, int32_t*) noexcept;
 const char* elite_fs_entry(void*, int32_t) noexcept;
 void elite_fs_release(void*) noexcept;
 int32_t elite_fs_change(int32_t, const char*, const char*) noexcept;
+void* elite_fs_walk(const char*, int32_t*, int32_t*) noexcept;
+const char* elite_get_env(const char*, int32_t*) noexcept;
+void* elite_command_create(const char*) noexcept;
+int32_t elite_command_arg(void*, const char*) noexcept;
+int32_t elite_command_run(void*, int32_t*) noexcept;
+void elite_command_release(void*) noexcept;
+int32_t elite_parse_float(const char*, double*) noexcept;
+const char* elite_format_float(double) noexcept;
+int64_t elite_unix_seconds() noexcept;
+int64_t elite_unix_millis() noexcept;
+int64_t elite_monotonic_millis() noexcept;
 }

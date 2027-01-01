@@ -156,20 +156,21 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 
 | Module | Operations |
 | --- | --- |
-| `std.math` | Integer min, max, clamp, absolute value and GCD |
+| `std.math` | Integer and Float min, max, clamp and absolute value, integer GCD, Float parse and round-trip formatting |
 | `std.strings` | Borrowed StringView, reusable StringBuilder, ASCII classification, search, split, join, replace, escape, and integer conversion |
 | `std.utf8` | UTF-8 validity, code-point count, and decoding from a byte offset |
 | `std.bytes` | Shared `Bytes` buffers that store NUL and 255, with indexed access, append, copy and clone |
 | `std.vector` | Growable IntVector with indexed updates, insertion, removal and sorting |
 | `std.map` | StringMap with String keys and Int values, linear lookup |
-| `std.fs` | Path operations, canonical root checks, file metadata, sorted directory snapshots and file operations |
+| `std.fs` | Path operations, canonical root checks, file metadata, sorted one-level and recursive directory snapshots, and file operations |
 | `std.io` | Console output, stderr, whole files, lines, text chunks, raw bytes, seek/tell and host error codes |
 | `std.records` | Generic ValueResult and ValuePair records with constructor inference |
 | `std.bitset` | Fixed-width bit sets with membership, population count, union and intersection |
 | `std.hash` | Hash and equality functions for Int, Bool and String keys |
 | `std.memory` | ArenaId and generation checks for typed arenas |
 | `std.errors` | Error codes and messages with immutable context via `withContext` |
-| `std.process` | User arguments through `argCount()` and zero-based `argument(i)` |
+| `std.process` | User arguments, environment lookup, and argv-style process spawn with exit status |
+| `std.time` | Unix timestamps in seconds and milliseconds, plus a monotonic millisecond clock |
 
 Run `build/bin/elite --run examples/stdlib/sources.e -- library/std/modules` to forward arguments after the separator. Native executables built with `--build` accept arguments directly through the Linux linker wrapper for main. Both omit the executable name. Check `.ok` to distinguish an empty argument from an invalid index. Standalone JIT hosts default to zero arguments.
 
@@ -317,8 +318,10 @@ from `std.bitset` with `specialize Pending = std.Deque(Int);`. Bit set size
 is the width. Count reports the number of members. Deque uses a ring buffer.
 Read with `frontOr` or `backOr` before popping. Pop returns a success flag.
 
-Named Vector specializations provide `reverse`, `findIf`, `countIf`, `sortBy`,
-`lowerBound` and `upperBound`. The in-place heap sort is unstable. Use the same
+Named Vector specializations provide `pop`, `frontOr`, `backOr`, `reverse`,
+`findIf`, `countIf`, `eraseIf`, `sortBy`, `lowerBound` and `upperBound`.
+`pop` returns a success flag. `eraseIf` removes matching elements and returns
+the removed count. The in-place heap sort is unstable. Use the same
 strict weak ordering for sorting and binary searches. Callbacks must leave
 the vector unchanged. See the [algorithm tests](../test/fixtures/stdlib/algorithms.e).
 
@@ -327,8 +330,9 @@ the vector unchanged. See the [algorithm tests](../test/fixtures/stdlib/algorith
 Import `std.hash` and declare `specialize Counts = std.HashMap(String, Int);`
 or `specialize Names = std.HashSet(String);`. See the [counting example](../examples/stdlib/hash.e).
 For custom keys overload `hashKey(K) -> Int` and `keysEqual(K, K) -> Bool`.
-Equal keys must hash identically. Keep keys stable while stored. Erasure moves
-the last slot into the gap. Use ordered Map and Set for sorted output.
+Equal keys must hash identically. Keep keys stable while stored. `keyOr` and
+`valueOr` read a slot by index. Erasure moves the last slot into the gap, so
+saved indexes become invalid. Use ordered Map and Set for sorted output.
 A map clone shares nested handles unless you provide a copier to `cloneWith`.
 
 #### Typed arenas

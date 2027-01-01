@@ -148,6 +148,17 @@ struct Engine::Impl {
         runtime("elite_io_tell", &elite_io_tell);
         runtime("elite_io_seek", &elite_io_seek);
         runtime("elite_io_flush", &elite_io_flush);
+        runtime("elite_fs_walk", &elite_fs_walk);
+        runtime("elite_get_env", &elite_get_env);
+        runtime("elite_command_create", &elite_command_create);
+        runtime("elite_command_arg", &elite_command_arg);
+        runtime("elite_command_run", &elite_command_run);
+        runtime("elite_command_release", &elite_command_release);
+        runtime("elite_parse_float", &elite_parse_float);
+        runtime("elite_format_float", &elite_format_float);
+        runtime("elite_unix_seconds", &elite_unix_seconds);
+        runtime("elite_unix_millis", &elite_unix_millis);
+        runtime("elite_monotonic_millis", &elite_monotonic_millis);
         if (lifecycleJit) {
             auto& jd = lifecycleJit->getMainJITDylib();
             llvm::orc::SymbolMap defs;
