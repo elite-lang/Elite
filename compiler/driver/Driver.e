@@ -1,5 +1,5 @@
-import compiler.grammar;
 import compiler.parser;
+import compiler.grammar;
 import compiler.source;
 import compiler.package;
 import std.io;
@@ -7,7 +7,7 @@ import std.process;
 import std.strings;
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --parse <grammar> <file>";
+    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file>";
 }
 
 @private func failure(path: String, message: String) -> Int {
@@ -35,6 +35,22 @@ import std.strings;
     let pos = locate(file, offset.value);
     if (pos.line == 0) { return failure(path, "offset past end of file"); }
     if (!println(formatLocation(file, pos))) { return 1; }
+    return 0;
+}
+
+@private func showSpan(path: String, first: String, last: String) -> Int {
+    let start = parseInt(first);
+    let end = parseInt(last);
+    if (!start.ok || !end.ok || start.value < 0 || end.value < start.value) {
+        eprintln("expected a byte range with 0 <= start <= end");
+        return 2;
+    }
+    let files = makeSourceFiles();
+    let id = addSource(files, loadSource(path));
+    if (id == 0) { return failure(path, "cannot read source"); }
+    let span = resolveSpan(files, SourceSpan(id, start.value, end.value));
+    if (!span.ok) { return failure(path, "offset past end of file"); }
+    if (!println(formatSpan(span))) { return 1; }
     return 0;
 }
 
@@ -68,9 +84,32 @@ func runDriver() -> Int {
         if (!println("Elite bootstrap driver B0")) { return 1; }
         return 0;
     }
+    if (count == 2 && cmd == "--sdf") {
+        let path = argument(1).text;
+        let file = loadSource(path);
+        if (!file.ok) { return failure(path, "cannot read grammar"); }
+        let grammar = readSdf(file);
+        let error = validateSdf(file, grammar);
+        if (error != "") { eprintln(error); return 1; }
+        if (!println(dumpSdf(grammar))) { return 1; }
+        return 0;
+    }
+    if (count == 2 && cmd == "--deps") {
+        let order = makeSourceNames();
+        let files = makeSourceFiles();
+        let error = loadPackage(argument(1).text, files, makePackageGraph(), order);
+        if (error != "") { eprintln(error); return 1; }
+        for (let i = 0; i < order.size(); i++) {
+            if (!println(order.getOr(i, ""))) { return 1; }
+        }
+        return 0;
+    }
     if (count == 2 && cmd == "--sources") { return sources(argument(1).text); }
     if (count == 3 && cmd == "--parse") { return parseFile(argument(1).text, argument(2).text); }
     if (count == 3 && cmd == "--locate") { return location(argument(1).text, argument(2).text); }
+    if (count == 4 && cmd == "--span") {
+        return showSpan(argument(1).text, argument(2).text, argument(3).text);
+    }
     eprintln(usage());
     return 2;
 }

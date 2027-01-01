@@ -1,5 +1,4 @@
 import std.fs;
-import std.strings;
 
 specialize SourceNames = std.Vector(String);
 
@@ -10,8 +9,8 @@ func collectSources(root: String, names: SourceNames) -> Bool {
     if (!files.ok) { return false; }
     for (let i = 0; i < files.size(); i++) {
         let name = files.entryName(i);
-        let text = view(name);
-        if (!text.endsWith(".e")) { continue; }
+        let suffix = extension(name);
+        if (suffix != ".e") { continue; }
         let info = fileInfo(joinPath(root, name), false);
         if (!info.ok) { return false; }
         if (!info.regular) { continue; }

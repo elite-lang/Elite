@@ -62,7 +62,18 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_test(NAME BootstrapDriver COMMAND ${CMAKE_COMMAND}
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckDriver.cmake")
-        set_tests_properties(BootstrapSources BootstrapDriver PROPERTIES LABELS "bootstrap" TIMEOUT 90)
+        add_test(NAME BootstrapSourceSpans COMMAND $<TARGET_FILE:elite_cli> --run
+            "${PROJECT_SOURCE_DIR}/bootstrap/SourceTest.e" WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+        add_executable(sdf_reference ../bootstrap/SdfReference.cpp)
+        target_link_libraries(sdf_reference PRIVATE Elite)
+        add_test(NAME BootstrapPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckPackages.cmake")
+        add_test(NAME BootstrapGrammar COMMAND ${CMAKE_COMMAND} -DREFERENCE=$<TARGET_FILE:sdf_reference>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckGrammar.cmake")
+        set_tests_properties(BootstrapSources BootstrapDriver BootstrapSourceSpans BootstrapPackages BootstrapGrammar
+            PROPERTIES LABELS "bootstrap" TIMEOUT 90)
     endif()
     if(ELITE_LLC AND ELITE_OPT AND ELITE_NM)
         add_test(NAME GenericABI COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>

@@ -14,9 +14,9 @@
 | 里程碑 | 交付物 | 通过条件 |
 |---|---|---|
 | B0 已实现 | [入口](../../compiler/main.e)与[构建说明](../../compiler/README.md) | Stage 0 能构建独立可执行文件，在仓库外启动并报告参数错误 |
-| B1 | `source/` 源文件、位置和诊断 | 同一字节区间可还原文件、行列和源码片段，覆盖空文件、换行、UTF-8 和文件末尾 |
-| B2 | `package/` 包加载与导入解析 | 复用[源码扫描示例](../../examples/stdlib/sources.e)，按 P0b 与 [C++ 加载器](../../src/Translater/SourcePackages.cpp)对照文件顺序、依赖和失败位置 |
-| B3 | `grammar/` SDF 读取器 | 读取 [Elite.sdf3](../../src/Parser/Elite.sdf3) 和库文法，与 [Sdf.cpp](../../src/Parser/Sdf.cpp) 对照产生式、优先级、限制及无效输入诊断 |
+| B1 已实现 | [source](../../compiler/source/) 源文件、位置和诊断 | 同一字节区间可还原文件、行列和源码片段，覆盖空文件、换行、UTF-8 和文件末尾 |
+| B2 源码包已实现 | [包加载与导入解析](../../compiler/package/Loader.e) | 复用[源码扫描示例](../../examples/stdlib/sources.e)，按 P0b 与 [C++ 加载器](../../src/Translater/SourcePackages.cpp)对照文件顺序、依赖和失败位置 |
+| B3 单模块读取已实现 | [SDF 读取器](../../compiler/grammar/Reader.e) | 读取 [Elite.sdf3](../../src/Parser/Elite.sdf3) 和库文法，与 [Sdf.cpp](../../src/Parser/Sdf.cpp) 对照产生式、优先级、限制及无效输入诊断 |
 | B4 | `grammar/` 解析表与 `parser/` SGLR、恢复 | 文法与源文件组合相同，接受、拒绝、歧义和错误恢复位置可对照 |
 | B5 | `ast/` 节点、Schema、语法树构造和改写 | 通过 AST 黄金测试，保留源码区间、绑定和展开来源，记录重复解析的峰值内存 |
 | B6 | `sema/` 名称解析、类型、推断和约束 | 对照符号可见性、重载选择和类型错误，覆盖跨包调用 |
@@ -77,7 +77,7 @@ ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 ctest --test-dir build -LE bootstrap --parallel 2 --output-on-failure --no-tests=error
 ```
 
-[BootstrapDriver](../../bootstrap/CheckDriver.cmake) 从仓库外启动 `elite-bootstrap`，验证参数错误、目录枚举、源码位置和 [SGLR 子集](../../compiler/README.md#sglr)。默认用当前 Stage 0 构建，允许通过 `ELITE_BOOTSTRAP_SEED` 指定外部编译器。CI 目前未固定历史种子版本。B1 的文件编号和区间诊断、B2 的导入解析仍待完成。
+[BootstrapDriver](../../bootstrap/CheckDriver.cmake) 从仓库外启动 `elite-bootstrap`，验证参数错误、目录枚举、源码位置和 [SGLR 子集](../../compiler/README.md#sglr)。默认用当前 Stage 0 构建，允许通过 `ELITE_BOOTSTRAP_SEED` 指定外部编译器。CI 目前未固定历史种子版本。[BootstrapSourceSpans](../../bootstrap/SourceTest.e) 验证文件编号、行索引、区间还原和越界处理。[BootstrapPackages](../../bootstrap/CheckPackages.cmake) 对照 Stage 0 验证源码包依赖和诊断。[BootstrapGrammar](../../bootstrap/CheckGrammar.cmake) 对照模块声明、词元、字节位置和错误诊断。跨模块文法链接和完整解析表尚待实现。
 
 B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 比较。
 
@@ -93,7 +93,7 @@ B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 
 
 [源码扫描示例](../../examples/stdlib/sources.e)已经能用 Elite 从目录快照中选出直接子文件，过滤链接与非源码项，检查规范路径并按确定顺序输出模块名。StringView 可借用原文并记录字节范围，StringBuilder 可在生成最终文本前复用缓冲区。路径、文件操作与目录枚举目前通过[宿主适配层](../../runtime/src/filesystem.cpp)调用 C++ 文件系统库。
 
-仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。实际包加载器仍由 C++ 实现，尚需导入优先级、循环检测和与现有加载器的对照测试。下一步应测量大量目录及重复扫描时的驻留字符串增长。
+仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。Elite 驱动已实现顶层源码导入、路径优先级和循环检测。二进制包和完整语法解析仍依赖 Stage 0。下一步应测量大量目录及重复扫描时的驻留字符串增长。
 
 [命令行与 I/O](../standard-library.md) 已支持用户参数、标准错误和按字节分块读取文本。JIT 用 `--` 隔开编译器和用户参数，Linux 原生构建通过链接器包装入口，保持 Elite 的无参 main。参数越界与合法空串分别报告。文本块复用驻留字符串，限制单次读取量无法限制累计驻留量。后续应以大型源码验证内存开销。
 
