@@ -1,5 +1,5 @@
 import compiler.native;
-import compiler.source;
+import compiler.project;
 import std.fs;
 import std.io;
 import std.process;

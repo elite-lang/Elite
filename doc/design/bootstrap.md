@@ -181,7 +181,7 @@ B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 
 
 ## 从源码构建原生程序
 
-[Elite 驱动](../../examples/compiler/link.e)通过 [compiler.source](../../library/compiler/source.e) 调用[进程内编译接口](../../src/CodeGen/CompileSource.cpp)，将包含依赖项的 LLVM IR 文本直接交给 [compiler.native](../../library/compiler/native.e)。[宿主适配层](../../runtime/src/native.cpp) 调用 llc 和 C++ 链接驱动生成可执行文件。驱动也接受已有的 LLVM IR 文件。
+[Elite 驱动](../../examples/compiler/link.e)通过 [compiler.project](../../library/compiler/project.e) 调用[进程内编译接口](../../src/CodeGen/CompileSource.cpp)，将包含依赖项的 LLVM IR 文本直接交给 [compiler.native](../../library/compiler/native.e)。[宿主适配层](../../runtime/src/native.cpp) 调用 llc 和 C++ 链接驱动生成可执行文件。驱动也接受已有的 LLVM IR 文件。
 
 [NativeBuild](../../test/NativeBuild.cmake) 用 JIT 执行驱动生成 A，再由 A 生成 B、B 生成 C。每一代都从同一个 `link.e` 入口重新编译，检查 A/B/C 字节一致性，并由 C 编译和运行带参数的程序和多文件包。三代都使用 Elite 选择项目根、枚举包、分块读取源码、解析导入路径、判定循环和复用已完成的模块。测试将共享依赖项目的二进制与 C++ CLI 逐字节比较，并对照空包、缺失导入、循环和越界链接的诊断。宿主按语法和作用域触发加载，保留 SDF 语法导入、ELP 解码、内嵌标准库、模板展开、语义检查和 LLVM 代码生成。参见[运行方法](../../library/compiler/README.md)。
 

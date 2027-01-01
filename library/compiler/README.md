@@ -52,7 +52,7 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 
 `irConstant` 从可折叠的标量表达式构造常量节点。`replaceIR` 按节点身份替换函数内的表达式，检查类型、值类别及完整函数的合法性。副本仅供编译期继续分析，生成机器码时仍使用原函数。节点只在本次编译上下文内有效，不支持检查正在构造的函数。
 
-## compiler.source 与 compiler.native
+## compiler.project 与 compiler.native
 
 [Elite 驱动](../../examples/compiler/link.e)支持单个 `.e` 文件、包目录和 LLVM IR 文本文件。在启用 LLVM 23 和 llc 的 Linux 原生构建中，从仓库根目录执行以下命令。最后一条命令的预期退出码为 42。
 
@@ -63,7 +63,7 @@ build/bin/elite --build examples/compiler/link.e -o elite-link
 ./sum
 ```
 
-- [compiler.source](source.e) 的 `compileSource(path: String) -> LLVMResult` 使用 [compiler.loader](loader.e) 读取源码和解析包路径，按编译会话记录正在访问和已完成的模块。宿主前端检查入口 `func main() -> Int`。成功时 `ok` 为 true，`ir` 为 LLVM IR 文本。失败时向标准错误输出诊断并返回空文本。返回的字符串在进程内驻留。
+- [compiler.project](project.e) 的 `compileSource(path: String) -> LLVMResult` 使用 [compiler.loader](loader.e) 读取源码和解析包路径，按编译会话记录正在访问和已完成的模块。宿主前端检查入口 `func main() -> Int`。成功时 `ok` 为 true，`ir` 为 LLVM IR 文本。失败时向标准错误输出诊断并返回空文本。返回的字符串在进程内驻留。
 - [compiler.native](native.e) 的 `buildExecutable(ir: String, output: String) -> Bool` 接受可信的 LLVM IR 文本。目标的父目录必须存在。链接成功后原子替换目标，失败时返回 false 并向标准错误报告原因。已有 IR 可以直接用 `./elite-link input.ll app` 构建。
 
 驱动依赖构建时记录的 `libEliteCompiler.so`、LLVM、llc、C++ 链接驱动和静态运行库路径。移动或删除这些文件会影响驱动。普通程序无需加载编译器库。
@@ -74,4 +74,4 @@ build/bin/elite --build examples/compiler/link.e -o elite-link
 
 导入名按点分隔，每一段都必须是 ASCII 标识符。搜索顺序为导入者所在目录、入口包父目录、项目根目录，最后在有标记的项目中尝试 `library`。标准库名称和显式 `library.*` 路径跳过最后一步。每个目录内优先选择 `.e` 文件，然后是包目录、`.elp` 归档。规范路径越界会立即报错。磁盘上没有匹配时，宿主检查内嵌标准库。
 
-[依赖状态表](source.e)在一次同步编译中有效。首次进入模块时标记为访问中，再次进入会报告循环。成功完成后，其余导入者复用该模块。语法分析、作用域内导入的发现、ELP 解码和模板实例化仍在宿主中执行。
+[依赖状态表](project.e)在一次同步编译中有效。首次进入模块时标记为访问中，再次进入会报告循环。成功完成后，其余导入者复用该模块。语法分析、作用域内导入的发现、ELP 解码和模板实例化仍在宿主中执行。
