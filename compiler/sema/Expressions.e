@@ -1,3 +1,4 @@
+import compiler.sema.Reflection;
 import compiler.sema.Constraints;
 import compiler.sema.Shapes;
 import compiler.ast.Tree;
@@ -74,11 +75,53 @@ import std.strings;
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, body, i);
         if (declName(t, item.child) == name) {
-            a.bindings.put(id, item.child);
+            if (id != 0) { a.bindings.put(id, item.child); }
             return applyTypes(bound, annotation(t, item.child, "type"));
         }
     }
+    if (id == 0) { return ""; }
     return reject(s, id, "Unknown field " + owner + "." + name);
+}
+
+// Both a constraint probe and an actual expression require the same
+// non-generic binary signature. An imported tie is ambiguous.
+@private func binaryResult(s: Scope, id: Int, op: String, x: String, y: String) -> String {
+    let builtin = binaryType(op, x, y, s.inference && id != 0);
+    if (builtin != "") { return builtin; }
+    if (x == y && (x == "String" || pointerBase(x) != "") &&
+        (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=")) { return "Bool"; }
+    let a = s.analysis;
+    let t = a.tree;
+    let selected = 0;
+    let tied = false;
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (declName(t, fn) != op || !visibleDecl(s, fn) || hasModifier(t, fn, "comptime")) { continue; }
+        let params = parameters(t, fn);
+        if (params.size() != 2 || annotation(t, params.getOr(0, 0), "type") != x ||
+            annotation(t, params.getOr(1, 0), "type") != y) { continue; }
+        if (selected != 0 && fileOf(t, selected) == s.unit && fileOf(t, fn) != s.unit) { continue; }
+        tied = selected != 0 && (fileOf(t, selected) == s.unit) == (fileOf(t, fn) == s.unit);
+        selected = fn;
+    }
+    if (selected == 0 || tied) { return ""; }
+    if (id != 0) { a.bindings.put(id, selected); }
+    return annotation(t, selected, "result");
+}
+
+@private func capability(s: Scope, ty: String, id: Int, kind: String, name: String) -> String {
+    if (kind == "Operator") { return binaryResult(s, 0, name, ty, ty); }
+    if (kind == "Member") { return fieldType(s, 0, ty, name); }
+    let rule = s.analysis.rules.getOr(id, ReflectedRule("", "", "", 0));
+    if (rule.kind == "facts" && matchesFacts(s.analysis.tree, rule.fn, ty)) { return "true"; }
+    if (rule.kind == "sameType" && ty == rule.expected) { return "true"; }
+    if (rule.kind == "hasField" && fieldType(s, 0, ty, rule.field) == rule.expected) { return "true"; }
+    return "false";
+}
+
+@private func testConstraint(s: Scope, p: Int, ty: String) -> Predicate {
+    return evaluatePredicate(s.analysis.tree, p, ty,
+        (id: Int, kind: String, name: String) => capability(s, ty, id, kind, name));
 }
 
 @private func lambdaType(s: Scope, id: Int, expected: String) -> String {
@@ -126,7 +169,7 @@ import std.strings;
 // Speculation must not publish bindings, diagnostics or nested instances.
 @private func tryArgument(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
-    let trial = Analysis(makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
+    let trial = Analysis(a.rules, makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
                          a.bindings.clone(), a.functions, a.records, a.constants, makeIssues());
     let probe = Scope(trial, s.unit, s.visible, s.locals.clone(), s.assigned.clone(), s.result, s.inference, true, s.loops, s.arguments, s.hints.clone());
     let ty = inferExpected(probe, id, expected);
@@ -141,7 +184,7 @@ import std.strings;
     let kind = kindOf(a.tree, arg);
     if (kind == "LambdaExpr") { return; }
     if (kind != "CallExpr" || !s.inference) { inferExpr(s, arg); return; }
-    let nested = Analysis(a.instances, a.imports, a.policies, a.tree, a.types,
+    let nested = Analysis(a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
                           a.bindings, a.functions, a.records, a.constants, makeIssues());
     let inner = Scope(nested, s.unit, s.visible, s.locals, s.assigned, s.result,
                       s.inference, s.checking, s.loops, s.arguments, s.hints);
@@ -261,7 +304,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
             let p = params.getOr(i, 0);
             if (annotation(t, p, "type") != "Type") { continue; }
             let ty = bound.getOr(declName(t, p), "");
-            let constraint = checkPredicate(t, p, ty);
+            let constraint = testConstraint(s, p, ty);
             if (ty == "" || !constraint.matches) { return bad; }
         }
     }
@@ -718,7 +761,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         let y = inferExpr(rhs, right);
         if (kindOf(t, left) == "IntLiteral" && argumentCost(s, left, x, y) == 1) { x = y; }
         if (kindOf(t, right) == "IntLiteral" && argumentCost(s, right, y, x) == 1) { y = x; }
-        let result = binaryType(op, x, y, s.inference);
+        let result = binaryResult(s, id, op, x, y);
         if (result == "") { return reject(s, id, "Invalid operands for " + op + ": " + x + ", " + y); }
         return result;
     }
@@ -782,7 +825,7 @@ func inferExpected(s: Scope, id: Int, expected: String) -> String {
             let p = params.getOr(j, 0);
             if (annotation(t, p, "type") != "Type") { continue; }
             let ty = bound.getOr(declName(t, p), "");
-            let constraint = checkPredicate(t, p, ty);
+            let constraint = testConstraint(s, p, ty);
             if (ty == "" || !constraint.matches) { valid = false; break; }
         }
         if (!valid) { continue; }

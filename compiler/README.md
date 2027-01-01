@@ -72,12 +72,13 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 - [Project.e](sema/Project.e) 复用源码包图与文件快照。多个文件共用 AST 节点池，节点保存各自的文件编号。函数查找允许同文件声明和直接导入的公开声明。
 - [Model.e](sema/Model.e) 保存声明编号、使用处绑定和推导类型。[Types.e](sema/Types.e) 定义标量转换和公共数值类型。严格模式默认要求同类型，整数字面量按目标范围检查。`import inference;` 在所在作用域开启数值拓宽和局部 `_` 推导。当前按标准策略执行，要求导入的 `inference/rules.e` 与文法所在仓库的 `library/inference/rules.e` 内容一致。
 - [Expressions.e](sema/Expressions.e) 检查运算符、调用、结构体字段和一维定长数组。重载按转换、默认参数和泛型约束排序。支持函数值调用、部分标注的函数引用和表达式 Lambda。嵌套调用可以从外层返回类型和其他实参获得类型信息。具名实参按候选函数的参数名匹配，暂不支持跳过中间的默认参数。
-- [Shapes.e](sema/Shapes.e) 在泛型结构体、定长数组、指针和 `Fn` 签名中推导多个类型参数，按整组实参区分泛型实例。[Constraints.e](sema/Constraints.e) 检查内建数值约束及其 `AllOf`、`AnyOf` 和 `Not` 组合。
+- [Shapes.e](sema/Shapes.e) 在泛型结构体、定长数组、指针和 `Fn` 签名中推导多个类型参数，按整组实参区分泛型实例。[Constraints.e](sema/Constraints.e) 检查数值、字段和二元运算符约束，复用标准推导包的运算符映射和默认返回类型。支持 `AllOf`、`AnyOf` 和 `Not` 组合。
+- [Reflection.e](sema/Reflection.e) 按声明文件的直接导入解析公开谓词。支持单条返回语句包装的 `hasField`、`sameType`，以及旧式 `(Int, Int, String) -> Bool` 谓词对类型类别、位宽和名称的字面量比较。暂不支持读取类型实参或自定义约束组合器。
 - 仅含类型参数的结构体支持推导构造、具名字段、嵌套字段访问和部分类型标注。显式构造支持 `Pair(Int, Bool)(42, true)` 这类使用简单类型名的调用。
 - [Statements.e](sema/Statements.e) 从返回类型、带标注的别名和调用实参反推局部变量与 Lambda 参数类型，并反复传播直到稳定。`if` 和布尔 `match` 分支共享类型约束，各自记录确定赋值的变量。合流只保留每条可继续执行路径都已写入的变量。循环体可能执行零次。
 - [BootstrapSema](../bootstrap/CheckSema.cmake) 用相同输入对照 Stage 0 的接受与拒绝、错误类别、部分位置以及类型化 IR 中的局部引用类型。
 
-当前范围不含嵌入式标准库、ELP、用户自定义推导策略、带值参数的结构体和自定义类型谓词。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
+当前范围不含嵌入式标准库、ELP、用户自定义推导策略、带值参数的结构体和通用编译期函数求值。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
 
 ## SDF3 文法读取
 

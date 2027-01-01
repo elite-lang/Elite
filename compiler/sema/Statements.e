@@ -202,6 +202,9 @@ import std.strings;
 @private func checkFunction(a: Analysis, fn: Int, visible: Assigned, inference: Bool, actual: TypeArgs) -> Void {
     let t = a.tree;
     let params = parameters(t, fn);
+    // Reflected predicates are validated at the constraint use site.
+    if (hasModifier(t, fn, "comptime") && params.size() > 0 &&
+        annotation(t, params.getOr(0, 0), "type") == "Type" && annotation(t, fn, "result") == "Bool") { return; }
     let generic = false;
     let result = annotation(t, fn, "result");
     if (actual.size() == 0) {
@@ -326,7 +329,7 @@ func checkInstances(a: Analysis) -> Void {
             let id = a.constants.getOr(j, 0);
             local.types.put(id, a.types.getOr(id, ""));
         }
-        let isolated = Analysis(a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
+        let isolated = Analysis(a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
                                 a.functions, a.records, a.constants, a.issues);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }

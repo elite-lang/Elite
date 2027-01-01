@@ -13,6 +13,7 @@ import compiler.ast.Tree;
 func bindElite(kind: String, args: AstValues) -> String {
     if (kind == "EmptyList") { return "ListNode"; }
     if (kind == "ImportBare") { return "ImportDecl"; }
+    if (kind == "OperatorDecl") { return "FunctionDecl"; }
     if (kind == "EnumDeclTrailing") { return "EnumDecl"; }
     if (kind == "MatchExprTrailing") { return "MatchExpr"; }
     if (kind == "MatchStmtTrailing") { return "MatchStmt"; }

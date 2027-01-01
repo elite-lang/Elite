@@ -17,7 +17,11 @@ struct Instance { let fn: Int; let actual: TypeArgs; }
 specialize Instances = std.Vector(Instance);
 specialize ImportsByFile = std.Map(Int, Assigned);
 
+struct ReflectedRule { let kind: String; let field: String; let expected: String; let fn: Int; }
+specialize ReflectedRules = std.Map(Int, ReflectedRule);
+
 struct Analysis {
+    let rules: ReflectedRules;
     let instances: Instances;
     let imports: ImportsByFile;
     let policies: Assigned;
@@ -31,7 +35,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
+    return Analysis(makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {
@@ -110,10 +114,14 @@ func parameters(t: AstTree, id: Int) -> Symbols {
 }
 
 func privateDecl(t: AstTree, id: Int) -> Bool {
+    return hasModifier(t, id, "private");
+}
+
+func hasModifier(t: AstTree, id: Int, modifier: String) -> Bool {
     let node = astNode(t, id);
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
-        if (item.field == "modifiers" && textOf(t, item.child, "name") == "private") { return true; }
+        if (item.field == "modifiers" && textOf(t, item.child, "name") == modifier) { return true; }
     }
     return false;
 }
