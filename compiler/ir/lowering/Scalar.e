@@ -70,7 +70,31 @@ struct State { let locals: Registers; let stack: FlowQueue; }
 }
 
 @private func emitEvent(f: ScalarFlow, s: State, block: Int, e: Event) -> Bool {
-    if (e.op == "read" || e.op == "write" || e.op == "paramInt" || e.op == "paramBool") {
+    if (startsWith(e.op, "alloc*") || startsWith(e.op, "field*")) {
+        let op = "Alloca";
+        let base = -1;
+        if (startsWith(e.op, "field*")) {
+            op = "FieldGEP";
+            base = popValue(s);
+            if (base < 0) { return false; }
+        }
+        let ty = e.op[5:len(e.op)];
+        let ref = emitValue(f, binaryValue(block, op, ty, base, e.arg), e.at);
+        return ref >= 0 && s.stack.push(ref);
+    }
+    if (e.op == "Load" || e.op == "Store") {
+        let ptr = popValue(s);
+        if (ptr < 0) { return false; }
+        if (e.op == "Store") {
+            let input = popValue(s);
+            return input >= 0 && emitValue(f, binaryValue(block, "Store", "Void", ptr, input), e.at) >= 0;
+        }
+        let ty = "Int";
+        if (valueType(f, ptr) == "*B") { ty = "Bool"; }
+        let result = emitValue(f, binaryValue(block, "Load", ty, ptr, -1), e.at);
+        return result >= 0 && s.stack.push(result);
+    }
+    if (startsWith(e.op, "param*") || e.op == "read" || e.op == "write" || e.op == "paramInt" || e.op == "paramBool") {
         if (e.arg < 0) { return false; }
         let index = lookup(s, e.arg);
         let prior = s.locals.getOr(index, Register(-1, -1));
@@ -87,6 +111,7 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         }
         if (index >= 0 || block != 0 || s.locals.size() != f.code.size()) { return false; }
         let ty = "Int";
+        if (startsWith(e.op, "param*")) { ty = e.op[5:len(e.op)]; }
         if (e.op == "paramBool") { ty = "Bool"; }
         let param = Instruction(0, "parameter", ty, s.locals.size(), -1, makePhiInputs(), makeCallArguments());
         let id = emitValue(f, param, e.at);
@@ -103,7 +128,13 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         if (left < 0 || right < 0) { return false; }
         let kind = "Bool";
         if (e.op == "Add" || e.op == "Subtract" || e.op == "Multiply") { kind = "Int"; }
-        inst = binaryValue(block, e.op, kind, left, right);
+        if (e.op == "Distance") { kind = "Int"; }
+        if (e.op == "OffsetFirst") { let swap = left; left = right; right = swap; }
+        if (e.op == "Advance" || e.op == "OffsetFirst" || e.op == "Retreat") {
+            let op = "GEP";
+            if (e.op == "Retreat") { op = "BackGEP"; }
+            inst = binaryValue(block, op, valueType(f, left), left, right);
+        } else { inst = binaryValue(block, e.op, kind, left, right); }
     }
     let value = emitValue(f, inst, e.at);
     return value >= 0 && s.stack.push(value);
@@ -369,6 +400,7 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
     for (let i = 1; i < events.size(); i++) {
         let op = events.getOr(i, missing()).op;
         if (op == "paramInt") { params.push("Int"); }
+        else if (startsWith(op, "param*")) { params.push(op[5:len(op)]); }
         else if (op == "paramBool") { params.push("Bool"); }
         else { break; }
     }
