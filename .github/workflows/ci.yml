@@ -1,8 +1,11 @@
 name: CI
+# Queue squash commit subjects include the PR title and number.
+run-name: >-
+  ${{ github.event_name == 'merge_group' &&
+      (github.event.merge_group.head_commit.message || github.ref_name) ||
+      github.event.pull_request.title || github.workflow }}
 
 on:
-  push:
-    branches: [master]
   pull_request:
     branches: [master]
   merge_group:
