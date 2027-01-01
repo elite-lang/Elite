@@ -48,6 +48,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
     for (let i = 0; i < order.size(); i++) {
         let name = order.getOr(i, "");
         let unit = graph.getOr(unitIndex(graph, name), empty);
+        if (unit.fileId < 0) { eprintln("Unsupported binary module: " + name); return 1; }
         if (unit.fileId == 0) { eprintln("Unsupported embedded module: " + name); return 1; }
         let file = snapshot(files, unit.fileId);
         // The built-in inference policy uses compile-time Type reflection.

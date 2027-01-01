@@ -7,11 +7,17 @@ import std.strings;
     return out.appendByte(48 + Int(n % UInt64(10)));
 }
 
-@private func quoted(out: StringBuilder, text: String) -> Bool {
+@private func quoted(out: StringBuilder, text: String, escaped: Bool) -> Bool {
     if (!out.appendByte(34)) { return false; }
     let hex = "0123456789abcdef";
     for (let i = 0; i < len(text); i++) {
         let c = Int(text[i]);
+        if (escaped && c == 92) {
+            i++;
+            if (i >= len(text)) { return false; }
+            if (Int(text[i]) == 48) { c = 0; }
+            else if (Int(text[i]) != 92) { return false; }
+        }
         if (c == 34 || c == 92) {
             if (!out.appendByte(92) || !out.appendByte(c)) { return false; }
         } else if (c == 10) {
@@ -29,7 +35,9 @@ import std.strings;
 
 @private func printValue(out: StringBuilder, tree: AstTree, item: AstValue, depth: Int) -> Bool {
     if (item.tag == "Child") { return printNode(out, tree, item.child, depth + 1); }
-    if (item.tag == "Text") { return quoted(out, item.text); }
+    if (item.tag == "Text" || item.tag == "BinaryText") {
+        return quoted(out, item.text, item.tag == "BinaryText");
+    }
     if (item.tag == "Reference") {
         return out.append(item.text) && out.append("#") && digits(out, item.symbol);
     }

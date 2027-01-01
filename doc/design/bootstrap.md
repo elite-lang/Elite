@@ -138,7 +138,7 @@ defer 注册点不执行动作。正常离开块时读取 onFallthrough，break�
 
 [源码扫描示例](../../examples/stdlib/sources.e)已经能用 Elite 从目录快照中选出直接子文件，过滤链接与非源码项，检查规范路径并按确定顺序输出模块名。StringView 可借用原文并记录字节范围，StringBuilder 可在生成最终文本前复用缓冲区。路径、文件操作与目录枚举目前通过[宿主适配层](../../runtime/src/filesystem.cpp)调用 C++ 文件系统库。
 
-仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。Elite 驱动已实现顶层源码导入、路径优先级和循环检测。二进制包和完整语法解析仍依赖 Stage 0。下一步应测量大量目录及重复扫描时的驻留字符串增长。
+仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。Elite 驱动已实现顶层源码导入、路径优先级和循环检测。[ELP 容器](../../compiler/elp/Package.e)和[依赖清单](../../compiler/elp/Manifest.e)已接入自举驱动。内建 AST 记录可由 Elite 独立编解码。完整语法解析、发布时的声明划分和类型化 IR 编解码仍依赖 Stage 0。下一步应测量大量目录及重复扫描时的驻留字符串增长。
 
 [命令行与 I/O](../standard-library.md) 已支持用户参数、标准错误和按字节分块读取文本。JIT 用 `--` 隔开编译器和用户参数，Linux 原生构建通过链接器包装入口，保持 Elite 的无参 main。参数越界与合法空串分别报告。文本块复用驻留字符串，限制单次读取量无法限制累计驻留量。后续应以大型源码验证内存开销。
 

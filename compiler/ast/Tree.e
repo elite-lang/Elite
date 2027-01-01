@@ -99,6 +99,7 @@ func astGet(tree: AstTree, id: Int, field: String, occurrence: Int = 0) -> AstVa
 }
 
 @private func acceptsValue(tree: AstTree, target: String, item: AstValue) -> Bool {
+    if (target == "Text" && item.tag == "BinaryText") { return true; }
     if (target == "Text" || target == "Integer") { return item.tag == target; }
     if (target == "Reference") {
         return item.tag == "Reference" && item.text == "Elite.Symbol";
