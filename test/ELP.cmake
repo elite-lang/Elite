@@ -621,7 +621,7 @@ if(NOT log MATCHES "ir.elp" OR NOT log MATCHES "division by zero")
     message(FATAL_ERROR "Expected a diagnostic from the packaged Elite evaluator: ${log}")
 endif()
 # Compare the same expressions with and without the bootstrap evaluator.
-set(division_cases [=[func small() -> Int8 { return eval(Int8(-128) / Int8(3)); }
+set(arithmetic_cases [=[func small() -> Int8 { return eval(Int8(-128) / Int8(3)); }
 func neg() -> Int { return eval(-127 % 3); }
 func large() -> UInt64 { return eval(UInt64(18446744073709551615) / UInt64(3)); }
 func main() -> Int { return eval(127 / 3); }
@@ -634,18 +634,34 @@ func bothNegative() -> Int32 { return eval(-123 / -4); }
 func smallDividend() -> Int32 { return eval(-3 % -7); }
 func byMinusOne() -> Int32 { return eval(-42 / -1); }
 func highQuotient() -> UInt64 { return eval(UInt64(18446744073709551615) / UInt64(2)); }
+func wrapAdd() -> Int8 { return eval(Int8(127) + Int8(1)); }
+func wrapSub() -> UInt16 { return eval(UInt16(0) - UInt16(1)); }
+func wrapMul() -> UInt64 { return eval(UInt64(18446744073709551615) * UInt64(3)); }
+func wrapNeg() -> Int64 { return eval(-Int64(-9223372036854775808)); }
+func shiftSigned() -> Int8 { return eval(Int8(-125) >> Int8(3)); }
+func shiftUnsigned() -> UInt64 { return eval(UInt64(18446744073709551615) >> UInt64(63)); }
+func shiftLeft() -> Int32 { return eval(1 << 31); }
+func bits() -> UInt8 { return eval((~UInt8(7) & UInt8(127)) | (UInt8(1) ^ UInt8(3))); }
 ]=])
-file(WRITE "${work}/client/div_host.e" "${division_cases}")
-file(WRITE "${work}/client/div_elite.e" "import library.compiler.evaluator;
-${division_cases}")
+file(WRITE "${work}/client/arithmetic_host.e" "${arithmetic_cases}")
+file(WRITE "${work}/client/arithmetic_elite.e" "import library.compiler.evaluator;
+${arithmetic_cases}")
 foreach(engine host elite)
-    elite(0 --emit-ir client/div_${engine}.e)
+    elite(0 --emit-ir client/arithmetic_${engine}.e)
     string(REGEX MATCHALL "(Integer|Float)Constant : [A-Za-z0-9]+ [-0-9.]+" values_${engine} "${log}")
 endforeach()
-list(LENGTH values_host division_count)
-if(NOT division_count EQUAL 13 OR NOT values_host STREQUAL values_elite)
-    message(FATAL_ERROR "Division mismatch: ${values_host} vs ${values_elite}")
+list(LENGTH values_host arithmetic_count)
+if(NOT arithmetic_count EQUAL 21 OR NOT values_host STREQUAL values_elite)
+    message(FATAL_ERROR "Arithmetic mismatch: ${values_host} vs ${values_elite}")
 endif()
+foreach(expr "Int8(1) << Int8(8)" "Int8(1) >> Int8(-1)" "UInt64(1) >> UInt64(64)")
+    file(WRITE "${work}/client/shift_invalid.e"
+        "import library.compiler.evaluator; func main() -> Int { return Int(eval(${expr})); }")
+    elite(1 --check client/shift_invalid.e)
+    if(NOT log MATCHES "ir.elp" OR NOT log MATCHES "invalid shift count")
+        message(FATAL_ERROR "Expected Elite shift diagnostic for ${expr}: ${log}")
+    endif()
+endforeach()
 foreach(expr "Int8(-128) % Int8(-1)" "Int64(-9223372036854775808) / Int64(-1)")
     file(WRITE "${work}/client/div_overflow.e"
         "import library.compiler.evaluator; func main() -> Int { return Int(eval(${expr})); }")
@@ -856,6 +872,9 @@ func narrow(x: Int16) -> Int16 { return x + Int16(1); }
 func round(x: Float32) -> Float32 { return (x + Float32(1)) - x; }
 func calculate() -> Int {
     if (bump(UInt64(18446744073709551615)) != UInt64(0)) { return 1; }
+    let counter = UInt8(0);
+    let previous = counter--;
+    if (previous != UInt8(0) || counter != UInt8(255)) { return 4; }
     if (narrow(Int16(32767)) >= Int16(0)) { return 2; }
     if (round(Float32(16777216)) != Float32(0)) { return 3; }
     return Int(UInt8(3) ** UInt8(6)) - 175;

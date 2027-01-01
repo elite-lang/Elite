@@ -359,7 +359,12 @@ func evalIRValue(n: IRNode, env: IRFrame) -> IRNode {
     if (n.kind == "PostfixExpr") {
         let target = resolveIRPlace(n.target, env);
         let old = loadIRPlace(target, env);
-        if (n.op == "++") {
+        if (isInteger(T)) {
+            let op = "+";
+            if (n.op == "--") { op = "-"; }
+            let next = evalIRInteger(op, old, irConstant(T(1)));
+            let stored = storeIRPlace(target, next, env);
+        } else if (n.op == "++") {
             let stored = storeIRPlace(target, irConstant(old.value + T(1)), env);
         } else {
             let stored = storeIRPlace(target, irConstant(old.value - T(1)), env);
@@ -390,8 +395,11 @@ func evalIRValue(n: IRNode, env: IRFrame) -> IRNode {
             return irConstant(len(operand.value));
         }
         let v = operand.value;
+        if (isInteger(T)) {
+            if (n.op == "-") { return irConstant(T(UInt64(0) - UInt64(v))); }
+            if (n.op == "~") { return irConstant(T(~UInt64(v))); }
+        }
         if (n.op == "-") { return irConstant(-v); }
-        if (n.op == "~") { return irConstant(~v); }
     }
     if (n.kind != "BinaryExpr") {
         return syntaxError("Unsupported scalar IR node: " + n.kind);
@@ -447,34 +455,48 @@ func divideIRInt(left: IRNode, right: IRNode, remainder: Bool) -> IRNode {
     return irConstant(T(quotient));
 }
 
+// Integer arithmetic is modulo 2^width. Work on unsigned words and keep
+// the low bits at the result boundary, including after repeated squaring.
+func evalIRInteger(op: String, left: IRNode, right: IRNode) -> IRNode {
+    let T = left.type;
+    if (op == "/" || op == "%") { return divideIRInt(left, right, op == "%"); }
+    let a = UInt64(left.value);
+    let b = UInt64(right.value);
+    if (op == "+") { return irConstant(T(a + b)); }
+    if (op == "-") { return irConstant(T(a - b)); }
+    if (op == "*") { return irConstant(T(a * b)); }
+    if (op == "&") { return irConstant(T(a & b)); }
+    if (op == "|") { return irConstant(T(a | b)); }
+    if (op == "^") { return irConstant(T(a ^ b)); }
+    if (op == "<<" || op == ">>") {
+        // Negative counts also exceed the width after conversion to UInt64.
+        if (b >= UInt64(bitWidth(T))) { return syntaxError("invalid shift count"); }
+        if (op == "<<") { return irConstant(T(a << b)); }
+        if (left.value < T(0)) { return irConstant(T(~((~a) >> b))); }
+        return irConstant(T(a >> b));
+    }
+    if (op == "**") {
+        if (right.value < T(0)) { return syntaxError("negative integer exponent"); }
+        let result = UInt64(1);
+        while (b != UInt64(0)) {
+            if ((b & UInt64(1)) != UInt64(0)) { result = result * a; }
+            a = a * a;
+            b = b >> UInt64(1);
+        }
+        return irConstant(T(result));
+    }
+    return syntaxError("Unsupported integer IR operator: " + op);
+}
+
 func evalIRBinary(n: IRNode, left: IRNode, right: IRNode) -> IRNode {
-    let T = n.type;
+    let op = n.op;
+    if (isInteger(n.type)) { return evalIRInteger(op, left, right); }
     let a = left.value;
     let b = right.value;
-    let op = n.op;
     if (op == "+") { return irConstant(a + b); }
     if (op == "-") { return irConstant(a - b); }
     if (op == "*") { return irConstant(a * b); }
-    if (op == "/" || op == "%") {
-        if (isInteger(T)) { return divideIRInt(left, right, op == "%"); }
-        return irConstant(a / b);
-    }
-    if (op == "&") { return irConstant(a & b); }
-    if (op == "|") { return irConstant(a | b); }
-    if (op == "^") { return irConstant(a ^ b); }
-    if (op == "<<") { return irConstant(a << b); }
-    if (op == ">>") { return irConstant(a >> b); }
-    // Power is an optional syntax extension, so use core operators here.
-    if (op == "**") {
-        if (b < T(0)) { return syntaxError("negative integer exponent"); }
-        let result = T(1);
-        while (b > T(0)) {
-            if ((b & T(1)) != T(0)) { result = result * a; }
-            a = a * a;
-            b = b >> T(1);
-        }
-        return irConstant(result);
-    }
+    if (op == "/") { return irConstant(a / b); }
     return syntaxError("Unsupported scalar IR operator: " + op);
 }
 
