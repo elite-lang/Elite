@@ -16,6 +16,8 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     let signatures: TypeIndex;
     let views: ArrayViews;
     let borrowed: TypeIndex;
+    let bodies: TypeIndex;
+    let borrowArgs: TypeIndex;
 }
 
 @private func fail(b: Builder, site: Int, message: String) -> Int {
@@ -217,10 +219,10 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         let place = placeAt(b.m, root);
         let array = typeAt(b.m, place.ty);
         let element = typeAt(b.m, array.element);
-        if (place.kind == "local" && array.kind == "array" &&
+        if ((place.kind == "local" || place.kind == "parameter") && array.kind == "array" &&
             (element.name == "Int" || element.name == "Bool")) {
             if (heapArray(array.name)) {
-                if (kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") {
+                if (place.kind != "parameter" && kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") {
                     fail(b, id, "Expected a local heap allocation for slicing");
                     return empty;
                 }
@@ -297,7 +299,7 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     let node = astNode(t, id);
     if (node.kind == "Identifier") {
         let decl = a.bindings.getOr(id, 0);
-        if (b.m.roots.getOr(decl, 0) == root) { return live && direct; }
+        if (b.m.roots.getOr(decl, 0) == root) { return live && (direct || b.borrowArgs.contains(id)); }
         let view = b.views.getOr(decl, ArrayView(0, 0, 0, -1));
         return view.root != root || live;
     }
@@ -325,6 +327,7 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         let action = item.child;
         if (kindOf(t, action) == "DeferStmt") { action = childOf(t, action, "action"); }
         if (kindOf(t, action) == "DeleteArrayStmt" && a.bindings.getOr(childOf(t, action, "target"), 0) == owner) {
+            if (kindOf(t, owner) == "Parameter") { fail(b, action, "Cannot release a borrowed array parameter"); return false; }
             if (cleanup) { fail(b, action, "Repeated release of borrowed array"); return false; }
             cleanup = true;
             live = action != item.child;
@@ -332,6 +335,58 @@ specialize ArrayViews = std.Map(Int, ArrayView);
             fail(b, item.child, "Unsafe use of borrowed array");
             return false;
         }
+    }
+    return true;
+}
+
+// Heap-backed views borrow an allocation owned by one caller. Propagate the
+// restriction in both directions across direct argument/parameter pairs.
+// Iterate to a fixed point so source order and recursive calls do not matter.
+@private func checkHeapViews(b: Builder) -> Bool {
+    let t = b.a.tree;
+    let m = b.m;
+    if (b.borrowed.size() == 0) { return true; }
+    let previous = -1;
+    while (previous != b.borrowed.size()) {
+        previous = b.borrowed.size();
+        for (let i = 1; i <= m.values.size(); i++) {
+            let v = valueAt(m, i);
+            if (v.op != "call" && v.op != "closure") { continue; }
+            let fn = m.functions.getOr(b.signatures.getOr(v.decl, -1), Function(0, "", 0, makeIRFields(), makeIRIds()));
+            for (let j = 0; j < fn.params.size(); j++) {
+                let param = fn.params.getOr(j, IRField(0, "", 0));
+                let info = typeAt(m, param.ty);
+                if (!heapArray(info.name)) { continue; }
+                if (v.op == "closure") {
+                    if (b.borrowed.contains(param.decl)) {
+                        fail(b, v.source, "Cannot call a borrowing function indirectly");
+                        return false;
+                    }
+                    continue;
+                }
+                let actual = valueAt(m, v.operands.getOr(j, 0));
+                let place = placeAt(m, actual.place);
+                if (!b.borrowed.contains(param.decl) && !b.borrowed.contains(place.decl)) { continue; }
+                if (actual.op != "load" || kindOf(t, actual.source) != "Identifier" ||
+                    (place.kind != "parameter" && (place.kind != "local" ||
+                        kindOf(t, childOf(t, place.decl, "initializer")) != "NewExpr"))) {
+                    fail(b, v.source, "Expected a local heap allocation or borrowed array parameter");
+                    return false;
+                }
+                b.borrowed.put(param.decl, m.roots.getOr(param.decl, 0));
+                b.borrowed.put(place.decl, actual.place);
+                b.borrowArgs.put(actual.source, param.decl);
+            }
+        }
+    }
+    for (let i = 0; i < b.borrowed.size(); i++) {
+        let owner = b.borrowed.keyOr(i, 0);
+        let body = b.bodies.getOr(owner, 0);
+        if (kindOf(t, body) != "Block") {
+            fail(b, owner, "Expected a function body for borrowed storage");
+            return false;
+        }
+        if (!checkBorrow(b, body, owner)) { return false; }
     }
     return true;
 }
@@ -684,6 +739,7 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         if (ty == 0 || !fn.params.push(IRField(p, declName(t, p), ty))) { return false; }
         b.m.symbols.put(p, ty);
         if (rootPlace(b, p, ty, "parameter", false) == 0) { return false; }
+        if (heapArray(b.a.types.getOr(p, ""))) { b.bodies.put(p, childOf(t, id, "body")); }
     }
     b.m.symbols.put(id, result);
     b.signatures.put(id, b.m.functions.size());
@@ -810,6 +866,7 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         }
         b.m.symbols.put(id, ty);
         let writable = kind == "VarDecl" && kindOf(t, childOf(t, id, "type")) != "ConstType";
+        if (heapArray(b.a.types.getOr(id, ""))) { b.bodies.put(id, childOf(t, fn.decl, "body")); }
         let p = rootPlace(b, id, ty, "local", writable);
         if (p == 0) { return 0; }
         return emit(b, id, "init", ty, id, args, p);
@@ -820,7 +877,7 @@ specialize ArrayViews = std.Map(Int, ArrayView);
 // Collect signatures before bodies so calls can refer forward and recurse.
 func buildTyped(a: Analysis, m: TypedModule) -> Bool {
     if (a.issues.size() != 0 || !declareTypes(m, a)) { return false; }
-    let b = Builder(a, m, makeTypeIndex(), makeArrayViews(), makeTypeIndex());
+    let b = Builder(a, m, makeTypeIndex(), makeArrayViews(), makeTypeIndex(), makeTypeIndex(), makeTypeIndex());
     for (let i = 0; i < a.functions.size(); i++) {
         if (a.names.metadata.contains(a.functions.getOr(i, 0))) { continue; }
         if (!signature(b, a.functions.getOr(i, 0))) { return false; }
@@ -855,16 +912,12 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
             if (!fn.body.push(emit(b, body, "return", fn.result, fn.decl, args))) { return false; }
             continue;
         }
-        let oldBorrows = b.borrowed.size();
         let node = astNode(a.tree, body);
         for (let j = 0; j < node.count; j++) {
             let item = astAt(a.tree, body, j);
             let v = statement(b, fn, item.child);
             if (v == 0 || !fn.body.push(v)) { return false; }
         }
-        for (let j = oldBorrows; j < b.borrowed.size(); j++) {
-            if (!checkBorrow(b, body, b.borrowed.keyOr(j, 0))) { return false; }
-        }
     }
-    return a.issues.size() == 0;
+    return a.issues.size() == 0 && checkHeapViews(b);
 }

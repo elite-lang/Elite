@@ -158,6 +158,7 @@ import std.strings;
     if (node.kind == "Identifier") {
         let decl = a.bindings.getOr(id, 0);
         if (outer.contains(decl) && !seen.contains(decl)) {
+            if (sliceElement(a.types.getOr(decl, "")) != "") { reject(s, id, "Cannot capture a borrowed slice"); }
             seen.add(decl);
             slots.push(decl);
         }
@@ -202,6 +203,7 @@ import std.strings;
     let result = context.getOr(params.size(), "");
     let actual = inferExpected(inner, body, result);
     if (actual == "") { return ""; }
+    if (sliceElement(actual) != "") { return reject(s, body, "Cannot return a borrowed slice"); }
     if (result == "" || mentions(result, "_")) { result = actual; }
     else { requireType(inner, body, actual, result, "Lambda result type mismatch"); }
     if (s.checking) {
@@ -1087,8 +1089,8 @@ func typeOperand(s: Scope, id: Int) -> String {
     let length = Int64(-1);
     let element = arrayElement(ty);
     if (element != "") {
-        if (axes(arrayShape(ty)).size() != 1 || !scalarType(element)) {
-            return reject(s, id, "Expected a one-dimensional scalar array");
+        if (!scalarType(element)) {
+            return reject(s, id, "Expected a scalar array");
         }
         if (kindOf(t, base) != "Identifier") { return reject(s, base, "Cannot borrow a temporary array"); }
         length = Int64(fixedLength(arrayShape(ty)));
@@ -1271,6 +1273,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     }
     if (kindOf(t, target) != "Identifier") { return reject(s, target, "Unsupported assignment target"); }
     let expected = identifier(s, target, op != "=");
+    if (sliceElement(expected) != "") { return reject(s, id, "Cannot rebind a borrowed slice"); }
     let decl = a.bindings.getOr(target, 0);
     if (decl == 0) { return ""; }
     if (kindOf(t, decl) == "Parameter") { return reject(s, target, "Invalid assignment"); }
@@ -1381,6 +1384,7 @@ func typeOperand(s: Scope, id: Int) -> String {
             let item = astAt(t, id, i);
             if (rectangular && kindOf(t, item.child) != "ListNode") { return reject(s, item.child, "Expected nested array"); }
             let actual = inferExpected(s, item.child, element);
+            if (sliceElement(actual) != "") { return reject(s, item.child, "Cannot store a borrowed slice in an owning value"); }
             if (element == "" || (mentions(element, "_") && matchShape(makeTypeArgs(), element, actual))) { element = actual; }
             else if (argumentCost(s, item.child, actual, element) < 0) {
                 return reject(s, item.child, "Array element type mismatch");
@@ -1507,6 +1511,10 @@ func typeOperand(s: Scope, id: Int) -> String {
         let hint = "";
         if ((op == "-" || op == "+") && expected == "Float32") { hint = expected; }
         let ty = inferExpected(s, operand, hint);
+        if (op == "&" && (sliceElement(ty) != "" || (kindOf(t, operand) == "IndexExpr" &&
+            sliceElement(s.analysis.types.getOr(childOf(t, operand, "object"), "")) != ""))) {
+            return reject(s, id, "Cannot take a raw address through a borrowed slice");
+        }
         if (op == "*" && pointerBase(ty) != "") { return pointerBase(ty); }
         if (op == "&" && kindOf(t, operand) == "MemberExpr" && ty != "") {
             let root = operand;
@@ -1563,6 +1571,12 @@ func inferExpr(s: Scope, id: Int) -> String {
 
 func inferExpected(s: Scope, id: Int, expected: String) -> String {
     let result = expressionType(s, id, expected);
+    if (sliceElement(result) != "") {
+        let kind = kindOf(s.analysis.tree, id);
+        if (kind == "IfExpr" || kind == "MatchExpr" || kind == "BlockExpr") {
+            return reject(s, id, "Cannot store a borrowed slice in an owning value");
+        }
+    }
     s.analysis.types.put(id, result);
     return result;
 }

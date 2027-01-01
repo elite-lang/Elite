@@ -510,7 +510,7 @@ func scalarProgram() -> ScalarProgram { return ScalarProgram(makeSignatures(), m
         let f = program.bodies.getOr(i, scalarFlow());
         let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
         let origins = bitSet(0);
-        if (addressType(sig.result)) {
+        if (carriesAddress(sig.result)) {
             origins = bitSet(f.code.size());
             seedReturns(f.blocks, origins);
         }

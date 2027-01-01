@@ -15,6 +15,14 @@ import std.strings;
 
 specialize FieldSlots = std.Map(String, Int);
 
+// A field inside a union is a view of the owner's words. The ordinary
+// scalar calling convention still uses one stack value per record leaf.
+struct PayloadView { let owner: Int; let offset: Int; let ty: Int; }
+specialize PayloadViews = std.Map(Int, PayloadView);
+specialize PayloadLayouts = std.Map(Int, Layout);
+struct Payloads { let views: PayloadViews; let layouts: PayloadLayouts; let offsets: TypeIndex; }
+
+
 // Source bindings and overload targets use B6 declaration IDs. Field slots are local to one function.
 struct Projection {
     let model: Analysis;
@@ -27,6 +35,7 @@ struct Projection {
     let layout: StringBuilder;
     let literals: SlotTypes;
     let ids: FieldSlots;
+    let payloads: Payloads;
 }
 
 @private func emit(p: Projection, id: Int, op: String, arg: Int = 0, high: Int = 0) -> Void {
@@ -80,6 +89,117 @@ struct Projection {
     return parseInt(ty[1:len(ty)]).value;
 }
 
+// Compute native byte offsets from the resolved field identities. In
+// particular, a nested variant is a record containing a tag and a union.
+// Padding belongs to the record, and all alternatives start at byte zero.
+@private func payloadLayout(p: Projection, id: Int, key: Int, depth: Int = 0) -> Layout {
+    let invalid = Layout(0, 0, -1);
+    let layouts = p.payloads.layouts;
+    if (layouts.contains(key)) { return layouts.getOr(key, invalid); }
+    let info = typeAt(p.module, key);
+    if (depth >= 64) { report(p.model, id, "Recursive or unsupported union payload"); return invalid; }
+    let bytes = 0;
+    let align = 1;
+    if (info.kind == "record" || info.kind == "union") {
+        for (let i = 0; i < info.fields.size(); i++) {
+            let field = info.fields.getOr(i, IRField(0, "", 0));
+            let child = payloadLayout(p, id, field.ty, depth + 1);
+            if (child.alignment == 0) { return invalid; }
+            let start = 0;
+            if (info.kind == "record") {
+                start = (bytes + child.alignment - 1) / child.alignment * child.alignment;
+            }
+            p.payloads.offsets.put(field.decl, start);
+            if (align < child.alignment) { align = child.alignment; }
+            if (bytes < start + child.bytes) { bytes = start + child.bytes; }
+            if (bytes > 4096) { report(p.model, id, "Unsupported scalar union size"); return invalid; }
+        }
+        bytes = (bytes + align - 1) / align * align;
+        if (info.kind == "union" && bytes != p.model.names.sizes.getOr(info.decl, -1)) {
+            report(p.model, id, "Unsupported nested union layout: " + info.name);
+            return invalid;
+        }
+    } else {
+        let base = info.name;
+        if (info.kind == "enum") {
+            base = annotation(p.model.tree, info.decl, "underlying");
+            if (base == "") { base = "Int"; }
+        }
+        bytes = numericWidth(base) / 8;
+        if (base == "Bool") { bytes = 1; }
+        if (bytes <= 0 || bytes > 4) {
+            report(p.model, id, "Unsupported union record field: " + info.name);
+            return invalid;
+        }
+        align = bytes;
+    }
+    let result = Layout(bytes, align, -1);
+    layouts.put(key, result);
+    return result;
+}
+
+@private func payloadSlot(p: Projection, parent: Int, field: Int, key: Int) -> Int {
+    let slot = fieldSlot(p, parent, field);
+    let view = p.payloads.views.getOr(parent, PayloadView(parent, 0, 0));
+    let offset = view.offset + p.payloads.offsets.getOr(field, 0);
+    p.payloads.views.put(slot, PayloadView(view.owner, offset, key));
+    return slot;
+}
+
+// Packed writes preserve neighboring bytes. A nested union itself travels
+// as raw words, including a zero placeholder for an all-empty variant.
+@private func transferPayload(p: Projection, id: Int, slot: Int, op: String) -> Int {
+    let view = p.payloads.views.getOr(slot, PayloadView(0, 0, 0));
+    let info = typeAt(p.module, view.ty);
+    let shape = payloadLayout(p, id, view.ty);
+    if (shape.alignment == 0) { return 0; }
+    let index = view.offset / 4;
+    if (shape.bytes == 0) {
+        if (op == "write") { emit(p, id, "discard"); } else { emit(p, id, "int", 0); }
+        return 1;
+    }
+    if (shape.bytes < 4 && info.kind != "union") {
+        let base = info.name;
+        if (info.kind == "enum") { base = annotation(p.model.tree, info.decl, "underlying"); }
+        let target = wordSlot(p, view.owner, index);
+        let shift = (view.offset % 4) * 8;
+        if (op == "write") { writeNarrow(p, id, target, shift, base, false); }
+        else { readNarrow(p, id, target, shift, base); }
+        return 1;
+    }
+    let count = (shape.bytes + 3) / 4;
+    for (let i = 0; i < count; i++) {
+        let part = i;
+        if (op == "write") { part = count - i - 1; }
+        if (view.offset % 4 == 0 && (part + 1) * 4 <= shape.bytes) {
+            emit(p, id, op, wordSlot(p, view.owner, index + part));
+            continue;
+        }
+        // A byte-aligned union can cross a word boundary or share its
+        // final word with another field. Copy only its own bytes.
+        let scratch = fieldSlot(p, slot, 0);
+        if (op == "write") { emit(p, id, "write", scratch); }
+        for (let j = 0; j < 4 && part * 4 + j < shape.bytes; j++) {
+            let pos = view.offset + part * 4 + j;
+            let target = wordSlot(p, view.owner, pos / 4);
+            let shift = (pos % 4) * 8;
+            if (op == "write") {
+                emit(p, id, "read", scratch);
+                if (j != 0) { emit(p, id, "int", j * 8); emit(p, id, "ShiftRight"); }
+                writeNarrow(p, id, target, shift, "UInt8", false);
+            } else {
+                readNarrow(p, id, target, shift, "UInt8");
+                if (j != 0) {
+                    emit(p, id, "int", j * 8);
+                    emit(p, id, "ShiftLeft");
+                    emit(p, id, "BitOr");
+                }
+            }
+        }
+    }
+    return count;
+}
+
 @private func storage(p: Projection, id: Int, ty: String, known: Int = 0) -> String {
     let a = p.model;
     if (ty == "Int" || ty == "Bool" || startsWith(ty, "#")) { return ty; }
@@ -104,19 +224,13 @@ struct Projection {
         for (let i = 0; i < node.count; i++) {
             let field = astAt(t, body, i).child;
             let member = a.types.getOr(field, "");
-            // A flat row of Int fields occupies consecutive union words.
-            // Empty alternatives contribute no payload and need no reads.
-            let row = typeAt(p.module, p.module.symbols.getOr(field, 0));
-            if (row.kind == "record") {
-                for (let j = 0; j < row.fields.size(); j++) {
-                    let part = row.fields.getOr(j, IRField(0, "", 0));
-                    let leaf = typeAt(p.module, part.ty);
-                    if (leaf.name != "Int") {
-                        report(a, id, "Unsupported union record field: " + part.name);
-                        return "";
-                    }
-                }
-                if (row.fields.size() > 0) { empty = false; }
+            let key = p.module.symbols.getOr(field, 0);
+            let row = typeAt(p.module, key);
+            if (row.kind == "record" || row.kind == "union") {
+                let shape = payloadLayout(p, id, key);
+                if (shape.alignment == 0) { return ""; }
+                if (shape.bytes > bytes) { report(a, id, "Invalid union payload layout"); return ""; }
+                if (shape.bytes > 0) { empty = false; }
                 continue;
             }
             empty = false;
@@ -200,6 +314,12 @@ union DoubleBits { real: Float; raw: Int64; }
     let ty = storage(p, id, sourceType, known);
     let a = p.model;
     if (a.issues.size() != 0) { return 0; }
+    if ((op == "read" || op == "write") && p.payloads.views.contains(slot)) {
+        let view = p.payloads.views.getOr(slot, PayloadView(0, 0, 0));
+        let item = typeAt(p.module, view.ty);
+        if (item.kind != "record") { return transferPayload(p, id, slot, op); }
+        if (item.fields.size() == 0) { return 0; }
+    }
     if ((op == "read" || op == "write") && p.memory.contains(toString(slot))) {
         return memoryTransfer(p, id, slot, ty, op);
     }
@@ -267,7 +387,10 @@ union DoubleBits { real: Float; raw: Int64; }
         let field = member.decl;
         let fieldType = typeAt(p.module, member.ty);
         let child = 0;
-        if (op != "width" && op != "discard" && op != "layout") { child = fieldSlot(p, slot, field); }
+        if (op != "width" && op != "discard" && op != "layout") {
+            if (p.payloads.views.contains(slot)) { child = payloadSlot(p, slot, field, member.ty); }
+            else { child = fieldSlot(p, slot, field); }
+        }
         count += transfer(p, id, child, fieldType.name, op, depth + 1, member.ty);
         if (count > 1024) { report(a, id, "Record exceeds 1024 scalar fields"); }
     }
@@ -317,18 +440,11 @@ union DoubleBits { real: Float; raw: Int64; }
     } else if (loc.kind == "field") {
         let parent = place(p, loc.base);
         let ownerInfo = typeAt(p.module, placeAt(p.module, loc.base).ty);
-        if (ownerInfo.kind == "union") {
-            // Alias projections of a record member to the original words,
-            // including when the whole row is subsequently loaded or stored.
-            if (ty.kind == "record") {
-                for (let j = 0; j < ty.fields.size(); j++) {
-                    let part = ty.fields.getOr(j, IRField(0, "", 0));
-                    let word = wordSlot(p, parent, j);
-                    p.fields.put(toString(parent) + "." + toString(part.decl), word);
-                }
-            }
-            return parent;
+        if (p.payloads.views.contains(parent) ||
+            (ownerInfo.kind == "union" && (ty.kind == "record" || ty.kind == "union"))) {
+            return payloadSlot(p, parent, loc.decl, loc.ty);
         }
+        if (ownerInfo.kind == "union") { return parent; }
         if (!p.memory.contains(toString(parent))) { return fieldSlot(p, parent, loc.decl); }
         emit(p, id, "read", parent);
         let base = placeAt(p.module, loc.base);
@@ -548,7 +664,7 @@ struct ArrayAccess {
     }
 }
 
-@private func writeNarrow(p: Projection, id: Int, slot: Int, shift: Int, base: String) -> Void {
+@private func writeNarrow(p: Projection, id: Int, slot: Int, shift: Int, base: String, reload: Bool = true) -> Void {
     packNarrow(p, id, base);
     if (shift < 0) {
         emit(p, id, "read", -shift);
@@ -568,7 +684,7 @@ struct ArrayAccess {
     emit(p, id, "BitAnd");
     emit(p, id, "BitOr");
     emit(p, id, "write", slot);
-    readNarrow(p, id, slot, shift, base);
+    if (reload) { readNarrow(p, id, slot, shift, base); }
 }
 
 @private func lowerMatch(p: Projection, v: Value, blocks: Bool, loop: Int, loopBase: Int) -> Void {
@@ -610,9 +726,21 @@ struct ArrayAccess {
     let node = valueAt(p.module, value);
     let element = arrayElement(source);
     let used = 0;
-    if (fieldInfo.kind == "record") {
+    if (fieldInfo.kind == "record" || fieldInfo.kind == "union") {
+        // Evaluate the complete RHS before writing any field. Initialize all
+        // storage words so padding and untouched alternatives read as zero.
         expression(p, value);
-        used = fieldInfo.fields.size();
+        let scratch = fieldSlot(p, id, 0);
+        let width = words(ty);
+        if (ty == "Int") { width = 1; }
+        for (let i = 0; i < width; i++) {
+            emit(p, id, "int", 0);
+            emit(p, id, "write", wordSlot(p, scratch, i));
+        }
+        let key = p.module.symbols.getOr(v.decl, 0);
+        transfer(p, id, payloadSlot(p, scratch, v.decl, key), source, "write", 0, key);
+        transfer(p, id, scratch, ty, "read");
+        return;
     } else if (element != "") {
         if (node.op != "array") { report(a, id, "Expected union array literal"); return; }
         let bits = elementBits(p, id, element);
@@ -1002,7 +1130,7 @@ struct ArrayPlace {
         let src = slot;
         if (shared != v.place) { src = place(p, v.place); }
         let narrow = narrowField(p, loc);
-        if (op == "load" && narrow != "") { readNarrow(p, id, src, 0, narrow); return; }
+        if (op == "load" && narrow != "" && !p.payloads.views.contains(src)) { readNarrow(p, id, src, 0, narrow); return; }
         if (op == "addressOf") {
             if (!p.memory.contains(toString(src))) { report(a, id, "Expected addressable local"); return; }
             emit(p, id, "read", src);
@@ -1029,7 +1157,7 @@ struct ArrayPlace {
         }
         let dest = place(p, v.place);
         let narrow = narrowField(p, loc);
-        if (narrow != "") {
+        if (narrow != "" && !p.payloads.views.contains(dest)) {
             expression(p, first, v.place, dest);
             writeNarrow(p, id, dest, 0, narrow);
             return;
@@ -1269,7 +1397,8 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
         let file = files.getOr(fileOf(a.tree, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
         let ret = typeAt(module, item.result);
         let result = ret.name;
-        let p = Projection(a, module, file, makeEvents(), makeSymbols(), makeFieldSlots(), memory, stringBuilder(), program.literals, ids);
+        let p = Projection(a, module, file, makeEvents(), makeSymbols(), makeFieldSlots(), memory, stringBuilder(), program.literals, ids,
+                           Payloads(makePayloadViews(), makePayloadLayouts(), makeTypeIndex()));
         if (kindOf(a.tree, fn) == "LambdaExpr" && pointerBase(result) != "") {
             report(a, fn, "Pointer results may escape local storage");
             break;

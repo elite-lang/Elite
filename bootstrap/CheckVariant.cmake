@@ -67,6 +67,83 @@ foreach(compiler IN ITEMS "${ELITE}" "${DRIVER}")
     endif()
 endforeach()
 
+# Compare a multi-level record inside a nested variant, a packed payload
+# straddling two words, and a tag-only variant with zero payload bytes.
+function(compare_payload source)
+    file(WRITE "${path}" "${source}")
+    foreach(compiler IN ITEMS "${ELITE}" "${DRIVER}")
+        set(args --build)
+        if(compiler STREQUAL DRIVER)
+            list(APPEND args "${grammar}")
+        endif()
+        execute_process(COMMAND "${compiler}" ${args} "${path}" -o "${program}"
+            WORKING_DIRECTORY "/" COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND "${program}" RESULT_VARIABLE actual TIMEOUT 5)
+        if(NOT actual STREQUAL "42")
+            message(FATAL_ERROR "${compiler} returned ${actual} for ${source}")
+        endif()
+    endforeach()
+endfunction()
+
+compare_payload([=[
+import syntax library.variant;
+struct Flags { let on: Bool; let off: Bool; }
+struct Data { let flags: Flags; let n: Int; }
+variant Item { Empty, Full(data: Data) }
+variant Box { None, Some(before: Bool, item: Item, after: Bool) }
+func value(item: Item) -> Int {
+    return match item {
+        Item.Empty => 2,
+        Item.Full(data) => if (data.flags.on && !data.flags.off) { data.n } else { 0 },
+    };
+}
+func unpack(box: Box) -> Int {
+    return match box {
+        Box.None => 0,
+        Box.Some(a, b, c) => if (!a && c) { value(b) } else { 0 },
+    };
+}
+func main() -> Int {
+    let data = Data(Flags(true, false), 40);
+    let box = Box.Some(false, Item.Full(data), true);
+    data.n = 0;
+    return unpack(box) + unpack(Box.Some(false, Item.Empty, true));
+}
+]=])
+
+compare_payload([=[
+import syntax library.variant;
+variant Bits { Empty, Flags(a: Bool, b: Bool, c: Bool, d: Bool, e: Bool) }
+variant Packet { Idle, Payload(first: Bool, inner: Bits, last: Bool) }
+func read(b: Bits) -> Int {
+    return match b {
+        Bits.Empty => 0,
+        Bits.Flags(a, b, c, d, e) => if (a && !b && c && !d && e) { 42 } else { 1 },
+    };
+}
+func unpack(p: Packet) -> Int {
+    return match p {
+        Packet.Idle => 0,
+        Packet.Payload(f, b, l) => if (!f && l) { read(b) } else { 2 },
+    };
+}
+func main() -> Int { return unpack(Packet.Payload(false, Bits.Flags(true,false,true,false,true), true)); }
+]=])
+
+compare_payload([=[
+import syntax library.variant;
+variant Signal { Red, Green }
+variant Event { Nothing, Color(enabled: Bool, signal: Signal, ok: Bool) }
+func decode(s: Signal) -> Int { return match s { Signal.Red => 1, Signal.Green => 42 }; }
+func run(e: Event) -> Int {
+    return match e {
+        Event.Nothing => 0,
+        Event.Color(a, s, b) => if (a && !b) { decode(s) } else { 3 },
+    };
+}
+func main() -> Int { return run(Event.Color(true, Signal.Green, false)); }
+]=])
+
 function(reject source reason)
     file(WRITE "${path}" "${source}\n")
     foreach(compiler IN ITEMS "${ELITE}" "${DRIVER}")
