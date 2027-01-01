@@ -40,8 +40,8 @@ function(reject name diagnostic source)
 endfunction()
 
 reject(signature "Unsupported function signature" [=[
-func two(x: Int, y: Int) -> Int { return x + y; }
-func main() -> Int { return two(1, 2); }
+func unsupported(x: Float) -> Float { return x; }
+func main() -> Int { return 1; }
 ]=])
 reject(operation "Unsupported function body" [=[
 func half(x: Int) -> Int { return x / 2; }
@@ -129,3 +129,73 @@ func main() -> Int {
     return x;
 }
 ]=])
+
+check_program(arguments 123 [=[
+func main() -> Int {
+    let x = 1;
+    return digits(x++, identity(x++), x++);
+}
+func identity(n: Int) -> Int { return n; }
+func digits(a: Int, b: Int, c: Int) -> Int { return a * 100 + b * 10 + c; }
+]=])
+
+check_program(recursive 55 [=[
+func sum(n: Int, acc: Int) -> Int {
+    if (n == 0) { return acc; }
+    return sum(n - 1, acc + n);
+}
+func main() -> Int { return sum(10, 0); }
+]=])
+
+check_program(wide 36 [=[
+func total(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int {
+    return a + b + c + d + e + f + g + h;
+}
+func main() -> Int { return total(1, 2, 3, 4, 5, 6, 7, 8); }
+]=])
+
+check_program(logical 42 [=[
+func gate(ok: Bool, n: Int, flip: Bool) -> Bool {
+    return if (flip) { !ok } else { ok && n == 2 };
+}
+func main() -> Int {
+    let i = 0;
+    let skip = i == 1 && i++ == 0;
+    let ok = !skip || i++ == 0;
+    ok = (ok && i++ == 0) && (skip || i++ == 1);
+    if (gate(ok, i, false) && gate(skip, i, true)) { return 40 + i; }
+    return 0;
+}
+]=])
+file(READ "${work}/logical.ll" logical)
+foreach(pattern "define zeroext i1 @gate(i1 zeroext" "call zeroext i1 @gate(i1 zeroext")
+    string(FIND "${logical}" "${pattern}" index)
+    if(index EQUAL -1)
+        message(FATAL_ERROR "Missing Boolean ABI attribute in ${pattern}")
+    endif()
+endforeach()
+
+reject(argument "Unsupported function body" [=[
+func sum(x: Int, y: Int) -> Int { return x + y; }
+func main() -> Int { return sum(10, 64 / 2); }
+]=])
+
+# Link a C caller against the generated code so that caller and callee do
+# not share the same lowering implementation. The executable owns main.
+file(WRITE "${work}/caller.c" [=[
+#include <stdbool.h>
+#include <stdint.h>
+extern bool gate(bool ok, int32_t n, bool flip);
+int main(void) {
+    for (int ok = 0; ok <= 1; ++ok)
+        for (int n = 1; n <= 3; ++n)
+            for (int flip = 0; flip <= 1; ++flip)
+                if (gate(ok, n, flip) != (flip ? !ok : ok && n == 2)) return 1;
+    return 0;
+}
+]=])
+execute_process(COMMAND "${CC}" -shared logical.o -o libgate.so
+    WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CC}" -std=c11 -Werror caller.c -L. -lgate "-Wl,-rpath,$ORIGIN" -o caller
+    WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${work}/caller" COMMAND_ERROR_IS_FATAL ANY)

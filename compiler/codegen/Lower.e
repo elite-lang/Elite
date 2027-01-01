@@ -3,6 +3,8 @@ import compiler.llvm;
 // Stage 0 owns these read-only handles for the duration of elite_lower_i32.
 func elite_ir_function(module: *Void, index: Int) -> *Void;
 func elite_ir_arity(fn: *Void) -> Int;
+func elite_ir_bool(node: *Void, index: Int) -> Int;
+func elite_ir_parameter_index(decl: *Void, node: *Void) -> Int;
 func elite_ir_name(node: *Void) -> String;
 func elite_ir_body(fn: *Void) -> *Void;
 func elite_ir_op(node: *Void) -> String;
@@ -12,7 +14,7 @@ func elite_ir_integer(node: *Void) -> Int64;
 func elite_ir_binding(node: *Void) -> *Void;
 func elite_ir_cleanup(node: *Void, index: Int) -> *Void;
 
-struct Slot { let key: *Void; let address: *Void; let next: *Slot; }
+struct Slot { let key: *Void; let address: *Void; let ty: *Void; let next: *Slot; }
 struct LoopTarget { let key: *Void; let next: *Void; let exit: *Void; let outer: *LoopTarget; }
 
 struct Emitter {
@@ -20,10 +22,84 @@ struct Emitter {
     let module: *Void;
     let builder: *Void;
     let fn: *Void;
+    let decl: *Void;
     let i32: *Void;
     let alloc: *Void;
     let slots: *Slot;
     let loop: *LoopTarget;
+}
+
+// A single pointer per element gives LLVM a contiguous handle array.
+struct Handle { let value: *Void; }
+
+@private func scalarType(ctx: *Void, node: *Void, index: Int) -> *Void {
+    if (elite_ir_bool(node, index) != 0) { return LLVMInt1TypeInContext(ctx); }
+    return LLVMInt32TypeInContext(ctx);
+}
+
+// LLVM uses index zero for the return value and one-based parameter indices.
+@private func applyABI(ctx: *Void, node: *Void, target: *Void, arity: Int, isCall: Bool) -> Void {
+    let kind = LLVMGetEnumAttributeKindForName("zeroext", Int64(7));
+    let attr = LLVMCreateEnumAttribute(ctx, kind, Int64(0));
+    for (let i = 0; i <= arity; i++) {
+        if (elite_ir_bool(node, i) != 0) {
+            if (isCall) { LLVMAddCallSiteAttribute(target, i, attr); }
+            else { LLVMAddAttributeAtIndex(target, i, attr); }
+        }
+    }
+}
+
+@private func signatureOf(ctx: *Void, decl: *Void, arity: Int) -> *Void {
+    let result = scalarType(ctx, decl, 0);
+    if (arity == 0) { return LLVMFunctionType(result, null, 0, 0); }
+    let params = new Handle[arity];
+    defer delete[] params;
+    for (let i = 0; i < arity; i++) {
+        params[i].value = scalarType(ctx, decl, i + 1);
+    }
+    return LLVMFunctionType(result, &params[0].value, arity, 0);
+}
+
+@private func emitCall(e: *Emitter, node: *Void) -> *Void {
+    let target = LLVMGetNamedFunction(e.module, elite_ir_name(node));
+    let arity = elite_ir_arity(node);
+    if (target == null || arity < 0) { return null; }
+    let signature = LLVMGlobalGetValueType(target);
+    let call: *Void = null;
+    if (arity == 0) {
+        call = LLVMBuildCall2(e.builder, signature, target, null, 0, "call");
+    } else {
+        let args = new Handle[arity];
+        defer delete[] args;
+        for (let i = 0; i < arity; i++) {
+            let arg = emitValue(e, elite_ir_operand(node, i));
+            if (arg == null) { return null; }
+            args[i].value = arg;
+        }
+        call = LLVMBuildCall2(e.builder, signature, target, &args[0].value, arity, "call");
+    }
+    applyABI(e.ctx, node, call, arity, true);
+    return call;
+}
+
+@private func emitLogical(e: *Emitter, node: *Void, conjunction: Bool) -> *Void {
+    let left = emitValue(e, elite_ir_operand(node, 0));
+    if (left == null) { return null; }
+    let skip = LLVMGetInsertBlock(e.builder);
+    let rhs = LLVMAppendBasicBlockInContext(e.ctx, e.fn, "rhs");
+    let join = LLVMAppendBasicBlockInContext(e.ctx, e.fn, "logical.end");
+    if (conjunction) { LLVMBuildCondBr(e.builder, left, rhs, join); }
+    else { LLVMBuildCondBr(e.builder, left, join, rhs); }
+    LLVMPositionBuilderAtEnd(e.builder, rhs);
+    let right = emitValue(e, elite_ir_operand(node, 1));
+    if (right == null) { return null; }
+    let evaluated = LLVMGetInsertBlock(e.builder);
+    LLVMBuildBr(e.builder, join);
+    LLVMPositionBuilderAtEnd(e.builder, join);
+    let phi = LLVMBuildPhi(e.builder, LLVMInt1TypeInContext(e.ctx), "logical");
+    LLVMAddIncoming(phi, &left, &skip, 1);
+    LLVMAddIncoming(phi, &right, &evaluated, 1);
+    return phi;
 }
 
 @private func emitChoice(e: *Emitter, node: *Void) -> *Void {
@@ -45,7 +121,7 @@ struct Emitter {
     let right = LLVMGetInsertBlock(e.builder);
     LLVMBuildBr(e.builder, join);
     LLVMPositionBuilderAtEnd(e.builder, join);
-    let result = LLVMBuildPhi(e.builder, e.i32, "choice");
+    let result = LLVMBuildPhi(e.builder, LLVMTypeOf(first), "choice");
     LLVMAddIncoming(result, &first, &left, 1);
     LLVMAddIncoming(result, &second, &right, 1);
     return result;
@@ -67,7 +143,7 @@ struct Emitter {
             LLVMBuildStore(e.builder, value, slot.address);
             return value;
         }
-        let old = LLVMBuildLoad2(e.builder, e.i32, slot.address, "value");
+        let old = LLVMBuildLoad2(e.builder, slot.ty, slot.address, "value");
         if (op == "read") { return old; }
         let one = LLVMConstInt(e.i32, Int64(1), 0);
         let updated = old;
@@ -77,18 +153,19 @@ struct Emitter {
         return old;
     }
     if (op == "integer") { return LLVMConstInt(e.i32, elite_ir_integer(node), 0); }
-    if (op == "parameter") { return LLVMGetParam(e.fn, 0); }
+    if (op == "parameter") {
+        let index = elite_ir_parameter_index(e.decl, node);
+        if (index < 0) { return null; }
+        return LLVMGetParam(e.fn, index);
+    }
     if (op == "conditional") { return emitChoice(e, node); }
     if (op == "block") { return emitValue(e, elite_ir_operand(node, 0)); }
-    if (op == "call") {
-        let target = LLVMGetNamedFunction(e.module, elite_ir_name(node));
-        if (target == null) { return null; }
-        let signature = LLVMGlobalGetValueType(target);
-        let input = elite_ir_operand(node, 0);
-        if (input == null) { return LLVMBuildCall2(e.builder, signature, target, null, 0, "call"); }
-        let arg = emitValue(e, input);
-        if (arg == null) { return null; }
-        return LLVMBuildCall2(e.builder, signature, target, &arg, 1, "call");
+    if (op == "call") { return emitCall(e, node); }
+    if (op == "and" || op == "or") { return emitLogical(e, node, op == "and"); }
+    if (op == "not") {
+        let operand = emitValue(e, elite_ir_operand(node, 0));
+        if (operand == null) { return null; }
+        return LLVMBuildNot(e.builder, operand, "not");
     }
     if (op == "unsupported") { return null; }
     let a = emitValue(e, elite_ir_operand(node, 0));
@@ -224,8 +301,9 @@ struct Emitter {
     }
     let input = elite_ir_operand(node, 0);
     if (kind == "local") {
-        let address = LLVMBuildAlloca(e.alloc, e.i32, "local");
-        e.slots = new Slot(elite_ir_binding(node), address, e.slots);
+        let ty = scalarType(e.ctx, node, 0);
+        let address = LLVMBuildAlloca(e.alloc, ty, "local");
+        e.slots = new Slot(elite_ir_binding(node), address, ty, e.slots);
         if (input == null) { return true; }
         let init = emitValue(e, input);
         if (init == null) { return false; }
@@ -252,8 +330,9 @@ func elite_lower_i32(source: *Void, ctx: *Void, module: *Void, builder: *Void) -
         if (arity < 0) { return 1; }
         let name = elite_ir_name(decl);
         if (LLVMGetNamedFunction(module, name) != null) { return 2; }
-        let signature = LLVMFunctionType(i32, &i32, arity, 0);
-        LLVMAddFunction(module, name, signature);
+        let signature = signatureOf(ctx, decl, arity);
+        let fn = LLVMAddFunction(module, name, signature);
+        applyABI(ctx, decl, fn, arity, false);
         count++;
         decl = elite_ir_function(source, count);
     }
@@ -262,7 +341,7 @@ func elite_lower_i32(source: *Void, ctx: *Void, module: *Void, builder: *Void) -
         let fn = LLVMGetNamedFunction(module, elite_ir_name(item));
         // Emit all stack slots in a dedicated entry block, including loop locals.
         let alloc = LLVMCreateBuilderInContext(ctx);
-        let e = Emitter(ctx, module, builder, fn, i32, alloc, null, null);
+        let e = Emitter(ctx, module, builder, fn, item, i32, alloc, null, null);
         LLVMPositionBuilderAtEnd(alloc, LLVMAppendBasicBlockInContext(ctx, fn, "entry"));
         let start = LLVMAppendBasicBlockInContext(ctx, fn, "start");
         LLVMPositionBuilderAtEnd(builder, start);
