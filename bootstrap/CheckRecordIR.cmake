@@ -105,9 +105,6 @@ check("struct Box(T:Type) { let value:T; }
     func read(x:Box(Box(Int))) -> Int { return x.value.value; }
     func main()->Int { return read(Box(Box(42))); }"
     0 "record Box[(]Box[(]Int[)][)]" "construct @" "field p")
-check("func take(a:Int, b:Int) -> Int { return a*10+b; }
-    func main()->Int { let i=2; return take(b:i++, a:i++)+i+6; }"
-    0 "postStore p" "argument" "call @")
 check("func add(a:Int=40,b:Int=1)->Int{return a+b;}
     func main()->Int{return add(b:2);}" 0 "literal 40" "literal 2" "call @")
 check("func bad(a:Int,b:Int=a)->Int{return a+b;}" 1 "Expected literal default: b")
@@ -140,6 +137,15 @@ function(run_record_case source)
         message(FATAL_ERROR "${source} returned ${result}\n${output}\n${error}")
     endif()
 endfunction()
+# Reversed named arguments must evaluate b first, then a, exactly once.
+run_record_case([=[
+func take(a: Int, b: Int) -> Int { return a * 10 + b; }
+func main() -> Int {
+    let i = 2;
+    return take(b: i++, a: i++) + i + 6;
+}
+]=])
+
 run_record_case([=[
 func change(p:*Int)->Int{*p=80; return 2;}
 func main()->Int{
