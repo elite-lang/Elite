@@ -102,7 +102,7 @@ func verifyFlow(blocks: FlowBlocks, slots: SlotTypes, result: String) -> FlowChe
 }
 
 @private func phiEdges(blocks: FlowBlocks, inst: Instruction) -> Bool {
-    if (inst.block == 0 || inst.left != -1 || inst.right != -1 || inst.inputs.size() < 2) {
+    if (inst.block == 0 || inst.left != -1 || inst.right != -1 || inst.inputs.size() == 0) {
         return false;
     }
     let seen = bitSet(blocks.size());

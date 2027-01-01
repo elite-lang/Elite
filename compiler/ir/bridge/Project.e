@@ -88,16 +88,21 @@ import library.compiler.ir;
         return projectValue(n.initializer) + event(n, "write", n.bindingId);
     }
     if (n.kind == "ExprStmt") { return projectUpdate(n.expression); }
+    if (n.kind == "BreakStmt" || n.kind == "ContinueStmt") {
+        return projectCleanups(n) + event(n, n.kind, n.bindingId);
+    }
     if (n.kind == "ForStmt" || n.kind == "WhileStmt") {
-        if (n.test != "While") { return syntaxError("Flow requires a pre-test loop"); }
         let init = "";
         let step = "";
         if (n.kind == "ForStmt") {
             init = projectStatement(n.init);
             step = projectUpdate(n.step);
         }
-        return init + event(n, "loop", 0) + projectValue(n.condition) + event(n, "body", 0) +
-            projectStatement(n.body) + step + event(n, "back", 0);
+        let before = "";
+        if (n.test == "While") { before = projectValue(n.condition); }
+        else { step = projectValue(n.condition); }
+        return init + event(n, n.test, n.bindingId) + before + event(n, "body", 0) +
+            projectStatement(n.body) + event(n, "step", 0) + step + event(n, "back", n.bindingId);
     }
     if (n.kind == "IfStmt") {
         let other = "";

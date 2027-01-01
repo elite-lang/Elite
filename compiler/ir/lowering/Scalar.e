@@ -122,7 +122,7 @@ struct Exit { let block: Int; let next: Int; }
     if (x < 0 || y < 0) { return -1; }
     return emitValue(f, phiValue(join, valueType(f, x), a, x, b, y), at);
 }
-@private func splitFlow(f: ScalarFlow, events: Events, i: Int, block: Int, s: State, depth: Int) -> Exit {
+@private func splitFlow(f: ScalarFlow, events: Events, i: Int, block: Int, s: State, depth: Int, paths: LoopTargets) -> Exit {
     let condition = popValue(s);
     if (condition < 0) { return failure(); }
     let yes = newBlock(f);
@@ -130,9 +130,9 @@ struct Exit { let block: Int; let next: Int; }
     if (yes < 0 || no < 0 || !f.blocks.set(block, branchValue(condition, yes, no))) { return failure(); }
     let left = snapshot(s);
     let right = snapshot(s);
-    let a = region(f, events, i + 1, yes, left, depth + 1);
+    let a = region(f, events, i + 1, yes, left, depth + 1, paths);
     if (a.next < 0 || events.getOr(a.next, missing()).op != "else") { return failure(); }
-    let b = region(f, events, a.next + 1, no, right, depth + 1);
+    let b = region(f, events, a.next + 1, no, right, depth + 1, paths);
     if (b.next < 0 || events.getOr(b.next, missing()).op != "end") { return failure(); }
     if (a.block < 0 && b.block < 0) { return Exit(-1, b.next + 1); }
     let join = newBlock(f);
@@ -157,63 +157,144 @@ struct Exit { let block: Int; let next: Int; }
     return Exit(join, b.next + 1);
 }
 
-// Reserve loop-carried definitions before lowering the test. Only symbols
-// written inside this loop need phis. Bind the backedge after lowering the body.
+// Each transfer captures the definitions after its own exit cleanups.
+// Only locals visible before the loop can escape its body.
+struct Incoming { let block: Int; let locals: Registers; }
+specialize Edges = std.Vector(Incoming);
+struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
+
+@private func targets(label: Int) -> LoopTargets {
+    return LoopTargets(label, makeEdges(), makeEdges());
+}
+
+@private func capture(edges: Edges, block: Int, state: State) -> Bool {
+    return state.stack.size() == 0 && edges.push(Incoming(block, state.locals.clone()));
+}
+
+// All incoming blocks have an unset terminator. Reuse the sole predecessor
+// or merge all distinct definitions at the start of a new block.
+@private func joinEdges(f: ScalarFlow, edges: Edges, state: State, at: FlowLocation) -> Int {
+    if (edges.size() == 0) { return -1; }
+    let missingEdge = Incoming(-1, makeRegisters());
+    let first = edges.getOr(0, missingEdge);
+    let join = first.block;
+    if (edges.size() > 1) {
+        join = newBlock(f);
+        if (join < 0) { return -2; }
+        for (let k = 0; k < edges.size(); k++) {
+            let edge = edges.getOr(k, missingEdge);
+            if (!f.blocks.set(edge.block, jump(noStore(), join))) { return -2; }
+        }
+    }
+    for (let j = 0; j < state.locals.size(); j++) {
+        let x = first.locals.getOr(j, Register(-1, -1));
+        let id = x.value;
+        let inputs = makePhiInputs();
+        let changed = false;
+        for (let k = 0; k < edges.size(); k++) {
+            let edge = edges.getOr(k, missingEdge);
+            let y = edge.locals.getOr(j, Register(-1, -1));
+            if (y.symbol != x.symbol || !inputs.push(PhiInput(edge.block, y.value))) { return -2; }
+            if (y.value != x.value) { changed = true; }
+        }
+        if (changed) { id = emitValue(f, phiInputsValue(join, valueType(f, id), inputs), at); }
+        if (id < 0 || !state.locals.set(j, Register(x.symbol, id))) { return -2; }
+    }
+    return join;
+}
+
+@private func startsLoop(op: String) -> Bool {
+    return op == "While" || op == "DoWhile" || op == "DoUntil";
+}
+
+// Reserve loop-carried definitions before lowering the header. A loop whose
+// body always transfers out has only the entry operand and no artificial latch.
 @private func loopFlow(f: ScalarFlow, events: Events, i: Int, block: Int, s: State, depth: Int) -> Exit {
-    if (s.stack.size() != 0) { return failure(); }
+    let start = events.getOr(i, missing());
+    if (s.stack.size() != 0 || start.arg < 0) { return failure(); }
     let header = newBlock(f);
     if (header < 0 || !f.blocks.set(block, jump(noStore(), header))) { return failure(); }
     let before = snapshot(s);
-    let at = events.getOr(i, missing()).at;
     let nesting = 1;
-    for (let k = i + 1; k < events.size(); k++) {
-        let e = events.getOr(k, missing());
-        if (e.op == "loop") { nesting++; }
+    let end = i + 1;
+    while (end < events.size()) {
+        let e = events.getOr(end, missing());
+        if (startsLoop(e.op)) { nesting++; }
         if (e.op == "back") { nesting--; }
         if (nesting == 0) { break; }
+        end++;
         if (e.op != "write") { continue; }
         let j = lookup(s, e.arg);
         if (j < 0) { continue; }
         let x = before.locals.getOr(j, Register(-1, -1));
         if (s.locals.getOr(j, Register(-1, -1)).value != x.value) { continue; }
-        let phi = phiInputsValue(header, valueType(f, x.value), makePhiInputs());
-        let id = emitValue(f, phi, at);
+        let inputs = makePhiInputs();
+        if (!inputs.push(PhiInput(block, x.value))) { return failure(); }
+        let id = emitValue(f, phiInputsValue(header, valueType(f, x.value), inputs), start.at);
         if (id < 0 || !s.locals.set(j, Register(x.symbol, id))) { return failure(); }
     }
+    if (end >= events.size() || events.getOr(end, missing()).arg != start.arg) { return failure(); }
     let headers = snapshot(s);
-    let test = region(f, events, i + 1, header, s, depth + 1);
-    if (test.block < 0 || events.getOr(test.next, missing()).op != "body" || s.stack.size() != 1) {
-        return failure();
+    let paths = targets(start.arg);
+    let post = start.op != "While";
+    let body = header;
+    let marker = i + 1;
+    if (!post) {
+        let test = region(f, events, marker, header, s, depth + 1, paths);
+        if (test.block < 0 || s.stack.size() != 1) { return failure(); }
+        marker = test.next;
+        body = newBlock(f);
+        let done = newBlock(f);
+        if (body < 0 || done < 0 || !f.blocks.set(test.block, branchValue(popValue(s), body, done))) {
+            return failure();
+        }
+        if (!capture(paths.leaves, done, s)) { return failure(); }
     }
-    let body = newBlock(f);
-    let after = newBlock(f);
-    if (body < 0 || after < 0 || !f.blocks.set(test.block, branchValue(popValue(s), body, after))) {
-        return failure();
-    }
+    if (events.getOr(marker, missing()).op != "body") { return failure(); }
     let iteration = snapshot(s);
-    let tail = region(f, events, test.next + 1, body, iteration, depth + 1);
-    if (tail.block < 0 || events.getOr(tail.next, missing()).op != "back" || iteration.stack.size() != 0) {
-        return failure();
+    let tail = region(f, events, marker + 1, body, iteration, depth + 1, paths);
+    if (tail.next < 0 || events.getOr(tail.next, missing()).op != "step") { return failure(); }
+    if (tail.block >= 0 && !capture(paths.repeats, tail.block, iteration)) { return failure(); }
+
+    // Continue and normal fallthrough meet before the for step or post-test.
+    let latch = snapshot(s);
+    let step = joinEdges(f, paths.repeats, latch, start.at);
+    if (step == -2) { return failure(); }
+    if (step >= 0) {
+        let back = region(f, events, tail.next + 1, step, latch, depth + 1, paths);
+        if (back.block < 0 || back.next != end) { return failure(); }
+        if (post) {
+            if (latch.stack.size() != 1) { return failure(); }
+            let condition = popValue(latch);
+            let done = newBlock(f);
+            if (done < 0 || !capture(paths.leaves, done, latch)) { return failure(); }
+            let branch = branchValue(condition, header, done);
+            if (start.op == "DoUntil") { branch = branchValue(condition, done, header); }
+            if (!f.blocks.set(back.block, branch)) { return failure(); }
+        } else if (latch.stack.size() != 0 || !f.blocks.set(back.block, jump(noStore(), header))) {
+            return failure();
+        }
+        for (let j = 0; j < before.locals.size(); j++) {
+            let x = before.locals.getOr(j, Register(-1, -1));
+            let id = headers.locals.getOr(j, Register(-1, -1)).value;
+            if (id == x.value) { continue; }
+            let y = latch.locals.getOr(j, Register(-1, -1));
+            let phi = f.code.getOr(id, intValue(-1, 0));
+            if (!phi.inputs.push(PhiInput(back.block, y.value))) { return failure(); }
+        }
     }
-    if (!f.blocks.set(tail.block, jump(noStore(), header))) { return failure(); }
-    for (let j = 0; j < before.locals.size(); j++) {
-        let x = before.locals.getOr(j, Register(-1, -1));
-        let id = headers.locals.getOr(j, Register(-1, -1)).value;
-        if (id == x.value) { continue; }
-        let y = iteration.locals.getOr(j, Register(-1, -1));
-        let phi = phiValue(header, valueType(f, x.value), block, x.value, tail.block, y.value);
-        if (!f.code.set(id, phi)) { return failure(); }
-    }
-    return Exit(after, tail.next + 1);
+    let after = joinEdges(f, paths.leaves, s, start.at);
+    if (after == -2) { return failure(); }
+    return Exit(after, end + 1);
 }
 
-@private func region(f: ScalarFlow, events: Events, start: Int, entry: Int, s: State, depth: Int) -> Exit {
+@private func region(f: ScalarFlow, events: Events, start: Int, entry: Int, s: State, depth: Int, paths: LoopTargets) -> Exit {
     if (depth > 128) { return failure(); }
     let i = start;
     let block = entry;
     while (i < events.size()) {
         let e = events.getOr(i, missing());
-        if (e.op == "else" || e.op == "end" || e.op == "body" || e.op == "back") { break; }
+        if (e.op == "else" || e.op == "end" || e.op == "body" || e.op == "step" || e.op == "back") { break; }
         if (e.op == "fallthrough") {
             if (block < 0) {
                 while (i < events.size() && events.getOr(i, missing()).op != "finish") { i++; }
@@ -224,7 +305,7 @@ struct Exit { let block: Int; let next: Int; }
         }
         if (e.op == "finish") { i++; continue; }
         if (block < 0) { return failure(); }
-        if (e.op == "loop") {
+        if (startsLoop(e.op)) {
             let loopExit = loopFlow(f, events, i, block, s, depth);
             if (loopExit.next < 0) { return failure(); }
             block = loopExit.block;
@@ -232,13 +313,19 @@ struct Exit { let block: Int; let next: Int; }
             continue;
         }
         if (e.op == "if") {
-            let merged = splitFlow(f, events, i, block, s, depth);
+            let merged = splitFlow(f, events, i, block, s, depth, paths);
             if (merged.next < 0) { return failure(); }
             block = merged.block;
             i = merged.next;
             continue;
         }
-        if (e.op == "return") {
+        if (e.op == "BreakStmt" || e.op == "ContinueStmt") {
+            if (paths.label < 0 || e.arg != paths.label) { return failure(); }
+            if (e.op == "BreakStmt") {
+                if (!capture(paths.leaves, block, s)) { return failure(); }
+            } else if (!capture(paths.repeats, block, s)) { return failure(); }
+            block = -1;
+        } else if (e.op == "return") {
             let id = popValue(s);
             if (id < 0 || s.stack.size() != 0 || !f.blocks.set(block, returnValueId(id))) { return failure(); }
             block = -1;
@@ -254,7 +341,7 @@ func lowerScalar(text: String, f: ScalarFlow) -> FlowCheck {
         return FlowCheck(false, -1, -1, "invalid scalar input", 0);
     }
     let state = State(makeRegisters(), makeFlowQueue());
-    let exit = region(f, events, 1, newBlock(f), state, 0);
+    let exit = region(f, events, 1, newBlock(f), state, 0, targets(-1));
     if (exit.block != -1 || exit.next != events.size()) {
         return FlowCheck(false, exit.block, -1, "invalid scalar control flow", 0);
     }
