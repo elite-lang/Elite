@@ -37,7 +37,7 @@ let param = parameterAt(fn, 0);
 ```elite
 let fn = irFunction(irOf(compute));
 let body = irBody(fn);
-let call = irCall(irReturnValue(body[0]));
+let call = irCall(irReturnValue(irStatement(body, 0)));
 let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 ```
 
@@ -48,7 +48,7 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 | `describeIR(n)` | `IRNodeInfo` | 节点、种类、行列、结构子节点数 |
 | `irFunction(n)` | `IRFunctionInfo` | 节点、名称、参数数、返回类型、是否有函数体 |
 | `irParameter(fn, i)` | `IRParameterInfo` | 名称和参数类型 |
-| `irCall(n)` | `IRCallInfo` | 直接调用节点、目标名、签名、结果类型、实参数量 |
+| `irCall(n)` | `IRCallInfo` | 调用节点、目标名、签名、结果类型、实参数量 |
 
 `irOf` 接受能唯一确定的具体运行时函数名，也可使用模块限定名。用 `call.node.sameBinding(irOf(increment))` 比较符号身份，名称只用于显示。用 `sameType` 比较类型。底层 `IRNode` 支持按结构顺序读取 `n[i]`，不沿符号引用递归。返回和调用可能附带其他信息，建议通过 `irReturnValue`、`irArgument` 读取。
 
@@ -58,7 +58,7 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 
 [fold.e](../../examples/compiler/fold.e) 用 `foldIRInt(expr)` 递归读取已绑定的表达式，再用 `replaceIR` 把结果写入函数副本。示例将 `((3 + 4) * (14 - 2)) >> 1` 折叠为值为 42 的 `IntegerConstant`。
 
-`foldIRInt` 从空环境开始，接受 `Int` 常量、一元负号和按位取反、二元运算及直接调用。`BinaryExpr.op` 返回运算符文本，两个操作数分别是 `n[0]`、`n[1]`。支持四则运算、取余、位运算、移位和扩展语法产生的整数幂。负指数会报错，零次幂为 1。普通 `eval` 仍由宿主编译器处理。
+`foldIRInt` 从空环境开始，接受 `Int` 常量、一元负号和按位取反、二元运算及直接调用。求值使用 `n.operation`（如 `Add`）、`n.left` 和 `n.right`。`n.op` 仍可读取源码拼写。条件表达式只求选中分支的值，块表达式先保存尾表达式的值，再执行清理。支持四则运算、取余、位运算、移位和扩展语法产生的整数幂。负指数会报错，零次幂为 1。普通 `eval` 仍由宿主编译器处理。
 
 ### 调用帧和控制流
 
@@ -66,7 +66,7 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 
 ```elite
 let fn = irFunction(irOf(compute));
-let expr = irReturnValue(irBody(fn)[0]);
+let expr = irReturnValue(irStatement(irBody(fn), 0));
 let result = foldIRInt(expr);
 ```
 
@@ -76,7 +76,7 @@ let result = foldIRInt(expr);
 
 - 支持 `Int` 和 `Bool` 局部变量。赋值表达式返回写入的新值，整数后缀自增、自减返回更新前的值。表达式语句会执行调用并丢弃结果。
 - 支持块、`if/else`、`for`、`while`、`do while`、`do until`、`break`、`continue` 和提前返回。条件支持布尔常量、变量、直接调用、布尔相等性比较、整数比较、逻辑非和短路与或。
-- 只解释有函数体的直接调用，参数与返回值限定为 `Int` 和 `Bool`。用 `foldIRInt` 读取整数结果，用 `foldIRCondition` 读取布尔结果。不支持全局存储、指针、间接调用或清理动作。未绑定读取和不支持的节点会报错。循环和递归受编译期求值预算限制。
+- 只解释有函数体的直接调用，参数与返回值限定为 `Int` 和 `Bool`。用 `foldIRInt` 读取整数结果，用 `foldIRCondition` 读取布尔结果。支持标量赋值形式的 `defer`。注册点不执行动作，正常落出、返回、跳出和继续分别使用对应的清理列表。不支持全局存储、指针、间接调用和资源析构。未绑定读取和不支持的节点会报错。循环和递归受编译期求值预算限制。
 
 ### 求值器和宿主的职责
 
