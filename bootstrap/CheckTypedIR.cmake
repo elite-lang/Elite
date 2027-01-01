@@ -199,3 +199,85 @@ execute_process(COMMAND "${CC}" -shared logical.o -o libgate.so
 execute_process(COMMAND "${CC}" -std=c11 -Werror caller.c -L. -lgate "-Wl,-rpath,$ORIGIN" -o caller
     WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${work}/caller" COMMAND_ERROR_IS_FATAL ANY)
+
+check_program(records 42 [=[
+struct Pair { let x: Int; let y: Int; }
+struct Box { let active: Bool; let pair: Pair; let bias: Int; }
+func update(b: Box, n: Int) -> Box {
+    let copy = b;
+    copy.pair.x++;
+    copy.pair.y = copy.pair.y + n;
+    copy.active = !copy.active;
+    return copy;
+}
+func main() -> Int {
+    let original = Box(false, Pair(1, 2), 5);
+    let next = update(original, 30);
+    if (original.active || !next.active) { return 0; }
+    return original.pair.x + original.pair.y + next.pair.x + next.pair.y + next.bias;
+}
+]=])
+
+check_program(record_choice 42 [=[
+struct Pair { let x: Int; let y: Int; }
+func choose(flag: Bool, p: Pair, q: Pair) -> Pair {
+    return if (flag) { p } else { q };
+}
+func main() -> Int {
+    let x = 20;
+    let p = Pair(x++, x++);
+    return choose(false, p, Pair(p.y, x)).x + p.y;
+}
+]=])
+
+reject(layout "Unsupported record layout" [=[
+struct Bad { let n: Float; }
+func main() -> Int { return 0; }
+]=])
+
+if(ARCH MATCHES "^(x86_64|amd64|AMD64)$")
+    check_program(record_abi 42 [=[
+struct Flag { let ready: Bool; let value: Int; }
+struct Pair { let x: Int; let y: Int; }
+struct Bits { let x: Bool; let y: Bool; let z: Bool; }
+@c func change(p: Bits) -> Bits { return Bits(p.z, !p.y, p.x); }
+@c func toggle(p: Flag, n: Int) -> Flag { return Flag(!p.ready, p.value + n); }
+@c func swap(p: Pair) -> Pair { return Pair(p.y, p.x); }
+func main() -> Int {
+    let f = toggle(Flag(false, 37), 3);
+    let bits = change(Bits(true, false, false));
+    if (!f.ready || bits.x || !bits.y || !bits.z) { return 0; }
+    return f.value + swap(Pair(1, 2)).x;
+}
+]=])
+    file(WRITE "${work}/record_caller.c" [=[
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+typedef struct { bool ready; int32_t value; } Flag;
+typedef struct { int32_t x, y; } Pair;
+_Static_assert(offsetof(Flag, value) == 4 && sizeof(Flag) == 8, "unexpected layout");
+typedef struct { bool x, y, z; } Bits;
+extern Bits change(Bits);
+extern Flag toggle(Flag, int32_t);
+extern Pair swap(Pair);
+int main(void) {
+    Bits bits = change((Bits){true, false, false});
+    if (bits.x || !bits.y || !bits.z) return 1;
+    Flag a = toggle((Flag){true, -17}, 10);
+    Flag b = toggle(a, 49);
+    Pair p = swap((Pair){-123, 789});
+    return a.ready || a.value != -7 || !b.ready || b.value != 42 || p.x != 789 || p.y != -123;
+}
+]=])
+    execute_process(COMMAND "${CC}" -shared record_abi.o -o librecord.so
+        WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CC}" -std=c11 -Werror record_caller.c -L. -lrecord "-Wl,-rpath,$ORIGIN" -o record_caller
+        WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${work}/record_caller" COMMAND_ERROR_IS_FATAL ANY)
+    reject(large_c_record "Unsupported function signature" [=[
+struct Triple { let a: Int; let b: Int; let c: Int; }
+@c func pass(p: Triple) -> Triple { return p; }
+func main() -> Int { return 0; }
+]=])
+endif()

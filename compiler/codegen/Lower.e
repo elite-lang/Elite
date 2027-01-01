@@ -1,10 +1,14 @@
 import compiler.llvm;
 
-// Stage 0 owns these read-only handles for the duration of elite_lower_i32.
-func elite_ir_function(module: *Void, index: Int) -> *Void;
+// Stage 0 owns these read-only handles for the duration of elite_lower_module.
+func elite_ir_member(module: *Void, index: Int) -> *Void;
 func elite_ir_arity(fn: *Void) -> Int;
-func elite_ir_bool(node: *Void, index: Int) -> Int;
-func elite_ir_parameter_index(decl: *Void, node: *Void) -> Int;
+func elite_ir_type(node: *Void, index: Int) -> *Void;
+func elite_ir_c_abi(node: *Void) -> Int;
+func elite_ir_field_count(node: *Void) -> Int;
+func elite_ir_field_index(node: *Void) -> Int;
+func elite_ir_parameter(decl: *Void, index: Int) -> *Void;
+func elite_ir_place(node: *Void) -> *Void;
 func elite_ir_name(node: *Void) -> String;
 func elite_ir_body(fn: *Void) -> *Void;
 func elite_ir_op(node: *Void) -> String;
@@ -14,7 +18,7 @@ func elite_ir_integer(node: *Void) -> Int64;
 func elite_ir_binding(node: *Void) -> *Void;
 func elite_ir_cleanup(node: *Void, index: Int) -> *Void;
 
-struct Slot { let key: *Void; let address: *Void; let ty: *Void; let next: *Slot; }
+struct Slot { let key: *Void; let address: *Void; let next: *Slot; }
 struct LoopTarget { let key: *Void; let next: *Void; let exit: *Void; let outer: *LoopTarget; }
 
 struct Emitter {
@@ -32,30 +36,122 @@ struct Emitter {
 // A single pointer per element gives LLVM a contiguous handle array.
 struct Handle { let value: *Void; }
 
-@private func scalarType(ctx: *Void, node: *Void, index: Int) -> *Void {
-    if (elite_ir_bool(node, index) != 0) { return LLVMInt1TypeInContext(ctx); }
-    return LLVMInt32TypeInContext(ctx);
+// Named records are shared by parameters, local slots and constructor results.
+// An opaque record reached again by value would require infinite storage.
+@private func storageType(ctx: *Void, typeNode: *Void) -> *Void {
+    if (typeNode == null) { return null; }
+    let kind = elite_ir_op(typeNode);
+    if (kind == "i32") { return LLVMInt32TypeInContext(ctx); }
+    if (kind == "bool") { return LLVMInt1TypeInContext(ctx); }
+    if (kind != "record") { return null; }
+    let count = elite_ir_field_count(typeNode);
+    if (count < 1) { return null; }
+    let name = elite_ir_name(typeNode);
+    let existing = LLVMGetTypeByName2(ctx, name);
+    if (existing != null) {
+        if (LLVMIsOpaqueStruct(existing) != 0) { return null; }
+        return existing;
+    }
+    let record = LLVMStructCreateNamed(ctx, name);
+    let fields = new Handle[count];
+    defer delete[] fields;
+    for (let i = 0; i < count; i++) {
+        let field = storageType(ctx, elite_ir_type(typeNode, i));
+        if (field == null) { return null; }
+        fields[i].value = field;
+    }
+    LLVMStructSetBody(record, &fields[0].value, count, 0);
+    return record;
+}
+
+// SysV passes a single integer-class eightbyte as an integer of the
+// allocation size, including padding. Elite calls keep the record type.
+@private func abiType(ctx: *Void, module: *Void, node: *Void, index: Int) -> *Void {
+    let t = elite_ir_type(node, index);
+    let ty = storageType(ctx, t);
+    if (ty == null || elite_ir_c_abi(node) == 0 || elite_ir_op(t) != "record") { return ty; }
+    if (elite_ir_c_abi(node) < 0) { return null; }
+    let bytes = LLVMABISizeOfType(LLVMGetModuleDataLayout(module), ty);
+    if (bytes < Int64(1) || bytes > Int64(8)) { return null; }
+    return LLVMIntTypeInContext(ctx, Int(bytes) * 8);
+}
+
+@private func coerce(e: *Emitter, value: *Void, ty: *Void) -> *Void {
+    if (ty == null || value == null) { return null; }
+    let source = LLVMTypeOf(value);
+    if (source == ty) { return value; }
+    let layout = LLVMGetModuleDataLayout(e.module);
+    // An i24 occupies a four-byte slot but transfers only three bytes.
+    if (LLVMStoreSizeOfType(layout, source) != LLVMStoreSizeOfType(layout, ty)) { return null; }
+    let ptr = LLVMBuildAlloca(e.alloc, source, "abi");
+    LLVMBuildStore(e.builder, value, ptr);
+    let loaded = LLVMBuildLoad2(e.builder, ty, ptr, "converted");
+    LLVMSetAlignment(loaded, 1);
+    return loaded;
+}
+
+@private func emitRecord(e: *Emitter, node: *Void) -> *Void {
+    let record = elite_ir_type(node, 0);
+    let ty = storageType(e.ctx, record);
+    if (ty == null) { return null; }
+    let result = LLVMGetUndef(ty);
+    let count = elite_ir_field_count(record);
+    for (let i = 0; i < count; i++) {
+        let value = emitValue(e, elite_ir_operand(node, i));
+        if (value == null) { return null; }
+        result = LLVMBuildInsertValue(e.builder, result, value, i, "record");
+    }
+    return result;
+}
+
+@private func addressOf(e: *Emitter, place: *Void) -> *Void {
+    if (place == null) { return null; }
+    let kind = elite_ir_op(place);
+    if (kind == "field") {
+        let base = elite_ir_operand(place, 0);
+        let ptr = addressOf(e, base);
+        let index = elite_ir_field_index(place);
+        let ty = storageType(e.ctx, elite_ir_type(base, 0));
+        if (ptr == null || index < 0 || ty == null) { return null; }
+        return LLVMBuildStructGEP2(e.builder, ty, ptr, index, "field");
+    }
+    if (kind == "temporary") {
+        let value = emitValue(e, elite_ir_operand(place, 0));
+        if (value == null) { return null; }
+        let ptr = LLVMBuildAlloca(e.alloc, LLVMTypeOf(value), "temporary");
+        LLVMBuildStore(e.builder, value, ptr);
+        return ptr;
+    }
+    let key = elite_ir_binding(place);
+    if (key == null) { return null; }
+    let slot = e.slots;
+    while (slot != null && slot.key != key) { slot = slot.next; }
+    if (slot == null) { return null; }
+    return slot.address;
 }
 
 // LLVM uses index zero for the return value and one-based parameter indices.
 @private func applyABI(ctx: *Void, node: *Void, target: *Void, arity: Int, isCall: Bool) -> Void {
+    if (elite_ir_c_abi(node) == 0) { return; }
     let kind = LLVMGetEnumAttributeKindForName("zeroext", Int64(7));
     let attr = LLVMCreateEnumAttribute(ctx, kind, Int64(0));
     for (let i = 0; i <= arity; i++) {
-        if (elite_ir_bool(node, i) != 0) {
+        if (elite_ir_op(elite_ir_type(node, i)) == "bool") {
             if (isCall) { LLVMAddCallSiteAttribute(target, i, attr); }
             else { LLVMAddAttributeAtIndex(target, i, attr); }
         }
     }
 }
 
-@private func signatureOf(ctx: *Void, decl: *Void, arity: Int) -> *Void {
-    let result = scalarType(ctx, decl, 0);
+@private func signatureOf(ctx: *Void, module: *Void, decl: *Void, arity: Int) -> *Void {
+    let result = abiType(ctx, module, decl, 0);
+    if (result == null) { return null; }
     if (arity == 0) { return LLVMFunctionType(result, null, 0, 0); }
     let params = new Handle[arity];
     defer delete[] params;
     for (let i = 0; i < arity; i++) {
-        params[i].value = scalarType(ctx, decl, i + 1);
+        params[i].value = abiType(ctx, module, decl, i + 1);
+        if (params[i].value == null) { return null; }
     }
     return LLVMFunctionType(result, &params[0].value, arity, 0);
 }
@@ -74,12 +170,13 @@ struct Handle { let value: *Void; }
         for (let i = 0; i < arity; i++) {
             let arg = emitValue(e, elite_ir_operand(node, i));
             if (arg == null) { return null; }
-            args[i].value = arg;
+            args[i].value = coerce(e, arg, abiType(e.ctx, e.module, node, i + 1));
+            if (args[i].value == null) { return null; }
         }
         call = LLVMBuildCall2(e.builder, signature, target, &args[0].value, arity, "call");
     }
     applyABI(e.ctx, node, call, arity, true);
-    return call;
+    return coerce(e, call, storageType(e.ctx, elite_ir_type(node, 0)));
 }
 
 @private func emitLogical(e: *Emitter, node: *Void, conjunction: Bool) -> *Void {
@@ -133,31 +230,28 @@ struct Handle { let value: *Void; }
     if (op == "true") { return LLVMConstInt(LLVMInt1TypeInContext(e.ctx), Int64(1), 0); }
     if (op == "false") { return LLVMConstInt(LLVMInt1TypeInContext(e.ctx), Int64(0), 0); }
     if (op == "read" || op == "assign" || op == "increment" || op == "decrement") {
-        let key = elite_ir_binding(node);
-        let slot = e.slots;
-        while (slot != null && slot.key != key) { slot = slot.next; }
-        if (slot == null) { return null; }
+        let place = elite_ir_place(node);
+        let address = addressOf(e, place);
+        if (address == null) { return null; }
+        let ty = storageType(e.ctx, elite_ir_type(place, 0));
+        if (ty == null) { return null; }
         if (op == "assign") {
             let value = emitValue(e, elite_ir_operand(node, 0));
             if (value == null) { return null; }
-            LLVMBuildStore(e.builder, value, slot.address);
+            LLVMBuildStore(e.builder, value, address);
             return value;
         }
-        let old = LLVMBuildLoad2(e.builder, slot.ty, slot.address, "value");
+        let old = LLVMBuildLoad2(e.builder, ty, address, "value");
         if (op == "read") { return old; }
         let one = LLVMConstInt(e.i32, Int64(1), 0);
         let updated = old;
         if (op == "increment") { updated = LLVMBuildAdd(e.builder, old, one, "inc"); }
         else { updated = LLVMBuildSub(e.builder, old, one, "dec"); }
-        LLVMBuildStore(e.builder, updated, slot.address);
+        LLVMBuildStore(e.builder, updated, address);
         return old;
     }
     if (op == "integer") { return LLVMConstInt(e.i32, elite_ir_integer(node), 0); }
-    if (op == "parameter") {
-        let index = elite_ir_parameter_index(e.decl, node);
-        if (index < 0) { return null; }
-        return LLVMGetParam(e.fn, index);
-    }
+    if (op == "construct") { return emitRecord(e, node); }
     if (op == "conditional") { return emitChoice(e, node); }
     if (op == "block") { return emitValue(e, elite_ir_operand(node, 0)); }
     if (op == "call") { return emitCall(e, node); }
@@ -301,9 +395,10 @@ struct Handle { let value: *Void; }
     }
     let input = elite_ir_operand(node, 0);
     if (kind == "local") {
-        let ty = scalarType(e.ctx, node, 0);
+        let ty = storageType(e.ctx, elite_ir_type(node, 0));
+        if (ty == null) { return false; }
         let address = LLVMBuildAlloca(e.alloc, ty, "local");
-        e.slots = new Slot(elite_ir_binding(node), address, ty, e.slots);
+        e.slots = new Slot(elite_ir_binding(node), address, e.slots);
         if (input == null) { return true; }
         let init = emitValue(e, input);
         if (init == null) { return false; }
@@ -314,30 +409,51 @@ struct Handle { let value: *Void; }
     if (kind == "return") {
         let result = emitValue(e, input);
         if (result == null || !clean(e, node)) { return false; }
-        LLVMBuildRet(e.builder, result);
+        let output = coerce(e, result, abiType(e.ctx, e.module, e.decl, 0));
+        if (output == null) { return false; }
+        LLVMBuildRet(e.builder, output);
         return true;
     }
     return false;
 }
 
+@private func bindParameters(e: *Emitter) -> Bool {
+    let arity = elite_ir_arity(e.decl);
+    for (let i = 0; i < arity; i++) {
+        let ty = storageType(e.ctx, elite_ir_type(e.decl, i + 1));
+        let value = coerce(e, LLVMGetParam(e.fn, i), ty);
+        if (value == null) { return false; }
+        let address = LLVMBuildAlloca(e.alloc, ty, "param");
+        LLVMBuildStore(e.builder, value, address);
+        e.slots = new Slot(elite_ir_parameter(e.decl, i), address, e.slots);
+    }
+    return true;
+}
+
 // The caller discards the entire output module on failure.
-func elite_lower_i32(source: *Void, ctx: *Void, module: *Void, builder: *Void) -> Int {
+func elite_lower_module(source: *Void, ctx: *Void, module: *Void, builder: *Void) -> Int {
     let i32 = LLVMInt32TypeInContext(ctx);
     let count = 0;
-    let decl = elite_ir_function(source, count);
-    while (decl != null) {
+    while (true) {
+        let decl = elite_ir_member(source, count);
+        if (decl == null) { break; }
+        count++;
+        if (elite_ir_op(decl) == "record") {
+            if (storageType(ctx, decl) == null) { return 4; }
+            continue;
+        }
         let arity = elite_ir_arity(decl);
         if (arity < 0) { return 1; }
         let name = elite_ir_name(decl);
         if (LLVMGetNamedFunction(module, name) != null) { return 2; }
-        let signature = signatureOf(ctx, decl, arity);
+        let signature = signatureOf(ctx, module, decl, arity);
+        if (signature == null) { return 1; }
         let fn = LLVMAddFunction(module, name, signature);
         applyABI(ctx, decl, fn, arity, false);
-        count++;
-        decl = elite_ir_function(source, count);
     }
     for (let i = 0; i < count; i++) {
-        let item = elite_ir_function(source, i);
+        let item = elite_ir_member(source, i);
+        if (elite_ir_op(item) == "record") { continue; }
         let fn = LLVMGetNamedFunction(module, elite_ir_name(item));
         // Emit all stack slots in a dedicated entry block, including loop locals.
         let alloc = LLVMCreateBuilderInContext(ctx);
@@ -345,7 +461,7 @@ func elite_lower_i32(source: *Void, ctx: *Void, module: *Void, builder: *Void) -
         LLVMPositionBuilderAtEnd(alloc, LLVMAppendBasicBlockInContext(ctx, fn, "entry"));
         let start = LLVMAppendBasicBlockInContext(ctx, fn, "start");
         LLVMPositionBuilderAtEnd(builder, start);
-        let ok = emitStmt(&e, elite_ir_body(item)) && done(&e);
+        let ok = bindParameters(&e) && emitStmt(&e, elite_ir_body(item)) && done(&e);
         LLVMBuildBr(alloc, start);
         LLVMDisposeBuilder(alloc);
         while (e.slots != null) {
