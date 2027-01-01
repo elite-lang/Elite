@@ -28,6 +28,7 @@ specialize CaptureLayouts = std.Map(Int, Symbols);
 struct Names {
     let captures: NodeRefs;
     let generators: Symbols;
+    let metadata: Assigned;
     let functions: NodeTypes;
     let files: NodeTypes;
     let imports: TypeArgs;
@@ -51,5 +52,5 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(makeCaptureLayouts(), Names(makeNodeRefs(), makeSymbols(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
+    return Analysis(makeCaptureLayouts(), Names(makeNodeRefs(), makeSymbols(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }

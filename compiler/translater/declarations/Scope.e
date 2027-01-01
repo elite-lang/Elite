@@ -242,7 +242,7 @@ func knownType(s: Scope, name: String) -> Bool {
 }
 
 func knownPattern(s: Scope, name: String, variables: TypeArgs) -> Bool {
-    if (variables.contains(name)) { return true; }
+    if (name == "Type" || name == "Field" || name == "Fields" || variables.contains(name)) { return true; }
     let element = arrayElement(name);
     if (element != "") { return element != "Void" && knownPattern(s, element, variables); }
     let base = pointerBase(name);
