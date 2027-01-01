@@ -128,6 +128,7 @@ public:
 
     private:
         friend class Grammar;
+        friend struct SdfReference; // Bootstrap differential tests inspect the linked grammar.
         Parser() = default;
         std::shared_ptr<ResultData> run(std::string_view input, size_t budget,
                                         const SyntaxScopes* scopes = nullptr) const;
@@ -169,6 +170,7 @@ public:
 
 private:
     friend class Grammar::Parser;
+    friend struct SdfReference; // Inspect scoped forests without AST construction.
     explicit Result(std::shared_ptr<const ResultData> storage)
         : data(std::move(storage)) {}
     std::shared_ptr<const ResultData> data;

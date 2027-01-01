@@ -17,7 +17,7 @@ build/bin/elite-bootstrap --sdf src/Parser/Elite.sdf3
 build/bin/elite-bootstrap --check src/Parser/Elite.sdf3 compiler/sema/Types.e
 build/bin/elite-bootstrap --locate compiler/main.e 0
 build/bin/elite-bootstrap --span compiler/main.e 0 6
-cmake --build build --target sdf_reference
+cmake --build build --target sdf_reference lr_reference
 ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 ```
 
@@ -62,6 +62,22 @@ ctest --test-dir build -R '^Bootstrap(LLVM|TypedIR)$' --output-on-failure
 
 ## B6 语义检查
 
+```sh
+build/bin/elite-bootstrap --check path/to/main.e
+build/bin/elite-bootstrap --check path/to/main.e --types
+ctest --test-dir build -R 'Bootstrap(LrSema|GrammarSource)' --output-on-failure
+```
+
+[检查器](lr/sema/Package.e)按依赖顺序解析源码，先收集声明和签名，再检查函数体。默认按严格类型检查，导入仓库的 `inference` 后可使用数值拓宽和部分类型推断。每个重载候选独立求解泛型参数和约束。`--types` 输出节点位置、名称、类型和已解析的声明位置，便于核对重载选择。同一泛型函数体的节点只保留最后记录的类型。
+
+目前不支持内置标准库模块、二进制包和自定义推断策略。跨语句推断和复杂控制流仍有差异。修改 `src/Parser/Elite.sdf3` 或 `library/inference/rules.e` 后运行 `python3 tools/bootstrap_grammar.py` 更新内置文法和策略文本。策略文本仅用于识别标准版本，检查器不执行策略脚本。
+
+[差分测试](../bootstrap/LrCheckSema.cmake)对同一份源码分别运行 Stage 0 和自举驱动，检查退出状态及关键诊断，并通过声明位置验证跨包重载选择。
+
+可在 `TypeInference` 测试结束后运行 `python3 bootstrap/CompareInference.py build`，检查生成的源码快照。脚本逐文件比较两个驱动的退出状态，任何差异、超时或异常退出都会使检查失败。它只使用测试结束时的推断策略，不复现测试过程中切换的策略或参数。请勿与 `TypeInference` 并行运行。
+
+### 指定文法的语义检查
+
 `--check <grammar> <entry>` 从源码文件或包目录开始，按依赖顺序加载源码，使用指定文法构造 AST，再检查声明和函数体。成功输出 `checked`，失败返回 1 并报告首个诊断。`--types` 使用相同流程，成功时按节点编号输出声明的路径、行、字节列、名称与类型。函数行显示返回类型。两个入口都在原生自举驱动中执行，不调用 Stage 0。
 
 ```sh
@@ -88,13 +104,51 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 
 [BootstrapGoldenAst](../bootstrap/CheckGoldenAst.cmake) 复用 `golden_test` 读取每个 AST 用例，包括显式指定 Power 的输入。先比较 Stage 0 的打印结果和黄金文件，再用相同的输入逐字比较自举驱动的 `--ast` 输出。失败时保留输入和预期结果，文件名中的数字为黄金文件中预期输出的行号。运行 `ctest --test-dir build -R '^BootstrapGoldenAst$' -V` 可查看对照数量。
 
+## SDF3 文法链接
+
+`--link-sdf ROOT [MODULE...] [--start SORT]` 以第一个文件为根，按声明的模块名解析导入。调用方显式列出依赖文件，顺序不限。省略 `--start` 时根模块必须声明唯一的起始符号。重名符号可用模块名限定，例如 `Elite.Program`。输出按顺序列出普通规则、恢复规则、拒绝词、后继限制和优先级传递闭包。规则保留来源模块和半开字节区间，字符集合用十进制字节表示，`!` 标记可插入的标点。
+
+`--sdf-imports FILE` 检查局部语法扩展并输出排序去重的直接依赖。局部扩展可使用现有优先级组，不能定义影响整个文法的优先级、后继限制或拒绝词。
+
+在 Elite 中用 `makeScope()` 创建模块表，逐个调用 [registerSdf](lr/grammar/Link.e) 注册读取结果。将根模块、起始符号（空串表示默认值）和新的 `makeSdfTable()` 传入 [compileSdf(scope, root, start, table)](lr/grammar/Compile.e)。检查每次返回的错误串，失败时丢弃结果。链接器只处理根模块可达的声明，先[展开产生式](lr/grammar/Lower.e)，再解析构造器引用和优先级，检查未定义符号和零宽递归。生成的 `SdfTable` 是 B4 建立 LR 状态前的输入。
+
+[BootstrapLrGrammar](../bootstrap/LrCheckGrammar.cmake) 从仓库外启动原生驱动，与直接调用 Stage 0 读取器的 `lr_reference` 对比输出和诊断。该对照程序只用于测试，独立驱动运行时无需加载它。
+
 ## SGLR
+
+`--parse ROOT FILE [MODULE...] [--start SORT] [--recover N] [--tree | --ast] [--scope MODULE BEGIN END]...` 使用与 `--link-sdf` 相同的模块加载和校验流程。上下文无关符号需要在 `context-free sorts` 中声明。零宽递归会在建表前报错。
+
+在仓库根目录运行以下示例，可检查完整 Elite 文法、查看自举入口的语法树，或以表达式为起点组合 Power 扩展。
+
+```sh
+build/bin/elite-bootstrap --lr src/Parser/Elite.sdf3
+build/bin/elite-bootstrap --parse src/Parser/Elite.sdf3 compiler/main.e --tree
+build/bin/elite-bootstrap --parse src/Parser/Elite.sdf3 compiler/main.e --ast
+printf '2 ** 3 ** 4 + 1' > build/expr.txt
+build/bin/elite-bootstrap --parse test/fixtures/Power.sdf3 build/expr.txt src/Parser/Elite.sdf3 --start Expr --tree
+```
+
+- 严格解析成功输出 `accepted`。指定 `--tree` 时输出构造器和词法文本，省略布局和透明产生式。歧义或拒绝返回 1，诊断给出文件名、行和字节列。参数错误返回 2。
+- `--scope` 限定某个模块的产生式可归约的半开字节区间。同一模块可以重复指定多个区间，整个归约必须落在其中一个区间内。未指定的模块全局生效。调用方负责预先用 `--sdf-imports` 检查局部扩展的全局约束。
+- 默认修复预算为 0。严格解析失败且预算大于 0 时，[恢复器](lr/parser/Recovery.e) 单独建表，允许插入指定标点、在布局处跳过字节、使用显式 `recover` 规则。先最小化修复数，再最小化非空修复数。修复成功返回 0，首行 `recovered OFFSET` 保留原始失败偏移，随后按源码顺序输出一条最优路径的 `BEGIN-END EXPECTED`。此时即使指定 `--tree` 也输出修复记录。超出预算保留严格模式的错误。
+- `--lr ROOT [MODULE...] [--start SORT]` 输出完整 LR(0) 表。每行以状态号开头，`s字节:状态` 表示移入，`g产生式:状态` 表示归约后的跳转，`r产生式` 表示可归约项，`accept` 表示可接受。编号从 0 开始。
+
+### 解析接口
+
+[buildLR](lr/parser/Table.e) 接受已链接的 `SdfTable` 和标记恢复规则的位集，严格表使用 `bitSet(0)`。同一张表可多次传入 `parseBytes(lr, text, budget)` 或 `parseScoped(lr, text, budget, ranges)`。解析器对每个输入偏移共享相同状态的栈顶，先归约至不再增加前驱边，再移入一个字节。[边界分析](lr/parser/Context.e) 处理间接递归、结合性、优先级及悬空前后缀。
+
+[ParseResult](lr/parser/Forest.e) 的 `roots` 为空表示失败，`offset` 是失败偏移。成功时从根索引调用 `nodeAt(result.forest, id)` 读取产生式编号、半开区间和各候选的子节点索引。根节点的 `cost` 大于 0 表示经过修复。严格结果调用 `ambiguityOffset(result)`，返回 -1 时可调用 `printTree(result, text)`。输出为语法构造器树。选用 `--ast` 时，驱动调用 [implode](implode/Implode.e)，按 Schema 构造 AST。该选项与 `--tree` 和正数恢复预算互斥。
+
+[BootstrapParser](../bootstrap/CheckParser.cmake) 对照 Stage 0 的完整状态表、语法树、拒绝与歧义位置、局部扩展和修复区间。运行 `ctest --test-dir build -R BootstrapParser --output-on-failure` 可单独验证。
+
+### 最小文法示例
 
 用 `--parse <grammar> <file>` 单独验证文法和输入。下面的示例在仓库根目录运行。
 
 ```sh
 cat > build/sum.sdf3 <<'SDF'
 module Sum
+context-free sorts Expr
 context-free start-symbols Expr
 lexical syntax
   LAYOUT = [\ \t\r\n]
@@ -108,6 +162,10 @@ build/bin/elite-bootstrap --parse build/sum.sdf3 build/sum.txt
 ```
 
 唯一解析输出 `accepted`，退出码为 0。把输入换成 `1+2+3` 时，两种结合顺序都成立，驱动报告歧义节点的起点。输入 `1+` 时报告文件末尾的错误位置。歧义、语法错误和不支持的文法均返回 1。
+
+### 显式文法兼容入口
+
+单独使用 `--tree`、`--ast`、`--recover` 和带文法参数的 `--check`、`--types` 时仍然使用原有解析器。这些入口与 `--parse` 共用文法读取器和 AST 节点，但解析森林的表示、恢复策略和输出格式不同。
 
 [文法读取器](grammar/Grammar.e) 支持单个起始符号，每行一条产生式。支持空右部、双引号字面量、字节集合和范围、非终结符引用以及单个符号后的 `?`、`*`、`+`。支持分隔列表、`embed(Sort)`、`reject`、后继限制和直接递归操作数的优先级、结合性约束。词法规则逐字节匹配，上下文无关规则允许在符号之间及重复项之间出现零个或多个 `LAYOUT`，起始符号两端也允许布局。
 

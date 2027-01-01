@@ -75,7 +75,7 @@ func analyzeEntry(grammar: Grammar, grammarPath: String, entry: String, dump: Bo
         if (root == 0) { continue; }
         let visible = makeAssigned();
         for (let j = 0; j < unit.imports.size(); j++) {
-            let dep = unit.imports.getOr(j, Dependency("", ""));
+            let dep = unit.imports.getOr(j, Dependency("", "", ""));
             let imported = graph.getOr(unitIndex(graph, dep.unit), empty);
             visible.add(imported.fileId);
         }
