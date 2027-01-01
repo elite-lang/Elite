@@ -33,6 +33,10 @@ func invalidFlow(id: Int, slot: Int, message: String) -> FlowCheck {
     }
     if (b.op == "return") {
         if (b.first != -1 || b.second != -1) { return "return has successors"; }
+        if (result == "Void") {
+            if (b.operand != -1) { return "return type mismatch"; }
+            return "";
+        }
         if (slots.getOr(b.operand, "") != result) { return "return type mismatch"; }
         return "";
     }
@@ -156,7 +160,7 @@ func flowValueType(kind: String) -> Bool {
 func addressType(ty: String) -> Bool {
     if (!startsWith(ty, "*") || len(ty) < 2 || len(ty) > 1025) { return false; }
     for (let i = 1; i < len(ty); i++) {
-        if (ty[i:i + 1] != "I" && ty[i:i + 1] != "B") { return false; }
+        if (ty[i:i + 1] != "I" && ty[i:i + 1] != "B" && ty[i:i + 1] != "P") { return false; }
     }
     return true;
 }
@@ -296,13 +300,19 @@ func addressType(ty: String) -> Bool {
         let leaf = "Int";
         if (ptr == "*B") { leaf = "Bool"; }
         if (inst.op == "Load") {
+            if (ptr == "*P") {
+                if (inst.right != -1 || !addressType(inst.kind)) { return "invalid load"; }
+                return "";
+            }
             if (len(ptr) != 2 || inst.right != -1 || inst.kind != leaf) { return "invalid load"; }
             return "";
         }
         if (!available(blocks, code, inst.right, inst.block, id)) { return "unavailable memory operand"; }
         let rhs = types.getOr(inst.right, "");
         if (inst.op == "Store") {
-            if (len(ptr) != 2 || inst.kind != "Void" || rhs != leaf) { return "invalid store"; }
+            if (ptr == "*P") {
+                if (inst.kind != "Void" || !addressType(rhs)) { return "invalid store"; }
+            } else if (len(ptr) != 2 || inst.kind != "Void" || rhs != leaf) { return "invalid store"; }
         } else if (inst.op == "Distance") {
             if (rhs != ptr || inst.kind != "Int") { return "invalid pointer difference"; }
         } else if (rhs != "Int" || inst.kind != ptr) { return "invalid pointer offset"; }
@@ -358,6 +368,10 @@ func addressType(ty: String) -> Bool {
     }
     if (inst.op == "int") {
         if (inst.kind != "Int" || inst.right != -1) { return "invalid integer"; }
+        return "";
+    }
+    if (inst.op == "null") {
+        if (!addressType(inst.kind) || inst.left != -1 || inst.right != -1) { return "invalid null pointer"; }
         return "";
     }
     let unary = unaryScalarType(inst.op);
@@ -462,7 +476,9 @@ func verifyLinkedSSA(blocks: FlowBlocks, code: Instructions, result: String, sig
 
 func verifySSAStructure(blocks: FlowBlocks, code: Instructions, result: String, signatures: Signatures, literalCount: Int = 0) -> FlowCheck {
     if (blocks.size() == 0) { return invalidFlow(-1, -1, "missing entry"); }
-    if (!flowValueType(result) && !addressType(result) && tupleWidth(result) == 0) { return invalidFlow(-1, -1, "invalid result type"); }
+    if (result != "Void" && !flowValueType(result) && !addressType(result) && tupleWidth(result) == 0) {
+        return invalidFlow(-1, -1, "invalid result type");
+    }
     let types = makeSlotTypes();
     let started = bitSet(blocks.size());
     let parameters = true;
@@ -479,7 +495,8 @@ func verifySSAStructure(blocks: FlowBlocks, code: Instructions, result: String, 
         } else { started.add(inst.block); }
         let aggregate = (inst.op == "Pack" || inst.op == "DirectCall") && tupleWidth(inst.kind) > 0;
         let array = (inst.op == "Strings" || inst.op == "phi") && stringCount(inst.kind) > 0;
-        if ((!flowValueType(inst.kind) && inst.op != "double" && !aggregate && !array && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
+        let voidCall = (inst.op == "DirectCall" || inst.op == "IndirectCall") && inst.kind == "Void";
+        if ((!flowValueType(inst.kind) && inst.op != "double" && !aggregate && !array && !voidCall && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
             !types.push(inst.kind)) {
             return invalidFlow(inst.block, i, "invalid value type");
         }

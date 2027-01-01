@@ -277,10 +277,18 @@ union DoubleBits { real: Float; raw: Int64; }
 }
 
 // The LLVM memory backend currently supports four-byte Int and Bool cells.
+// An address-taken pointer local occupies one pointer cell, tagged P.
 @private func layout(p: Projection, id: Int, ty: String, depth: Int = 0, known: Int = 0) -> String {
     if (ty == "Int") { return "I"; }
     if (ty == "Bool") { return "B"; }
-    if (depth >= 64 || depth >= p.model.records.size() || pointerBase(ty) != "") {
+    if (pointerBase(ty) != "") {
+        if (depth != 0) {
+            report(p.model, id, "Unsupported addressable type " + ty);
+            return "";
+        }
+        return "P";
+    }
+    if (depth >= 64 || depth >= p.model.records.size()) {
         report(p.model, id, "Unsupported addressable type " + ty);
         return "";
     }
@@ -297,6 +305,12 @@ union DoubleBits { real: Float; raw: Int64; }
 
 @private func memoryTransfer(p: Projection, id: Int, slot: Int, ty: String, op: String) -> Int {
     let shape = layout(p, id, ty);
+    if (shape == "P") {
+        emit(p, id, "read", slot);
+        if (op == "read") { emit(p, id, "Load" + resultKind(p, id, ty)); }
+        else { emit(p, id, "Store"); }
+        return 1;
+    }
     for (let i = 0; i < len(shape); i++) {
         let index = i;
         if (op == "write") { index = len(shape) - 1 - i; }
@@ -398,6 +412,7 @@ union DoubleBits { real: Float; raw: Int64; }
 }
 
 @private func resultKind(p: Projection, id: Int, sourceType: String) -> String {
+    if (sourceType == "Void") { return "Void"; }
     let ty = storage(p, id, sourceType);
     if (pointerBase(ty) != "") { return "*" + layout(p, id, pointerBase(ty)); }
     if (heapArray(ty)) { return "Array"; }
@@ -1093,6 +1108,10 @@ struct ArrayPlace {
         else { emit(p, id, "int", Int(v.literal)); }
         return;
     }
+    if (op == "null") {
+        emit(p, id, "null" + resultKind(p, id, ty));
+        return;
+    }
     if (op == "string" || op == "double") {
         let text = p.module.strings.getOr(Int(v.literal), "");
         let index = p.ids.getOr(text, -1);
@@ -1209,14 +1228,19 @@ struct ArrayPlace {
                 }
             }
         }
-        for (let i = start; i < args.size(); i++) {
-            let arg = args.getOr(i, 0);
-            expression(p, arg);
-            if (op == "call" || op == "closure" || (op == "indirect" && i > 0)) {
-                let item = valueAt(p.module, arg);
-                let typeInfo = typeAt(p.module, item.ty);
-                if (item.op == "double") { arity++; continue; }
-                arity += transfer(p, item.source, item.source, typeInfo.name, "width", 0, item.ty);
+        if ((op == "call" || op == "construct") && namedOperands(p, id)) {
+            let widths = op == "call";
+            arity += lowerNamedOperands(p, id, args, start, widths);
+        } else {
+            for (let i = start; i < args.size(); i++) {
+                let arg = args.getOr(i, 0);
+                expression(p, arg);
+                if (op == "call" || op == "closure" || (op == "indirect" && i > 0)) {
+                    let item = valueAt(p.module, arg);
+                    let typeInfo = typeAt(p.module, item.ty);
+                    if (item.op == "double") { arity++; continue; }
+                    arity += transfer(p, item.source, item.source, typeInfo.name, "width", 0, item.ty);
+                }
             }
         }
         if (op == "construct") { return; }
@@ -1264,10 +1288,94 @@ struct ArrayPlace {
     emit(p, id, code);
 }
 
+@private func namedOperands(p: Projection, id: Int) -> Bool {
+    let t = p.model.tree;
+    let node = astNode(t, id);
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field == "arguments" && kindOf(t, item.child) == "NamedArg") { return true; }
+    }
+    return false;
+}
+
+@private func operandSite(t: AstTree, arg: Int) -> Int {
+    if (kindOf(t, arg) == "NamedArg") { return childOf(t, arg, "value"); }
+    return arg;
+}
+
+@private func findOperand(p: Projection, args: IRIds, start: Int, site: Int) -> Int {
+    for (let i = start; i < args.size(); i++) {
+        let arg = args.getOr(i, 0);
+        let item = valueAt(p.module, arg);
+        if (item.source == site) { return arg; }
+    }
+    return 0;
+}
+
+@private func providedOperand(p: Projection, id: Int, site: Int) -> Bool {
+    let t = p.model.tree;
+    let node = astNode(t, id);
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field == "arguments" && operandSite(t, item.child) == site) { return true; }
+    }
+    return false;
+}
+
+// Named arguments evaluate in source order, then reload in declaration order.
+@private func lowerNamedOperands(p: Projection, id: Int, args: IRIds, start: Int, widths: Bool) -> Int {
+    let a = p.model;
+    let t = a.tree;
+    let node = astNode(t, id);
+    let index = 0;
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field != "arguments") { continue; }
+        let operand = findOperand(p, args, start, operandSite(t, item.child));
+        if (operand == 0) { report(a, id, "Missing named operand"); return 0; }
+        expression(p, operand);
+        let written = valueAt(p.module, operand);
+        let info = typeAt(p.module, written.ty);
+        transfer(p, id, fieldSlot(p, id, index + 1), info.name, "write", 0, written.ty);
+        index++;
+    }
+    for (let i = start; i < args.size(); i++) {
+        let operand = args.getOr(i, 0);
+        let current = valueAt(p.module, operand);
+        if (providedOperand(p, id, current.source)) { continue; }
+        expression(p, operand);
+        let info = typeAt(p.module, current.ty);
+        transfer(p, id, fieldSlot(p, id, args.size() + i + 1), info.name, "write", 0, current.ty);
+    }
+    let arity = 0;
+    for (let i = start; i < args.size(); i++) {
+        let operand = args.getOr(i, 0);
+        let current = valueAt(p.module, operand);
+        let site = current.source;
+        let slot = 0;
+        let seen = 0;
+        for (let j = 0; j < node.count; j++) {
+            let item = astAt(t, id, j);
+            if (item.field != "arguments") { continue; }
+            if (operandSite(t, item.child) == site) { slot = fieldSlot(p, id, seen + 1); }
+            seen++;
+        }
+        if (slot == 0) { slot = fieldSlot(p, id, args.size() + i + 1); }
+        let info = typeAt(p.module, current.ty);
+        transfer(p, id, slot, info.name, "read", 0, current.ty);
+        if (widths) {
+            if (current.op == "double") { arity++; }
+            else { arity += transfer(p, site, site, info.name, "width", 0, current.ty); }
+        }
+    }
+    return arity;
+}
+
 @private func discard(p: Projection, key: Int) -> Void {
     let v = valueAt(p.module, key);
     let ty = typeAt(p.module, v.ty);
     expression(p, key);
+    if (ty.name == "Void") { return; }
     transfer(p, v.source, v.source, ty.name, "discard", 0, v.ty);
 }
 
@@ -1353,6 +1461,15 @@ struct ArrayPlace {
         statement(p, args.getOr(start + 1, 0), id, p.actions.size());
         emit(p, id, "step");
         if (kind == "ForStmt") { discard(p, args.getOr(3, 0)); }
+        emit(p, id, "back", id);
+    } else if (kind == "DoWhileStmt" || kind == "DoUntilStmt") {
+        let loopOp = "DoWhile";
+        if (kind == "DoUntilStmt") { loopOp = "DoUntil"; }
+        emit(p, id, loopOp, id);
+        emit(p, id, "body");
+        statement(p, first, id, p.actions.size());
+        emit(p, id, "step");
+        expression(p, args.getOr(1, 0));
         emit(p, id, "back", id);
     } else if (kind == "BreakStmt" || kind == "ContinueStmt") {
         cleanups(p, loopBase);

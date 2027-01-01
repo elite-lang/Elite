@@ -20,6 +20,7 @@ struct Backend {
 
 @private func scalarType(ctx: *Void, kind: String) -> *Void {
     if (startsWith(kind, "*")) { return LLVMPointerTypeInContext(ctx, 0); }
+    if (kind == "Void") { return LLVMVoidTypeInContext(ctx); }
     if (kind == "Bool") { return LLVMInt1TypeInContext(ctx); }
     let width = tupleWidth(kind);
     if (width == 0) { return LLVMInt32TypeInContext(ctx); }
@@ -54,6 +55,7 @@ struct Backend {
     if (op == "int" || op == "bool") {
         return LLVMConstInt(scalarType(e.ctx, inst.kind), Int64(inst.left), 0);
     }
+    if (op == "null") { return LLVMConstNull(LLVMPointerTypeInContext(e.ctx, 0)); }
     if (op == "phi") { return LLVMBuildPhi(b, scalarType(e.ctx, inst.kind), ""); }
     if (op == "Pack") {
         let record = LLVMGetUndef(scalarType(e.ctx, inst.kind));
@@ -157,7 +159,10 @@ struct Backend {
     for (let i = 0; i < f.blocks.size(); i++) {
         LLVMPositionBuilderAtEnd(e.builder, blocks[i].value);
         let t = f.blocks.getOr(i, jump(noStore(), -1));
-        if (t.op == "return") { LLVMBuildRet(e.builder, values[t.operand].value); }
+        if (t.op == "return") {
+            if (t.operand < 0) { LLVMBuildRetVoid(e.builder); }
+            else { LLVMBuildRet(e.builder, values[t.operand].value); }
+        }
         else if (t.op == "jump") { LLVMBuildBr(e.builder, blocks[t.first].value); }
         else { LLVMBuildCondBr(e.builder, values[t.operand].value, blocks[t.first].value, blocks[t.second].value); }
     }
@@ -184,7 +189,7 @@ struct ScalarOptions {
         }
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
-            if (scalarFunctionPointer(inst.kind) || inst.kind == "String" || inst.kind == "Int64" || inst.op == "Strings") { return true; }
+            if (scalarFunctionPointer(inst.kind) || inst.kind == "String" || inst.kind == "Int64" || inst.kind == "Void" || inst.kind == "*P" || inst.op == "Strings" || inst.op == "null") { return true; }
         }
     }
     return false;
