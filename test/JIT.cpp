@@ -215,3 +215,20 @@ TEST_CASE("JIT reads a recursive record's default null pointer") {
     CHECK(jit.run<void*>("next") == nullptr);
 }
 }
+
+TEST_CASE("JIT runs module constructors before looking up main") {
+    Elite::JIT::Engine engine(R"(
+        @result = internal global i32 0
+        @llvm.global_ctors = appending global [1 x {i32, ptr, ptr}]
+            [{i32, ptr, ptr} {i32 65535, ptr @init, ptr null}]
+        define internal void @init() {
+            store i32 42, ptr @result
+            ret void
+        }
+        define i32 @main() {
+            %x = load i32, ptr @result
+            ret i32 %x
+        }
+    )");
+    CHECK_EQ(engine.run(), 42);
+}

@@ -22,6 +22,19 @@ ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 
 已有可用的 Stage 0 时，可以直接执行 `elite --build compiler -o elite-bootstrap`，也可以用 `elite --run compiler -- --version` 快速调试。要验证外部种子，在单独的 CMake 构建目录配置时追加 `-DELITE_BOOTSTRAP_SEED=/absolute/path/to/elite`，再构建 `elite_bootstrap`。该编译器须能访问配套运行库、LLVM 工具和系统链接器。
 
+## B9 代码生成实验
+
+在启用测试和 LLVM 23 的 Linux 本机构建中，[Elite 翻译器](codegen/Lower.e)通过[只读适配器](../bootstrap/TypedIR.cpp)读取 Stage 0 的类型化 IR，使用 [LLVM C API](llvm/Core.e) 生成代码。独立入口接受一个源文件，入口函数为 `func main() -> Int`。其他公开函数支持多个 Int 和 Bool 参数，返回 Int 或 Bool。支持这两种类型的局部变量、赋值、整数后缀自增自减、加减乘、整数比较、布尔取反和短路求值、直接调用、递归及条件表达式。语句支持 if、for、while、do-while、do-until、break、continue、return 和 defer。清理动作只能使用已支持的语句和表达式。失败时向标准错误报告原因，不输出部分 IR。
+
+```sh
+cmake --build build --target bootstrap_codegen elite-jit
+printf '%s\n' 'func main() -> Int { return 6 * 7; }' > answer.e
+build/bin/bootstrap_codegen answer.e > answer.ll
+build/bin/elite-jit answer.ll
+echo "$?"  # 42
+ctest --test-dir build -R '^Bootstrap(LLVM|TypedIR)$' --output-on-failure
+```
+
 ## 模块和约定
 
 - [main.e](main.e) 只调用 [driver](driver/Driver.e)。驱动解析命令行、输出结果和诊断。成功返回 0，文件、位置或输出错误返回 1，参数错误返回 2。
