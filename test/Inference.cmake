@@ -5,7 +5,7 @@ configure_file("${PACKAGE}/rules.e" "${root}/inference/rules.e" COPYONLY)
 function(check_case name source expected)
     set(path "${root}/app/${name}.e")
     file(WRITE "${path}" "${source}\n")
-    execute_process(COMMAND "${ELITE}" --check "${path}" RESULT_VARIABLE status ERROR_VARIABLE error)
+    execute_process(COMMAND "${ELITE}" ${ARGN} --check "${path}" RESULT_VARIABLE status ERROR_VARIABLE error)
     if(expected STREQUAL "ok")
         if(NOT status EQUAL 0)
             message(FATAL_ERROR "${name}: ${error}")
@@ -24,7 +24,7 @@ check_case(sign "${use} func f(x: Int16) -> UInt32 { return x; }" "No implicit c
 check_case(real "${use} func f(x: Int) -> Float32 { return x; }" "No implicit conversion")
 check_case(mixed "${use} func f(x: UInt64, y: Int64) -> Int64 { return x + y; }" "No lossless common type")
 check_case(explicit "${use} func f(x: Int64) -> Int { return cast(Int, x); }" ok)
-check_case(missing "${use} func f() -> Int { let g = (x: _) => x; return g(0); }" "Cannot infer lambda parameter")
+check_case(missing "${use} func f() -> Int { let g = (x: _) => x; return 0; }" "Cannot infer lambda parameter")
 check_case(nominal "${use} enum E { A } func f() -> Int { return E.A; }" "Return type mismatch")
 check_case(context "${use} func f() -> Int64 { let g: Fn(Int, Int64) = (x: _) => x; return g(42); }" ok)
 check_case(constant "${use} const x: Int16 = 1; const y: Int64 = x; func f() -> Int64 { return y; }" ok)
@@ -74,7 +74,7 @@ check_case(local_hole "${use} func f() -> Int { let y: _ = 42; return y; }" ok)
 check_case(local_missing "${use} func f() -> Int { let y: _; return y; }" "Cannot infer type")
 set(zero "func zero(T: Type(Integer)) -> T { return 0; }")
 check_case(result_only "${use} ${zero} func f() -> Int64 { return zero(); }" ok)
-check_case(result_missing "${use} ${zero} func f() -> Int { let x = zero(); return x; }" "No matching overload: zero")
+check_case(result_missing "${use} ${zero} func f() -> Int { let x = zero(); return 42; }" "No matching overload: zero")
 check_case(result_constraint "${use} ${zero} func f() -> Bool { return zero(); }" "No matching overload: zero")
 check_case(result_nested "${use} func pair(T: Type) -> [T; 2] { return [1,2]; }
     func f() -> [Int16; 2] { return pair(); }" ok)
@@ -238,7 +238,7 @@ check_case(inner_sibling "${use} ${zero}
     func take(T: Type, a: T, b: T) -> T { return a; }
     func test(n: Int16) -> Int16 { let x = take(zero(), n); return x; }" ok)
 check_case(inner_missing "${use} ${zero} ${generic}
-    func test() -> Int { let n = id(zero()); return n; }" "No matching overload")
+    func test() -> Int { let n = id(zero()); return 42; }" "No matching overload")
 check_case(inner_constraint "${use} ${zero} ${generic}
     func test() -> Bool { return id(zero()); }" "No matching overload")
 check_case(inner_overload "${use} ${zero}
@@ -259,7 +259,7 @@ check_case(context_operand "${use} ${seed} ${generic}
 check_case(context_constraint "${use} ${seed} ${generic}
     func test() -> Bool { return id(id(seed(true))); }" "No matching overload")
 check_case(context_unknown "${use} ${seed} ${generic}
-    func test() -> Int { let x = id(seed(1)); return x; }" "No matching overload")
+    func test() -> Int { let x = id(seed(1)); return 42; }" "No matching overload")
 check_case(context_independent "${use} ${generic}
     func test(n: Int16) -> Int16 { let x = id(id(n)); return x; }" ok)
 check_case(context_overload "${use} ${seed} ${generic}
@@ -456,3 +456,152 @@ file(WRITE "${root}/inference/rules.e" "${inverted}")
 check_case(comb_policy "${use} func g(T: Type(Not(Integer)), v: T) -> T { return v; }
     func f() -> Int { return g(1); }" ok)
 file(WRITE "${root}/inference/rules.e" "${defaults}")
+
+# Bidirectional evidence from lambda annotations and parameter returns.
+set(relay_fn "func relay(A: Type, B: Type, C: Type, f: Fn(A, B), g: Fn(B, C)) -> C {
+    return g(f(42)); }")
+check_case(context_backward "${use} ${relay_fn}
+    func test() -> Int { return relay((a: _) => a, (b: _) => b); }" ok)
+check_case(context_backward_named "${use} ${relay_fn}
+    func test() -> Int { return relay(g: (b: _) => b, f: (a: _) => a); }" ok)
+check_case(context_no_evidence "${use} ${relay_fn}
+    func test() -> Int { let v = relay((a: _) => a, (b: _) => b); return v; }" "cannot infer A")
+check_case(context_siblings "${use}
+    func call(T: Type, U: Type, f: Fn(T, U, Int), g: Fn(T, U)) -> Int { return f(21, g(21)); }
+    func test() -> Int { return call((a: Int, b: _) => a + b, (x: _) => x); }" ok)
+check_case(context_conflict "${use}
+    func both(T: Type, a: *T, b: *T) -> Int { return 0; }
+    func test(a: *Int, b: *Bool) -> Int { return both(a, b); }" "conflicting types for T: Int32, Bool")
+check_case(context_rejected "${use}
+    func number(T: Type(Integer), a: T) -> T { return a; }
+    func test(x: Bool) -> Bool { return number(x); }" "Bool does not satisfy Integer" --diagnostics=pretty)
+check_case(context_cycle "${use}
+    func cycle(A: Type, B: Type, f: Fn(A, B), g: Fn(B, A)) -> Int { return 42; }
+    func test() -> Int { return cycle((a: _) => a, (b: _) => b); }" "cannot infer A")
+check_case(context_widen "${use}
+    func apply(T: Type, U: Type, x: T, f: Fn(T, U)) -> U { return f(x); }
+    func test(x: Int16) -> Int64 { return apply(x, (a: _) => a); }" ok)
+execute_process(COMMAND "${ELITE}" --diagnostics=pretty --check "${root}/app/context_conflict.e"
+    RESULT_VARIABLE conflict_status ERROR_VARIABLE conflict_error)
+if(NOT conflict_status EQUAL 1 OR NOT conflict_error MATCHES "note: T was fixed to Int32 here")
+    message(FATAL_ERROR "Missing related constraint location: ${conflict_error}")
+endif()
+
+# Partial local types preserve fixed components and infer each hole separately.
+set(pair_decl "struct Pair(A: Type, B: Type) { let left: A; let right: B; }")
+check_case(partial_pair "${use} ${pair_decl}
+    func f() -> Int16 { let p: Pair(Int16, _) = Pair(42, true); return p.left; }" ok)
+check_case(partial_pair_nested "${use} ${pair_decl}
+    func f() -> Int16 { let p: Pair(_, Pair(Int16, _)) = Pair(true, Pair(42, 1));
+    return p.right.left; }" ok)
+check_case(partial_pair_named "${use} ${pair_decl}
+    func f() -> Bool { let p: Pair(_, _) = Pair(right: true, left: 1); return p.right; }" ok)
+check_case(partial_pair_mismatch "${use} ${pair_decl}
+    func f(x: Pair(Int, Bool)) -> Bool { let p: Pair(Bool, _) = x; return p.right; }" "Partial type mismatch")
+check_case(partial_family "${use} ${pair_decl} struct Other(T: Type) { let n: T; }
+    func f(x: Other(Int)) -> Int { let p: Pair(_, _) = x; return 0; }" "Partial type mismatch")
+check_case(partial_fn_input "${use} func f() -> Int64 {
+    let g: Fn(_, Int64) = (n: Int) => n; return g(42); }" ok)
+check_case(partial_fn_result "${use} func f() -> Bool {
+    let g: Fn(Int, _) = (n: _) => n == 42; return g(42); }" ok)
+check_case(partial_fn_missing "${use} func f() -> Int {
+    let g: Fn(_, Int) = (n: _) => n + 1; return 0; }" "Cannot infer lambda parameter")
+check_case(partial_fn_nested "${use} func f() -> Int {
+    let g: Fn(Int, Fn(Int, _)) = (x: _) => (y: _) => x + y;
+    let h = g(40); return h(2); }" ok)
+check_case(partial_fixed "${use} func f() -> Int { let a: [_; 2] = [1,2]; return a[0]; }" ok)
+check_case(partial_shape "${use} func f() -> Int { let a: [_; 3] = [1,2]; return a[0]; }" "Partial type mismatch")
+check_case(partial_pointer "${use} func f(p: *Int) -> Int { let q: *_ = p; return *q; }" ok)
+check_case(partial_access "${use} func f(p: *const Int) -> Int { let q: *_ = p; return *q; }" "Partial type mismatch")
+check_case(partial_no_init "${use} ${pair_decl} func f() -> Int { let p: Pair(Int, _); return 0; }" "Cannot infer type")
+check_case(partial_ref_input "${use} ${generic}
+    func f() -> Int { let g: Fn(_, Int) = id; return g(42); }" ok)
+check_case(partial_ref_result "${use} ${generic}
+    func f() -> Bool { let g: Fn(Bool, _) = id; return g(true); }" ok)
+check_case(partial_ref_missing "${use} ${generic}
+    func f() -> Int { let g: Fn(_, _) = id; return g(42); }" "No overload matches Fn")
+set(partial_overloads "func pick(n: Int) -> Bool { return true; } func pick(n: Bool) -> Int { return 42; }")
+check_case(partial_ref_overload "${use} ${partial_overloads}
+    func f() -> Int { let g: Fn(_, Int) = pick; return g(true); }" ok)
+check_case(partial_ref_ambiguous "${use} ${partial_overloads}
+    func f() -> Int { let g: Fn(_, _) = pick; return 42; }" "Ambiguous function reference")
+check_case(partial_fn_conflict "${use}
+    func f() -> Int { let g: Fn(Int, _) = (n: Bool) => 1; return 0; }" "Invalid lambda parameter")
+check_case(partial_record_fn "${use} ${pair_decl}
+    func f() -> Int { let p: Pair(Fn(Int, _), _) = Pair((x: _) => x + 1, true);
+    let g = p.left; return g(41); }" ok)
+check_case(partial_const "${use} ${pair_decl}
+    func f() -> Int { let p: const Pair(Int, _) = Pair(42, true); return p.left; }" ok)
+
+# Cross-statement inference
+check_case(local_result "${use} ${zero} func f() -> Int { let x = zero(); return x; }" "ok")
+check_case(local_nested "${use} ${generic} ${zero}
+    func f() -> Int { let n = id(zero()); return n; }" "ok")
+check_case(local_seed "${use} ${generic} ${seed}
+    func f() -> Int { let x = id(seed(1)); return x; }" "ok")
+check_case(local_alias "${use} ${zero}
+    func f() -> Int { let n = zero(); let a = n; let b: Int16 = a; return b; }" "ok")
+check_case(local_lambda "${use} func f() -> Int { let g = (x: _) => x; return g(0); }" "ok")
+check_case(local_partial_lambda "${use} func f() -> Int {
+    let g: Fn(_, Int) = (n: _) => n + 1; return g(42); }" "ok")
+check_case(local_multi "${use} func f(v: Int64) -> Int64 {
+    let g = (x: _) => x; return g(1) + g(v); }" "ok")
+check_case(local_write "${use} func f() -> Int { let x: _; x = 42; return x; }" "ok")
+check_case(local_early_read "${use} func f() -> Int {
+    let x: _; let y = x; x = 42; return y; }" "uninitialized")
+check_case(local_conflict "${use} func f() -> Int {
+    let g = (x: _) => x; let v = g(true); return g(1); }" "Cannot infer lambda parameter")
+check_case(local_scope "${use} ${zero} func f() -> Int {
+    let x = zero(); if (true) { let x: Int = 1; return x; } return 0; }" "No matching overload")
+check_case(local_write_pair "${use} ${pair_decl}
+    func f(p: Pair(Int, Bool)) -> Int { let x: Pair(_, Bool); x = p; return x.left; }" "ok")
+check_case(local_write_mismatch "${use} ${pair_decl}
+    func f(p: Pair(Int, Bool)) -> Int { let x: Pair(_, Int); x = p; return x.left; }" "Partial type mismatch")
+check_case(local_strict "func f() -> Int { let g = (x: _) => x; return g(42); }" "Specify Fn type or import inference")
+check_case(local_write_widen "${use} func f(v: Int64) -> Int64 {
+    let x: _; x = 1; x = v; return x; }" "ok")
+check_case(local_lambda_alias "${use} func f() -> Int {
+    let g = (x: _) => x; let h = g; let n: Int = 42; return h(n); }" "ok")
+
+# Control flow
+check_case(flow_if "${use} func f(b: Bool, v: Int64) -> Int64 {
+    let x: _; if (b) { x = 42; } else { x = v; } return x; }" ok)
+check_case(flow_match "${use} func f(b: Bool) -> Int {
+    let x: _; match b { true => { x = 42; }, false => { x = 1; } } return x; }" ok)
+check_case(flow_loop "${use} func f(b: Bool, v: Int64) -> Int64 {
+    let x: _; x = 1; while (b) { x = v; break; } return x; }" ok)
+check_case(flow_for "${use} func f(v: Int64) -> Int64 {
+    let x: _; x = 1; for (let i = 0; i < 3; i++) { x = v; } return x; }" ok)
+check_case(flow_partial "${use} func f(b: Bool) -> Int {
+    let x: _; if (b) { x = 42; } return x; }" "uninitialized")
+check_case(flow_empty_loop "${use} func f(b: Bool) -> Int {
+    let x: _; while (b) { x = 42; break; } return x; }" "uninitialized")
+check_case(flow_conflict "${use} func f(b: Bool) -> Int {
+    let x: _; if (b) { x = true; } else { x = 1; } return x; }" "Cannot infer type")
+check_case(flow_shadow "${use} func f(b: Bool) -> Int {
+    let x: _; if (b) { let x = true; x = false; } x = 42; return x; }" ok)
+check_case(flow_lambda "${use} func f(b: Bool, v: Int64) -> Int64 {
+    let g = (x: _) => x; if (b) { return g(1); } else { return g(v); } }" ok)
+check_case(flow_return "${use} ${zero} func f(b: Bool) -> Int {
+    let x = zero(); if (b) { return x; } return 42; }" ok)
+
+# Joint local constraints
+check_case(joint_chain "${use} func f() -> Int {
+    let a: _; let b: _; let c: _; c = 42; b = c; a = b; return a; }" ok)
+check_case(joint_cycle "${use} func f(flag: Bool, v: Int64) -> Int64 {
+    let a: _; let b: _; a = 1; b = a;
+    while (flag) { b = v; a = b; b = a; break; } return a; }" ok)
+check_case(joint_empty "${use} func f() -> Int {
+    let a: _; let b: _; a = b; b = a; return a; }" "Cannot infer type")
+check_case(joint_read "${use} func f() -> Int {
+    let a: _; let b: _; a = b; b = 42; return a; }" "uninitialized")
+check_case(joint_conflict "${use} func f() -> Int {
+    let a: _; let b: _; b = true; a = b; a = 1; return a; }" "Cannot infer type")
+check_case(joint_shadow "${use} func f(flag: Bool) -> Int {
+    let a: _; let b: _; b = 42;
+    if (flag) { let b: _; b = true; } a = b; return a; }" ok)
+check_case(joint_closure "${use} func f() -> Int {
+    let g = (x: _) => x + 1; let a: _; let b: _;
+    b = 41; a = b; return g(a); }" ok)
+check_case(joint_alias "${use} func f() -> Int {
+    let a: _; let b: _; b = 42; let c = b; a = c; return a; }" ok)

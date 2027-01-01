@@ -493,7 +493,76 @@ static bool aggregate(const I::Type* t) {
            (t->kind == I::TypeKind::Function && !cPointer(*t));
 }
 
-const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expected, const I::Types& hints) {
+static bool hasHole(A::TypeExpr pattern) {
+    if (pattern.is<A::NamedType>()) return pattern.as<A::NamedType>().name() == "_";
+    if (pattern.is<A::ApplyType>()) return std::ranges::any_of(pattern.as<A::ApplyType>().arguments(), hasHole);
+    if (pattern.is<A::PointerType>()) return hasHole(pattern.as<A::PointerType>().base());
+    if (pattern.is<A::ConstType>()) return hasHole(pattern.as<A::ConstType>().base());
+    if (pattern.is<A::ArrayType>()) return hasHole(pattern.as<A::ArrayType>().element());
+    if (pattern.is<A::RectArrayType>()) return hasHole(pattern.as<A::RectArrayType>().element());
+    return false;
+}
+
+// Supply known components before lowering, then validate the inferred shape.
+// Each occurrence of _ takes evidence from its own position.
+const I::ValueExpr& Translation::partialInitializer(A::TypeExpr pattern, A::Expr init, const I::Types& inferred) {
+    if (!hasHole(pattern)) return checkedExpression(init, type(pattern));
+    if (pattern.is<A::NamedType>()) return expression(init);
+    auto lower = [&]() -> const I::ValueExpr& {
+        if (!pattern.is<A::ApplyType>()) return expression(init);
+        auto app = pattern.as<A::ApplyType>();
+        auto parts = app.arguments();
+        if (app.name() == "Fn" && init.is<A::LambdaExpr>()) {
+            auto fn = init.as<A::LambdaExpr>();
+            auto inputs = fn.parameters();
+            if (parts.size() != inputs.size() + 1)
+                throw std::invalid_argument("Lambda requires a matching Fn signature");
+            I::Types hints;
+            for (size_t i = 0; i < inputs.size(); ++i) {
+                auto annotation = inputs[i].type();
+                if (!hasHole(parts[i])) hints.push_back(&type(parts[i]));
+                else if (!hasHole(annotation)) hints.push_back(&type(annotation));
+                else if (i < inferred.size() && inferred[i]) hints.push_back(inferred[i]);
+                else throw LocatedError(annotation.node()->source, "Cannot infer lambda parameter: " + inputs[i].name().name());
+            }
+            return lambda(fn, nullptr, hints, parts.back());
+        }
+        if (app.name() == "Fn" && !parts.empty() && std::ranges::all_of(parts, [](auto p) {
+                return !hasHole(p) || p.template is<A::NamedType>();
+            })) {
+            auto name = referenceName(init);
+            if (!name.empty()) {
+                I::Types slots;
+                for (auto part : parts) slots.push_back(hasHole(part) ? nullptr : &type(part));
+                auto output = slots.back();
+                slots.pop_back();
+                auto& fn = functionReference(lookupCallee(init), slots, output, name);
+                return context.create<I::FunctionRefExpr>(source(init), fn);
+            }
+        }
+        if (init.is<A::CallExpr>()) {
+            auto call = init.as<A::CallExpr>();
+            std::string family;
+            if (auto owner = recordFamily(call.callee(), family)) {
+                auto path = app.name();
+                auto dot = path.rfind('.');
+                if (path.substr(dot + 1) == family &&
+                    recordFamily(family, dot == std::string::npos ? "" : path.substr(0, dot)) == owner) {
+                    I::Values prepared;
+                    auto& ctor = recordConstructor(*owner, family, call, prepared, parts);
+                    return apply(ctor, call.arguments(), prepared);
+                }
+            }
+        }
+        return expression(init);
+    };
+    auto& value = lower();
+    completeType(pattern, &value.type);
+    return value;
+}
+
+const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expected, const I::Types& hints,
+                                        std::optional<A::TypeExpr> resultPattern) {
     auto signature = dynamic_cast<const I::FunctionType*>(expected);
     auto params = expr.parameters();
     if (expected && (!signature || signature->parameters.size() != params.size()))
@@ -522,8 +591,8 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expec
         auto hint = signature ? signature->parameters[i] : i < hints.size() ? hints[i] : nullptr;
         if (hole && !hint)
             throw std::invalid_argument("Cannot infer lambda parameter without a target Fn: " + id);
-        const auto& t = hole ? *hint : type(annotation);
-        if (p.defaultValue() || (signature && &t != signature->parameters[i]) || body.symbols.contains(id))
+        const auto& t = hole ? *hint : (hint && inference() && hasHole(annotation) ? completeType(annotation, hint) : type(annotation));
+        if (p.defaultValue() || (hint && &t != hint) || body.symbols.contains(id))
             throw std::invalid_argument("Invalid lambda parameter: " + id);
         const auto& param = context.create<I::ParameterSymbol>(source(p), id, t, false, body.localOwner);
         body.symbols.emplace(id, &param);
@@ -532,7 +601,8 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expec
     auto syntax = expr.body();
     const auto& result = body.own(syntax.is<A::EffectExpr>()
         ? body.blockValue(syntax, signature ? &signature->result : nullptr, true)
-        : signature ? body.checkedExpression(syntax, signature->result) : body.expression(syntax));
+        : signature ? body.checkedExpression(syntax, signature->result)
+        : resultPattern ? body.partialInitializer(*resultPattern, syntax) : body.expression(syntax));
     if (!signature) {
         I::Types inputs;
         for (auto p : parameters) inputs.push_back(&p->type);
@@ -612,28 +682,33 @@ const I::ValueExpr& Translation::conditional(A::IfExpr x, const I::Type* hint) {
     return context.create<I::ConditionalExpr>(source(x), condition, yes, no);
 }
 
+std::string Translation::referenceName(A::Expr expr) {
+    std::string name;
+    if (expr.is<A::Identifier>()) {
+        auto id = identifier(expr);
+        if (!lookup(id) && !constant(id) && !run.pending.contains(id)) name = id;
+    } else if (expr.is<A::MemberExpr>()) {
+        auto member = expr.as<A::MemberExpr>();
+        auto root = member.object();
+        while (root.is<A::MemberExpr>()) root = root.as<A::MemberExpr>().object();
+        if (root.is<A::Identifier>() && !lookup(identifier(root)) &&
+            visible.qualifiers.contains(qualifiedName(member).first)) name = member.member().name();
+    }
+    return name;
+}
+
 const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& expected) {
     if (expr.is<A::BlockExpr>()) return blockValue(expr, &expected);
     if (expr.is<A::IfExpr>()) return conditional(expr.as<A::IfExpr>(), &expected);
     if (expr.is<A::LambdaExpr>())
         return lambda(expr.as<A::LambdaExpr>(), &expected);
     if (inference() && expected.kind == I::TypeKind::Function) {
-        std::string name;
-        if (expr.is<A::Identifier>()) {
-            auto id = identifier(expr);
-            if (!lookup(id) && !constant(id) && !run.pending.contains(id)) name = id;
-        } else if (expr.is<A::MemberExpr>()) {
-            auto member = expr.as<A::MemberExpr>();
-            auto root = member.object();
-            while (root.is<A::MemberExpr>()) root = root.as<A::MemberExpr>().object();
-            if (root.is<A::Identifier>() && !lookup(identifier(root)) &&
-                visible.qualifiers.contains(qualifiedName(member).first)) name = member.member().name();
-        }
+        auto name = referenceName(expr);
         if (!name.empty()) {
             auto choices = lookupCallee(expr);
             if (choices.size() > 1 || choices.front()->generic || expr.is<A::MemberExpr>()) {
                 auto& signature = static_cast<const I::FunctionType&>(expected);
-                auto& match = functionReference(choices, signature, name);
+                auto& match = functionReference(choices, signature.parameters, &signature.result, name, &signature);
                 return context.create<I::FunctionRefExpr>(source(expr), match);
             }
         }
@@ -1477,6 +1552,71 @@ bool Translation::bindConstant(A::VarDecl decl) {
     return true;
 }
 
+const I::Type& Translation::completeType(A::TypeExpr syntax, const I::Type* evidence) {
+    auto mismatch = [&] {
+        return LocatedError(syntax.node()->source, "Partial type mismatch: got " + I::typeName(*evidence));
+    };
+    if (!hasHole(syntax)) {
+        if (&type(syntax) != evidence) throw mismatch();
+        return *evidence;
+    }
+    if (syntax.is<A::NamedType>()) return *evidence;
+    if (syntax.is<A::ConstType>()) return completeType(syntax.as<A::ConstType>().base(), evidence);
+    if (syntax.is<A::PointerType>()) {
+        auto pointer = dynamic_cast<const I::PointerType*>(evidence);
+        auto base = syntax.as<A::PointerType>().base();
+        if (!pointer || pointer->writable == base.is<A::ConstType>()) throw mismatch();
+        completeType(base, &pointer->element);
+    } else if (syntax.is<A::ArrayType>() || syntax.is<A::RectArrayType>()) {
+        if (auto heap = dynamic_cast<const I::HeapArrayType*>(evidence)) {
+            if (!syntax.is<A::ArrayType>() || syntax.as<A::ArrayType>().size() || heap->rank != 1)
+                throw mismatch();
+            completeType(syntax.as<A::ArrayType>().element(), &heap->element);
+        } else {
+            auto array = dynamic_cast<const I::ArrayType*>(evidence);
+            if (!array) throw mismatch();
+            if (syntax.is<A::ArrayType>()) {
+                auto size = syntax.as<A::ArrayType>().size();
+                if (!size || array->shape.size() != 1) throw mismatch();
+                auto n = dynamic_cast<const I::IntegerConstant*>(&fold(expression(size.value())));
+                if (!n || n->value < 0 || uint64_t(n->value) != array->length) throw mismatch();
+                completeType(syntax.as<A::ArrayType>().element(), &array->element);
+            } else {
+                auto rect = syntax.as<A::RectArrayType>();
+                auto dims = rect.remaining();
+                dims.insert(dims.begin(), rect.first());
+                if (dims.size() != array->shape.size()) throw mismatch();
+                for (size_t i = 0; i < dims.size(); ++i)
+                    if (!dims[i].is<A::IntLiteral>() || dims[i].as<A::IntLiteral>().value() < 0 ||
+                        uint64_t(dims[i].as<A::IntLiteral>().value()) != array->shape[i]) throw mismatch();
+                completeType(rect.element(), &array->element);
+            }
+        }
+    } else {
+        auto app = syntax.as<A::ApplyType>();
+        auto path = app.name();
+        auto dot = path.rfind('.');
+        auto family = path.substr(dot + 1);
+        I::Types actual;
+        if (path == "Fn" || path == "CFn") {
+            auto fn = dynamic_cast<const I::FunctionType*>(evidence);
+            if (!fn || (path == "CFn") != (fn->convention == I::Convention::CPointer)) throw mismatch();
+            actual = fn->parameters;
+            actual.push_back(&fn->result);
+        } else {
+            auto owner = recordFamily(family, dot == std::string::npos ? "" : path.substr(0, dot));
+            if (!owner) throw mismatch();
+            auto it = owner->recordArguments.find(evidence);
+            if (it == owner->recordArguments.end() || it->second.first != family) throw mismatch();
+            actual = it->second.second;
+        }
+        auto parts = app.arguments();
+        if (parts.size() != actual.size()) throw mismatch();
+        for (size_t i = 0; i < parts.size(); ++i) completeType(parts[i], actual[i]);
+    }
+    return *evidence;
+}
+
 const I::Type& Translation::type(A::TypeExpr syntax) {
     if (syntax.is<A::RefType>()) {
         auto ref = syntax.as<A::RefType>();
@@ -1619,13 +1759,22 @@ const Translation::Callable& Translation::instantiateRecord(Run& unit, const std
 }
 
 const Translation::Callable& Translation::recordConstructor(Run& unit, const std::string& name,
-        A::CallExpr call, I::Values& prepared) {
+        A::CallExpr call, I::Values& prepared, const std::vector<A::TypeExpr>& patterns) {
     auto decl = unit.families.at(name);
     auto fields = decl.body().statements();
     auto args = call.arguments();
     prepared.resize(args.size());
     std::map<std::string, const I::Type*> bindings;
     for (auto param : decl.parameters()) bindings.emplace(param.name(), nullptr);
+    std::map<std::string, A::TypeExpr> annotations;
+    if (!patterns.empty()) {
+        auto params = decl.parameters();
+        if (params.size() != patterns.size()) throw std::invalid_argument("Wrong type argument count: " + name);
+        for (size_t i = 0; i < params.size(); ++i) {
+            annotations.emplace(params[i].name(), patterns[i]);
+            if (!hasHole(patterns[i])) bindings.at(params[i].name()) = &type(patterns[i]);
+        }
+    }
     Translation scope(unit);
     // Match in the family's declaration scope. A null actual probes whether
     // this field participates in inference before evaluating its initializer.
@@ -1672,6 +1821,18 @@ const Translation::Callable& Translation::recordConstructor(Run& unit, const std
         }
         if (index >= fields.size()) throw std::invalid_argument("Too many arguments: " + name);
         auto pattern = fields[index].as<A::VarDecl>().type().value();
+        if (pattern.is<A::ConstType>()) pattern = pattern.as<A::ConstType>().base();
+        if (!annotations.empty() && pattern.is<A::NamedType>()) {
+            auto it = annotations.find(pattern.as<A::NamedType>().name());
+            if (it != annotations.end()) {
+                if (!hasHole(it->second)) continue; // apply() checks against the bound field type.
+                if (!it->second.is<A::NamedType>()) {
+                    prepared[i] = &partialInitializer(it->second, arg);
+                    match(match, pattern, &prepared[i]->type);
+                    continue;
+                }
+            }
+        }
         if (arg.is<A::NullLiteral>() || !match(match, pattern, nullptr)) continue;
         prepared[i] = &expression(arg);
         match(match, pattern, &prepared[i]->type);
@@ -3323,7 +3484,8 @@ const I::Stmt& Translation::branch(A::Stmt item) {
 }
 
 const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items, I::Statements stmts) {
-    for (auto item : items) {
+    for (size_t index = 0; index < items.size(); ++index) {
+        auto item = items[index];
         if (item.is<A::ImportDecl>()) {
             located(item, [&] {
                 if (!run.addImport) throw std::invalid_argument("Missing package loader");
@@ -3343,7 +3505,10 @@ const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items, I::Sta
         }
         if (item.is<A::VarDecl>() && located(item, [&] { return bindConstant(item.as<A::VarDecl>()); }))
             continue;
+        auto previous = currentStatements;
+        currentStatements = std::span<const A::Stmt>(items).subspan(index);
         const auto& lowered = statement(item);
+        currentStatements = previous;
         appendLocal(stmts, lowered);
         // Snapshot only after registration. Earlier exits must not run this action.
         if (auto cleanup = dynamic_cast<const I::CleanupStmt*>(&lowered))
@@ -4861,22 +5026,41 @@ IRTranslate::IRTranslate() {
             if (&value->type != declared) value = &t.builder.numericCast(*value, *declared);
         } else {
             auto d = s.as<A::VarDecl>();
-            bool hole = t.inference() && d.type() && d.type().value().is<A::NamedType>() &&
-                        d.type().value().as<A::NamedType>().name() == "_";
-            if (d.type() && !hole) declared = localType(d.type().value());
+            bool hole = t.inference() && d.type() && hasHole(d.type().value());
+            if (hole) writable = !d.type().value().is<A::ConstType>();
+            else if (d.type()) declared = localType(d.type().value());
             if (!writable && !d.initializer()) throw std::invalid_argument("Uninitialized const: " + name);
             if (d.initializer()) {
                 auto init = d.initializer().value();
                 auto mode = borrowMode(init);
                 reference = !mode.empty();
-                if (declared && (reference || d.type().value().is<A::RefType>())) {
+                if ((declared || (hole && !d.type().value().is<A::NamedType>())) && (reference || d.type().value().is<A::RefType>())) {
                     if (!d.type().value().is<A::RefType>() || d.type().value().as<A::RefType>().mode() != mode)
                         throw std::invalid_argument("Reference initializer mode mismatch");
                 }
+                Translation::LocalHints hints;
+                if (!declared && !reference && t.inference()) {
+                    if (init.is<A::LambdaExpr>()) {
+                        auto params = init.as<A::LambdaExpr>().parameters();
+                        if (std::ranges::any_of(params, [](auto p) { return hasHole(p.type()); })) {
+                            hints = t.localHints(d, params.size());
+                            for (size_t i = 0; i < params.size(); ++i)
+                                if (!hasHole(params[i].type())) hints.inputs[i] = nullptr;
+                        }
+                    } else if ((!hole || d.type().value().is<A::NamedType>()) && t.needsContext(init))
+                        hints = t.localHints(d, 0);
+                }
                 value = reference ? &t.borrow(init) :
+                        hints.target ? &t.checkedExpression(init, *hints.target) :
+                        hole && !d.type().value().is<A::NamedType>() ?
+                            &t.partialInitializer(writable ? d.type().value() : d.type().value().as<A::ConstType>().base(), init, hints.inputs) :
+                        !hints.inputs.empty() ? &t.lambda(init.as<A::LambdaExpr>(), nullptr, hints.inputs) :
                         declared ? &t.checkedExpression(init, *declared) : &t.expression(init);
                 if (declared && &value->type != declared)
                     throw mismatch(init.node()->source, "Initializer mismatch", *declared, value->type);
+            } else if (hole) {
+                if (auto evidence = t.localHints(d, 0).target)
+                    declared = &t.completeType(d.type().value(), evidence);
             }
             if (!value && d.type() && d.type().value().is<A::RefType>())
                 throw std::invalid_argument("Reference requires an initializer");

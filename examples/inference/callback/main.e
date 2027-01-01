@@ -19,6 +19,23 @@ func main() -> Int {
     let add: Fn(Int, Int) = map(40, (x: _) => (y: _) => x + y);
     if (add(base + 2) != 42) { return 7; }
     if (run((x: _) => twice(lib.seed(value: tick(x, p)))) != 42 || count != 2) { return 8; }
+    let answer: Int = relay(g: (b: _) => b, f: (a: _) => a);
+    if (answer != 42) { return 9; }
+    let double: Fn(_, Int) = lib.twice;
+    let pair: lib.Pair(Int16, Fn(Int, _)) = lib.Pair(21, (n: _) => double(n));
+    let compute = pair.right;
+    if (compute(pair.left) != 42) { return 10; }
+    let inferred = (x: _) => tick(x, p);
+    let viaCall = inferred(41);
+    if (viaCall != 42 || count != 3) { return 11; }
+    let branchValue: _;
+    match count { 3 => { branchValue = viaCall; }, _ => { branchValue = 0; } }
+    if (branchValue != 42) { return 12; }
+    let first: _;
+    let second: _;
+    second = branchValue;
+    first = second;
+    if (first != 42) { return 13; }
     let g: Fn(Int, Int) = (a: Int) => a + 1;
     return run((x: _) => g(x));
 }

@@ -291,6 +291,177 @@ struct Translation::LambdaProbe {
     }
 };
 
+
+// Collect constraints without lowering later expressions or executing macros.
+// An alias carries the same value type, but a write to it cannot initialize us.
+Translation::LocalHints Translation::localHints(A::VarDecl decl, size_t arity) {
+    LocalHints result{nullptr, I::Types(arity, nullptr)};
+    if (currentStatements.empty() || currentStatements.front().node() != decl.node()) return result;
+    auto name = decl.name().name();
+    std::set<std::string> aliases{name};
+    // Slot zero represents the declaration, followed by lambda argument sinks.
+    // Each subsequent declaration owns a distinct slot even when names shadow.
+    struct Slot {
+        I::Types bounds;
+        std::vector<size_t> consumers;
+        bool inferWrites = false;
+    };
+    std::vector<Slot> slots(1 + arity);
+    slots[0].inferWrites = !decl.initializer();
+    std::map<std::string, size_t> later{{name, 0}};
+    I::Types targets;
+    auto add = [](I::Types& bounds, const I::Type* t) {
+        if (!t || std::ranges::find(bounds, t) != bounds.end()) return false;
+        bounds.push_back(t);
+        return true;
+    };
+    auto constrain = [&](size_t destination, A::Expr e) {
+        auto& bounds = slots[destination].bounds;
+        if (auto t = literalType(e)) add(bounds, t);
+        else if (e.is<A::BoolLiteral>()) add(bounds, &builder.types.primitive(K::Bool));
+        else if (e.is<A::StringLiteral>()) add(bounds, &builder.types.primitive(K::String));
+        else if (e.is<A::Identifier>()) {
+            auto id = e.as<A::Identifier>().name();
+            if (auto it = later.find(id); it != later.end())
+                slots[it->second].consumers.push_back(destination);
+            else if (auto binding = lookup(id))
+                if (auto var = std::get_if<const I::VariableSymbol*>(binding)) add(bounds, &(*var)->type);
+        }
+    };
+    auto refers = [&](A::Expr e) {
+        return e.is<A::Identifier>() && aliases.contains(e.as<A::Identifier>().name());
+    };
+    auto inspect = [&](auto&& self, A::Expr e, unsigned depth) -> void {
+        if (depth >= 64) return;
+        if (e.is<A::BinaryExpr>()) {
+            auto b = e.as<A::BinaryExpr>();
+            self(self, b.left(), depth + 1);
+            self(self, b.right(), depth + 1);
+        } else if (e.is<A::AssignExpr>()) {
+            auto a = e.as<A::AssignExpr>();
+            if (a.op() == "=" && a.target().is<A::Identifier>()) {
+                auto it = later.find(a.target().as<A::Identifier>().name());
+                if (it != later.end() && slots[it->second].inferWrites) constrain(it->second, a.value());
+            }
+            self(self, a.value(), depth + 1);
+        } else if (e.is<A::CallExpr>()) {
+            auto call = e.as<A::CallExpr>();
+            auto args = call.arguments();
+            bool direct = refers(call.callee()) && args.size() == arity;
+            for (size_t i = 0; i < args.size(); ++i) {
+                if (direct) constrain(i + 1, args[i]);
+                self(self, args[i], depth + 1);
+            }
+        }
+    };
+    // Share type bounds across paths, but keep names local to each arm.
+    // DefiniteAssignment checks which writes actually reach a read.
+    auto scoped = [&](auto action) {
+        auto outerAliases = aliases;
+        auto outerLater = later;
+        bool fallsThrough = action();
+        aliases.swap(outerAliases);
+        later.swap(outerLater);
+        return fallsThrough;
+    };
+    auto visit = [&](auto&& self, A::Stmt stmt, unsigned depth) -> bool {
+        if (depth >= 64) return false;
+        auto branch = [&](A::Stmt body) {
+            return scoped([&] { return self(self, body, depth + 1); });
+        };
+        if (stmt.is<A::Block>()) {
+            return scoped([&] {
+                for (auto child : stmt.as<A::Block>().statements())
+                    if (!self(self, child, depth + 1)) return false;
+                return true;
+            });
+        } else if (stmt.is<A::IfStmt>()) {
+            auto cond = stmt.as<A::IfStmt>();
+            inspect(inspect, cond.condition(), 0);
+            bool yes = branch(cond.thenBranch());
+            auto other = cond.elseBranch();
+            bool no = !other || branch(other.value());
+            return yes || no;
+        } else if (stmt.is<A::MatchStmt>()) {
+            auto match = stmt.as<A::MatchStmt>();
+            inspect(inspect, match.subject(), 0);
+            bool fallsThrough = false;
+            for (auto arm : match.arms()) fallsThrough |= branch(arm.body());
+            return fallsThrough;
+        } else if (stmt.is<A::ForStmt>()) {
+            auto loop = stmt.as<A::ForStmt>();
+            return scoped([&] {
+                if (!self(self, loop.init(), depth + 1)) return false;
+                inspect(inspect, loop.condition(), 0);
+                branch(loop.body());
+                inspect(inspect, loop.step(), 0);
+                return true;
+            });
+        } else if (stmt.is<A::WhileStmt>() || stmt.is<A::DoWhileStmt>() || stmt.is<A::DoUntilStmt>()) {
+            auto loop = [&](auto node) {
+                inspect(inspect, node.condition(), 0);
+                branch(node.body());
+            };
+            if (stmt.is<A::WhileStmt>()) loop(stmt.as<A::WhileStmt>());
+            else if (stmt.is<A::DoWhileStmt>()) loop(stmt.as<A::DoWhileStmt>());
+            else loop(stmt.as<A::DoUntilStmt>());
+        } else if (stmt.is<A::VarDecl>()) {
+            auto d = stmt.as<A::VarDecl>();
+            auto id = d.name().name();
+            aliases.erase(id);
+            const I::Type* annotation = nullptr;
+            if (d.type() && d.type().value().is<A::NamedType>())
+                annotation = namedType(d.type().value().as<A::NamedType>().name());
+            if (d.initializer()) {
+                auto init = d.initializer().value();
+                if (refers(init)) {
+                    if (annotation) add(targets, annotation);
+                    else if (!d.type()) aliases.insert(id);
+                }
+                inspect(inspect, init, 0);
+            }
+            auto slot = slots.size();
+            slots.emplace_back();
+            if (annotation) add(slots[slot].bounds, annotation);
+            else if (!d.type() || (d.type().value().is<A::NamedType>() &&
+                                    d.type().value().as<A::NamedType>().name() == "_")) {
+                if (d.initializer()) constrain(slot, d.initializer().value());
+                else slots[slot].inferWrites = true;
+            }
+            later[id] = slot;
+        } else if (stmt.is<A::ExprStmt>()) {
+            inspect(inspect, stmt.as<A::ExprStmt>().expression(), 0);
+        } else if (stmt.is<A::ReturnStmt>()) {
+            auto value = stmt.as<A::ReturnStmt>().value();
+            if (value) {
+                if (function && refers(value.value())) add(targets, &function->signature.result);
+                inspect(inspect, value.value(), 0);
+            }
+            return false;
+        } else return false;
+        return true;
+    };
+    for (auto stmt : currentStatements.subspan(1)) {
+        if (!visit(visit, stmt, 0)) break;
+    }
+    // Propagate each new bound once per slot. Cycles without seeds stay
+    // unresolved. Merge only after convergence so traversal order is irrelevant.
+    std::vector<std::pair<size_t, const I::Type*>> pending;
+    for (size_t i = 0; i < slots.size(); ++i)
+        for (auto t : slots[i].bounds) pending.emplace_back(i, t);
+    while (!pending.empty()) {
+        auto [source, t] = pending.back();
+        pending.pop_back();
+        for (auto dest : slots[source].consumers)
+            if (add(slots[dest].bounds, t)) pending.emplace_back(dest, t);
+    }
+    if (!decl.initializer()) {
+        result.target = solveBounds(slots[0].bounds, {}, true);
+    } else if (!arity && targets.size() == 1) result.target = targets.front();
+    for (size_t i = 0; i < arity; ++i)
+        result.inputs[i] = solveBounds(slots[i + 1].bounds, {}, false);
+    return result;
+}
 // Trial calls share the enclosing lambda's names and recursion budget.
 // A failed candidate must not poison the next probe or emit any IR.
 bool Translation::acceptsContext(A::Expr expr, const I::Type& target, LambdaProbe* scope, int& cost) {

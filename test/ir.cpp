@@ -3,6 +3,7 @@
 #include "IR/Traversal.h"
 #include "IR/IRBuilder.h"
 #include "TypeSystem/ConstraintSolver.h"
+#include "TypeSystem/InferenceContext.h"
 #include "AstTestSupport.h"
 #include <zeroerr.h>
 #include <type_traits>
@@ -32,6 +33,40 @@ TEST_CASE("TypeSystem.StructuralConstraintsAndRollback") {
     CHECK_EQ(solver.inputs(0).at(0), &i16);
     CHECK(solver.equal({pattern}, b.types.function({&i64}, i64)));
     CHECK_EQ(solver.inputs(0).at(0), &i64);
+}
+
+TEST_CASE("TypeSystem.InferenceContextPropagationAndIsolation") {
+    using namespace Elite::TypeSystem;
+    IRContext ctx;
+    IRBuilder b(ctx);
+    auto token = [&](const char* name) -> const Type* {
+        return &ctx.create<TypeParameter>({}, ctx.create<TypeParameterSymbol>({}, name));
+    };
+    auto a = token("A"), c = token("C"), d = token("D");
+    auto& i32 = b.types.integer(32);
+    auto& i64 = b.types.integer(64);
+    auto resolve = [](size_t, const Types& types) { return types.size() == 1 ? types.front() : nullptr; };
+    InferenceContext first({a, c, d}, resolve);
+    first.flow(*a, *c, {ConstraintOrigin::LambdaBody, 0});
+    first.flow(*c, *d, {ConstraintOrigin::LambdaBody, 1});
+    CHECK(first.solve().failure.has_value());
+    CHECK_EQ(first.solve(true).bindings.at(0), a);
+    first.result({*d}, i64);
+    CHECK_EQ(first.solve().bindings.at(0), &i64);
+    CHECK(first.argument({*a}, i32, {ConstraintOrigin::Argument, 2}));
+    CHECK_EQ(first.solve(true).bindings.at(0), &i32);
+    CHECK_EQ(first.solve(true).bindings.at(2), &i64);
+
+    InferenceContext second({a, c}, resolve);
+    second.flow(*a, *c, {ConstraintOrigin::LambdaBody, 0});
+    second.flow(*c, *a, {ConstraintOrigin::LambdaBody, 1});
+    CHECK(second.solve().failure.has_value());
+    CHECK(second.equal({*a}, i32, {ConstraintOrigin::Argument, 2}));
+    CHECK_EQ(second.solve().bindings.at(1), &i32);
+    CHECK(!second.equal({*a}, i64, {ConstraintOrigin::Argument, 3}));
+    auto reason = second.solve().failure.value();
+    CHECK_EQ(reason.previous->index, 2u);
+    CHECK_EQ(reason.origin->index, 3u);
 }
 
 TEST_CASE("SemanticIR.SingleEvaluationAndResolvedIdentity") {
