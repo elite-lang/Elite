@@ -1179,7 +1179,7 @@ export compiler pass SqlOptimizer {
 
 [B5 AST 模块](design/bootstrap.md#bootstrap-ast)已能在 Elite 中独立校验和改写手工构造的树。与解析器的连接及扩展节点注册仍待实现。
 
-[Elite 控制流验证器](../compiler/analysis/Flow.e) 已能在手工构建的类型化基本块上检查跳转、条件和返回类型，按可达路径检查局部槽的确定初始化。该实验尚未接入源码编译。
+[Elite 控制流验证器](../compiler/analysis/dataflow/Flow.e) 已能在手工构建的类型化基本块上检查跳转、条件和返回类型，按可达路径检查局部槽的确定初始化。该实验尚未接入源码编译。
 
 [SSA 实验](../compiler/ir/flow/Values.e) 复用控制流图，按普通使用点和 phi 入边分别检查定义可用性。支持整数与布尔常量、加法、比较和双前驱汇合。可变槽图经确定初始化检查后，可按支配树和迭代支配边界转换为 SSA。
 

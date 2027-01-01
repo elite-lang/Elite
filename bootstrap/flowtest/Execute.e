@@ -1,6 +1,6 @@
-import compiler.ir.lowering;
+import compiler.ir.ssa.Scalar;
 import compiler.ir.flow;
-import compiler.analysis;
+import compiler.analysis.dataflow;
 
 // Handles are indices into one execution-owned arena. No environment borrows
 // registers from a returning frame. Escaping snapshots move to the caller.

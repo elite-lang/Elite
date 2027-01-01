@@ -312,7 +312,7 @@ reject("func escape() -> *Int { let x = 1; return &x; }" "Pointer results may es
 reject("struct P { let x: Int; } func f(p: *const P) -> Int { p.x = 1; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; return p.x; }" "Field assignment type mismatch")
-reject("struct P { let x: Float; } func main() -> Int { let p = P(1.0); return 1; }" "Expected Int, Int64, Bool, String or nonempty plain record")
+reject("struct P { let x: Float; } func main() -> Int { let p = P(1.0); return 1; }" "Unsupported Typed IR expression: FloatLiteral")
 compare("func main() -> Int { if (2147483648 > Int64(2147483647)) { return 17; } return 0; }" 17 "Int64 = int64" "Extend")
 reject("func main() -> Int { return true; }" "Return type mismatch")
 compare([=[
@@ -425,7 +425,7 @@ func main() -> Int {
 ]=] 5 "String = parameter" "String = phi" "Concat" "Slice" "Length")
 
 # Compile the entire type rules module, including candidate iteration and literal bounds.
-file(READ "${root}/compiler/sema/Types.e" types)
+file(READ "${root}/compiler/typesystem/types/Types.e" types)
 set(entry [=[
 func main() -> Int {
     if (commonType("Int8", "Int16", true) != "Int16") { return 1; }
@@ -463,3 +463,82 @@ func main() -> Int {
 ]=] 5 "Tuple:SI" "Extract")
 reject([=[func main() -> Int { return len("x"[true:]); }]=] "Expected Int slice bounds")
 reject([=[func main() -> Int { let a = ["a", "b"]; a[0] = "c"; return 0; }]=] "Unsupported array element update")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func field(p: *Pair) -> *Int { return &p.y; }
+func forward(p: *Pair) -> *Int { return field(p); }
+func main() -> Int {
+    let pair = Pair(2, 39);
+    let q = forward(&pair);
+    *q += 1;
+    return pair.x + pair.y;
+}
+]=] 42 "FieldGEP" "[*]I = DirectCall")
+compare([=[
+func choose(a: *Int, b: *Int, flag: Bool) -> *Int {
+    let p = a;
+    if (flag) { p = b; }
+    return p;
+}
+func main() -> Int {
+    let x = 1;
+    let y = 42;
+    let q = choose(&x, &y, true);
+    return *q;
+}
+]=] 42 "[*]I = phi" "[*]I = DirectCall")
+reject("func id(p: *Int) -> *Int { return p; }
+func bad() -> *Int { let x = 42; return id(&x); }" "Pointer results may escape local storage")
+reject("func bad(p: *Int, flag: Bool) -> *Int {
+    let x = 42; let q = p; if (flag) { q = &x; } return q;
+}" "Pointer results may escape local storage")
+reject("func bad(p: *Int, flag: Bool) -> *Int {
+    let x = 42; let q = p; let r = p; while (flag) { q = r; r = &x; } return q;
+}" "Pointer results may escape local storage")
+reject("struct Pair { let x: Int; let y: Int; }
+func bad() -> *Int { let pair = Pair(1, 2); return &pair.y; }" "Pointer results may escape local storage")
+
+# The scratch pointer is used, but only the caller's pointer can be returned.
+compare([=[
+func forward(p: *Int) -> *Int {
+    let scratch = 0;
+    return swap(p, &scratch);
+}
+func swap(a: *Int, b: *Int) -> *Int { return second(b, a); }
+func second(tmp: *Int, result: *Int) -> *Int { *tmp = 3; return result; }
+func main() -> Int { let x = 42; let q = forward(&x); return *q; }
+]=] 42 "[*]I = DirectCall")
+compare([=[
+func pick(n: Int, p: *Int, tmp: *Int) -> *Int {
+    if (n == 0) { return p; }
+    return relay(n - 1, tmp, p);
+}
+func relay(n: Int, tmp: *Int, p: *Int) -> *Int { return pick(n, p, tmp); }
+func forward(p: *Int) -> *Int { let x = 0; return pick(2, p, &x); }
+func main() -> Int { let x = 42; let q = forward(&x); return *q; }
+]=] 42 "[*]I = DirectCall")
+reject("func bad(p: *Int) -> *Int { let x = 42; return swap(&x, p); }
+func swap(a: *Int, b: *Int) -> *Int { return second(b, a); }
+func second(tmp: *Int, result: *Int) -> *Int { return result; }" "Pointer results may escape local storage")
+reject("func bad(p: *Int) -> *Int { let x = 42; return pick(1, p, &x); }
+func pick(n: Int, a: *Int, b: *Int) -> *Int {
+    if (n == 0) { return a; }
+    return pick(n - 1, b, a);
+}" "Pointer results may escape local storage")
+
+# Compound stores evaluate the address once. Both short-circuit arms skip calls++.
+compare([=[
+func target(p: *Int, calls: *Int) -> *Int {
+    *calls += 1;
+    return p;
+}
+func main() -> Int {
+    let calls = 0;
+    let x = 39;
+    *target(&x, &calls) += 2;
+    if (false && calls++ > 0) { return 1; }
+    if (true || calls++ > 0) { return x + calls; }
+    return 0;
+}
+]=] 42 "[*]I = DirectCall" "Bool = phi")
