@@ -22,7 +22,9 @@ struct Node {
 // A frame is shared by statement helpers within one interpreted invocation.
 struct IRFrame {
     const IR::FunctionDecl* function;
-    std::map<const IR::VariableSymbol*, const IR::ConstantExpr*> slots;
+    // Values are immutable arena nodes. Copies share nodes until a path is rebuilt.
+    std::map<const IR::VariableSymbol*, const IR::ValueExpr*> slots;
+    IR::Values elements; // Temporary frame for left-to-right aggregate construction.
 };
 using FrameRef = std::shared_ptr<IRFrame>;
 

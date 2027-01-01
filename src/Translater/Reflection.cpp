@@ -148,13 +148,13 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             "child", "children", "withChild", "appendChild", "withoutChild", "instantiate", "rewrite",
             "symbolCount", "symbol", "sameTree", "sortedByName"
         };
-        if (op == "readIR" || op == "writeIR" || op == "bindIR" || op == "declareIR") {
+        if (op == "readIR" || op == "writeIR" || op == "bindIR" || op == "declareIR" || op == "appendIR") {
             auto base = object(member.object());
             auto frame = base ? std::get_if<CT::FrameRef>(&*base) : nullptr;
             if (!frame) return {};
             chargeIR();
             auto args = call.arguments();
-            if (args.size() != (op == "readIR" || op == "declareIR" ? 1u : 2u))
+            if (args.size() != (op == "readIR" || op == "declareIR" || op == "appendIR" ? 1u : 2u))
                 throw std::invalid_argument("Wrong argument count for IRFrame." + op);
             auto nodeAt = [&](size_t i) {
                 auto value = evaluate(args.at(i));
@@ -162,6 +162,18 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                 if (!node) throw std::invalid_argument("Expected IRNode in " + op);
                 return node->value;
             };
+            auto valueAt = [&](size_t i) {
+                auto value = dynamic_cast<const I::ValueExpr*>(nodeAt(i));
+                if (!dynamic_cast<const I::ConstantExpr*>(value) &&
+                    !dynamic_cast<const I::ArrayExpr*>(value) && !dynamic_cast<const I::ConstructExpr*>(value))
+                    throw std::invalid_argument("Expected a scalar or aggregate IR value");
+                return value;
+            };
+            if (op == "appendIR") {
+                auto value = valueAt(0);
+                (*frame)->elements.push_back(value);
+                return CT::Node{value};
+            }
             auto& slots = (*frame)->slots;
             const I::VariableSymbol* key = nullptr;
             if (op == "bindIR") {
@@ -197,14 +209,15 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                 if (!it->second) throw std::invalid_argument("Uninitialized IR variable: " + key->name);
                 return CT::Node{it->second};
             }
-            auto value = dynamic_cast<const I::ConstantExpr*>(nodeAt(1));
+            auto value = valueAt(1);
             // The Elite evaluator selects supported scalar families. Slots enforce exact IR types.
             if (!value || &value->type != &key->type)
-                throw std::invalid_argument("Expected a constant matching the IR variable type");
+                throw std::invalid_argument("Expected a value matching the IR variable type");
             slots[key] = value;
             return CT::Node{value};
         }
         static const std::set<std::string> irMethods{
+            "materialized", "withElements", "withElement", "fieldOf", "indexOf",
             "replacingParameterLoads", "replacingLocalLoads", "argument", "sameBinding", "replacing", "parameterName", "parameterType",
             "caseBody", "casePattern", "isDefaultCase", "statement", "cleanup",
             "index", "dimension", "typeArgument", "element", "operand"

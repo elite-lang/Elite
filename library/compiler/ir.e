@@ -176,6 +176,91 @@ func irBinary(n: IRNode) -> IRBinaryInfo {
     return isInteger(T) || isFloat(T) || sameType(T, Bool) || sameType(T, String);
 }
 
+@comptime func isIRValueType(T: Type) -> Bool {
+    return isIRScalar(T) || isArray(T) || isStruct(T);
+}
+
+func foldIRValue(n: IRNode) -> IRNode {
+    if (!n.hasType) { return syntaxError("Expected a typed IR expression"); }
+    return evalIRValue(n, n.newFrame);
+}
+
+// Resolve subscripts once, before evaluating an assignment's right side.
+func resolveIRPlace(p: IRNode, env: IRFrame) -> IRNode {
+    if (p.kind == "MaterializeExpr") {
+        let value = evalIRValue(p.storedValue, env);
+        return p.materialized(value);
+    }
+    if (p.kind == "FieldRefExpr") {
+        return p.fieldOf(resolveIRPlace(p.object, env));
+    }
+    if (p.kind == "IndexExpr") {
+        let base = resolveIRPlace(p.object, env);
+        let coords = p.newFrame;
+        for (let i = 0; i < p.indexCount; i++) {
+            let index = evalIRValue(p.index(i), env);
+            let added = coords.appendIR(index);
+        }
+        return p.indexOf(base, coords);
+    }
+    return p;
+}
+
+func loadIRPlace(p: IRNode, env: IRFrame) -> IRNode {
+    if (p.kind == "MaterializeExpr") { return p.storedValue; }
+    if (p.kind == "FieldRefExpr") {
+        let record = loadIRPlace(p.object, env);
+        return record.element(p.fieldIndex);
+    }
+    if (p.kind == "IndexExpr") {
+        let array = loadIRPlace(p.object, env);
+        return array.element(p.index(0).value);
+    }
+    return env.readIR(p);
+}
+
+// Rebuild only the ancestors of the updated element, using the current root.
+func storeIRPlace(p: IRNode, value: IRNode, env: IRFrame) -> IRNode {
+    if (!p.writable) { return syntaxError("Cannot write a read-only IR place"); }
+    if (p.kind == "FieldRefExpr" || p.kind == "IndexExpr") {
+        let parent = loadIRPlace(p.object, env);
+        let index = 0;
+        if (p.kind == "FieldRefExpr") { index = p.fieldIndex; }
+        else { index = p.index(0).value; }
+        let copy = parent.withElement(index, value);
+        let stored = storeIRPlace(p.object, copy, env);
+        return value;
+    }
+    return env.writeIR(p, value);
+}
+
+// Compound assignments lower to a temporary address shared by the load and store.
+func evalIRCompound(n: IRNode, env: IRFrame) -> IRNode {
+    let init = n.initializer;
+    let assign = n.body;
+    if (init.kind != "AddressOfExpr" || assign.kind != "AssignExpr") {
+        return syntaxError("Unsupported IR let expression");
+    }
+    let binary = assign.storedValue;
+    if (binary.kind != "BinaryExpr" || assign.target.kind != "DereferenceExpr") {
+        return syntaxError("Expected an IR compound assignment");
+    }
+    if (binary.left.kind != "LoadExpr" || assign.target.pointer.kind != "LoadExpr") {
+        return syntaxError("Expected a compound assignment load");
+    }
+    if (!assign.target.pointer.place.sameBinding(n) || binary.left.place.kind != "DereferenceExpr") {
+        return syntaxError("Invalid compound assignment target");
+    }
+    if (!binary.left.place.pointer.place.sameBinding(n)) {
+        return syntaxError("Invalid compound assignment source");
+    }
+    let target = resolveIRPlace(init.place, env);
+    let left = loadIRPlace(target, env);
+    let right = evalIRValue(binary.right, env);
+    let result = evalIRBinary(binary, left, right);
+    return storeIRPlace(target, result, env);
+}
+
 func foldIRScalar(n: IRNode) -> IRNode {
     if (!n.hasType) { return syntaxError("Expected a typed IR expression"); }
     return evalIRScalar(n, n.newFrame);
@@ -193,8 +278,22 @@ func evalIRInt(n: IRNode, env: IRFrame) -> IRNode {
 }
 
 func evalIRScalar(n: IRNode, env: IRFrame) -> IRNode {
+    if (!isIRScalar(n.type)) { return syntaxError("Expected a scalar IR expression"); }
+    return evalIRValue(n, env);
+}
+
+func evalIRValue(n: IRNode, env: IRFrame) -> IRNode {
     let T = n.type;
-    if (!isIRScalar(T)) { return syntaxError("Unsupported scalar type: " + typeName(T)); }
+    if (!isIRValueType(T)) { return syntaxError("Unsupported IR type: " + typeName(T)); }
+    if (n.kind == "ArrayExpr" || n.kind == "ConstructExpr") {
+        let parts = n.newFrame;
+        for (let i = 0; i < n.elementCount; i++) {
+            let value = evalIRValue(n.element(i), env);
+            let added = parts.appendIR(value);
+        }
+        return n.withElements(parts);
+    }
+    if (n.kind == "LetExpr") { return evalIRCompound(n, env); }
     if (n.isConstant) { return n; }
     if (n.kind == "ConversionExpr") {
         if (n.operation != "Numeric") { return syntaxError("Expected a numeric conversion"); }
@@ -217,31 +316,39 @@ func evalIRScalar(n: IRNode, env: IRFrame) -> IRNode {
     }
     if (n.kind == "AssignExpr") { return execIRExpression(n, env); }
     if (n.kind == "PostfixExpr") {
-        let old = env.readIR(n[0]);
+        let target = resolveIRPlace(n.target, env);
+        let old = loadIRPlace(target, env);
         if (n.op == "++") {
-            let stored = env.writeIR(n[0], irConstant(old.value + T(1)));
+            let stored = storeIRPlace(target, irConstant(old.value + T(1)), env);
         } else {
-            let stored = env.writeIR(n[0], irConstant(old.value - T(1)));
+            let stored = storeIRPlace(target, irConstant(old.value - T(1)), env);
         }
         return old;
     }
     if (n.kind == "LoadExpr") {
         let place = n[0];
         if (place.kind == "IndexExpr") {
-            if (!sameType(place.object.type, String)) { return syntaxError("Expected a String index"); }
-            let text = env.readIR(place.object).value;
-            let index = evalIRScalar(place.index(0), env).value;
-            return irConstant(text[index]);
+            if (sameType(place.object.type, String)) {
+                let object = resolveIRPlace(place.object, env);
+                let text = loadIRPlace(object, env).value;
+                let index = evalIRScalar(place.index(0), env).value;
+                return irConstant(text[index]);
+            }
         }
-        return env.readIR(place);
+        let target = resolveIRPlace(place, env);
+        return loadIRPlace(target, env);
     }
     if (n.kind == "DirectCallExpr") {
-        return invokeIRScalar(irFunction(n.callee), irCall(n), env);
+        return invokeIRValue(irFunction(n.callee), irCall(n), env);
     }
     if (sameType(n.type, Bool)) { return evalIRPredicate(n, env); }
     if (n.kind == "UnaryExpr") {
-        let v = evalIRScalar(n.operand, env).value;
-        if (n.operation == "Length") { return irConstant(len(v)); }
+        let operand = evalIRValue(n.operand, env);
+        if (n.operation == "Length") {
+            if (operand.kind == "ArrayExpr") { return irConstant(operand.elementCount); }
+            return irConstant(len(operand.value));
+        }
+        let v = operand.value;
         if (n.op == "-") { return irConstant(-v); }
         if (n.op == "~") { return irConstant(~v); }
     }
@@ -250,6 +357,11 @@ func evalIRScalar(n: IRNode, env: IRFrame) -> IRNode {
     }
     let left = evalIRScalar(n[0], env);
     let right = evalIRScalar(n[1], env);
+    return evalIRBinary(n, left, right);
+}
+
+func evalIRBinary(n: IRNode, left: IRNode, right: IRNode) -> IRNode {
+    let T = n.type;
     let a = left.value;
     let b = right.value;
     let op = n.op;
@@ -323,10 +435,11 @@ struct IRFlow {
 // Statement assignments may have Void type. Discard the result after the write.
 func execIRExpression(expr: IRNode, env: IRFrame) -> IRNode {
     if (expr.kind == "AssignExpr") {
-        let value = evalIRScalar(expr[1], env);
-        return env.writeIR(expr[0], value);
+        let target = resolveIRPlace(expr.target, env);
+        let value = evalIRValue(expr.storedValue, env);
+        return storeIRPlace(target, value, env);
     }
-    return evalIRScalar(expr, env);
+    return evalIRValue(expr, env);
 }
 
 func execIRLoop(loop: IRNode, env: IRFrame) -> IRFlow {
@@ -372,15 +485,15 @@ func execIRStmt(stmt: IRNode, env: IRFrame) -> IRFlow {
         return IRFlow("next", stmt);
     }
     if (kind == "ReturnStmt") {
-        if (stmt.childCount != 1 || !stmt.hasResult) { return syntaxError("Expected a scalar return without cleanup"); }
-        return IRFlow("return", evalIRScalar(stmt[0], env));
+        if (stmt.childCount != 1 || !stmt.hasResult) { return syntaxError("Expected a value return without cleanup"); }
+        return IRFlow("return", evalIRValue(stmt[0], env));
     }
     if (kind == "VariableDeclStmt") {
-        if (!isIRScalar(stmt.type)) {
-            return syntaxError("Expected a scalar local");
+        if (!isIRValueType(stmt.type)) {
+            return syntaxError("Unsupported IR local type");
         }
         if (stmt.childCount == 0) { return IRFlow("next", env.declareIR(stmt)); }
-        let value = evalIRScalar(stmt[0], env);
+        let value = evalIRValue(stmt[0], env);
         return IRFlow("next", env.writeIR(stmt, value));
     }
     if (kind == "ExprStmt") { return IRFlow("next", execIRExpression(stmt[0], env)); }
@@ -398,22 +511,22 @@ func execIRStmt(stmt: IRNode, env: IRFrame) -> IRFlow {
 
 func foldIRCallInt(fn: IRFunctionInfo, call: IRCallInfo) -> IRNode {
     if (!sameType(fn.result, Int)) { return syntaxError("Expected an Int function"); }
-    return invokeIRScalar(fn, call, call.node.newFrame);
+    return invokeIRValue(fn, call, call.node.newFrame);
 }
 
-func invokeIRScalar(fn: IRFunctionInfo, call: IRCallInfo, caller: IRFrame) -> IRNode {
+func invokeIRValue(fn: IRFunctionInfo, call: IRCallInfo, caller: IRFrame) -> IRNode {
     if (call.node.kind != "DirectCallExpr" || !call.node.sameBinding(fn.node)) {
         return syntaxError("IR call target does not match function");
     }
-    if (!isIRScalar(fn.result) || fn.parameterCount != call.argumentCount) {
-        return syntaxError("Expected a scalar function with matching arguments");
+    if (!isIRValueType(fn.result) || fn.parameterCount != call.argumentCount) {
+        return syntaxError("Expected a supported function with matching arguments");
     }
     let env = fn.node.newFrame;
     for (let i = 0; i < fn.parameterCount; i++) {
-        let arg = evalIRScalar(irArgument(call, i), caller);
+        let arg = evalIRValue(irArgument(call, i), caller);
         let bound = env.bindIR(i, arg);
     }
     let result = execIRStmt(irBody(fn), env);
     if (result.action == "return") { return result.payload; }
-    return syntaxError("Expected a scalar return");
+    return syntaxError("Expected a value return");
 }

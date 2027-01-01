@@ -585,6 +585,52 @@ if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRInt#")
     message(FATAL_ERROR "Expected a folded Int from packaged compiler.ir: ${log}")
 endif()
 configure_file("${root}/test/fixtures/Power.sdf3" "${work}/Power.sdf3" COPYONLY)
+configure_file("${root}/examples/compiler/fold_aggregate.e" "${work}/client/fold_aggregate.e" COPYONLY)
+# A sibling write on the RHS must survive, and the target index must run exactly once.
+file(WRITE "${work}/client/fold_path.e" [=[import compiler.ir;
+struct Cell { let n: Int; }
+func make(x: Int) -> Cell { return Cell(x); }
+func calc() -> Int {
+    let a = [make(3), make(4)];
+    let i = 0;
+    a[i++].n = (a[1].n = 17) + 4;
+    let old = a[0].n++;
+    if (i != 1 || old != 21) { return 0; }
+    return a[0].n + a[1].n + make(1).n + len(a);
+}
+func invoke() -> Int { return calc(); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+set(matrix_case [=[import compiler.ir;
+func make(x: Int) -> [Int; 2, 2] {
+    let a: [Int; 2, 2] = [[1,2],[3,4]];
+    a[1,0] = x;
+    return a;
+}
+func invoke() -> [Int; 2, 2] { return make(40); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    let arr = foldIRValue(irReturnValue(irBody(fn)[0]));
+    return eval(arr.element(2).value + arr.element(1).value);
+}
+]=])
+file(WRITE "${work}/client/fold_matrix.e" "${matrix_case}")
+foreach(case aggregate path matrix)
+    elite(0 --emit-ir client/fold_${case}.e)
+    if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRValue#")
+        message(FATAL_ERROR "Expected folded aggregate result for ${case}: ${log}")
+    endif()
+endforeach()
+# [0,2] would flatten to an in-range offset but violates the second dimension.
+string(REPLACE "a[1,0] = x;" "let i = 2; a[0,i] = x;" bad_matrix "${matrix_case}")
+file(WRITE "${work}/client/fold_bad_matrix.e" "${bad_matrix}")
+elite(1 --check client/fold_bad_matrix.e)
+if(NOT log MATCHES "array index out of bounds")
+    message(FATAL_ERROR "Expected dimension bounds check: ${log}")
+endif()
 configure_file("${root}/examples/compiler/fold_scalar.e" "${work}/client/fold_numeric.e" COPYONLY)
 elite(0 --emit-ir client/fold_numeric.e)
 if(NOT log MATCHES "FloatConstant : Float64 42")
