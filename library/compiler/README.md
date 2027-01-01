@@ -30,7 +30,7 @@ let param = parameterAt(fn, 0);
 
 当前接口接受显式传入的 `Syntax` 和 `Type`，尚不能枚举当前模块的所有已绑定函数或访问 SSA。ELP 保留这些结构体和生成器的语法，导入后可在编译期调用。消费端示例使用推断出的描述值类型。
 
-语法模式目录不依赖具体节点，查询参数须在编译期确定。`syntaxKindCount()` 与 `syntaxKind(i)` 按 [EliteNodes.def](../../src/AST/EliteNodes.def) 的登记顺序给出种类名。`syntaxHasKind(kind)`、`syntaxFieldCount(kind)` 和 `syntaxFieldName(kind, i)` 读取字段表。`syntaxFieldType`、`syntaxFieldCard`、`syntaxFieldTarget` 和 `syntaxFieldMatch` 给出值类别、基数、目标和匹配方式。值类别为 `child`、`text`、`integer` 或 `reference`。基数为 `one`、`optional`、`many` 或 `oneOrMore`。匹配方式为 `category` 或 `exactKind`。已有节点也可用 `s.fieldCard(key)`、`s.fieldTarget(key)` 和 `s.fieldMatch(key)` 读取同一份模式。参见[模式示例](../../examples/compiler/schema.e)。
+语法模式目录不依赖具体节点，查询参数须在编译期确定。`syntaxKindCount()` 与 `syntaxKind(i)` 按 [EliteNodes.def](../../src/AST/EliteNodes.def) 的登记顺序给出种类名。`syntaxHasKind(kind)`、`syntaxFieldCount(kind)` 和 `syntaxFieldName(kind, i)` 读取字段表。`syntaxFieldType`、`syntaxFieldCard`、`syntaxFieldTarget` 和 `syntaxFieldMatch` 给出值类别、基数、目标和匹配方式。值类别为 `child`、`text`、`integer` 或 `reference`。基数为 `one`、`optional`、`many` 或 `oneOrMore`。匹配方式为 `category` 或 `exactKind`。已有节点也可用 `s.fieldCard(key)`、`s.fieldTarget(key)` 和 `s.fieldMatch(key)` 读取同一份模式。Stage 0 与自举编译器都提供这些查询。参见[模式示例](../../examples/compiler/schema.e)。
 
 ## compiler.ir
 
@@ -54,7 +54,7 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 
 `irOf` 接受能唯一确定的具体运行时函数名，也可使用模块限定名。用 `call.node.sameBinding(irOf(increment))` 比较符号身份，名称只用于显示。用 `sameType` 比较类型。底层 `IRNode` 支持按结构顺序读取 `n[i]`，不沿符号引用递归。返回和调用可能附带其他信息，建议通过 `irReturnValue`、`irArgument` 读取。
 
-IR 模式目录按 [Nodes.def](../../src/IR/Nodes.def) 的登记顺序给出种类。`irKindCount()`、`irKind(i)`、`irHasKind(kind)`、`irFieldCount(kind)` 和 `irFieldName(kind, i)` 读取构造字段名，包括符号、类型和标量字段。查询参数须在编译期确定。节点上可用 `n.fieldCount`、`n.fieldName(i)` 和 `n.hasField(key)`。结构子节点仍按 `childCount` 与 `n[i]` 遍历，符号和类型不进入这条边。
+IR 模式目录按 [Nodes.def](../../src/IR/Nodes.def) 的登记顺序给出种类。`irKindCount()`、`irKind(i)`、`irHasKind(kind)`、`irFieldCount(kind)` 和 `irFieldName(kind, i)` 读取构造字段名，包括符号、类型和标量字段。查询参数须在编译期确定。Stage 0 与自举编译器都提供这些目录查询。节点上可用 `n.fieldCount`、`n.fieldName(i)` 和 `n.hasField(key)`；这三项依赖 `irOf`，目前由 Stage 0 提供。结构子节点仍按 `childCount` 与 `n[i]` 遍历，符号和类型不进入这条边。
 
 `irConstant` 从可折叠的标量表达式构造常量节点。`replaceIR` 按节点身份替换函数内的表达式，检查类型、值类别及完整函数的合法性。副本仅供编译期继续分析，生成机器码时仍使用原函数。节点只在本次编译上下文内有效，不支持检查正在构造的函数。
 

@@ -698,6 +698,9 @@ change the binding saved by the quote.
 | `syntaxKindCount()`, `syntaxKind(i)` | Registered syntax kinds in schema order |
 | `syntaxFieldCount(kind)`, `syntaxFieldName(kind, i)` | Fields of a kind without constructing a node |
 | `syntaxFieldType/Card/Target/Match(kind, key)` | Schema details for one field |
+| `irKindCount()`, `irKind(i)`, `irFieldName(kind, i)` | IR constructor kinds and field names |
+
+The bootstrap compiler answers the same catalog queries from generated schema tables.
 | `s.text(key)`, `s.integer(key)` | A single String or Int64 value |
 | `s.child(key, i)` | Child in a named field |
 | `s.sortedByName(key)` | New tree with a repeated child field sorted stably by identifier spelling |
