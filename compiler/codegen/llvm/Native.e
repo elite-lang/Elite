@@ -176,6 +176,10 @@ struct ScalarOptions {
     for (let i = 0; i < program.bodies.size(); i++) {
         if (program.externals.getOr(i, "") != "") { return true; }
         let f = program.bodies.getOr(i, scalarFlow());
+        for (let j = 0; j < f.blocks.size(); j++) {
+            let term = f.blocks.getOr(j, jump(noStore(), -1));
+            if (term.op == "trap") { return true; }
+        }
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
             if (startsWith(inst.kind, "CFn(") || inst.kind == "String" || inst.kind == "Int64" || inst.op == "Strings") { return true; }
