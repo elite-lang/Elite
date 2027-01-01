@@ -1,0 +1,54 @@
+import compiler.typesystem.inference.Shapes;
+import compiler.ast.Tree;
+
+specialize NodeTypes = std.Map(Int, String);
+specialize NodeRefs = std.Map(Int, Int);
+specialize Symbols = std.Vector(Int);
+specialize Assigned = std.Set(Int);
+struct Issue { let node: Int; let message: String; }
+specialize Issues = std.Vector(Issue);
+
+// IDs refer to one shared AST arena. Bindings map each use to a declaration,
+// including the selected overload, without modifying the source tree.
+struct Instance { let fn: Int; let actual: TypeArgs; }
+specialize Instances = std.Vector(Instance);
+specialize ImportsByFile = std.Map(Int, Assigned);
+
+// Specializations share the template AST but never share substitutions.
+struct RecordLayout { let body: Int; let args: TypeArgs; }
+specialize RecordLayouts = std.Map(Int, RecordLayout);
+specialize Qualifiers = std.Map(String, Assigned);
+struct ReflectedRule { let kind: String; let fn: Int; }
+specialize ReflectedRules = std.Map(Int, ReflectedRule);
+
+specialize CaptureLayouts = std.Map(Int, Symbols);
+
+// Shared by overload probes and generic instances. A package qualifier
+// is valid only for a direct import in the file containing the use.
+struct Names {
+    let metadata: Assigned;
+    let functions: NodeTypes;
+    let files: NodeTypes;
+    let imports: TypeArgs;
+}
+
+struct Analysis {
+    let captures: CaptureLayouts;
+    let names: Names;
+    let rules: ReflectedRules;
+    let instances: Instances;
+    let imports: ImportsByFile;
+    let policies: Assigned;
+    let tree: AstTree;
+    let types: NodeTypes;
+    let bindings: NodeRefs;
+    let functions: Symbols;
+    let records: Symbols;
+    let layouts: RecordLayouts;
+    let constants: Symbols;
+    let issues: Issues;
+}
+
+func analysis(tree: AstTree) -> Analysis {
+    return Analysis(makeCaptureLayouts(), Names(makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
+}
