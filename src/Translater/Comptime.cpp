@@ -52,6 +52,16 @@ Value arithmetic(BinaryOp op, const Type& type, Value left, Value right) {
     uint64_t u = a, v = b;
     auto& t = dynamic_cast<const IntegerType&>(type);
     switch (op) {
+    case BinaryOp::Power: {
+        if (t.isSigned && b < 0) fail("negative integer exponent");
+        // Unsigned products preserve the low t.bits even on overflow.
+        uint64_t result = 1;
+        for (; v; v >>= 1) {
+            if (v & 1) result *= u;
+            u *= u;
+        }
+        return narrow(result, t);
+    }
     case BinaryOp::Add: return narrow(u + v, t);
     case BinaryOp::Subtract: return narrow(u - v, t);
     case BinaryOp::Multiply: return narrow(u * v, t);

@@ -171,3 +171,212 @@ struct IRBinaryInfo {
 func irBinary(n: IRNode) -> IRBinaryInfo {
     return IRBinaryInfo(n, n.operation, n.left, n.right);
 }
+
+func foldIRInt(n: IRNode) -> IRNode {
+    return evalIRInt(n, n.newFrame);
+}
+
+func evalIRInt(n: IRNode, env: IRFrame) -> IRNode {
+    if (!n.hasType || !sameType(n.type, Int)) {
+        return syntaxError("foldIRInt expects an Int expression");
+    }
+    return evalIRScalar(n, env);
+}
+
+func evalIRScalar(n: IRNode, env: IRFrame) -> IRNode {
+    if (!sameType(n.type, Int) && !sameType(n.type, Bool)) {
+        return syntaxError("Expected an Int or Bool expression");
+    }
+    if (n.kind == "IntegerConstant" || n.kind == "BoolConstant") { return n; }
+    if (n.kind == "AssignExpr") { return execIRExpression(n, env); }
+    if (n.kind == "PostfixExpr") {
+        let old = env.readIR(n[0]);
+        if (n.op == "++") {
+            let stored = env.writeIR(n[0], irConstant(old.value + 1));
+        } else {
+            let stored = env.writeIR(n[0], irConstant(old.value - 1));
+        }
+        return old;
+    }
+    if (n.kind == "LoadExpr") { return env.readIR(n[0]); }
+    if (n.kind == "DirectCallExpr") {
+        return invokeIRScalar(irFunction(n.callee), irCall(n), env);
+    }
+    if (sameType(n.type, Bool)) { return evalIRPredicate(n, env); }
+    if (n.kind == "UnaryExpr") {
+        let v = evalIRInt(n[0], env).value;
+        if (n.op == "-") { return irConstant(-v); }
+        if (n.op == "~") { return irConstant(~v); }
+    }
+    if (n.kind != "BinaryExpr") {
+        return syntaxError("Unsupported foldIRInt node: " + n.kind);
+    }
+    let left = evalIRScalar(n[0], env);
+    let right = evalIRScalar(n[1], env);
+    let a = left.value;
+    let b = right.value;
+    let op = n.op;
+    if (op == "+") { return irConstant(a + b); }
+    if (op == "-") { return irConstant(a - b); }
+    if (op == "*") { return irConstant(a * b); }
+    if (op == "/") { return irConstant(a / b); }
+    if (op == "%") { return irConstant(a % b); }
+    if (op == "&") { return irConstant(a & b); }
+    if (op == "|") { return irConstant(a | b); }
+    if (op == "^") { return irConstant(a ^ b); }
+    if (op == "<<") { return irConstant(a << b); }
+    if (op == ">>") { return irConstant(a >> b); }
+    // Power is an optional syntax extension, so use core operators here.
+    if (op == "**") {
+        if (b < 0) { return syntaxError("negative integer exponent"); }
+        let result = 1;
+        while (b > 0) {
+            if ((b & 1) != 0) { result = result * a; }
+            a = a * a;
+            b = b >> 1;
+        }
+        return irConstant(result);
+    }
+    return syntaxError("Unsupported foldIRInt operator: " + op);
+}
+
+func foldIRCondition(n: IRNode) -> IRNode {
+    return evalIRCondition(n, n.newFrame);
+}
+
+func evalIRCondition(n: IRNode, env: IRFrame) -> IRNode {
+    if (!sameType(n.type, Bool)) { return syntaxError("Expected a Bool expression"); }
+    return evalIRScalar(n, env);
+}
+
+func evalIRPredicate(n: IRNode, env: IRFrame) -> IRNode {
+    if (n.kind == "LogicalExpr") {
+        let lhs = evalIRCondition(n[0], env);
+        if (lhs.value == (n.op == "||")) { return lhs; }
+        return evalIRCondition(n[1], env);
+    }
+    if (n.kind == "UnaryExpr") {
+        if (n.op != "!") { return syntaxError("Expected logical negation"); }
+        let operand = evalIRCondition(n[0], env);
+        return irConstant(!operand.value);
+    }
+    if (n.kind != "CompareExpr") {
+        return syntaxError("Unsupported Bool expression");
+    }
+    let left = evalIRScalar(n[0], env);
+    let right = evalIRScalar(n[1], env);
+    let a = left.value;
+    let b = right.value;
+    let op = n.op;
+    if (op == "==") { return irConstant(a == b); }
+    if (op == "!=") { return irConstant(a != b); }
+    if (op == "<") { return irConstant(a < b); }
+    if (op == "<=") { return irConstant(a <= b); }
+    if (op == ">") { return irConstant(a > b); }
+    if (op == ">=") { return irConstant(a >= b); }
+    return syntaxError("Unsupported IR comparison");
+}
+
+// The payload is a constant on return and the jump node on break/continue.
+struct IRFlow {
+    let action: String;
+    let payload: IRNode;
+}
+
+// Statement assignments may have Void type. Discard the result after the write.
+func execIRExpression(expr: IRNode, env: IRFrame) -> IRNode {
+    if (expr.kind == "AssignExpr") {
+        let value = evalIRScalar(expr[1], env);
+        return env.writeIR(expr[0], value);
+    }
+    return evalIRScalar(expr, env);
+}
+
+func execIRLoop(loop: IRNode, env: IRFrame) -> IRFlow {
+    let counted = loop.kind == "ForStmt";
+    let testIndex = 0;
+    let bodyIndex = 1;
+    if (counted) {
+        let init = execIRStmt(loop[0], env);
+        if (init.action != "next") { return init; }
+        testIndex = 1;
+        bodyIndex = 3;
+    }
+    let mode = loop.test;
+    while (true) {
+        if (mode == "While") {
+            let before = evalIRCondition(loop[testIndex], env);
+            if (!before.value) { break; }
+        }
+        let flow = execIRStmt(loop[bodyIndex], env);
+        if (flow.action == "return") { return flow; }
+        if (flow.action != "next") {
+            if (!flow.payload.sameBinding(loop)) { return flow; }
+            if (flow.action == "break") { break; }
+        }
+        // A continue still runs the for step or the post-test.
+        if (counted) { let step = execIRExpression(loop[2], env); }
+        if (mode != "While") {
+            let after = evalIRCondition(loop[testIndex], env);
+            if (after.value == (mode == "DoUntil")) { break; }
+        }
+    }
+    return IRFlow("next", loop);
+}
+
+func execIRStmt(stmt: IRNode, env: IRFrame) -> IRFlow {
+    let kind = stmt.kind;
+    if (kind == "BlockStmt") {
+        let count = stmt.childCount;
+        for (let i = 0; i < count; i++) {
+            let flow = execIRStmt(stmt[i], env);
+            if (flow.action != "next") { return flow; }
+        }
+        return IRFlow("next", stmt);
+    }
+    if (kind == "ReturnStmt") {
+        if (stmt.childCount != 1 || !stmt.hasResult) { return syntaxError("Expected a scalar return without cleanup"); }
+        return IRFlow("return", evalIRScalar(stmt[0], env));
+    }
+    if (kind == "VariableDeclStmt") {
+        if (!sameType(stmt.type, Int) && !sameType(stmt.type, Bool)) {
+            return syntaxError("Expected an Int or Bool local");
+        }
+        if (stmt.childCount == 0) { return IRFlow("next", env.declareIR(stmt)); }
+        let value = evalIRScalar(stmt[0], env);
+        return IRFlow("next", env.writeIR(stmt, value));
+    }
+    if (kind == "ExprStmt") { return IRFlow("next", execIRExpression(stmt[0], env)); }
+    if (kind == "IfStmt") {
+        let condition = evalIRCondition(stmt[0], env);
+        if (condition.value) { return execIRStmt(stmt[1], env); }
+        if (stmt.childCount == 3) { return execIRStmt(stmt[2], env); }
+        return IRFlow("next", stmt);
+    }
+    if (kind == "ForStmt" || kind == "WhileStmt") { return execIRLoop(stmt, env); }
+    if (kind == "BreakStmt" && stmt.childCount == 0) { return IRFlow("break", stmt); }
+    if (kind == "ContinueStmt" && stmt.childCount == 0) { return IRFlow("continue", stmt); }
+    return syntaxError("Unsupported foldIRCallInt statement: " + kind);
+}
+
+func foldIRCallInt(fn: IRFunctionInfo, call: IRCallInfo) -> IRNode {
+    if (!sameType(fn.result, Int)) { return syntaxError("Expected an Int function"); }
+    return invokeIRScalar(fn, call, call.node.newFrame);
+}
+
+func invokeIRScalar(fn: IRFunctionInfo, call: IRCallInfo, caller: IRFrame) -> IRNode {
+    if (call.node.kind != "DirectCallExpr" || !call.node.sameBinding(fn.node)) {
+        return syntaxError("IR call target does not match function");
+    }
+    if ((!sameType(fn.result, Int) && !sameType(fn.result, Bool)) || fn.parameterCount != call.argumentCount) {
+        return syntaxError("Expected an Int or Bool function with matching arguments");
+    }
+    let env = fn.node.newFrame;
+    for (let i = 0; i < fn.parameterCount; i++) {
+        let arg = evalIRScalar(irArgument(call, i), caller);
+        let bound = env.bindIR(i, arg);
+    }
+    let result = execIRStmt(irBody(fn), env);
+    if (result.action == "return") { return result.payload; }
+    return syntaxError("Expected a scalar return");
+}

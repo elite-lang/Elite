@@ -11,6 +11,9 @@ echo $?
 | --- | --- | --- |
 | 类型计算 | [从字段类型生成矩阵](comptime/types/main.e) · [生成结构体](comptime/projection/main.e) · [循环筛选并重命名字段](comptime/columns/main.e) | 返回 42 |
 | 编译期计算 | [构造和读取定长数组](comptime/main.e) · [生成结构体和数组](comptime/records/main.e) | 各返回 42 |
+| 编译期求值 | [用 Elite 递归折叠整数 IR](compiler/fold.e) | 返回 42 |
+| 编译期求值 | [用 Elite 求值带局部变量和分支的调用](compiler/fold_call.e) | 返回 42 |
+| 编译期求值 | [用独立调用帧执行循环和嵌套调用](compiler/fold_loop.e) | 返回 42 |
 | 已绑定代码 | [核对调用目标并替换副本中的实参](compiler/typed.e) | 返回 42 |
 | 代码描述 | [检查函数、表达式和字段](compiler/inspect.e) | 返回 42 |
 | 基础语法 | [循环求和](basics/sum.e) · [切片](basics/slices.e) · [变体](basics/variant.e) | 各返回 42 |

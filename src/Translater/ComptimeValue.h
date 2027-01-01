@@ -13,7 +13,18 @@ struct Generation;
 
 namespace CT {
 // An arena-borrowed, immutable handle. Distinct from a residual value.
-struct Node { const IR::IRNode* value; };
+struct Node {
+    const IR::IRNode* value;
+    // Keep lookup in the inspected module even inside an imported generator.
+    std::function<const IR::FunctionDecl&(const IR::FunctionSymbol&)> resolve = {};
+};
+
+// A frame is shared by statement helpers within one interpreted invocation.
+struct IRFrame {
+    const IR::FunctionDecl* function;
+    std::map<const IR::VariableSymbol*, const IR::ConstantExpr*> slots;
+};
+using FrameRef = std::shared_ptr<IRFrame>;
 
 struct Syntax {
     AST::Syntax fragment;
@@ -58,7 +69,7 @@ using Storage = std::shared_ptr<Aggregate>;
 // The interpreter uses native scalars while evaluating arithmetic.
 using Value = std::variant<std::monostate, int64_t, double, bool, std::string,
                            const IR::Type*, Syntax, const IR::FunctionSymbol*,
-                           Fields, Field, Node, Storage, const IR::ValueExpr*, ConstraintValue, ConstraintList>;
+                           Fields, Field, Node, FrameRef, Storage, const IR::ValueExpr*, ConstraintValue, ConstraintList>;
 
 // A binding owns a value, including the permission to rebind it. Copies
 // made by quote retain the old value even after the original is assigned.
