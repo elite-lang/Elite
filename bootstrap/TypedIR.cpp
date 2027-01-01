@@ -254,9 +254,15 @@ const char* elite_ir_op(const IRNode* node) {
     if (dynamic_cast<const NullConstant*>(node) && pointer(value->type)) return "null";
     if (auto* call = dynamic_cast<const IndirectCallExpr*>(node))
         return call->signature.convention == Convention::CPointer ? "indirect" : "unsupported";
-    if (auto* cast = dynamic_cast<const ConversionExpr*>(node); cast && cast->operation == Conversion::Numeric &&
-        (i32(cast->type) || i64(cast->type)) && (i32(cast->operand.type) || i64(cast->operand.type)))
-        return "signedCast";
+    if (auto* cast = dynamic_cast<const ConversionExpr*>(node)) {
+        auto* from = dynamic_cast<const PointerType*>(&cast->operand.type);
+        auto* to = dynamic_cast<const PointerType*>(&cast->type);
+        if (cast->operation == Conversion::Upcast && from && to && from->writable &&
+            !to->writable && &from->element == &to->element) return "readonlyPointer";
+        if (cast->operation == Conversion::Numeric &&
+            (i32(cast->type) || i64(cast->type)) && (i32(cast->operand.type) || i64(cast->operand.type)))
+            return "signedCast";
+    }
     if (dynamic_cast<const IntegerConstant*>(node)) return "integer";
     if (dynamic_cast<const LoadExpr*>(node)) return "read";
     if (auto* block = dynamic_cast<const BlockExpr*>(node))

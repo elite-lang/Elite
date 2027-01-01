@@ -245,6 +245,36 @@ func main() -> Int {
     return apply(t);
 }
 ]=])
+check_program(readonly_pointer 42 [=[
+struct Pair { let x: Int; let y: Int; }
+const base = Pair(20, 21);
+func read(p: *const Int) -> Int { return *p; }
+func readPair(p: *const Pair) -> Int { return p.x + p.y; }
+func main() -> Int {
+    let value = base;
+    const offset = 1;
+    let fixed: const Int = offset;
+    let pointer: *const Pair = &value;
+    return read(&value.x) + read(&fixed) + readPair(pointer) - base.x;
+}
+]=])
+foreach(case IN ITEMS const_local const_pointee)
+    if(case STREQUAL "const_local")
+        set(source "func main() -> Int { let x: const Int = 1; x = 2; return x; }")
+    else()
+        set(source "func main() -> Int { let x = 1; let p: *const Int = &x; *p = 2; return x; }")
+    endif()
+    set(path "${work}/${case}.e")
+    file(WRITE "${path}" "${source}\n")
+    execute_process(COMMAND "${ELITE}" --check "${path}" RESULT_VARIABLE reference ERROR_VARIABLE reference_error)
+    execute_process(COMMAND "${GEN}" "${path}" RESULT_VARIABLE generated
+        OUTPUT_VARIABLE generated_output ERROR_VARIABLE generated_error)
+    if(NOT "${reference}" STREQUAL "1" OR NOT "${generated}" STREQUAL "1" OR
+       NOT "${generated_output}" STREQUAL "" OR NOT reference_error MATCHES "Invalid assignment" OR
+       NOT generated_error MATCHES "Invalid assignment")
+        message(FATAL_ERROR "${case}: const mutation was not rejected by both compilers")
+    endif()
+endforeach()
 file(READ "${work}/pointer_callback.ll" callback_ir)
 if(NOT callback_ir MATCHES "call i32 %" OR NOT callback_ir MATCHES "call void @llvm.trap")
     message(FATAL_ERROR "Expected a guarded indirect call")

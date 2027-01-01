@@ -418,6 +418,7 @@ struct Handle { let value: *Void; }
     if (op == "address") { return addressOf(e, elite_ir_place(node)); }
     if (op == "function") { return LLVMGetNamedFunction(e.module, elite_ir_name(node)); }
     if (op == "null") { return LLVMConstNull(LLVMPointerTypeInContext(e.ctx, 0)); }
+    if (op == "readonlyPointer") { return emitValue(e, elite_ir_operand(node, 0)); }
     if (op == "allocate") {
         let ty = storageType(e.ctx, elite_ir_allocated_type(node));
         if (ty == null) { return null; }
