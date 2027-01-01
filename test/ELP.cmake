@@ -620,6 +620,40 @@ elite(1 --check client/eval_zero.e)
 if(NOT log MATCHES "ir.elp" OR NOT log MATCHES "division by zero")
     message(FATAL_ERROR "Expected a diagnostic from the packaged Elite evaluator: ${log}")
 endif()
+# Compare the same expressions with and without the bootstrap evaluator.
+set(division_cases [=[func small() -> Int8 { return eval(Int8(-128) / Int8(3)); }
+func neg() -> Int { return eval(-127 % 3); }
+func large() -> UInt64 { return eval(UInt64(18446744073709551615) / UInt64(3)); }
+func main() -> Int { return eval(127 / 3); }
+func top() -> UInt64 { return eval(UInt64(18446744073709551615) / UInt64(1)); }
+func min() -> Int64 { return eval(Int64(-9223372036854775808) / Int64(1)); }
+func high() -> UInt64 { return eval(UInt64(18446744073709551615) % UInt64(9223372036854775808)); }
+func fraction() -> Float64 { return eval(7.0 / 2.0); }
+func negativeDivisor() -> Int16 { return eval(Int16(123) / Int16(-4)); }
+func bothNegative() -> Int32 { return eval(-123 / -4); }
+func smallDividend() -> Int32 { return eval(-3 % -7); }
+func byMinusOne() -> Int32 { return eval(-42 / -1); }
+func highQuotient() -> UInt64 { return eval(UInt64(18446744073709551615) / UInt64(2)); }
+]=])
+file(WRITE "${work}/client/div_host.e" "${division_cases}")
+file(WRITE "${work}/client/div_elite.e" "import library.compiler.evaluator;
+${division_cases}")
+foreach(engine host elite)
+    elite(0 --emit-ir client/div_${engine}.e)
+    string(REGEX MATCHALL "(Integer|Float)Constant : [A-Za-z0-9]+ [-0-9.]+" values_${engine} "${log}")
+endforeach()
+list(LENGTH values_host division_count)
+if(NOT division_count EQUAL 13 OR NOT values_host STREQUAL values_elite)
+    message(FATAL_ERROR "Division mismatch: ${values_host} vs ${values_elite}")
+endif()
+foreach(expr "Int8(-128) % Int8(-1)" "Int64(-9223372036854775808) / Int64(-1)")
+    file(WRITE "${work}/client/div_overflow.e"
+        "import library.compiler.evaluator; func main() -> Int { return Int(eval(${expr})); }")
+    elite(1 --check client/div_overflow.e)
+    if(NOT log MATCHES "ir.elp" OR NOT log MATCHES "signed division overflow")
+        message(FATAL_ERROR "Expected Elite signed overflow for ${expr}: ${log}")
+    endif()
+endforeach()
 configure_file("${root}/examples/compiler/eval_aggregate.e" "${work}/client/eval_aggregate.e" COPYONLY)
 elite(0 --emit-ir client/eval_aggregate.e)
 if(NOT log MATCHES "ConstructExpr : Scores" OR NOT log MATCHES "IntegerConstant : Int32 21"

@@ -401,6 +401,52 @@ func evalIRValue(n: IRNode, env: IRFrame) -> IRNode {
     return evalIRBinary(n, left, right);
 }
 
+// Divide unsigned magnitudes with shifts and subtraction. Negating after
+// widening keeps the magnitude of the most negative signed value representable.
+func divideIRInt(left: IRNode, right: IRNode, remainder: Bool) -> IRNode {
+    let T = left.type;
+    let a = left.value;
+    let b = right.value;
+    if (b == T(0)) { return syntaxError("division by zero"); }
+    let negativeA = a < T(0);
+    let negativeB = b < T(0);
+    let rest = UInt64(a);
+    let divisor = UInt64(b);
+    if (negativeA) { rest = UInt64(0) - rest; }
+    if (negativeB) { divisor = UInt64(0) - divisor; }
+    if (negativeA && negativeB && divisor == UInt64(1)) {
+        let limit = UInt64(1) << UInt64(bitWidth(T) - 1);
+        if (rest == limit) { return syntaxError("signed division overflow"); }
+    }
+
+    let quotient = UInt64(0);
+    if (divisor == UInt64(1)) {
+        quotient = rest;
+        rest = UInt64(0);
+    } else if (rest >= divisor) {
+        let bit = UInt64(1);
+        // Test before doubling so even UInt64.max cannot wrap the divisor.
+        while (divisor <= (rest >> UInt64(1))) {
+            divisor = divisor << UInt64(1);
+            bit = bit << UInt64(1);
+        }
+        while (bit != UInt64(0)) {
+            if (rest >= divisor) {
+                rest = rest - divisor;
+                quotient = quotient | bit;
+            }
+            divisor = divisor >> UInt64(1);
+            bit = bit >> UInt64(1);
+        }
+    }
+    if (remainder) {
+        if (negativeA) { rest = UInt64(0) - rest; }
+        return irConstant(T(rest));
+    }
+    if (negativeA != negativeB) { quotient = UInt64(0) - quotient; }
+    return irConstant(T(quotient));
+}
+
 func evalIRBinary(n: IRNode, left: IRNode, right: IRNode) -> IRNode {
     let T = n.type;
     let a = left.value;
@@ -409,8 +455,10 @@ func evalIRBinary(n: IRNode, left: IRNode, right: IRNode) -> IRNode {
     if (op == "+") { return irConstant(a + b); }
     if (op == "-") { return irConstant(a - b); }
     if (op == "*") { return irConstant(a * b); }
-    if (op == "/") { return irConstant(a / b); }
-    if (op == "%") { return irConstant(a % b); }
+    if (op == "/" || op == "%") {
+        if (isInteger(T)) { return divideIRInt(left, right, op == "%"); }
+        return irConstant(a / b);
+    }
     if (op == "&") { return irConstant(a & b); }
     if (op == "|") { return irConstant(a | b); }
     if (op == "^") { return irConstant(a ^ b); }
