@@ -167,6 +167,7 @@ private:
     bool matchesMeta(AST::TypeExpr, const Meta&);
     const IR::Type& reflectionTarget(AST::Expr);
     std::optional<Meta> reflect(AST::Expr);
+    const IR::FunctionDecl& resolveBody(const IR::FunctionSymbol&, bool);
     CT::Node irFunction(AST::Expr);
     CT::Node irChild(CT::Node, size_t);
     Meta irProperty(CT::Node, const std::string&);
@@ -225,6 +226,7 @@ private:
     void declareType(AST::Decl);
     const IR::ValueExpr* enumValue(AST::MemberExpr);
     const IR::ValueExpr& operatorCall(const std::string&, const std::vector<AST::Expr>&, IR::Values);
+    static const std::map<std::string, IR::BinaryOp> arithmetic;
     const IR::ValueExpr& binary(AST::Expr);
     const IR::Module& lowerModule(const std::vector<AST::Decl>&);
     void prescan(AST::Decl);

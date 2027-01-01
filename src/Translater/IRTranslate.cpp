@@ -392,7 +392,7 @@ bool Translation::metadata(A::TypeExpr annotation) const {
     if (annotation.is<A::ArrayType>()) return metadata(annotation.as<A::ArrayType>().element());
     if (!annotation.is<A::NamedType>()) return false;
     auto name = annotation.as<A::NamedType>().name();
-    return constraintType(annotation) || constraintType(annotation, true) || name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" || name == "IRNode" ||
+    return constraintType(annotation) || constraintType(annotation, true) || name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" || name == "IRNode" || name == "IRFrame" ||
            run.metaRecords.contains(name);
 }
 
@@ -482,7 +482,8 @@ bool Translation::matchesMeta(A::TypeExpr annotation, const Meta& value) {
         auto it = run.metaRecords.find(name);
         return it != run.metaRecords.end() && (*pack)->record == it->second.node();
     }
-    return (std::holds_alternative<CT::Node>(value) && name == "IRNode") ||
+    return (std::holds_alternative<CT::FrameRef>(value) && name == "IRFrame") ||
+           (std::holds_alternative<CT::Node>(value) && name == "IRNode") ||
            (std::holds_alternative<const I::Type*>(value) && name == "Type") ||
            (std::holds_alternative<SyntaxValue>(value) && name == "Syntax") ||
            (std::holds_alternative<Field>(value) && name == "Field") ||
@@ -1524,7 +1525,9 @@ CT::Node Translation::irFunction(A::Expr target) {
     }
     if (!decl) throw std::invalid_argument("No runtime IR for " + symbol->name);
     I::verify(*decl);
-    return {decl};
+    return {decl, [owner](const I::FunctionSymbol& fn) -> const I::FunctionDecl& {
+        return Translation(*owner).resolveBody(fn, false);
+    }};
 }
 
 const I::ValueExpr* Translation::runtimeConstant(const Meta& value) {
@@ -1540,35 +1543,41 @@ const I::ValueExpr& Translation::fold(const I::ValueExpr& expr, bool staged) {
     throw std::invalid_argument("Compile-time result has no runtime layout");
 }
 
+const I::FunctionDecl& Translation::resolveBody(const I::FunctionSymbol& fn, bool interpretingCall) {
+    if (auto it = run.definitions.find(&fn); it != run.definitions.end()) {
+        if (!it->second) throw std::invalid_argument("Cyclic compile-time dependency: " + fn.name);
+        return *it->second;
+    }
+    Run* owner = &run;
+    // Nested compile-time calls can reach private dependencies of a
+    // direct import. Follow symbol ownership without exporting their names.
+    std::set<Run*> visited;
+    auto findOwner = [&](auto& visit, const Imports& imports) -> Run* {
+        for (auto& [path, dep] : imports.units) {
+            if (dep->module == fn.owner) return dep;
+            if (visited.insert(dep).second)
+                if (auto found = visit(visit, dep->fileImports)) return found;
+        }
+        return nullptr;
+    };
+    if (auto found = findOwner(findOwner, visible)) owner = found;
+    if (auto found = owner->definitions.find(&fn); found != owner->definitions.end()) {
+        if (!found->second) throw std::invalid_argument("Cyclic compile-time dependency: " + fn.name);
+        return *found->second;
+    }
+    if (auto it = owner->sources.find(&fn); it != owner->sources.end()) {
+        Translation compiler(*owner);
+        compiler.interpreting = interpretingCall;
+        return *compiler.define(it->second, fn);
+    }
+    throw std::invalid_argument("No compile-time body for " + fn.name);
+}
+
 Translation::Meta Translation::interpret(const I::ValueExpr& expr, bool staged) {
     if ((expr.type.kind == I::TypeKind::Struct || expr.type.kind == I::TypeKind::Array) && managed(expr.type))
         throw std::invalid_argument("Compile-time result requires runtime lifecycle handlers");
     auto result = evaluateValue(expr, [&](const I::FunctionSymbol& fn) -> const I::FunctionDecl& {
-        if (auto it = run.definitions.find(&fn); it != run.definitions.end()) {
-            if (!it->second) throw std::invalid_argument("Cyclic compile-time dependency: " + fn.name);
-            return *it->second;
-        }
-        Run* owner = &run;
-        // Nested compile-time calls can reach private dependencies of a
-        // direct import. Follow symbol ownership without exporting their names.
-        std::set<Run*> visited;
-        auto findOwner = [&](auto& visit, const Imports& imports) -> Run* {
-            for (auto& [path, dep] : imports.units) {
-                if (dep->module == fn.owner) return dep;
-                if (visited.insert(dep).second)
-                    if (auto found = visit(visit, dep->fileImports)) return found;
-            }
-            return nullptr;
-        };
-        if (auto found = findOwner(findOwner, visible)) owner = found;
-        if (auto found = owner->definitions.find(&fn); found != owner->definitions.end() && found->second)
-            return *found->second;
-        if (auto it = owner->sources.find(&fn); it != owner->sources.end()) {
-            Translation compiler(*owner);
-            compiler.interpreting = true;
-            return *compiler.define(it->second, fn);
-        }
-        throw std::invalid_argument("No compile-time body for " + fn.name);
+        return resolveBody(fn, true);
     }, run.steps, run.depth, staged);
     // Keep aggregates in the evaluator until a runtime expression needs IR.
     if (std::holds_alternative<Pack>(result)) return result;
@@ -1956,7 +1965,7 @@ void Translation::declareType(A::Decl decl) {
     auto name = decl.is<A::EnumDecl>() ? decl.as<A::EnumDecl>().name().name()
                                        : recordName(decl).name();
     if (I::builtinType(builder.types, name) || name == "Type" || name == "Syntax" ||
-        name == "Fn" || name == "CFn" || name == "IRNode" || run.namedTypes.contains(name))
+        name == "Fn" || name == "CFn" || name == "IRNode" || name == "IRFrame" || run.namedTypes.contains(name))
         throw std::invalid_argument("Duplicate type: " + name);
     const auto& symbol = context.create<I::TypeSymbol>(source(decl), name, run.module, run.namespaces.scopes.at(decl.node()));
     if (decl.is<A::EnumDecl>()) {
@@ -4707,13 +4716,14 @@ const I::ValueExpr& Translation::operatorCall(const std::string& op, const std::
     return apply(target, operands, prepared);
 }
 
+const std::map<std::string, I::BinaryOp> Translation::arithmetic = {
+    {"**", I::BinaryOp::Power}, {"+", I::BinaryOp::Add}, {"-", I::BinaryOp::Subtract}, {"*", I::BinaryOp::Multiply},
+    {"/", I::BinaryOp::Divide}, {"%", I::BinaryOp::Remainder}, {"&", I::BinaryOp::BitAnd},
+    {"|", I::BinaryOp::BitOr}, {"^", I::BinaryOp::BitXor}, {"<<", I::BinaryOp::ShiftLeft},
+    {">>", I::BinaryOp::ShiftRight}
+};
+
 const I::ValueExpr& Translation::binary(A::Expr e) {
-    static const std::map<std::string, I::BinaryOp> arithmetic = {
-        {"**", I::BinaryOp::Power}, {"+", I::BinaryOp::Add}, {"-", I::BinaryOp::Subtract}, {"*", I::BinaryOp::Multiply},
-        {"/", I::BinaryOp::Divide}, {"%", I::BinaryOp::Remainder}, {"&", I::BinaryOp::BitAnd},
-        {"|", I::BinaryOp::BitOr}, {"^", I::BinaryOp::BitXor}, {"<<", I::BinaryOp::ShiftLeft},
-        {">>", I::BinaryOp::ShiftRight}
-    };
     static const std::map<std::string, I::CompareOp> comparisons = {
         {"==", I::CompareOp::Equal}, {"!=", I::CompareOp::NotEqual}, {"<", I::CompareOp::Less},
         {"<=", I::CompareOp::LessEqual}, {">", I::CompareOp::Greater}, {">=", I::CompareOp::GreaterEqual}
