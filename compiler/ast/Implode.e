@@ -60,6 +60,7 @@ struct Action { let kind: String; let op: String; }
 }
 
 struct Forest {
+    let fileId: Int;
     let tree: AstTree;
     let table: ParseTable;
     let graph: StackGraph;
@@ -227,7 +228,7 @@ struct Slots { let starts: AstIds; let parts: AstValues; }
             let children = Slots(makeAstIds(), makeAstValues());
             let error = collect(f, a.left, children, depth + 1);
             if (error != "") { return error; }
-            let result = construct(f.tree, label, AstSpan(1, edge.begin, edge.end), children);
+            let result = construct(f.tree, label, AstSpan(f.fileId, edge.begin, edge.end), children);
             if (result.id == 0) { return result.error; }
             slots.parts.push(astChild("", result.id));
         } else {
@@ -238,10 +239,10 @@ struct Slots { let starts: AstIds; let parts: AstValues; }
     return "";
 }
 
-func implodeElite(tree: AstTree, table: ParseTable, parsed: ParseResult, text: String) -> AstResult {
+func implodeElite(tree: AstTree, table: ParseTable, parsed: ParseResult, text: String, fileId: Int) -> AstResult {
     if (!parsed.accepted || ambiguityOffset(parsed) >= 0) { return AstResult(0, "expected a unique parse"); }
     let output = Slots(makeAstIds(), makeAstValues());
-    let error = collect(Forest(tree, table, parsed.graph, view(text)), parsed.root, output, 0);
+    let error = collect(Forest(fileId, tree, table, parsed.graph, view(text)), parsed.root, output, 0);
     if (error != "") { return AstResult(0, error); }
     let root = output.parts.getOr(0, astChild("", 0)).child;
     if (output.parts.size() != 1 || astNode(tree, root).kind != "Program") {

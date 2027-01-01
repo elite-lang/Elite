@@ -1,6 +1,6 @@
 # Elite 自举编译器
 
-自举驱动可以枚举源码、定位区间、解析包依赖、读取 SDF3 文法、运行 SGLR 并输出 Elite AST。可按[自举计划](../doc/design/bootstrap.md#roadmap)验收各阶段。类型检查、编译期执行和生成机器码仍依赖 Stage 0。
+自举驱动可以枚举源码、定位区间、解析包依赖、读取 SDF3 文法、运行 SGLR 并输出 Elite AST。可按[自举计划](../doc/design/bootstrap.md#roadmap)验收各阶段。自举端可独立检查部分源码的类型。完整类型检查、编译期执行和生成机器码仍依赖 Stage 0。
 
 ## 构建与运行
 
@@ -14,11 +14,15 @@ build/bin/elite-bootstrap --deps compiler
 build/bin/elite-bootstrap --sdf src/Parser/Elite.sdf3
 build/bin/elite-bootstrap --parse src/Parser/Elite.sdf3 compiler/main.e
 build/bin/elite-bootstrap --ast src/Parser/Elite.sdf3 compiler/main.e
+build/bin/elite-bootstrap --check src/Parser/Elite.sdf3 compiler/sema/Types.e
+build/bin/elite-bootstrap --types src/Parser/Elite.sdf3 compiler/sema/Types.e
 build/bin/elite-bootstrap --locate compiler/main.e 0
 build/bin/elite-bootstrap --span compiler/main.e 0 6
 cmake --build build --target sdf_reference
 ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 ```
+
+--check 按依赖顺序收集声明并检查函数体，成功时输出 checked。--types 还会列出声明的位置和类型。语义检查支持源码包、内置推导规则、重载、部分泛型和确定赋值分析，尚不能检查嵌入式标准库、ELP 模块及自定义推导规则。
 
 已有可用的 Stage 0 时，可以直接执行 `elite --build compiler -o elite-bootstrap`，也可以用 `elite --run compiler -- --version` 快速调试。要验证外部种子，在单独的 CMake 构建目录配置时追加 `-DELITE_BOOTSTRAP_SEED=/absolute/path/to/elite`，再构建 `elite_bootstrap`。该编译器须能访问配套运行库、LLVM 工具和系统链接器。
 

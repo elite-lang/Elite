@@ -1,3 +1,4 @@
+import compiler.sema.Project;
 import compiler.ast;
 import compiler.parser;
 import compiler.grammar;
@@ -8,7 +9,7 @@ import std.process;
 import std.strings;
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --ast <grammar> <file>";
+    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --ast <grammar> <file> | --check <grammar> <entry> | --types <grammar> <entry>";
 }
 
 @private func failure(path: String, message: String) -> Int {
@@ -55,11 +56,12 @@ import std.strings;
     return 0;
 }
 
-@private func parseFile(grammarPath: String, path: String, showTree: Bool) -> Int {
+@private func parseFile(grammarPath: String, path: String, cmd: String) -> Int {
     let grammar = loadSource(grammarPath);
     if (!grammar.ok) { return failure(grammarPath, "cannot read grammar"); }
     let table = compileGrammar(grammar);
     if (table.rules.size() == 0) { return failure(grammarPath, "invalid or unsupported grammar"); }
+    if (cmd == "--check" || cmd == "--types") { return analyzeEntry(table, grammarPath, path, cmd == "--types"); }
     let file = loadSource(path);
     if (!file.ok) { return failure(path, "cannot read source"); }
     let parsed = parseBytes(table, file.text);
@@ -70,9 +72,9 @@ import std.strings;
     if (conflict >= 0) {
         return failure(formatLocation(file, locate(file, conflict)), "ambiguous input");
     }
-    if (showTree) {
+    if (cmd == "--ast") {
         let tree = astTree();
-        let result = implodeElite(tree, table, parsed, file.text);
+        let result = implodeElite(tree, table, parsed, file.text, 1);
         if (result.id == 0) { return failure(path, result.error); }
         let output = astPrint(tree, result.id);
         if (output == "" || !println(output)) { return 1; }
@@ -114,8 +116,8 @@ func runDriver() -> Int {
         return 0;
     }
     if (count == 2 && cmd == "--sources") { return sources(argument(1).text); }
-    if (count == 3 && (cmd == "--parse" || cmd == "--ast")) {
-        return parseFile(argument(1).text, argument(2).text, cmd == "--ast");
+    if (count == 3 && (cmd == "--parse" || cmd == "--ast" || cmd == "--check" || cmd == "--types")) {
+        return parseFile(argument(1).text, argument(2).text, cmd);
     }
     if (count == 3 && cmd == "--locate") { return location(argument(1).text, argument(2).text); }
     if (count == 4 && cmd == "--span") {
