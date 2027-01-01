@@ -24,6 +24,21 @@ specialize Instructions = std.Vector(Instruction);
 func intValue(block: Int, literal: Int) -> Instruction {
     return Instruction(block, "int", "Int", literal, -1, makePhiInputs(), makeCallArguments());
 }
+func unaryScalarType(op: String) -> String {
+    if (op == "Not") { return "Bool"; }
+    if (op == "Negate" || op == "Complement") { return "Int"; }
+    return "";
+}
+
+func integerBinary(op: String) -> Bool {
+    return op == "Add" || op == "Subtract" || op == "Multiply" ||
+        op == "Divide" || op == "Remainder" || op == "BitAnd" || op == "BitOr" ||
+        op == "BitXor" || op == "ShiftLeft" || op == "ShiftRight";
+}
+
+func unaryValue(block: Int, op: String, operand: Int) -> Instruction {
+    return Instruction(block, op, unaryScalarType(op), operand, -1, makePhiInputs(), makeCallArguments());
+}
 func binaryValue(block: Int, op: String, kind: String, a: Int, b: Int) -> Instruction {
     return Instruction(block, op, kind, a, b, makePhiInputs(), makeCallArguments());
 }

@@ -93,6 +93,22 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
             else if (op == "Add") { v = x + y; }
             else if (op == "Subtract") { v = x - y; }
             else if (op == "Multiply") { v = x * y; }
+            else if (op == "Negate") { v = -x; }
+            else if (op == "Not") { if (x == 0) { v = 1; } }
+            else if (op == "Complement") { v = ~x; }
+            else if (op == "Divide" || op == "Remainder") {
+                if (y == 0 || (x == (-2147483647 - 1) && y == -1)) { return -1008; }
+                if (op == "Divide") { v = x / y; }
+                else { v = x % y; }
+            }
+            else if (op == "BitAnd") { v = x & y; }
+            else if (op == "BitOr") { v = x | y; }
+            else if (op == "BitXor") { v = x ^ y; }
+            else if (op == "ShiftLeft" || op == "ShiftRight") {
+                if (y < 0 || y >= 32) { return -1008; }
+                if (op == "ShiftLeft") { v = x << y; }
+                else { v = x >> y; }
+            }
             else if (op == "Less") { if (x < y) { v = 1; } }
             else if (op == "Greater") { if (x > y) { v = 1; } }
             else if (op == "Equal") { if (x == y) { v = 1; } }

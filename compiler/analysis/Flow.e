@@ -229,7 +229,15 @@ func flowValueType(kind: String) -> Bool {
         if (inst.kind != "Int" || inst.right != -1) { return "invalid integer"; }
         return "";
     }
-    let arithmetic = inst.op == "Add" || inst.op == "Subtract" || inst.op == "Multiply";
+    let unary = unaryScalarType(inst.op);
+    if (unary != "") {
+        if (inst.right != -1 || inst.kind != unary || types.getOr(inst.left, "") != unary) {
+            return "invalid unary types or operands";
+        }
+        if (!available(blocks, code, inst.left, inst.block, id)) { return "value unavailable at instruction"; }
+        return "";
+    }
+    let arithmetic = integerBinary(inst.op);
     let comparison = inst.op == "Less" || inst.op == "LessEqual" || inst.op == "Equal" ||
         inst.op == "NotEqual" || inst.op == "Greater" || inst.op == "GreaterEqual";
     if (!arithmetic && !comparison) { return "unknown instruction"; }
