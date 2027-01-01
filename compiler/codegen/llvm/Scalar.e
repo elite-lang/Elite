@@ -5,8 +5,13 @@ import compiler.ir.flow;
 import compiler.ir.ssa.Scalar;
 import std.strings;
 
+func scalarFunctionPointer(kind: String) -> Bool {
+    return startsWith(kind, "CFn(") || startsWith(kind, "Fn(");
+}
+
 @private func llvmType(kind: String) -> String {
     if (kind == "Float") { return "double"; }
+    if (startsWith(kind, "Fn(")) { return "{ ptr, ptr }"; }
     if (startsWith(kind, "CFn(")) { return "ptr"; }
     if (startsWith(kind, "*")) { return "ptr"; }
     if (kind == "Int64") { return "i64"; }
@@ -75,7 +80,85 @@ import std.strings;
     return text + ")";
 }
 
-@private func instruction(out: StringBuilder, f: ScalarFlow, id: Int, entry: Int, program: ScalarProgram) -> Bool {
+// A Fn value pairs a thunk address with an immutable snapshot. Each thunk
+// unpacks the leading capture parameters of one lifted function. The SSA
+// verifier has already checked the remaining parameter and result types.
+@private func closureName(owner: Int, id: Int) -> String {
+    return "cl." + toString(owner) + "." + toString(id);
+}
+
+@private func closureThunk(out: StringBuilder, inst: Instruction, name: String, entry: Int, program: ScalarProgram) -> Bool {
+    let index = signatureIndex(program.signatures, inst.left);
+    let sig = program.signatures.getOr(index, ScalarSignature(-1, "", makeSlotTypes()));
+    if (index < 0 || program.externals.getOr(index, "") != "") { return false; }
+    let count = inst.arguments.size();
+    let layout = "%" + name;
+    if (count > 0) {
+        // The first field links all allocations owned by one activation.
+        if (!out.append(layout + " = type { ptr")) { return false; }
+        for (let i = 0; i < count; i++) {
+            let kind = sig.parameters.getOr(i, "");
+            // String literals are module globals and computed strings are interned
+            // by the runtime, so the immutable pointer outlives the snapshot.
+            if (kind != "Int" && kind != "Bool" && kind != "Int64" && kind != "String" &&
+                !startsWith(kind, "Fn(")) { return false; }
+            if (!out.append(", " + llvmType(kind))) { return false; }
+        }
+        if (!out.append(" }\n")) { return false; }
+    }
+    let result = llvmType(sig.result);
+    let escapes = startsWith(sig.result, "Fn(");
+    if (!out.append("define internal " + result + " @" + name + "(ptr %env")) { return false; }
+    if (escapes && !out.append(", ptr %arena")) { return false; }
+    for (let i = count; i < sig.parameters.size(); i++) {
+        if (!out.append(", " + llvmType(sig.parameters.getOr(i, "")) + " %a" + toString(i))) { return false; }
+    }
+    if (!out.append(") {\n")) { return false; }
+    for (let i = 0; i < count; i++) {
+        let n = toString(i);
+        if (!out.append("  %p" + n + " = getelementptr " + layout + ", ptr %env, i32 0, i32 " + toString(i + 1) + "\n" +
+            "  %a" + n + " = load " + llvmType(sig.parameters.getOr(i, "")) + ", ptr %p" + n + "\n")) { return false; }
+    }
+    if (!out.append("  %r = call " + result + " " + symbol(inst.left, entry) + "(")) { return false; }
+    if (escapes && !out.append("ptr %arena")) { return false; }
+    for (let i = 0; i < sig.parameters.size(); i++) {
+        if ((escapes || i > 0) && !out.append(", ")) { return false; }
+        if (!out.append(llvmType(sig.parameters.getOr(i, "")) + " %a" + toString(i))) { return false; }
+    }
+    return out.append(")\n  ret " + result + " %r\n}\n");
+}
+
+@private func closureValue(out: StringBuilder, f: ScalarFlow, inst: Instruction, name: String, dest: String) -> Bool {
+    let env = "null";
+    if (inst.arguments.size() > 0) {
+        env = dest + ".env";
+        if (!out.append("  " + env + " = call ptr @elite.capture(ptr %arena, i64 ptrtoint (ptr getelementptr (%" +
+            name + ", ptr null, i32 1) to i64))\n")) { return false; }
+        for (let i = 0; i < inst.arguments.size(); i++) {
+            let field = env + "." + toString(i);
+            if (!out.append("  " + field + " = getelementptr %" + name + ", ptr " + env + ", i32 0, i32 " + toString(i + 1) + "\n" +
+                "  store " + typed(f, inst.arguments.getOr(i, -1)) + ", ptr " + field + "\n")) { return false; }
+        }
+    }
+    return out.append("  " + dest + " = insertvalue { ptr, ptr } { ptr @" + name + ", ptr null }, ptr " + env + ", 1\n");
+}
+
+// A scalar-returning invocation owns its snapshots. Functions returning Fn
+// allocate in the caller's list, including nested calls, so aliases stay
+// valid through returns and phi nodes without borrowing stack addresses.
+@private func closureRuntime(out: StringBuilder, arrays: Bool) -> Bool {
+    if (!arrays && !out.append("declare ptr @calloc(i64, i64)\ndeclare void @free(ptr)\n")) { return false; }
+    return out.append("define internal ptr @elite.capture(ptr %arena, i64 %size) {\n" +
+        "  %p = call ptr @calloc(i64 1, i64 %size)\n  %ok = icmp ne ptr %p, null\n" +
+        "  br i1 %ok, label %save, label %bad\nbad:\n  call void @llvm.trap()\n  unreachable\n" +
+        "save:\n  %head = load ptr, ptr %arena\n  store ptr %head, ptr %p\n  store ptr %p, ptr %arena\n  ret ptr %p\n}\n" +
+        "define internal void @elite.release(ptr %arena) {\nentry:\n  %head = load ptr, ptr %arena\n  br label %loop\n" +
+        "loop:\n  %p = phi ptr [ %head, %entry ], [ %next, %drop ]\n  %done = icmp eq ptr %p, null\n" +
+        "  br i1 %done, label %end, label %drop\ndrop:\n  %next = load ptr, ptr %p\n" +
+        "  call void @free(ptr %p)\n  br label %loop\nend:\n  ret void\n}\n");
+}
+
+@private func instruction(out: StringBuilder, f: ScalarFlow, id: Int, entry: Int, program: ScalarProgram, owner: Int) -> Bool {
     let inst = f.code.getOr(id, intValue(-1, 0));
     if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool" || inst.op == "string" || inst.op == "int64") { return true; }
     let result = "%v" + toString(id);
@@ -176,6 +259,12 @@ import std.strings;
         }
         return true;
     }
+    if (inst.op == "Closure" && startsWith(inst.kind, "Fn(")) {
+        return closureValue(out, f, inst, closureName(owner, id), result);
+    }
+    let indirectFn = inst.op == "IndirectCall" && startsWith(lhs.kind, "Fn(");
+    if (indirectFn && !out.append("  " + tmp + ".code = extractvalue " + typed(f, inst.left) + ", 0\n" +
+        "  " + tmp + ".env = extractvalue " + typed(f, inst.left) + ", 1\n")) { return false; }
     if (!out.append(dest)) { return false; }
     if (inst.op == "Extract") {
         return out.append("extractvalue " + typed(f, inst.left) + ", " + toString(inst.right) + "\n");
@@ -194,8 +283,9 @@ import std.strings;
         let signature = "";
         if (inst.op == "IndirectCall") {
             let callee = f.code.getOr(inst.left, intValue(-1, 0));
-            if (!startsWith(callee.kind, "CFn(")) { return false; }
+            if (!scalarFunctionPointer(callee.kind)) { return false; }
             target = value(f, inst.left);
+            if (indirectFn) { target = tmp + ".code"; }
         } else {
             let index = signatureIndex(program.signatures, inst.left);
             let external = program.externals.getOr(index, "");
@@ -208,13 +298,19 @@ import std.strings;
                 }
             }
             if (inst.op == "Closure") {
-                if (!startsWith(inst.kind, "CFn(") || inst.arguments.size() != 0) { return false; }
+                if (!scalarFunctionPointer(inst.kind) || inst.arguments.size() != 0) { return false; }
                 return out.append("select i1 true, ptr " + target + ", ptr null\n");
             }
         }
         if (!out.append("call " + llvmType(inst.kind) + " " + signature + target + "(")) { return false; }
+        let returnsFn = startsWith(inst.kind, "Fn(");
+        if (indirectFn && !out.append("ptr " + tmp + ".env")) { return false; }
+        if (returnsFn) {
+            if (indirectFn && !out.append(", ")) { return false; }
+            if (!out.append("ptr %arena")) { return false; }
+        }
         for (let i = 0; i < inst.arguments.size(); i++) {
-            if (i > 0 && !out.append(", ")) { return false; }
+            if ((i > 0 || indirectFn || returnsFn) && !out.append(", ")) { return false; }
             if (!out.append(typed(f, inst.arguments.getOr(i, -1)))) { return false; }
         }
         return out.append(")\n");
@@ -238,14 +334,22 @@ import std.strings;
 specialize BlockValues = std.Vector(FlowQueue);
 
 @private func functionIR(out: StringBuilder, f: ScalarFlow, sig: ScalarSignature, entry: Int, program: ScalarProgram) -> Bool {
-    if (startsWith(sig.result, "Fn(")) { return false; }
+    let returnsFn = startsWith(sig.result, "Fn(");
+    let ownsArena = false;
+    for (let i = 0; i < f.code.size(); i++) {
+        let inst = f.code.getOr(i, intValue(-1, 0));
+        if (!startsWith(inst.kind, "Fn(")) { continue; }
+        if (inst.op == "Closure" && !closureThunk(out, inst, closureName(sig.binding, i), entry, program)) { return false; }
+        if (!returnsFn && (inst.op == "DirectCall" || inst.op == "IndirectCall" ||
+            (inst.op == "Closure" && inst.arguments.size() > 0))) { ownsArena = true; }
+    }
     let linkage = "internal ";
     if (sig.binding == entry) { linkage = ""; }
     if (!out.append("define " + linkage + llvmType(sig.result) + " " + symbol(sig.binding, entry) + "(")) { return false; }
+    if (returnsFn && !out.append("ptr %arena")) { return false; }
     for (let i = 0; i < sig.parameters.size(); i++) {
         let kind = sig.parameters.getOr(i, "");
-        if (startsWith(kind, "Fn(")) { return false; }
-        if (i > 0 && !out.append(", ")) { return false; }
+        if ((returnsFn || i > 0) && !out.append(", ")) { return false; }
         if (!out.append(llvmType(kind) + " %v" + toString(i))) { return false; }
     }
     if (!out.append(") {\n")) { return false; }
@@ -265,6 +369,7 @@ specialize BlockValues = std.Vector(FlowQueue);
         if (!out.append("b" + toString(i) + ":\n")) { return false; }
         // One slot per address-taken local per invocation, including loops.
         if (i == 0) {
+            if (ownsArena && !out.append("  %arena = alloca ptr\n  store ptr null, ptr %arena\n")) { return false; }
             for (let j = 0; j < f.code.size(); j++) {
                 let local = f.code.getOr(j, intValue(-1, 0));
                 if (local.op == "Alloca" && !out.append("  %v" + toString(j) +
@@ -273,9 +378,11 @@ specialize BlockValues = std.Vector(FlowQueue);
         }
         let group = groups.getOr(i, makeFlowQueue());
         for (let j = 0; j < group.size(); j++) {
-            if (!instruction(out, f, group.getOr(j, -1), entry, program)) { return false; }
+            if (!instruction(out, f, group.getOr(j, -1), entry, program, sig.binding)) { return false; }
         }
-        if (!terminator(out, f, f.blocks.getOr(i, jump(noStore(), -1)))) { return false; }
+        let term = f.blocks.getOr(i, jump(noStore(), -1));
+        if (ownsArena && term.op == "return" && !out.append("  call void @elite.release(ptr %arena)\n")) { return false; }
+        if (!terminator(out, f, term)) { return false; }
     }
     return out.append("}\n");
 }
@@ -314,6 +421,7 @@ func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
     if (usesArrays(program)) { out.append(arrayRuntime()); }
     if (!stringGlobals(out, program)) { return ""; }
     let trapUsed = false;
+    let environments = false;
     let sliceUsed = false;
     let indexUsed = false;
     let empty = ScalarSignature(-1, "", makeSlotTypes());
@@ -326,15 +434,22 @@ func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
         }
         for (let j = 0; j < f.code.size(); j++) {
             let item = f.code.getOr(j, intValue(-1, 0));
+            if (startsWith(item.kind, "Fn(") && (item.op == "DirectCall" || item.op == "IndirectCall" ||
+                (item.op == "Closure" && item.arguments.size() > 0))) { environments = true; }
             if (item.op == "Slice") { sliceUsed = true; }
             if (item.op == "Index" || item.op == "ByteAt") { indexUsed = true; }
         }
         let external = program.externals.getOr(i, "");
         if (external != "") {
+            if (startsWith(sig.result, "Fn(")) { return ""; }
+            for (let j = 0; j < sig.parameters.size(); j++) {
+                if (startsWith(sig.parameters.getOr(j, ""), "Fn(")) { return ""; }
+            }
             if (!out.append("declare " + llvmType(sig.result) + " @" + external + cParameters(sig) + "\n")) { return ""; }
         } else if (!functionIR(out, f, sig, entry, program)) { return ""; }
     }
-    if ((trapUsed || sliceUsed || indexUsed) && !usesArrays(program) && !out.append("declare void @llvm.trap()\n")) { return ""; }
+    if (environments && !closureRuntime(out, usesArrays(program))) { return ""; }
+    if ((environments || trapUsed || sliceUsed || indexUsed) && !usesArrays(program) && !out.append("declare void @llvm.trap()\n")) { return ""; }
     if (indexUsed && !out.append("define internal void @elite.bounds(i32 %i, i32 %n) {\n" +
         "  %ok = icmp ult i32 %i, %n\n  br i1 %ok, label %valid, label %bad\n" +
         "bad:\n  call void @llvm.trap()\n  unreachable\nvalid:\n  ret void\n}\n")) { return ""; }

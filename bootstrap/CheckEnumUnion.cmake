@@ -231,3 +231,16 @@ func main()->Int {
     return match p.tags[i++] {Tag.No=>0,Tag.Yes=>i+40};
 }
 ]=] 42)
+
+# Record fields inside a union alias consecutive words. A copied row is independent.
+compare([=[
+struct Row { let x: Int; let y: Int; }
+union Cell { pair: Row; other: Int; }
+func main() -> Int {
+    let c = Cell(pair: Row(7, 9));
+    let copy = c.pair;
+    c.pair.y += 10;
+    c.other = 14;
+    return copy.y + c.pair.x + c.pair.y;
+}
+]=] 42)

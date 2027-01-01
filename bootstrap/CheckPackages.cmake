@@ -42,9 +42,13 @@ function(reject origin message)
 endfunction()
 
 compare("${CMAKE_CURRENT_LIST_DIR}/../compiler")
+compare("${CMAKE_CURRENT_LIST_DIR}/../examples/basics/variant.e" "examples/basics/variant.e\n")
 set(root "${CMAKE_CURRENT_BINARY_DIR}/package graph")
 file(MAKE_DIRECTORY "${root}/app" "${root}/pkg" "${root}/library" "${root}/helper")
 file(WRITE "${root}/.elite-root" "")
+file(WRITE "${root}/syntax.e" "func ordinary() -> Int { return 42; }")
+file(WRITE "${root}/app/main.e" "import syntax; func main() -> Int { return ordinary(); }")
+compare("${root}/app" "syntax.e\napp/main.e\n")
 # Stmt.ImportBare permits a missing semicolon only for an unquoted PATH.
 foreach(bare IN ITEMS "import std.io" "import std.io // trailing comment\n" "import std.io // continued\n ;")
     file(WRITE "${root}/app/main.e" "${bare}")

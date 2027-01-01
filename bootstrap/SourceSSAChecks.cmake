@@ -4,9 +4,14 @@ set(grammar "${root}/src/Parser/Elite.sdf3")
 set(work "${CMAKE_CURRENT_BINARY_DIR}/${suite}")
 file(MAKE_DIRECTORY "${work}/app" "${work}/lib")
 set(path "${work}/app/main.e")
-set(runner "${work}/runner")
-execute_process(COMMAND "${ELITE}" --build "${root}/bootstrap/SourceSSA.e" -o "${runner}"
-                COMMAND_ERROR_IS_FATAL ANY)
+# CTest shares one interpreter build. Standalone script calls can build their own.
+if(SSA_RUNNER)
+    set(runner "${SSA_RUNNER}")
+else()
+    set(runner "${work}/runner")
+    execute_process(COMMAND "${ELITE}" --build "${root}/bootstrap/SourceSSA.e" -o "${runner}"
+                    COMMAND_ERROR_IS_FATAL ANY)
+endif()
 
 # Feed only the standalone driver's output to LLVM. Never pass the source
 # or the Stage 0 reference module to the backend under test.

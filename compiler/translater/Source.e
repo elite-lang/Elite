@@ -98,12 +98,28 @@ struct Projection {
     }
     if (kindOf(t, found) == "UnionDecl") {
         let bytes = a.names.sizes.getOr(found, 0);
-        if (bytes <= 0 || bytes > 4096) { report(a, id, "Unsupported scalar union size"); return ""; }
         let body = childOf(t, found, "body");
         let node = astNode(t, body);
+        let empty = node.count > 0;
         for (let i = 0; i < node.count; i++) {
             let field = astAt(t, body, i).child;
             let member = a.types.getOr(field, "");
+            // A flat row of Int fields occupies consecutive union words.
+            // Empty alternatives contribute no payload and need no reads.
+            let row = typeAt(p.module, p.module.symbols.getOr(field, 0));
+            if (row.kind == "record") {
+                for (let j = 0; j < row.fields.size(); j++) {
+                    let part = row.fields.getOr(j, IRField(0, "", 0));
+                    let leaf = typeAt(p.module, part.ty);
+                    if (leaf.name != "Int") {
+                        report(a, id, "Unsupported union record field: " + part.name);
+                        return "";
+                    }
+                }
+                if (row.fields.size() > 0) { empty = false; }
+                continue;
+            }
+            empty = false;
             let element = arrayElement(member);
             if (element != "") { member = element; }
             if (member == "Bool" || floating(member) ||
@@ -114,6 +130,8 @@ struct Projection {
                 return "";
             }
         }
+        if (empty) { return "Int"; }
+        if (bytes <= 0 || bytes > 4096) { report(a, id, "Unsupported scalar union size"); return ""; }
         if (bytes <= 4) { return "Int"; }
         return "#" + toString((bytes + 3) / 4);
     }
@@ -299,7 +317,18 @@ union DoubleBits { real: Float; raw: Int64; }
     } else if (loc.kind == "field") {
         let parent = place(p, loc.base);
         let ownerInfo = typeAt(p.module, placeAt(p.module, loc.base).ty);
-        if (ownerInfo.kind == "union") { return parent; }
+        if (ownerInfo.kind == "union") {
+            // Alias projections of a record member to the original words,
+            // including when the whole row is subsequently loaded or stored.
+            if (ty.kind == "record") {
+                for (let j = 0; j < ty.fields.size(); j++) {
+                    let part = ty.fields.getOr(j, IRField(0, "", 0));
+                    let word = wordSlot(p, parent, j);
+                    p.fields.put(toString(parent) + "." + toString(part.decl), word);
+                }
+            }
+            return parent;
+        }
         if (!p.memory.contains(toString(parent))) { return fieldSlot(p, parent, loc.decl); }
         emit(p, id, "read", parent);
         let base = placeAt(p.module, loc.base);
@@ -581,7 +610,10 @@ struct ArrayAccess {
     let node = valueAt(p.module, value);
     let element = arrayElement(source);
     let used = 0;
-    if (element != "") {
+    if (fieldInfo.kind == "record") {
+        expression(p, value);
+        used = fieldInfo.fields.size();
+    } else if (element != "") {
         if (node.op != "array") { report(a, id, "Expected union array literal"); return; }
         let bits = elementBits(p, id, element);
         let narrow = narrowBase(p, id, element);
@@ -606,7 +638,9 @@ struct ArrayAccess {
         used = words(storage(p, id, source));
         if (used == 0) { used = 1; }
     }
-    for (let i = used; i < words(ty); i++) { emit(p, id, "int", 0); }
+    let width = words(ty);
+    if (ty == "Int") { width = 1; }
+    for (let i = used; i < width; i++) { emit(p, id, "int", 0); }
 }
 
 @private func allocateArray(p: Projection, v: Value) -> Void {
@@ -796,6 +830,58 @@ struct ArrayPlace {
     }
 }
 
+// The descriptor has two SSA slots keyed by the slice node: an absolute
+// offset and a length. Views never own the backing array.
+@private func checkViewOrder(p: Projection, id: Int, lower: Int, upper: Int) -> Void {
+    emit(p, id, "read", lower);
+    emit(p, id, "read", upper);
+    emit(p, id, "Greater");
+    emit(p, id, "if");
+    emit(p, id, "trap");
+    emit(p, id, "else");
+    emit(p, id, "end");
+}
+
+@private func createView(p: Projection, v: Value) -> Void {
+    let id = v.source;
+    let start = fieldSlot(p, id, 0);
+    let length = fieldSlot(p, id, 1);
+    let end = fieldSlot(p, id, 2);
+    let extent = fieldSlot(p, id, 3);
+    if (v.decl != 0) {
+        emit(p, id, "read", fieldSlot(p, v.decl, 1));
+    } else {
+        let parent = placeAt(p.module, v.place);
+        let array = typeAt(p.module, parent.ty);
+        if (heapArray(array.name)) {
+            emit(p, id, "read", parent.decl);
+            emit(p, id, "int", 0);
+            emit(p, id, "ArrayLoad");
+        } else { emit(p, id, "int", array.extent); }
+    }
+    emit(p, id, "write", extent);
+    expression(p, v.operands.getOr(0, 0));
+    emit(p, id, "write", id);
+    if (v.operands.size() == 1) { emit(p, id, "read", extent); }
+    else { expression(p, v.operands.getOr(1, 0)); }
+    emit(p, id, "write", end);
+    // Check 0 <= lower <= upper <= extent before computing the offset.
+    // Both ends may equal extent, including for an empty array.
+    guardIndex(p, id, 0, "Less");
+    checkViewOrder(p, id, id, end);
+    checkViewOrder(p, id, end, extent);
+    emit(p, id, "read", id);
+    if (v.decl != 0) {
+        emit(p, id, "read", fieldSlot(p, v.decl, 0));
+        emit(p, id, "Add");
+    }
+    emit(p, id, "write", start);
+    emit(p, id, "read", end);
+    emit(p, id, "read", id);
+    emit(p, id, "Subtract");
+    emit(p, id, "write", length);
+}
+
 @private func expression(p: Projection, key: Int, shared: Int = 0, slot: Int = 0) -> Void {
     let a = p.model;
     if (a.issues.size() != 0) { return; }
@@ -813,6 +899,19 @@ struct ArrayPlace {
         for (let i = 0; i < info.extent; i++) {
             if (arrayElement(ty) == "Bool") { emit(p, id, "bool", 0); }
             else { emit(p, id, "int", 0); }
+        }
+        return;
+    }
+    if (op == "viewLength" || op == "viewIndex") {
+        let setup = first;
+        if (op == "viewIndex") { setup = second; }
+        if (setup != 0) { statement(p, setup, 0, 0); }
+        if (op == "viewIndex") { expression(p, first); }
+        emit(p, id, "read", fieldSlot(p, v.decl, 1));
+        if (op == "viewIndex") {
+            emit(p, id, "ArrayCheck");
+            emit(p, id, "read", fieldSlot(p, v.decl, 0));
+            emit(p, id, "Add");
         }
         return;
     }
@@ -1056,6 +1155,7 @@ struct ArrayPlace {
     let kind = v.op;
     let args = v.operands;
     let first = args.getOr(0, 0);
+    if (kind == "view") { createView(p, v); return; }
     if (kind == "match") { lowerMatch(p, v, true, loop, loopBase); return; }
     if (kind == "block") {
         let base = p.actions.size();

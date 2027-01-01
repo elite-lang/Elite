@@ -128,7 +128,7 @@ import std.strings;
     let test = childOf(t, id, "subject");
     let subject = inferExpr(s, test);
     if (subject != "Bool") {
-        if (!enumPatterns(s, id, subject)) { return false; }
+        if (!matchPatterns(s, id, subject)) { return false; }
         let missing = makeAssigned();
         let stops = true;
         let arms = astNode(t, id);
