@@ -142,7 +142,63 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             "child", "children", "withChild", "appendChild", "withoutChild", "instantiate", "rewrite",
             "symbolCount", "symbol", "sameTree", "sortedByName"
         };
-        if (op == "sameBinding" || op == "replacing" || op == "parameterName" || op == "parameterType") {
+        if (op == "readIR" || op == "writeIR" || op == "bindIR" || op == "declareIR") {
+            auto base = object(member.object());
+            auto frame = base ? std::get_if<CT::FrameRef>(&*base) : nullptr;
+            if (!frame) return {};
+            chargeIR();
+            auto args = call.arguments();
+            if (args.size() != (op == "readIR" || op == "declareIR" ? 1u : 2u))
+                throw std::invalid_argument("Wrong argument count for IRFrame." + op);
+            auto nodeAt = [&](size_t i) {
+                auto value = evaluate(args.at(i));
+                auto node = value ? std::get_if<CT::Node>(&*value) : nullptr;
+                if (!node) throw std::invalid_argument("Expected IRNode in " + op);
+                return node->value;
+            };
+            auto& slots = (*frame)->slots;
+            const I::VariableSymbol* key = nullptr;
+            if (op == "bindIR") {
+                auto index = indexOf(args.front());
+                auto fn = (*frame)->function;
+                if (!fn || index >= fn->parameters.size())
+                    throw std::invalid_argument("IR parameter index out of bounds");
+                key = fn->parameters[index];
+            } else {
+                auto node = nodeAt(0);
+                if (op == "declareIR") {
+                    auto decl = dynamic_cast<const I::VariableDeclStmt*>(node);
+                    if (!decl || decl->initializer || decl->variable.type.kind != I::TypeKind::Integer)
+                        throw std::invalid_argument("Expected an uninitialized integer declaration");
+                    // Re-entering a loop body starts a fresh lifetime for this slot.
+                    slots[&decl->variable] = nullptr;
+                    return CT::Node{decl};
+                }
+                if (auto decl = dynamic_cast<const I::VariableDeclStmt*>(node))
+                    key = &decl->variable;
+                if (auto ref = dynamic_cast<const I::LocalRefExpr*>(node)) {
+                    key = &ref->variable;
+                    if (op == "writeIR" && (!key->writable || !slots.contains(key)))
+                        throw std::invalid_argument("Invalid IR local assignment");
+                }
+                if (auto ref = dynamic_cast<const I::ParameterRefExpr*>(node); ref && op == "readIR")
+                    key = &ref->variable;
+                if (!key) throw std::invalid_argument("Expected a local or parameter in IRFrame." + op);
+            }
+            if (op == "readIR") {
+                auto it = slots.find(key);
+                if (it == slots.end()) throw std::invalid_argument("Unbound IR variable: " + key->name);
+                if (!it->second) throw std::invalid_argument("Uninitialized IR variable: " + key->name);
+                return CT::Node{it->second};
+            }
+            auto value = dynamic_cast<const I::IntegerConstant*>(nodeAt(1));
+            if (!value || &value->type != &key->type)
+                throw std::invalid_argument("Expected an integer constant matching the IR variable type");
+            slots[key] = value;
+            return CT::Node{value};
+        }
+        if (op == "sameBinding" || op == "replacing" || op == "replacingParameterLoads" ||
+            op == "replacingLocalLoads" || op == "parameterName" || op == "parameterType") {
             auto base = object(member.object());
             if (base)
                 if (auto node = std::get_if<CT::Node>(&*base)) return irMethod(*node, op, call);

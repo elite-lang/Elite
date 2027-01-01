@@ -499,6 +499,160 @@ endif()
 
 # Inspect bound code through an Elite library with no source on the import path.
 elite(0 --lib "${root}/library/compiler/ir.e" -o compiler/ir.elp)
+configure_file("${root}/examples/compiler/fold.e" "${work}/client/fold.e" COPYONLY)
+elite(0 --emit-ir client/fold.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRInt#")
+    message(FATAL_ERROR "Expected a folded Int from packaged compiler.ir: ${log}")
+endif()
+configure_file("${root}/test/fixtures/Power.sdf3" "${work}/Power.sdf3" COPYONLY)
+file(WRITE "${work}/client/fold_power.e" [=[import compiler.ir;
+import syntax Power;
+func power() -> Int { return 3 ** 20; }
+func main() -> Int {
+    let fn = irFunction(irOf(power));
+    let folded = foldIRInt(irReturnValue(irBody(fn)[0]));
+    return folded.value;
+}
+]=])
+elite(0 --emit-ir client/fold_power.e)
+if(NOT log MATCHES "IntegerConstant : Int32 -808182895")
+    message(FATAL_ERROR "Expected wrapped Int power from compiler.ir: ${log}")
+endif()
+configure_file("${root}/examples/compiler/fold_call.e" "${work}/client/fold_call.e" COPYONLY)
+elite(0 --emit-ir client/fold_call.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRCallInt#")
+    message(FATAL_ERROR "Expected folded call without evaluating the unused division: ${log}")
+endif()
+file(WRITE "${work}/client/fold_branch.e" [=[import compiler.ir;
+func choose(x: Int, y: Int) -> Int {
+    let delta = x - y;
+    if (delta == 0) { return 1 / delta; }
+    if (delta < 0) { return 0; } else { return delta + delta; }
+}
+func invoke() -> Int { return choose(25, 4); }
+func main() -> Int {
+    let call = irCall(irReturnValue(irBody(irFunction(irOf(invoke)))[0]));
+    return foldIRCallInt(irFunction(irOf(choose)), call).value;
+}
+]=])
+elite(0 --emit-ir client/fold_branch.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Expected fallthrough and else in a folded call: ${log}")
+endif()
+file(WRITE "${work}/client/fold_wrong.e" [=[import compiler.ir;
+func f(x: Int) -> Int { return x; }
+func g(x: Int) -> Int { return x + 1; }
+func invoke() -> Int { return f(41); }
+func main() -> Int {
+    let call = irCall(irReturnValue(irBody(irFunction(irOf(invoke)))[0]));
+    return foldIRCallInt(irFunction(irOf(g)), call).value;
+}
+]=])
+elite(1 --check client/fold_wrong.e)
+if(NOT log MATCHES "IR call target does not match function")
+    message(FATAL_ERROR "Expected rejection of a different function with the same signature: ${log}")
+endif()
+file(WRITE "${work}/client/fold_write.e" [=[import compiler.ir;
+func update(x: Int) -> Int { let y = x; y = y + 1; return y; }
+func invoke() -> Int { return update(41); }
+func main() -> Int {
+    let call = irCall(irReturnValue(irBody(irFunction(irOf(invoke)))[0]));
+    return foldIRCallInt(irFunction(irOf(update)), call).value;
+}
+]=])
+elite(0 --emit-ir client/fold_write.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Expected folded write result: ${log}")
+endif()
+file(WRITE "${work}/client/fold_nested.e" [=[import compiler.ir;
+func value() -> Int { return 21; }
+func twice() -> Int { return 2 * value(); }
+func main() -> Int {
+    let fn = irFunction(irOf(twice));
+    let folded = foldIRInt(irReturnValue(irBody(fn)[0]));
+    return folded.value;
+}
+]=])
+elite(0 --emit-ir client/fold_nested.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Expected folded nested result: ${log}")
+endif()
+configure_file("${root}/examples/compiler/fold_loop.e" "${work}/client/fold_loop.e" COPYONLY)
+elite(0 --emit-ir client/fold_loop.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "IRFrame|::@execIRStmt#")
+    message(FATAL_ERROR "Expected folded loops and nested calls: ${log}")
+endif()
+file(WRITE "${work}/client/fold_recursive.e" [=[import compiler.ir;
+func rec(n: Int) -> Int {
+    let saved: Int; saved = n;
+    if (n == 0) { return 0; }
+    let child = rec(n - 1);
+    return child + saved + n;
+}
+func compute() -> Int { return rec(6); }
+func main() -> Int {
+    let fn = irFunction(irOf(compute));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+file(WRITE "${work}/client/fold_control.e" [=[import compiler.ir;
+func run(n: Int) -> Int {
+    let x = 0;
+    do { x++; } until(x == 3);
+    do { x++; } while(x < 5);
+    while(true) {
+        x++;
+        if (x == n) { break; }
+    }
+    for (let i = 0; i < 3; i++) {
+        if (i == 1 && x == 7) { return x * 6; }
+    }
+    return 0;
+}
+func compute() -> Int { return run(7); }
+func main() -> Int {
+    let fn = irFunction(irOf(compute));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+file(WRITE "${work}/client/fold_shadow.e" [=[import compiler.ir;
+func run(n: Int) -> Int {
+    let total = 0;
+    let x = 13;
+    for (let i = 0; i < n; i++) {
+        let x = i + 1;
+        for (let j = 0; j < x; j++) {
+            if (j == 2) { break; }
+            total += x;
+        }
+    }
+    if (false && 1 / 0 == 1) { return 0; }
+    return total + x;
+}
+func compute() -> Int { return run(5); }
+func main() -> Int {
+    let fn = irFunction(irOf(compute));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+foreach(case recursive control shadow)
+    elite(0 --emit-ir client/fold_${case}.e)
+    if(NOT log MATCHES "IntegerConstant : Int32 42")
+        message(FATAL_ERROR "Expected folded ${case} result: ${log}")
+    endif()
+endforeach()
+file(WRITE "${work}/client/fold_limit.e" [=[import compiler.ir;
+func spin() -> Int { while (true) {} return 0; }
+func invoke() -> Int { return spin(); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+elite(1 --check client/fold_limit.e)
+if(NOT log MATCHES "step limit exceeded|IR inspection limit exceeded|Compile-time evaluation limit")
+    message(FATAL_ERROR "Expected a bounded IR evaluation: ${log}")
+endif()
 configure_file("${root}/examples/compiler/typed.e" "${work}/client/typed_ir.e" COPYONLY)
 elite(0 --emit-ir client/typed_ir.e)
 if(log MATCHES "IRFunctionInfo|IRCallInfo|::@replaceIR#")
@@ -509,6 +663,18 @@ func increment(n: Int) -> Int { return n + 1; }
 func compute() -> Int { return increment(40); }
 ]=])
 elite(0 --lib producer/typedOps.e -o typedOps.elp)
+file(WRITE "${work}/client/fold_import.e" [=[import compiler.ir;
+import typedOps;
+func invoke() -> Int { return typedOps.increment(typedOps.compute()); }
+func main() -> Int {
+    let fn = irFunction(irOf(invoke));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+elite(0 --emit-ir client/fold_import.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Expected nested calls through ELP bindings: ${log}")
+endif()
 file(WRITE "${work}/producer/otherOps.e" "func increment(n: Int) -> Int { return n + 1; }")
 elite(0 --lib producer/otherOps.e -o otherOps.elp)
 file(WRITE "${work}/client/bound.e" [=[import compiler.ir;
