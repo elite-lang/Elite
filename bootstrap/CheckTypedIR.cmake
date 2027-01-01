@@ -274,6 +274,53 @@ func main() -> Int {
     return back.x + (q + (0 - 1)).y;
 }
 ]=])
+check_program(heap_pointer 42 [=[
+struct Box { let value: Int; let next: *Box; }
+func make(n: Int) -> *Box { return new Box(n, null); }
+func main() -> Int {
+    let p = make(20);
+    defer delete p;
+    let q = new Int(22);
+    defer delete q;
+    p.value = p.value + *q;
+    return p.value;
+}
+]=])
+file(READ "${work}/heap_pointer.ll" heap_ir)
+if(NOT heap_ir MATCHES "call ptr @calloc" OR NOT heap_ir MATCHES "call void @free")
+    message(FATAL_ERROR "Expected heap allocation and release calls")
+endif()
+check_program(heap_array 42 [=[
+func main() -> Int {
+    let n = 2;
+    let values = new Int[n++];
+    defer delete[] values;
+    values[0] = 20;
+    values[1] = 22;
+    let p = &values[0];
+    let q = p + 1;
+    if (q - p != 1 || *q != 22) { return 1; }
+    return values[0] + values[1] + n - 3;
+}
+]=])
+check_program(heap_zero 42 [=[
+func main() -> Int {
+    let empty = new Int[0];
+    defer delete[] empty;
+    let values = new Int[2];
+    defer delete[] values;
+    values[1] = 42;
+    return values[0] + values[1];
+}
+]=])
+file(READ "${work}/heap_array.ll" array_ir)
+if(NOT array_ir MATCHES "validLength" OR NOT array_ir MATCHES "inBounds" OR
+   NOT array_ir MATCHES "call void @llvm.trap")
+    message(FATAL_ERROR "Expected heap length and index guards")
+endif()
+reject(heap_matrix "Unsupported function body" [=[
+func main() -> Int { let values = new Int[2, 3]; defer delete[] values; return values[0, 0]; }
+]=])
 file(READ "${work}/pointer_cursor.ll" cursor_ir)
 if(NOT cursor_ir MATCHES "getelementptr %Pair," OR cursor_ir MATCHES "getelementptr inbounds %Pair, ptr [^,]+, i64 ")
     message(FATAL_ERROR "Pointer offsets require non-inbounds element GEPs")

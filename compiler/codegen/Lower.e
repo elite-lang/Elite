@@ -4,6 +4,9 @@ import compiler.llvm;
 func elite_ir_member(module: *Void, index: Int) -> *Void;
 func elite_ir_arity(fn: *Void) -> Int;
 func elite_ir_type(node: *Void, index: Int) -> *Void;
+func elite_ir_allocated_type(node: *Void) -> *Void;
+func elite_ir_allocation_rank(node: *Void) -> Int;
+func elite_ir_array_element(node: *Void) -> *Void;
 func elite_ir_pointee(node: *Void) -> *Void;
 func elite_ir_c_abi(node: *Void) -> Int;
 func elite_ir_field_count(node: *Void) -> Int;
@@ -187,6 +190,11 @@ struct Handle { let value: *Void; }
 @private func guardPointer(e: *Emitter, ptr: *Void) -> *Void {
     if (ptr == null) { return null; }
     let valid = LLVMBuildICmp(e.builder, 33, ptr, LLVMConstNull(LLVMTypeOf(ptr)), "nonnull");
+    guardCondition(e, valid);
+    return ptr;
+}
+
+@private func guardCondition(e: *Emitter, valid: *Void) -> Void {
     let ok = LLVMAppendBasicBlockInContext(e.ctx, e.fn, "nonnull");
     let fail = LLVMAppendBasicBlockInContext(e.ctx, e.fn, "null");
     LLVMBuildCondBr(e.builder, valid, ok, fail);
@@ -199,7 +207,6 @@ struct Handle { let value: *Void; }
     LLVMBuildCall2(e.builder, LLVMGlobalGetValueType(trap), trap, null, 0, "");
     LLVMBuildUnreachable(e.builder);
     LLVMPositionBuilderAtEnd(e.builder, ok);
-    return ptr;
 }
 
 // Keep the element type even with opaque LLVM pointers. Raw pointers have
@@ -239,6 +246,23 @@ struct Handle { let value: *Void; }
         let ty = storageType(e.ctx, elite_ir_type(base, 0));
         if (ptr == null || index < 0 || ty == null) { return null; }
         return LLVMBuildStructGEP2(e.builder, ty, ptr, index, "field");
+    }
+    if (kind == "index") {
+        let base = addressOf(e, elite_ir_operand(place, 0));
+        let element = storageType(e.ctx, elite_ir_array_element(place));
+        if (base == null || element == null) { return null; }
+        let ptr = LLVMBuildLoad2(e.builder, LLVMPointerTypeInContext(e.ctx, 0), base, "array");
+        if (guardPointer(e, ptr) == null) { return null; }
+        let raw = emitValue(e, elite_ir_operand(place, 1));
+        if (raw == null) { return null; }
+        let wide = LLVMIntTypeInContext(e.ctx, 64);
+        let index = LLVMBuildIntCast2(e.builder, raw, wide, 1, "index");
+        let length = LLVMBuildLoad2(e.builder, wide, ptr, "length");
+        let valid = LLVMBuildICmp(e.builder, 36, index, length, "inBounds");
+        guardCondition(e, valid);
+        let offset = LLVMConstInt(wide, Int64(16), 0);
+        let data = LLVMBuildGEP2(e.builder, LLVMIntTypeInContext(e.ctx, 8), ptr, &offset, 1, "data");
+        return LLVMBuildGEP2(e.builder, element, data, &index, 1, "element");
     }
     if (kind == "temporary") {
         let value = emitValue(e, elite_ir_operand(place, 0));
@@ -394,6 +418,49 @@ struct Handle { let value: *Void; }
     if (op == "address") { return addressOf(e, elite_ir_place(node)); }
     if (op == "function") { return LLVMGetNamedFunction(e.module, elite_ir_name(node)); }
     if (op == "null") { return LLVMConstNull(LLVMPointerTypeInContext(e.ctx, 0)); }
+    if (op == "allocate") {
+        let ty = storageType(e.ctx, elite_ir_allocated_type(node));
+        if (ty == null) { return null; }
+        let word = LLVMIntTypeInContext(e.ctx, 64);
+        let params = new Handle[2];
+        defer delete[] params;
+        params[0] = Handle(word);
+        params[1] = Handle(word);
+        let fn = LLVMGetNamedFunction(e.module, "calloc");
+        if (fn == null) { fn = LLVMAddFunction(e.module, "calloc", LLVMFunctionType(LLVMPointerTypeInContext(e.ctx, 0), &params[0].value, 2, 0)); }
+        let args = new Handle[2];
+        defer delete[] args;
+        args[0] = Handle(LLVMConstInt(word, Int64(1), 0));
+        let size = LLVMABISizeOfType(LLVMGetModuleDataLayout(e.module), ty);
+        if (size == 0) { return null; }
+        let bytes = LLVMConstInt(word, size, 0);
+        let count: *Void = null;
+        if (elite_ir_allocation_rank(node) == 1) {
+            let raw = emitValue(e, elite_ir_operand(node, 1));
+            if (raw == null) { return null; }
+            count = LLVMBuildIntCast2(e.builder, raw, word, 1, "count");
+            let limit = LLVMConstInt(word, (Int64(9223372036854775807) - Int64(16)) / size, 0);
+            let valid = LLVMBuildICmp(e.builder, 37, count, limit, "validLength");
+            guardCondition(e, valid);
+            bytes = LLVMBuildAdd(e.builder, LLVMBuildMul(e.builder, count, LLVMConstInt(word, size, 0), "payload"), LLVMConstInt(word, Int64(16), 0), "bytes");
+        }
+        args[1] = Handle(bytes);
+        let ptr = LLVMBuildCall2(e.builder, LLVMGlobalGetValueType(fn), fn, &args[0].value, 2, "allocated");
+        if (guardPointer(e, ptr) == null) { return null; }
+        if (elite_ir_allocation_rank(node) == 1) {
+            LLVMBuildStore(e.builder, count, ptr);
+            let one = LLVMConstInt(word, Int64(1), 0);
+            let extent = LLVMBuildGEP2(e.builder, word, ptr, &one, 1, "extent");
+            LLVMBuildStore(e.builder, count, extent);
+        }
+        let initial = elite_ir_operand(node, 0);
+        if (initial != null) {
+            let value = emitValue(e, initial);
+            if (value == null) { return null; }
+            LLVMBuildStore(e.builder, value, ptr);
+        }
+        return ptr;
+    }
     if (op == "true") { return LLVMConstInt(LLVMInt1TypeInContext(e.ctx), Int64(1), 0); }
     if (op == "false") { return LLVMConstInt(LLVMInt1TypeInContext(e.ctx), Int64(0), 0); }
     if (op == "read" || op == "assign" || op == "increment" || op == "decrement") {
@@ -592,6 +659,16 @@ struct Handle { let value: *Void; }
         return true;
     }
     if (kind == "expression") { return emitValue(e, input) != null; }
+    if (kind == "free") {
+        let ptr = emitValue(e, input);
+        if (ptr == null) { return false; }
+        let param = Handle(LLVMPointerTypeInContext(e.ctx, 0));
+        let fn = LLVMGetNamedFunction(e.module, "free");
+        if (fn == null) { fn = LLVMAddFunction(e.module, "free", LLVMFunctionType(LLVMVoidTypeInContext(e.ctx), &param.value, 1, 0)); }
+        let arg = Handle(ptr);
+        LLVMBuildCall2(e.builder, LLVMGlobalGetValueType(fn), fn, &arg.value, 1, "");
+        return true;
+    }
     if (kind == "return") {
         let result = emitValue(e, input);
         if (result == null || !clean(e, node)) { return false; }
