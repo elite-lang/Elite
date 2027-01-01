@@ -109,3 +109,88 @@ stderr:
 2 | 	return nope;
   | 	       ^~~~
 #case end
+#case trace nested generators across files after saving a syntax value
+<<< caller
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/trace/caller.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/trace/rules.e:1:39: error: Unbound variable: missing
+1 | func bad() -> Syntax { return quote { missing + 1 }; }
+  |                                       ^~~~~~~
+test/fixtures/diagnostics/trace/rules.e:2:33: note: expanded bad (defined at 1:6)
+test/fixtures/diagnostics/trace/caller.e:3:21: note: expanded outer (defined at test/fixtures/diagnostics/trace/rules.e:2:6)
+test/fixtures/diagnostics/trace/caller.e:4:12: note: inserted here
+#case end
+#case an unbound caller argument retains the caller source
+<<< argument
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/trace/argument.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/trace/argument.e:3:18: error: Unbound variable: unknown
+3 |     return @pass(unknown);
+  |                  ^~~~~~~
+test/fixtures/diagnostics/trace/argument.e:3:12: note: expanded pass (defined at test/fixtures/diagnostics/trace/rules.e:3:6)
+#case end
+#case retain at most five notes including the insertion and count omitted steps
+<<< deep
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/trace/deep.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/trace/rules.e:1:39: error: Unbound variable: missing
+1 | func bad() -> Syntax { return quote { missing + 1 }; }
+  |                                       ^~~~~~~
+test/fixtures/diagnostics/trace/deep.e:3:51: note: expanded bad (defined at test/fixtures/diagnostics/trace/rules.e:1:6)
+test/fixtures/diagnostics/trace/deep.e:3:46: note: expanded pass (defined at test/fixtures/diagnostics/trace/rules.e:3:6)
+test/fixtures/diagnostics/trace/deep.e:3:41: note: expanded pass (defined at test/fixtures/diagnostics/trace/rules.e:3:6)
+test/fixtures/diagnostics/trace/deep.e:3:36: note: expanded pass (defined at test/fixtures/diagnostics/trace/rules.e:3:6)
+note: 3 expansion frames omitted
+test/fixtures/diagnostics/trace/deep.e:4:12: note: inserted here
+#case end
+#case ordinary macro expansion
+<<< macro
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/trace/macro.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/trace/macro.e:1:22: error: Unbound variable: missing
+1 | macro bad() { return missing; }
+  |                      ^~~~~~~
+test/fixtures/diagnostics/trace/macro.e:2:29: note: expanded bad (defined at 1:7)
+#case end
+#case generated declaration is checked at the request site
+<<< declaration
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/trace/declaration.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/trace/declaration.e:2:1: error: Unbound variable: unknown
+2 | emit f;
+  | ^~~~~~~
+test/fixtures/diagnostics/trace/declaration.e:2:1: note: expanded makeBad (defined at test/fixtures/diagnostics/trace/emit/rules.e:1:6)
+#case end
+#case track a rewrite callback through its inserted expression
+<<< rewrite
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/trace/rewrite.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/trace/rewrite.e:1:57: error: Unbound variable: missing
+1 | func rewriteValue(n: Syntax) -> Syntax { return quote { missing }; }
+  |                                                         ^~~~~~~
+test/fixtures/diagnostics/trace/rewrite.e:4:52: note: expanded rewriteValue (defined at 1:6)
+test/fixtures/diagnostics/trace/rewrite.e:5:12: note: inserted here
+#case end
+#case report an error during generator evaluation
+<<< failure
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/trace/failure.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/trace/failure.e:1:34: error: unsupported shape
+1 | func reject() -> Syntax { return syntaxError("unsupported shape"); }
+  |                                  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+test/fixtures/diagnostics/trace/failure.e:2:29: note: expanded reject (defined at 1:6)
+#case end
+#case compact output reports the generator file without extra frames
+<<< caller
+>>> --diagnostics=plain --check {root}/test/fixtures/diagnostics/trace/caller.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/trace/rules.e:1:39: Unbound variable: missing
+#case end

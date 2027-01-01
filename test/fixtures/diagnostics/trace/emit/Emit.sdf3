@@ -1,0 +1,5 @@
+module Emit
+imports Elite
+// @ir Emit declarations makeBad
+context-free syntax
+  Stmt.Emit = "emit" Name ";"

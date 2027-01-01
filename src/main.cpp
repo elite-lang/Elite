@@ -259,11 +259,21 @@ int main(int argc, char* argv[]) {
         return engine.run();
 #endif
     } catch (const Translater::LocatedError& e) {
-        if (pretty && !e.unit.empty() && e.range.line) {
-            bool embedded = e.unit.starts_with('@');
-            auto file = embedded ? fs::path(e.unit) : Translater::importRoot(fs::canonical(path)) / e.unit;
+        if ((pretty || !e.expansion.empty()) && !e.unit.empty() && e.range.line) {
+            auto& unit = e.sourceUnit.empty() ? e.unit : e.sourceUnit;
+            bool embedded = unit.starts_with('@');
+            auto file = embedded ? fs::path(unit) : Translater::importRoot(fs::canonical(path)) / unit;
+            if (!pretty) {
+                std::cerr << file.string() << ":" << e.range.line << ":" << e.range.column << ": " << e.reason << '\n';
+                return 1;
+            }
             printLocation(file, e.range, "error", e.reason, embedded);
             if (e.related.line) printLocation(file, e.related, "note", e.note, embedded);
+            for (size_t i = 0; i < e.expansion.size(); ++i) {
+                if (e.omitted && i + 1 == e.expansion.size())
+                    std::cerr << "note: " << e.omitted << " expansion frames omitted\n";
+                std::cerr << e.expansion[i] << '\n';
+            }
         } else std::cerr << path << ": " << e.what() << '\n';
         return 1;
     } catch (const std::exception& e) {

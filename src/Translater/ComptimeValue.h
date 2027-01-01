@@ -8,6 +8,7 @@
 
 namespace Elite::Translater {
 class Translation;
+struct Generation;
 
 namespace CT {
 struct Syntax {
@@ -15,6 +16,7 @@ struct Syntax {
     std::shared_ptr<Translation> environment;
     const IR::ValueExpr* literal = nullptr;
     std::string parentKind, parentField;
+    std::shared_ptr<const Generation> generation;
 };
 struct Fields { const IR::StructType* record; };
 struct Field { const IR::StructType* record; size_t index; };

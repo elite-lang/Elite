@@ -51,7 +51,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                     if (auto binding = tree.environment->constant(name)) return *binding;
             }
         }
-        return SyntaxValue{A::Syntax(node), tree.environment};
+        return SyntaxValue{A::Syntax(node), tree.environment, nullptr, {}, {}, tree.generation};
     };
     if (expr.is<A::IndexExpr>()) {
         auto index = expr.as<A::IndexExpr>();
@@ -198,7 +198,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             const auto& groups = other.fragment.node()->schema().categories;
             if (field.target != "Elite.Expr" || std::ranges::find(groups, "Elite.Expr") == groups.end())
                 throw std::invalid_argument("Cross-scope syntax replacement requires an expression field");
-            result = result.environment->quote(result.fragment);
+            result.environment = result.environment->quote(result.fragment).environment;
             auto& symbols = result.environment->symbols;
             auto id = "$syntax" + std::to_string(symbols.size());
             while (symbols.contains(id)) id += "$";
@@ -230,8 +230,8 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             walk.after = [&](A::Syntax n, A::Rewrite::Edge edge) {
                 if (n.kind() != kind->value || n.is<A::SpliceExpr>()) return n.node();
                 parameters.front() = SyntaxValue{n, result.environment, nullptr,
-                    edge.parent ? edge.parent->kind : "", edge.field ? edge.field->name : ""};
-                auto next = std::get<SyntaxValue>(invoke(rule, parameters));
+                    edge.parent ? edge.parent->kind : "", edge.field ? edge.field->name : "", result.generation};
+                auto next = std::get<SyntaxValue>(invokeGenerator(run, rule, parameters, args[1].node()->source));
                 if (!edge.field) {
                     result = next;
                     return next.fragment.node();
@@ -278,7 +278,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             };
             auto result = edit.adopt(node);
             if (!unused.empty()) throw std::invalid_argument("Unused syntax placeholder: " + *unused.begin());
-            return SyntaxValue{A::Syntax(result), tree->environment};
+            return SyntaxValue{A::Syntax(result), tree->environment, nullptr, {}, {}, tree->generation};
         }
         bool write = op == "withChild" || op == "appendChild";
         bool indexed = op == "child" || op == "withChild" || op == "withoutChild";
@@ -316,7 +316,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             SyntaxEditor edit;
             std::vector<A::Syntax> items;
             for (const auto& item : slot) items.emplace_back(edit.adopt(item.asChild()));
-            return SyntaxValue{A::Sequence(edit.registry(), items), tree->environment};
+            return SyntaxValue{A::Sequence(edit.registry(), items), tree->environment, nullptr, {}, {}, tree->generation};
         }
         size_t index = args.size() > required ? indexOf(args.back()) : 0;
         if (op != "appendChild" && op != "sortedByName" && index >= slot.size())

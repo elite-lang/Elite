@@ -126,7 +126,8 @@ private:
     SyntaxValue literal(AST::Expr);
     SyntaxValue splice(AST::SpliceExpr);
     std::optional<SyntaxValue> syntaxCall(AST::MacroCall);
-    const IR::ValueExpr& insert(const SyntaxValue&);
+    template<class F> decltype(auto) withInsertion(const SyntaxValue&, AST::Expr, F);
+    const IR::ValueExpr& insert(const SyntaxValue&, AST::Expr);
     Translation* quoteScope = nullptr; // Lexical environment of $(...).
     Translation* insertionSite = nullptr; // Runtime path to enclosing closures.
     const IR::PlaceExpr& reference(AST::Expr, const IR::VariableSymbol&);
@@ -143,7 +144,7 @@ private:
     Meta constructMeta(AST::StructDecl, AST::CallExpr);
     bool metaCall(AST::Expr) const;
     void checkRewriteRule(const std::string&, size_t arity) const;
-    Meta generate(Run&, AST::FunctionDecl, const std::vector<AST::Syntax>&, bool autoQuote);
+    Meta generate(Run&, AST::FunctionDecl, const std::vector<AST::Syntax>&, bool autoQuote, AST::SourceRange site = {});
     std::optional<Meta> metaConstant(AST::ConstDecl);
     bool matchesMeta(AST::TypeExpr, const Meta&);
     const IR::Type& reflectionTarget(AST::Expr);
@@ -162,6 +163,8 @@ private:
     const IR::ValueExpr& checkedExpression(AST::Expr, const IR::Type&);
     struct MetaExecution;
     Meta invoke(const std::string&, std::vector<Meta>);
+    Meta traceGenerator(Run&, AST::FunctionDecl, AST::SourceRange, const std::function<Meta()>&);
+    Meta invokeGenerator(Run&, const std::string&, std::vector<Meta>, AST::SourceRange);
     Meta executeGenerator(AST::FunctionDecl, size_t, const std::function<Meta(Translation&, size_t)>&);
     Meta interpret(const IR::ValueExpr&, bool staged = false);
     const IR::ValueExpr* runtimeConstant(const Meta&);

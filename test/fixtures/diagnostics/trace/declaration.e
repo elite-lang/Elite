@@ -1,0 +1,2 @@
+import emit;
+emit f;

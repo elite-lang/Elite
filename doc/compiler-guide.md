@@ -30,6 +30,29 @@ parameter or a conflicting borrow can also show a second source location.
 When source text is unavailable, Elite omits the excerpt. See the
 [diagnostic tests](../test/golden/jit/diagnostics.golden).
 
+### Trace generated syntax
+
+Run `elite --diagnostics=pretty --check test/fixtures/diagnostics/trace/caller.e`.
+The example intentionally fails. The unresolved name belongs to the quote in
+`rules.e`. The caller saved the result and inserted it later. With the paths
+shortened, the diagnostic reads
+
+```text
+rules.e:1:39: error: Unbound variable: missing
+1 | func bad() -> Syntax { return quote { missing + 1 }; }
+  |                                       ^~~~~~~
+rules.e:2:33: note: expanded bad (defined at 1:6)
+caller.e:3:21: note: expanded outer (defined at rules.e:2:6)
+caller.e:4:12: note: inserted here
+```
+
+When the error comes from a quoted argument, the primary location stays
+with the argument. Generated declarations use the expansion request as
+their primary location. The trace shows up to five steps, counting the
+insertion site, and reports the number omitted. Use `--diagnostics=plain`
+to print only the primary location and message. These records live only
+during translation. They are not serialized into ELP or runtime code.
+
 ## Publish an Elite library
 
 ```sh
