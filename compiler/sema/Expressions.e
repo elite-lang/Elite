@@ -128,6 +128,31 @@ import std.strings;
         (id: Int, kind: String, name: String) => capability(s, ty, id, kind, name));
 }
 
+// Walk resolved uses, including nested lambdas. Only declarations visible
+// before this lambda's parameters can require slots in its environment.
+@private func collectCaptures(s: Scope, id: Int, outer: Assigned, seen: Assigned, slots: Symbols) -> Void {
+    let a = s.analysis;
+    let node = astNode(a.tree, id);
+    if (node.kind == "Identifier") {
+        let decl = a.bindings.getOr(id, 0);
+        if (outer.contains(decl) && !seen.contains(decl)) {
+            seen.add(decl);
+            slots.push(decl);
+        }
+        return;
+    }
+    let op = textOf(a.tree, id, "op");
+    if (node.kind == "AssignExpr" || op == "++" || op == "--") {
+        let target = childOf(a.tree, id, "target");
+        if (node.kind != "AssignExpr") { target = childOf(a.tree, id, "operand"); }
+        if (outer.contains(a.bindings.getOr(target, 0))) { reject(s, target, "Invalid assignment to capture"); }
+    }
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(a.tree, id, i);
+        if (item.child != 0) { collectCaptures(s, item.child, outer, seen, slots); }
+    }
+}
+
 @private func lambdaType(s: Scope, id: Int, expected: String) -> String {
     let t = s.analysis.tree;
     let params = parameters(t, id);
@@ -157,6 +182,13 @@ import std.strings;
     if (actual == "") { return ""; }
     if (result == "" || mentions(result, "_")) { result = actual; }
     else { requireType(inner, body, actual, result, "Lambda result type mismatch"); }
+    if (s.checking) {
+        let outer = makeAssigned();
+        for (let i = 0; i < start; i++) { outer.add(s.locals.getOr(i, 0)); }
+        let slots = makeSymbols();
+        collectCaptures(s, body, outer, makeAssigned(), slots);
+        s.analysis.captures.put(id, slots);
+    }
     parts.push(result);
     return appliedName(parts, "Fn");
 }
@@ -173,7 +205,7 @@ import std.strings;
 // Speculation must not publish bindings, diagnostics or nested instances.
 @private func tryArgument(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
-    let trial = Analysis(a.names, a.rules, makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
+    let trial = Analysis(makeCaptureLayouts(), a.names, a.rules, makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
                          a.bindings.clone(), a.functions, a.records, a.layouts, a.constants, makeIssues());
     let probe = Scope(trial, s.unit, s.visible, s.locals.clone(), s.assigned.clone(), s.result, s.inference, true, s.loops, s.arguments, s.hints.clone());
     let ty = inferExpected(probe, id, expected);
@@ -188,7 +220,7 @@ import std.strings;
     let kind = kindOf(a.tree, arg);
     if (kind == "LambdaExpr") { return; }
     if (kind != "CallExpr" || !s.inference) { inferExpr(s, arg); return; }
-    let nested = Analysis(a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
+    let nested = Analysis(a.captures, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
                           a.bindings, a.functions, a.records, a.layouts, a.constants, makeIssues());
     let inner = Scope(nested, s.unit, s.visible, s.locals, s.assigned, s.result,
                       s.inference, s.checking, s.loops, s.arguments, s.hints);

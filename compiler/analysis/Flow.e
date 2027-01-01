@@ -1,3 +1,4 @@
+import compiler.sema.Shapes;
 import std.strings;
 import compiler.ir.flow;
 import std.bitset;
@@ -137,6 +138,16 @@ func signatureIndex(signatures: Signatures, binding: Int) -> Int {
     return -1;
 }
 
+func flowValueType(kind: String) -> Bool {
+    if (scalar(kind)) { return true; }
+    let parts = fnParts(kind);
+    if (parts.size() == 0 || appliedName(parts, "Fn") != kind) { return false; }
+    for (let i = 0; i < parts.size(); i++) {
+        if (!flowValueType(parts.getOr(i, ""))) { return false; }
+    }
+    return true;
+}
+
 @private func addressType(ty: String) -> Bool {
     if (!startsWith(ty, "*") || len(ty) < 2 || len(ty) > 1025) { return false; }
     for (let i = 1; i < len(ty); i++) {
@@ -164,17 +175,39 @@ func signatureIndex(signatures: Signatures, binding: Int) -> Int {
         if (tupleElement(types.getOr(inst.left, ""), inst.right) != inst.kind) { return "invalid tuple projection"; }
         return "";
     }
-    if (inst.op == "DirectCall") {
+    if (inst.op == "DirectCall" || inst.op == "Closure" || inst.op == "IndirectCall") {
         if (inst.inputs.size() != 0 || inst.right != -1) { return "invalid call operands"; }
-        let index = signatureIndex(signatures, inst.left);
-        if (index < 0) { return "unresolved call target"; }
-        let sig = signatures.getOr(index, ScalarSignature(-1, "", makeSlotTypes()));
-        if (inst.kind != sig.result) { return "call result type mismatch"; }
-        if (inst.arguments.size() != sig.parameters.size()) { return "call arity mismatch"; }
+        let expected = makeSlotTypes();
+        if (inst.op == "IndirectCall") {
+            if (!available(blocks, code, inst.left, inst.block, id)) { return "callee unavailable"; }
+            let parts = fnParts(types.getOr(inst.left, ""));
+            if (parts.size() == 0 || parts.getOr(parts.size() - 1, "") != inst.kind) {
+                return "indirect call result type mismatch";
+            }
+            for (let i = 0; i + 1 < parts.size(); i++) { expected.push(parts.getOr(i, "")); }
+        } else {
+            let index = signatureIndex(signatures, inst.left);
+            if (index < 0) { return "unresolved call target"; }
+            let sig = signatures.getOr(index, ScalarSignature(-1, "", makeSlotTypes()));
+            if (inst.op == "Closure") {
+                // Bound arguments form the leading parameters of the lifted body.
+                let remaining = makeTypeParts();
+                for (let i = inst.arguments.size(); i < sig.parameters.size(); i++) {
+                    remaining.push(sig.parameters.getOr(i, ""));
+                }
+                remaining.push(sig.result);
+                if (appliedName(remaining, "Fn") != inst.kind) { return "closure signature mismatch"; }
+            } else if (inst.kind != sig.result) { return "call result type mismatch"; }
+            for (let i = 0; i < sig.parameters.size(); i++) {
+                if (inst.op == "Closure" && i == inst.arguments.size()) { break; }
+                expected.push(sig.parameters.getOr(i, ""));
+            }
+        }
+        if (inst.arguments.size() != expected.size()) { return "call arity mismatch"; }
         for (let i = 0; i < inst.arguments.size(); i++) {
             let arg = inst.arguments.getOr(i, -1);
             if (!available(blocks, code, arg, inst.block, id)) { return "call argument unavailable"; }
-            if (types.getOr(arg, "") != sig.parameters.getOr(i, "")) { return "call argument type mismatch"; }
+            if (types.getOr(arg, "") != expected.getOr(i, "")) { return "call argument type mismatch"; }
         }
         return "";
     }
@@ -268,7 +301,7 @@ func verifySSA(blocks: FlowBlocks, code: Instructions, result: String) -> FlowCh
 
 func verifyLinkedSSA(blocks: FlowBlocks, code: Instructions, result: String, signatures: Signatures) -> FlowCheck {
     if (blocks.size() == 0) { return invalidFlow(-1, -1, "missing entry"); }
-    if (!scalar(result) && tupleWidth(result) == 0) { return invalidFlow(-1, -1, "invalid result type"); }
+    if (!flowValueType(result) && tupleWidth(result) == 0) { return invalidFlow(-1, -1, "invalid result type"); }
     let types = makeSlotTypes();
     let started = bitSet(blocks.size());
     let parameters = true;
@@ -284,7 +317,7 @@ func verifyLinkedSSA(blocks: FlowBlocks, code: Instructions, result: String, sig
             if (started.contains(inst.block)) { return invalidFlow(inst.block, i, "late phi"); }
         } else { started.add(inst.block); }
         let aggregate = (inst.op == "Pack" || inst.op == "DirectCall") && tupleWidth(inst.kind) > 0;
-        if ((!scalar(inst.kind) && !aggregate && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
+        if ((!flowValueType(inst.kind) && !aggregate && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
             !types.push(inst.kind)) {
             return invalidFlow(inst.block, i, "invalid value type");
         }

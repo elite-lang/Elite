@@ -138,12 +138,15 @@ import std.strings;
 specialize BlockValues = std.Vector(FlowQueue);
 
 @private func functionIR(out: StringBuilder, f: ScalarFlow, sig: ScalarSignature, entry: Int) -> Bool {
+    if (sig.result != "Int" && sig.result != "Bool" && tupleWidth(sig.result) == 0) { return false; }
     let linkage = "internal ";
     if (sig.binding == entry) { linkage = ""; }
     if (!out.append("define " + linkage + llvmType(sig.result) + " " + symbol(sig.binding, entry) + "(")) { return false; }
     for (let i = 0; i < sig.parameters.size(); i++) {
+        let kind = sig.parameters.getOr(i, "");
+        if (startsWith(kind, "Fn(")) { return false; }
         if (i > 0 && !out.append(", ")) { return false; }
-        if (!out.append(llvmType(sig.parameters.getOr(i, "")) + " %v" + toString(i))) { return false; }
+        if (!out.append(llvmType(kind) + " %v" + toString(i))) { return false; }
     }
     if (!out.append(") {\n")) { return false; }
 
