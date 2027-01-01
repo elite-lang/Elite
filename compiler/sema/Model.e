@@ -21,7 +21,7 @@ specialize ImportsByFile = std.Map(Int, Assigned);
 struct RecordLayout { let body: Int; let args: TypeArgs; }
 specialize RecordLayouts = std.Map(Int, RecordLayout);
 specialize Qualifiers = std.Map(String, Assigned);
-struct ReflectedRule { let kind: String; let field: String; let expected: String; let fn: Int; }
+struct ReflectedRule { let kind: String; let fn: Int; }
 specialize ReflectedRules = std.Map(Int, ReflectedRule);
 
 // Shared by overload probes and generic instances. A package qualifier
@@ -369,4 +369,26 @@ func recordLayout(a: Analysis, id: Int) -> RecordLayout {
 
 func recordField(t: AstTree, layout: RecordLayout, field: Int) -> String {
     return applyTypes(layout.args, annotation(t, field, "type"));
+}
+
+// Field lookup and reflection must substitute the same template arguments.
+func layoutForType(s: Scope, id: Int, owner: String) -> RecordLayout {
+    let a = s.analysis;
+    let t = a.tree;
+    let record = recordFor(s, owner);
+    let layout = recordLayout(a, record);
+    let family = familyName(owner);
+    if (family != "" && family != "Fn") {
+        let template = genericRecord(s, family);
+        if (template <= 0) { reject(s, id, "Unknown record template: " + family); return layout; }
+        let params = parameters(t, template);
+        let parts = typeParts(owner);
+        if (params.size() != parts.size()) { reject(s, id, "Wrong type argument count: " + family); return layout; }
+        let bound = makeTypeArgs();
+        for (let i = 0; i < params.size(); i++) {
+            bound.put(textOf(t, params.getOr(i, 0), "name"), parts.getOr(i, ""));
+        }
+        layout = RecordLayout(childOf(t, template, "body"), bound);
+    }
+    return layout;
 }

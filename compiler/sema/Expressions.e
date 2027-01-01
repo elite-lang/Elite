@@ -1,3 +1,4 @@
+import compiler.sema.RuleEval;
 import compiler.sema.Reflection;
 import compiler.sema.Constraints;
 import compiler.sema.Shapes;
@@ -61,21 +62,7 @@ import std.strings;
 @private func fieldType(s: Scope, id: Int, owner: String, name: String) -> String {
     let a = s.analysis;
     let t = a.tree;
-    let record = recordFor(s, owner);
-    let layout = recordLayout(a, record);
-    let family = familyName(owner);
-    if (family != "" && family != "Fn") {
-        let template = genericRecord(s, family);
-        if (template <= 0) { return reject(s, id, "Unknown record template: " + family); }
-        let params = parameters(t, template);
-        let parts = typeParts(owner);
-        if (params.size() != parts.size()) { return reject(s, id, "Wrong type argument count: " + family); }
-        let bound = makeTypeArgs();
-        for (let i = 0; i < params.size(); i++) {
-            bound.put(textOf(t, params.getOr(i, 0), "name"), parts.getOr(i, ""));
-        }
-        layout = RecordLayout(childOf(t, template, "body"), bound);
-    }
+    let layout = layoutForType(s, id, owner);
     let body = layout.body;
     let node = astNode(t, body);
     for (let i = 0; i < node.count; i++) {
@@ -123,11 +110,17 @@ import std.strings;
 @private func capability(s: Scope, ty: String, id: Int, kind: String, name: String) -> String {
     if (kind == "Operator") { return binaryResult(s, 0, name, ty, ty); }
     if (kind == "Member") { return fieldType(s, 0, ty, name); }
-    let rule = s.analysis.rules.getOr(id, ReflectedRule("", "", "", 0));
+    let rule = s.analysis.rules.getOr(id, ReflectedRule("", 0));
     if (rule.kind == "facts" && matchesFacts(s.analysis.tree, rule.fn, ty)) { return "true"; }
-    if (rule.kind == "sameType" && ty == rule.expected) { return "true"; }
-    if (rule.kind == "hasField" && fieldType(s, 0, ty, rule.field) == rule.expected) { return "true"; }
+    if (rule.kind == "body" && runRule(s, id, rule.fn, ty,
+        (child: Int, receiver: String) => testRule(s, child, receiver))) { return "true"; }
     return "false";
+}
+
+@private func testRule(s: Scope, child: Int, ty: String) -> Bool {
+    let result = evaluateRule(s.analysis.tree, child, ty,
+        (id: Int, kind: String, name: String) => capability(s, ty, id, kind, name));
+    return result.matches;
 }
 
 @private func testConstraint(s: Scope, p: Int, ty: String) -> Predicate {
@@ -343,7 +336,12 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
             if (actual == "") { return bad; }
         }
         let rank = argumentCost(s, arg, actual, target);
-        if (rank < 0) { return bad; }
+        if (rank < 0) {
+            if (unique && fixed.contains(targets.getOr(i, ""))) {
+                reject(s, arg, "Generic argument type mismatch");
+            }
+            return bad;
+        }
         if (rank > 0) { cost += rank + 1; }
     }
     return Candidate((cost + defaults) * 3 + penalty, applyTypes(bound, result), bound);
@@ -565,7 +563,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
 
 // Type arguments and comparisons use the same substitutions. A local
 // value shadows a type name and must go through ordinary expression lookup.
-@private func typeOperand(s: Scope, id: Int) -> String {
+func typeOperand(s: Scope, id: Int) -> String {
     let t = s.analysis.tree;
     if (kindOf(t, id) != "Identifier") { return ""; }
     let label = textOf(t, id, "name");
@@ -642,6 +640,20 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     if (family < 0) { return reject(s, id, "Ambiguous record template: " + name); }
     if (family > 0 && familyName(expected) == name && mentions(expected, "_")) { return constructRecord(s, id, family, args, expected); }
     if (family > 0) { return constructGeneric(s, id, family, args); }
+    if (name == "eval") {
+        let builtinEval = true;
+        for (let i = 0; i < a.functions.size(); i++) {
+            let fn = a.functions.getOr(i, 0);
+            if (declName(t, fn) == name && visibleDecl(s, fn)) { builtinEval = false; break; }
+        }
+        if (builtinEval) {
+            let arg = args.getOr(0, 0);
+            if (args.size() != 1 || kindOf(t, arg) == "NamedArg") { return reject(s, id, "Expected eval(expression)"); }
+            let result = inferExpr(s, arg);
+            if (s.checking && result != "") { checkConstant(s, arg); }
+            return result;
+        }
+    }
     let record = recordFor(s, name);
     let overloads = makeSymbols();
     for (let i = 0; i < a.functions.size(); i++) {

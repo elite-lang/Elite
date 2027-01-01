@@ -3,8 +3,8 @@ import compiler.ast.Tree;
 import compiler.sema.Types;
 import std.strings;
 
-// Evaluate and validate the full predicate tree, including branches that
-// would short-circuit. Canonical conjunctions also identify overloads.
+// Validate every branch at declaration time. Evaluation may short-circuit.
+// Canonical conjunctions also identify overloads.
 specialize Predicates = std.Set(String);
 struct Predicate { let key: String; let matches: Bool; let error: String; }
 
@@ -45,18 +45,23 @@ struct Predicate { let key: String; let matches: Bool; let error: String; }
     return Predicate(key, result != "" && (expected == "" || result == expected), "");
 }
 
+@private func argumentKey(t: AstTree, id: Int) -> String {
+    let node = astNode(t, id);
+    let label = astGet(t, id, "name");
+    let key = label.text + "(";
+    for (let i = 1; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        key = key + argumentKey(t, item.child) + ",";
+    }
+    return key + ")";
+}
+
 @private func predicate(t: AstTree, id: Int, actual: String, enclosing: Predicates, lookup: Fn(Int, String, String, String)) -> Predicate {
     let node = astNode(t, id);
     let label = astGet(t, id, "name");
     let op = label.text;
     if (view(op).find(".") >= 0) {
-        let key = op + "(";
-        for (let i = 1; i < node.count; i++) {
-            let item = astAt(t, id, i);
-            let value = astGet(t, item.child, "name");
-            key = key + value.text + ",";
-        }
-        return Predicate(key + ")", actual != "" && lookup(id, "Predicate", op) == "true", "");
+        return Predicate(argumentKey(t, id), actual != "" && lookup(id, "Predicate", op) == "true", "");
     }
     if (node.kind == "NamedType") {
         if (op == "Type") { return Predicate("", true, ""); }
@@ -74,6 +79,7 @@ struct Predicate { let key: String; let matches: Bool; let error: String; }
     let keys = enclosing;
     let matches = op == "AllOf";
     for (let i = 1; i < node.count; i++) {
+        if (actual != "" && ((op == "AllOf" && !matches) || (op == "AnyOf" && matches))) { break; }
         let value = astAt(t, id, i);
         let child = astGet(t, value.child, "name");
         let flatten = op == "AllOf" && child.text == "AllOf";
@@ -99,4 +105,8 @@ func checkPredicate(t: AstTree, param: Int, actual: String) -> Predicate {
 func evaluatePredicate(t: AstTree, param: Int, actual: String, lookup: Fn(Int, String, String, String)) -> Predicate {
     let annotation = astGet(t, param, "type");
     return predicate(t, annotation.child, actual, makePredicates(), lookup);
+}
+
+func evaluateRule(t: AstTree, id: Int, actual: String, lookup: Fn(Int, String, String, String)) -> Predicate {
+    return predicate(t, id, actual, makePredicates(), lookup);
 }
