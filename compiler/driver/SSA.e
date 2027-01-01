@@ -1,5 +1,7 @@
 import compiler.parser;
 import compiler.implode;
+import compiler.codegen.Scalar;
+import std.fs;
 import compiler.ast.Tree;
 import compiler.sema.Model;
 import compiler.sema.Project;
@@ -30,7 +32,28 @@ import std.strings;
     return " %" + toString(inst.left) + " %" + toString(inst.right);
 }
 
-func dumpSourceSSA(grammar: LR, bindings: Bindings, path: String) -> Int {
+@private func emitModule(a: Analysis, files: SourceFiles, program: ScalarProgram, path: String) -> Int {
+    let root = canonicalPath(path).path;
+    let directory = isDirectory(root);
+    let entry = 0;
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (declName(a.tree, fn) != "main") { continue; }
+        let file = files.getOr(fileOf(a.tree, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
+        if (file.path != root && !(directory && parentPath(file.path) == root)) { continue; }
+        if (entry != 0 || parameters(a.tree, fn).size() != 0 || annotation(a.tree, fn, "result") != "Int") {
+            eprintln(locationOf(a, files, fn) + ": expected one func main() -> Int");
+            return 1;
+        }
+        entry = fn;
+    }
+    if (entry == 0) { eprintln(path + ": missing func main() -> Int"); return 1; }
+    let ir = scalarLLVM(program, entry);
+    if (ir == "" || !print(ir)) { eprintln(path + ": cannot emit LLVM IR"); return 1; }
+    return 0;
+}
+
+func dumpSourceSSA(grammar: LR, bindings: Bindings, path: String, llvm: Bool) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
     if (analyzeProject(grammar, bindings, path, a, files) != 0) { return 1; }
@@ -42,6 +65,7 @@ func dumpSourceSSA(grammar: LR, bindings: Bindings, path: String) -> Int {
         else { eprintln(path + ": " + check.message); }
         return 1;
     }
+    if (llvm) { return emitModule(a, files, program, path); }
     for (let i = 0; i < program.bodies.size(); i++) {
         let id = a.functions.getOr(i, 0);
         let f = program.bodies.getOr(i, scalarFlow());
