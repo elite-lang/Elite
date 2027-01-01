@@ -368,9 +368,6 @@ func create(s: String) -> Fn(Int, Int) {
 }
 func main() -> Int { let f = create("abc"); return f(38); }
 ]=] 42 "Closure" "Concat")
-file(WRITE "${path}" "func main()->Int {let x=39;let p=&x;let f:Fn(Int,Int)=(n:Int)=>*p+n;return f(3);}")
-reject_llvm("pointer capture may escape")
-
 # A tuple result and an escaping closure have independent snapshot lifetimes.
 compare([=[
 struct Pair { let x: Int; let y: Int; }

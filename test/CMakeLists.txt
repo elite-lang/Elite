@@ -229,7 +229,7 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             --build "${PROJECT_SOURCE_DIR}/bootstrap/SourceSSA.e" -o "${ssa_runner}")
         set_tests_properties(BootstrapBuildSSA PROPERTIES LABELS "bootstrap" TIMEOUT 180
             FIXTURES_SETUP bootstrap_ssa)
-        foreach(suite IN ITEMS SourceSSA Arrays Slices EnumUnion)
+        foreach(suite IN ITEMS SourceSSA Arrays Slices EnumUnion Captures)
             add_test(NAME Bootstrap${suite} COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
                 -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DCC=${ELITE_CC} -DJIT=$<TARGET_FILE:elite-jit>
                 -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DSSA_RUNNER=${ssa_runner}
@@ -238,6 +238,7 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             set_tests_properties(Bootstrap${suite} PROPERTIES LABELS "bootstrap" TIMEOUT 180
                 FIXTURES_REQUIRED bootstrap_ssa)
         endforeach()
+        # SourceSSA runs the full native and interpreter comparison corpus.
         set_tests_properties(BootstrapSourceSSA PROPERTIES TIMEOUT 360)
         add_test(NAME BootstrapGoldenAst COMMAND ${CMAKE_COMMAND} -DGOLDEN=$<TARGET_FILE:golden_test>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
