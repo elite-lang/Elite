@@ -45,6 +45,19 @@ struct Predicate { let key: String; let matches: Bool; let error: String; }
     return Predicate(key, result != "" && (expected == "" || result == expected), "");
 }
 
+// Include nested type arguments in an overload's constraint identity.
+@private func signatureKey(t: AstTree, id: Int) -> String {
+    let node = astNode(t, id);
+    let key = node.kind + "(";
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.child != 0) { key = key + signatureKey(t, item.child); }
+        else { key = key + item.text; }
+        key = key + ",";
+    }
+    return key + ")";
+}
+
 @private func predicate(t: AstTree, id: Int, actual: String, enclosing: Predicates, lookup: Fn(Int, String, String, String)) -> Predicate {
     let node = astNode(t, id);
     let label = astGet(t, id, "name");
@@ -62,6 +75,25 @@ struct Predicate { let key: String; let matches: Bool; let error: String; }
         if (op == "Type") { return Predicate("", true, ""); }
         // The default acceptType policy returns false for an unknown rule.
         return Predicate(op, satisfies(op, actual), "");
+    }
+    if (op == "Method" || op == "Implements") {
+        let arg = astGet(t, id, "arguments");
+        let name = astGet(t, arg.child, "name");
+        let labelNode = astNode(t, arg.child);
+        if (labelNode.kind != "NamedType" || name.text == "" || node.count < 2 || node.count > 3 || (op == "Implements" && node.count != 2)) {
+            return invalidPredicate("Invalid " + op + " constraint");
+        }
+        let key = op + "(" + name.text;
+        if (node.count == 3) {
+            let sig = astGet(t, id, "arguments", 1);
+            let family = astGet(t, sig.child, "name");
+            let target = astNode(t, sig.child);
+            if (family.text != "Fn" || target.kind != "ApplyType" || target.count < 2) {
+                return invalidPredicate("Method requires a Fn signature");
+            }
+            key = key + "," + signatureKey(t, sig.child);
+        }
+        return Predicate(key + ")", actual != "" && lookup(id, op, name.text) == "true", "");
     }
     if (op == "Operator" || op == "Member") { return structural(t, id, op, actual, lookup); }
     let outer = op == "Type";

@@ -138,17 +138,29 @@ func matchesFacts(t: AstTree, fn: Int, ty: String) -> Bool {
     let error = "Unsupported predicate body: " + name;
     if (block.count != 1 || kindOf(t, stmt) != "ReturnStmt" || args.kind != "CallExpr" ||
         textOf(t, receiver.child, "name") != declName(t, first) ||
-        !((op == "sameType" && args.count == 3) || (op == "hasField" && args.count == 4))) {
+        !((op == "sameType" && args.count == 3) || ((op == "hasField" || op == "hasMethod") && args.count == 4))) {
         report(a, id, error); return;
     }
     let field = "";
-    if (op == "hasField") {
+    if ((op == "hasField" || op == "hasMethod")) {
         let key = astGet(t, call, "arguments", 1);
         if (kindOf(t, key.child) == "StringLiteral") { field = textOf(t, key.child, "value"); }
         else { field = names.getOr(textOf(t, key.child, "name"), ""); }
         if (field == "") { report(a, id, error); return; }
     }
     let last = astAt(t, call, args.count - 1);
+    if (op == "hasMethod" && textOf(t, childOf(t, last.child, "callee"), "name") == "Fn") {
+        let parts = makeTypeParts();
+        let sig = astNode(t, last.child);
+        for (let j = 1; j < sig.count; j++) {
+            let part = astAt(t, last.child, j);
+            let key = textOf(t, part.child, "name");
+            if (key == "") { report(a, id, error); return; }
+            parts.push(types.getOr(key, canonicalType(key)));
+        }
+        a.rules.put(id, ReflectedRule(op, field, appliedName(parts, "Fn"), fn));
+        return;
+    }
     let target = textOf(t, last.child, "name");
     let expected = types.getOr(target, canonicalType(target));
     if (target == "" || (!types.contains(target) && !scalarType(expected))) { report(a, id, error); return; }

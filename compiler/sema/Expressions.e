@@ -30,6 +30,14 @@ import std.strings;
 @private func identifier(s: Scope, id: Int, read: Bool, expected: String = "") -> String {
     let a = s.analysis;
     let name = textOf(a.tree, id, "name");
+    let receiver = s.locals.getOr(0, 0);
+    if ((name == "self" || name == "super") && kindOf(a.tree, receiver) == "OOClassDecl") {
+        a.bindings.put(id, receiver);
+        if (name == "self") { return declName(a.tree, receiver); }
+        let parent = parentOf(a, receiver);
+        if (parent == 0) { return reject(s, id, "No superclass: " + declName(a.tree, receiver)); }
+        return declName(a.tree, parent);
+    }
     let decl = localId(s, name, 0);
     if (decl == 0) {
         for (let i = 0; i < a.constants.size(); i++) {
@@ -64,6 +72,13 @@ import std.strings;
     let family = familyName(owner);
     if (family == "") { family = owner; }
     let record = recordFor(s, family);
+    if (objectKind(kindOf(t, record))) {
+        if (id == 0) { return ""; }
+        let field = objectMember(a, record, name);
+        if (kindOf(t, field) != "VarDecl") { return reject(s, id, "Unknown field " + owner + "." + name); }
+        a.bindings.put(id, field);
+        return annotation(t, field, "type");
+    }
     let bound = makeTypeArgs();
     let params = parameters(t, record);
     let parts = typeParts(owner);
@@ -113,6 +128,29 @@ import std.strings;
     if (kind == "Operator") { return binaryResult(s, 0, name, ty, ty); }
     if (kind == "Member") { return fieldType(s, 0, ty, name); }
     let rule = s.analysis.rules.getOr(id, ReflectedRule("", "", "", 0));
+    let a = s.analysis;
+    let t = a.tree;
+    if (kind == "Implements") {
+        let target = recordFor(s, name);
+        if (kindOf(t, target) == "OOInterfaceDecl" && projectsTo(a, recordFor(s, ty), target)) { return "true"; }
+        return "false";
+    }
+    if (kind == "Method" || rule.kind == "hasMethod") {
+        let signature = astGet(t, id, "arguments", 1);
+        let expected = typeSyntax(t, signature.child);
+        let key = name;
+        if (rule.kind == "hasMethod") { key = rule.field; expected = rule.expected; }
+        let owner = recordFor(s, ty);
+        if (!objectKind(kindOf(t, owner))) { return "false"; }
+        let method = objectMember(a, owner, key);
+        if (kindOf(t, method) != "FunctionDecl") { return "false"; }
+        let parts = makeTypeParts();
+        let params = parameters(t, method);
+        for (let i = 0; i < params.size(); i++) { parts.push(annotation(t, params.getOr(i, 0), "type")); }
+        parts.push(annotation(t, method, "result"));
+        if (expected == "" || expected == appliedName(parts, "Fn")) { return "true"; }
+        return "false";
+    }
     if (rule.kind == "facts" && matchesFacts(s.analysis.tree, rule.fn, ty)) { return "true"; }
     if (rule.kind == "sameType" && ty == rule.expected) { return "true"; }
     if (rule.kind == "hasField" && fieldType(s, 0, ty, rule.field) == rule.expected) { return "true"; }
@@ -169,7 +207,7 @@ import std.strings;
 // Speculation must not publish bindings, diagnostics or nested instances.
 @private func tryArgument(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
-    let trial = Analysis(a.names, a.rules, makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
+    let trial = Analysis(a.names, a.rules, makeInstances(), makeNodeRefs(), a.imports, a.policies, a.tree, a.types.clone(),
                          a.bindings.clone(), a.functions, a.records, a.constants, makeIssues());
     let probe = Scope(trial, s.unit, s.visible, s.locals.clone(), s.assigned.clone(), s.result, s.inference, true, s.loops, s.arguments, s.hints.clone());
     let ty = inferExpected(probe, id, expected);
@@ -184,7 +222,7 @@ import std.strings;
     let kind = kindOf(a.tree, arg);
     if (kind == "LambdaExpr") { return; }
     if (kind != "CallExpr" || !s.inference) { inferExpr(s, arg); return; }
-    let nested = Analysis(a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
+    let nested = Analysis(a.names, a.rules, a.instances, a.calls, a.imports, a.policies, a.tree, a.types,
                           a.bindings, a.functions, a.records, a.constants, makeIssues());
     let inner = Scope(nested, s.unit, s.visible, s.locals, s.assigned, s.result,
                       s.inference, s.checking, s.loops, s.arguments, s.hints);
@@ -479,7 +517,8 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     if (kindOf(t, callee) == "MemberExpr") {
         let base = childOf(t, callee, "object");
         while (kindOf(t, base) == "MemberExpr") { base = childOf(t, base, "object"); }
-        if (localId(s, textOf(t, base, "name"), 0) != 0) { name = ""; }
+        let key = textOf(t, base, "name");
+        if (localId(s, key, 0) != 0 || key == "self" || key == "super") { name = ""; }
     }
 
     let args = makeSymbols();
@@ -487,6 +526,26 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
         if (item.field == "arguments") { args.push(item.child); }
+    }
+    if (name == "" && kindOf(t, callee) == "MemberExpr") {
+        let receiver = childOf(t, callee, "object");
+        let ty = inferExpr(s, receiver);
+        let owner = recordFor(s, ty);
+        if (objectKind(kindOf(t, owner))) {
+            let member = childOf(t, callee, "member");
+            let key = textOf(t, member, "name");
+            let method = objectMember(a, owner, key);
+            if (kindOf(t, method) != "FunctionDecl") { return reject(s, member, "Unknown method: " + ty + "." + key); }
+            let params = parameters(t, method);
+            if (params.size() != args.size()) { return reject(s, id, "Wrong argument count"); }
+            for (let i = 0; i < args.size(); i++) {
+                let arg = args.getOr(i, 0);
+                let target = annotation(t, params.getOr(i, 0), "type");
+                requireType(s, arg, inferExpected(s, arg, target), target, "Argument type mismatch");
+            }
+            a.bindings.put(callee, method);
+            return annotation(t, method, "result");
+        }
     }
     if (kindOf(t, callee) == "CallExpr") {
         let family = textOf(t, childOf(t, callee, "callee"), "name");
@@ -536,6 +595,24 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     let record = recordFor(s, name);
     if (kindOf(t, record) == "GenericStructDecl") {
         return constructRecord(s, id, record, args, expected);
+    }
+    if (objectKind(kindOf(t, record))) {
+        if (kindOf(t, record) != "OOClassDecl") { return reject(s, id, "Expected class: " + name); }
+        let fields = objectFields(a, record);
+        if (args.size() > fields.size()) { return reject(s, id, "Wrong field count: " + name); }
+        let values = constructorValues(a, id, fields);
+        if (values.size() != fields.size()) { return reject(s, id, "Invalid constructor arguments: " + name); }
+        for (let i = 0; i < fields.size(); i++) {
+            let field = fields.getOr(i, 0);
+            let arg = values.getOr(i, 0);
+            if (arg != 0) {
+                let target = annotation(t, field, "type");
+                requireType(s, arg, inferExpected(s, arg, target), target, "Field type mismatch");
+            }
+            else if (childOf(t, field, "initializer") == 0) { return reject(s, id, "Missing field: " + declName(t, field)); }
+        }
+        a.bindings.put(callee, record);
+        return name;
     }
     let explicit = makeTypeParts();
     if (record == 0 && name != "len" && numericWidth(canonicalType(name)) == 0) {
@@ -652,12 +729,13 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     if (instance.size() > 0 && s.checking) {
         let seen = false;
         for (let i = 0; i < a.instances.size(); i++) {
-            let old = a.instances.getOr(i, Instance(0, makeTypeArgs()));
-            if (old.fn == selected && sameTypes(old.actual, instance)) { seen = true; break; }
+            let old = a.instances.getOr(i, specialization(0, makeTypeArgs()));
+            if (old.fn == selected && sameTypes(old.actual, instance)) { a.calls.put(id, i); seen = true; break; }
         }
         if (!seen) {
             if (a.instances.size() >= 1024) { return reject(s, id, "Generic specialization limit exceeded"); }
-            a.instances.push(Instance(selected, instance));
+            a.calls.put(id, a.instances.size());
+            a.instances.push(specialization(selected, instance));
         }
     }
     a.bindings.put(id, selected);
@@ -674,6 +752,9 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         // Reading the base checks definite initialization. A field store
         // cannot initialize an otherwise unassigned record.
         let fieldTypeName = inferExpr(s, target);
+        if (objectKind(kindOf(t, recordFor(s, fieldTypeName)))) {
+            return reject(s, target, "Managed reassignment requires owned local storage");
+        }
         let base = target;
         while (kindOf(t, base) == "MemberExpr") {
             let member = childOf(t, base, "member");
@@ -684,7 +765,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
             base = childOf(t, base, "object");
         }
         let owner = a.bindings.getOr(base, 0);
-        if (kindOf(t, base) != "Identifier" || kindOf(t, owner) != "VarDecl" ||
+        if (kindOf(t, base) != "Identifier" || (kindOf(t, owner) != "VarDecl" && kindOf(t, owner) != "OOClassDecl") ||
             kindOf(t, childOf(t, owner, "type")) == "ConstType") {
             return reject(s, base, "Field assignment requires a mutable local");
         }
@@ -797,6 +878,9 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     if (kind == "MemberExpr") {
         let owner = inferExpr(s, childOf(t, id, "object"));
         let member = childOf(t, id, "member");
+        if (objectKind(kindOf(t, recordFor(s, owner))) && textOf(t, childOf(t, id, "object"), "name") != "self") {
+            return reject(s, member, "Unknown field: " + owner + "." + textOf(t, member, "name"));
+        }
         return fieldType(s, member, owner, textOf(t, member, "name"));
     }
     if (kind == "CallExpr") { return callType(s, id, expected); }
@@ -841,6 +925,8 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         if (op == "!" && ty == "Bool") { return ty; }
         if (numericWidth(ty) > 0) {
             if (op == "-" || op == "+" || (op == "~" && !floating(ty))) { return ty; }
+            if (kind == "PostfixExpr" && kindOf(t, operand) == "MemberExpr" &&
+                textOf(t, childOf(t, operand, "object"), "name") == "self") { return ty; }
             if ((op == "++" || op == "--") && kindOf(t, operand) == "Identifier"
                 && kindOf(t, s.analysis.bindings.getOr(operand, 0)) == "VarDecl") { return ty; }
         }

@@ -63,10 +63,20 @@ import std.strings;
     return 0;
 }
 
-@private func parseFile(table: SdfTable, path: String, budget: Int, tree: Bool, ast: Bool, bindings: Bindings, ranges: SyntaxScopes, repairsOnly: Bool) -> Int {
+@private func parseFile(table: SdfTable, path: String, budget: Int, tree: Bool, ast: Bool, bindings: Bindings, ranges: SyntaxScopes, repairsOnly: Bool, base: String) -> Int {
     let file = loadSource(path);
     if (!file.ok) { return failure(path, "cannot read source"); }
-    let parsed = parseScoped(buildLR(table, bitSet(0)), file.text, budget, ranges);
+    let active = table;
+    if (base != "") {
+        let text = objectImports(file.text);
+        if (text != file.text) {
+            active = makeSdfTable();
+            let problem = loadObjectSyntax(indexSource("Elite.sdf3", base), objectGrammarPath(path, path), active, bindings);
+            if (problem != "") { return failure(path, problem); }
+            file = indexSource(path, text);
+        }
+    }
+    let parsed = parseScoped(buildLR(active, bitSet(0)), file.text, budget, ranges);
     if (parsed.roots.size() == 0) {
         return failure(formatLocation(file, locate(file, parsed.offset)), "unexpected input");
     }
@@ -115,11 +125,11 @@ func runDriver() -> Int {
         let error = loadSyntax(grammar, table, bindings);
         if (error != "") { return failure(grammar.path, error); }
         let lr = buildLR(table, bitSet(0));
-        if (build) { return processSSA(lr, bindings, entry, cmd, argument(4).text); }
+        if (build) { return processSSA(lr, bindings, entry, cmd, argument(4).text, grammar.text); }
         if (cmd == "--ssa" || cmd == "--emit-llvm") {
-            return processSSA(lr, bindings, entry, cmd, "");
+            return processSSA(lr, bindings, entry, cmd, "", grammar.text);
         }
-        return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3));
+        return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3), grammar.text);
     }
     if (count == 1 && cmd == "--help") {
         if (!println(usage())) { return 1; }
@@ -221,7 +231,9 @@ func runDriver() -> Int {
                 error = extensionBindings(bindings, scope, root, table, standalone);
                 if (error != "") { eprintln(error); return 1; }
             }
-            return parseFile(table, argument(2).text, budget, tree, ast, bindings, ranges, cmd == "--recover");
+            let base = "";
+            if (standalone && root.name == "Elite") { base = rootFile.text; }
+            return parseFile(table, argument(2).text, budget, tree, ast, bindings, ranges, cmd == "--recover", base);
         }
         if (cmd == "--lr") {
             if (!println(dumpLR(buildLR(table, bitSet(0))))) { return 1; }

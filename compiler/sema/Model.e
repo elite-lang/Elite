@@ -13,7 +13,16 @@ specialize Issues = std.Vector(Issue);
 
 // IDs refer to one shared AST arena. Bindings map each use to a declaration,
 // including the selected overload, without modifying the source tree.
-struct Instance { let fn: Int; let actual: TypeArgs; }
+struct Instance {
+    let fn: Int;
+    let actual: TypeArgs;
+    let types: NodeTypes;
+    let bindings: NodeRefs;
+    let calls: NodeRefs;
+}
+func specialization(fn: Int, actual: TypeArgs) -> Instance {
+    return Instance(fn, actual, makeNodeTypes(), makeNodeRefs(), makeNodeRefs());
+}
 specialize Instances = std.Vector(Instance);
 specialize ImportsByFile = std.Map(Int, Assigned);
 
@@ -32,6 +41,7 @@ struct Analysis {
     let names: Names;
     let rules: ReflectedRules;
     let instances: Instances;
+    let calls: NodeRefs;
     let imports: ImportsByFile;
     let policies: Assigned;
     let tree: AstTree;
@@ -44,7 +54,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
+    return Analysis(Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeNodeRefs(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {
@@ -161,11 +171,12 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
             registerUnit(a, childOf(t, id, "body"), prefix + space);
             continue;
         }
-        if (kind == "StructDecl" || kind == "GenericStructDecl") {
+        if (objectKind(kind) || kind == "StructDecl" || kind == "GenericStructDecl") {
             for (let j = 0; j < a.records.size(); j++) {
                 let other = a.records.getOr(j, 0);
                 if (fileOf(t, id) == fileOf(t, other) && declName(t, id) == declName(t, other)) {
-                    report(a, id, "Duplicate type: " + declName(t, id));
+                    if (objectKind(kind)) { report(a, id, "Duplicate OO type: " + declName(t, id)); }
+                    else { report(a, id, "Duplicate type: " + declName(t, id)); }
                 }
             }
             a.records.push(id);
@@ -283,7 +294,7 @@ func knownPattern(s: Scope, name: String, variables: TypeArgs) -> Bool {
         }
         return true;
     }
-    return name != "" && (scalarType(name) || kindOf(s.analysis.tree, recordFor(s, name)) == "StructDecl");
+    return name != "" && (scalarType(name) || objectKind(kindOf(s.analysis.tree, recordFor(s, name))) || kindOf(s.analysis.tree, recordFor(s, name)) == "StructDecl");
 }
 
 func reject(s: Scope, id: Int, message: String) -> String {
@@ -294,7 +305,7 @@ func reject(s: Scope, id: Int, message: String) -> String {
 func localId(s: Scope, name: String, start: Int) -> Int {
     for (let i = s.locals.size() - 1; i >= start; i--) {
         let id = s.locals.getOr(i, 0);
-        if (declName(s.analysis.tree, id) == name) { return id; }
+        if (!objectKind(kindOf(s.analysis.tree, id)) && declName(s.analysis.tree, id) == name) { return id; }
     }
     return 0;
 }
@@ -310,6 +321,8 @@ func declareLocal(s: Scope, start: Int, id: Int, typeName: String, ready: Bool) 
 
 func argumentCost(s: Scope, id: Int, src: String, dst: String) -> Int {
     if (src == dst) { return 0; }
+    let owner = recordFor(s, src);
+    if (objectKind(kindOf(s.analysis.tree, owner)) && projectsTo(s.analysis, owner, recordFor(s, dst))) { return 1; }
     if (startsWith(dst, "*const ") && src == "*" + pointerBase(dst)) { return 1; }
     let t = s.analysis.tree;
     if (kindOf(t, id) == "IntLiteral") {
@@ -335,4 +348,90 @@ func requireType(s: Scope, id: Int, src: String, dst: String, message: String) -
             reject(s, id, "No implicit conversion from " + src + " to " + dst);
         } else { reject(s, id, message + ": expected " + dst + ", got " + src); }
     }
+}
+
+func objectKind(kind: String) -> Bool {
+    return kind == "OOClassDecl" || kind == "OOInterfaceDecl";
+}
+
+func parentOf(a: Analysis, owner: Int) -> Int {
+    return a.bindings.getOr(childOf(a.tree, owner, "parent"), 0);
+}
+
+func projectsTo(a: Analysis, source: Int, target: Int) -> Bool {
+    if (target == 0) { return false; }
+    let owner = source;
+    while (owner != 0) {
+        if (owner == target) { return true; }
+        let node = astNode(a.tree, owner);
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(a.tree, owner, i);
+            if (item.field == "contracts" && a.bindings.getOr(item.child, 0) == target) { return true; }
+        }
+        owner = parentOf(a, owner);
+    }
+    return false;
+}
+
+func objectMember(a: Analysis, owner: Int, name: String) -> Int {
+    let current = owner;
+    while (current != 0) {
+        let body = childOf(a.tree, current, "body");
+        let node = astNode(a.tree, body);
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(a.tree, body, i);
+            if (declName(a.tree, item.child) == name) { return item.child; }
+        }
+        current = parentOf(a, current);
+    }
+    return 0;
+}
+
+func objectFields(a: Analysis, owner: Int) -> Symbols {
+    let chain = makeSymbols();
+    let current = owner;
+    while (current != 0) {
+        chain.push(current);
+        current = parentOf(a, current);
+    }
+    let fields = makeSymbols();
+    for (let i = chain.size() - 1; i >= 0; i--) {
+        let body = childOf(a.tree, chain.getOr(i, 0), "body");
+        let node = astNode(a.tree, body);
+        for (let j = 0; j < node.count; j++) {
+            let item = astAt(a.tree, body, j);
+            if (kindOf(a.tree, item.child) == "VarDecl") { fields.push(item.child); }
+        }
+    }
+    return fields;
+}
+
+// Align positional and named constructor arguments with the inherited layout.
+// Zero slots denote fields whose initializer supplies the value.
+func constructorValues(a: Analysis, call: Int, fields: Symbols) -> Symbols {
+    let t = a.tree;
+    let values = makeSymbols();
+    for (let i = 0; i < fields.size(); i++) { values.push(0); }
+    let node = astNode(t, call);
+    let positional = 0;
+    let named = false;
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, call, i);
+        if (item.field != "arguments") { continue; }
+        let arg = item.child;
+        let slot = positional;
+        if (kindOf(t, arg) == "NamedArg") {
+            named = true;
+            let name = textOf(t, arg, "name");
+            slot = 0;
+            while (slot < fields.size() && declName(t, fields.getOr(slot, 0)) != name) { slot++; }
+            arg = childOf(t, arg, "value");
+        } else {
+            if (named) { return makeSymbols(); }
+            positional++;
+        }
+        if (values.getOr(slot, -1) != 0) { return makeSymbols(); }
+        values.set(slot, arg);
+    }
+    return values;
 }

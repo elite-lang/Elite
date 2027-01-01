@@ -170,6 +170,7 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
             let dep = nextImport(text, cursor);
             if (dep.start < 0) { break; }
             cursor = dep.next;
+            if (isObjectImport(text, dep)) { continue; }
             if (seen(names, dep.name)) { continue; }
             if (!names.push(dep.name)) { return "too many imports"; }
             let pos = locate(file, dep.start);
@@ -229,6 +230,19 @@ func loadPackage(entry: String, files: SourceFiles, graph: PackageGraph, order: 
         if (failure != "") { return failure; }
         let problem = visit(project, unit, files, graph, stack, order);
         if (problem != "") { return problem; }
+    }
+    return "";
+}
+
+// Syntax dependencies are resolved within the same project boundary as source.
+func objectGrammarPath(entry: String, file: String) -> String {
+    let project = projectFor(canonicalPath(entry).path);
+    let bases = [parentPath(canonicalPath(file).path), project.parent, project.root];
+    for (let i = 0; i < len(bases); i++) {
+        let candidate = joinPath(bases[i], "library/oo.sdf3");
+        if (!isFile(candidate)) { continue; }
+        let found = resolveWithin(project.root, relative(project.root, candidate));
+        if (found.ok) { return found.path; }
     }
     return "";
 }

@@ -1,3 +1,5 @@
+import compiler.grammar;
+import std.bitset;
 import compiler.sema.Shapes;
 import compiler.sema.Elite;
 import compiler.implode;
@@ -37,7 +39,7 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
 
 // Signatures are collected before bodies. Imports expose only direct
 // dependencies; loading a dependency does not re-export its own imports.
-func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis, files: SourceFiles) -> Int {
+func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis, files: SourceFiles, base: String = "") -> Int {
     let graph = makePackageGraph();
     let order = makeSourceNames();
     let error = loadPackage(entry, files, graph, order);
@@ -60,8 +62,46 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             }
             continue;
         }
-        let result = loadAst(a, grammar, bindings, file, unit.fileId);
+        // The generated retain/release operations implement the standard view hooks.
+        if (endsWith(file.path, "/library/oo/views.e") && file.path != canonicalPath(entry).path) {
+            if (file.text != objectViewPolicy()) {
+                eprintln(file.path + ": unsupported custom object view policy");
+                return 1;
+            }
+            continue;
+        }
+        let normalized = objectImports(file.text);
+        let active = grammar;
+        let objects = normalized != file.text;
+        if (objects) {
+            let table = makeSdfTable();
+            let path = objectGrammarPath(entry, file.path);
+            let syntax = base;
+            if (syntax == "") { syntax = eliteGrammar(); }
+            let problem = loadObjectSyntax(indexSource("Elite.sdf3", syntax), path, table, bindings);
+            if (problem != "") { eprintln(file.path + ": " + problem); return 1; }
+            active = buildLR(table, bitSet(0));
+            file = indexSource(file.path, normalized);
+        }
+        let result = loadAst(a, active, bindings, file, unit.fileId);
         if (result.error != "") { eprintln(result.error); return 1; }
+        if (objects) {
+            let views = false;
+            for (let j = 0; j < unit.imports.size(); j++) {
+                let dep = unit.imports.getOr(j, Dependency("", "", ""));
+                if (dep.qualifier == "library.oo.views") { views = true; }
+            }
+            if (!views) {
+                let program = astNode(a.tree, result.id);
+                for (let j = 0; j < program.count; j++) {
+                    let item = astAt(a.tree, result.id, j);
+                    if (objectKind(kindOf(a.tree, item.child))) {
+                        eprintln(locationOf(a, files, item.child) + ": Unknown package: library.oo.views");
+                        return 1;
+                    }
+                }
+            }
+        }
         a.names.files.put(unit.fileId, name);
         registerUnit(a, result.id);
         roots.put(unit.fileId, result.id);
@@ -103,10 +143,10 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
     return a.names.files.getOr(node.span.file, file.path) + ":" + toString(pos.line) + ":" + toString(pos.column);
 }
 
-func analyzeEntry(grammar: LR, bindings: Bindings, entry: String, dump: Bool) -> Int {
+func analyzeEntry(grammar: LR, bindings: Bindings, entry: String, dump: Bool, base: String) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
-    if (analyzeProject(grammar, bindings, entry, a, files) != 0) { return 1; }
+    if (analyzeProject(grammar, bindings, entry, a, files, base) != 0) { return 1; }
     if (!dump) { println("checked"); return 0; }
     for (let i = 0; i < a.types.size(); i++) {
         let id = a.types.keyOr(i, 0);

@@ -1,3 +1,6 @@
+import compiler.sema.Shapes;
+import compiler.codegen.Objects;
+import compiler.analysis;
 import compiler.backend;
 import compiler.parser;
 import compiler.implode;
@@ -50,16 +53,24 @@ import std.strings;
         entry = fn;
     }
     if (entry == 0) { eprintln(path + ": missing func main() -> Int"); return 1; }
+    if (program.signatures.size() > program.bodies.size()) {
+        let bodies = scalarLLVM(program, -1);
+        if (bodies == "") { eprintln(path + ": cannot emit object bodies"); return 1; }
+        let moduleText = bodies + objectLLVM(a, program, entry);
+        if (output != "") { return compileModule(moduleText, output); }
+        if (!print(moduleText)) { return 1; }
+        return 0;
+    }
     if (output != "") { return compileScalar(program, entry, output); }
     let ir = scalarLLVM(program, entry);
     if (ir == "" || !print(ir)) { eprintln(path + ": cannot emit LLVM IR"); return 1; }
     return 0;
 }
 
-func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, output: String) -> Int {
+func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, output: String, base: String) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
-    if (analyzeProject(grammar, bindings, path, a, files) != 0) { return 1; }
+    if (analyzeProject(grammar, bindings, path, a, files, base) != 0) { return 1; }
     let program = scalarProgram();
     let check = lowerSource(a, files, program);
     if (!check.ok) {
@@ -70,9 +81,14 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, outp
     }
     if (cmd != "--ssa") { return emitModule(a, files, program, path, output); }
     for (let i = 0; i < program.bodies.size(); i++) {
-        let id = a.functions.getOr(i, 0);
+        let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
+        let id = sig.binding;
+        if (id > a.tree.nodes.size()) {
+            let instance = a.instances.getOr(id - a.tree.nodes.size() - 1, specialization(0, makeTypeArgs()));
+            id = instance.fn;
+        }
         let f = program.bodies.getOr(i, scalarFlow());
-        println("func @" + toString(id) + " " + declName(a.tree, id) + " -> " + annotation(a.tree, id, "result"));
+        println("func @" + toString(sig.binding) + " " + declName(a.tree, id) + " -> " + annotation(a.tree, id, "result"));
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
             println("  b" + toString(inst.block) + " %" + toString(j) + " " + inst.kind +

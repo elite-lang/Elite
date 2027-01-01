@@ -22,6 +22,11 @@ def main():
     policy = ROOT / "library/inference/rules.e"
     for line in policy.read_text(encoding="utf8").splitlines(keepends=True):
         lines.append(f"    source.append({json.dumps(line, ensure_ascii=False)});")
+    lines.extend(["    return source.toString();", "}", "",
+                  "func objectViewPolicy() -> String {", "    let source = stringBuilder();"])
+    views = ROOT / "library/oo/views.e"
+    for line in views.read_text(encoding="utf8").splitlines(keepends=True):
+        lines.append(f"    source.append({json.dumps(line, ensure_ascii=False)});")
     content = "\n".join(lines + ["    return source.toString();", "}", ""])
     if options.check:
         if OUTPUT.read_text(encoding="utf8") != content:

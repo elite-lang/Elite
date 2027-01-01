@@ -148,3 +148,28 @@ func compileScalar(program: ScalarProgram, entry: Int, output: String) -> Int {
     defer LLVMDisposeMessage(text);
     return elite_build_executable(text, output);
 }
+
+// The object helpers and the scalar bodies form one module. Parse and
+// verify the same text published by --emit-llvm before invoking llc.
+func compileModule(ir: String, output: String) -> Int {
+    let ctx = LLVMContextCreate();
+    defer LLVMContextDispose(ctx);
+    let buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(ir, Int64(view(ir).size()), "objects");
+    let m: *Void = null;
+    let message: *Int8 = null;
+    if (LLVMParseIRInContext(ctx, buffer, &m, &message) != 0) {
+        if (message != null) { LLVMDisposeMessage(message); }
+        eprintln("Cannot parse object module");
+        return 1;
+    }
+    defer LLVMDisposeModule(m);
+    if (LLVMVerifyModule(m, 2, &message) != 0) {
+        if (message != null) { LLVMDisposeMessage(message); }
+        eprintln("LLVM object module verification failed");
+        return 1;
+    }
+    if (message != null) { LLVMDisposeMessage(message); }
+    let text = LLVMPrintModuleToString(m);
+    defer LLVMDisposeMessage(text);
+    return elite_build_executable(text, output);
+}

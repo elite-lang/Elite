@@ -89,3 +89,26 @@ func validImportName(name: String) -> Bool {
     }
     return false;
 }
+
+func isObjectImport(bytes: StringView, dep: SourceImport) -> Bool {
+    if (dep.name != "syntax" || bytes.byteAt(dep.start - 1) == 34) { return false; }
+    let begin = layoutEnd(bytes, dep.next);
+    return begin + 10 <= bytes.size() && bytes.subview(begin, begin + 10).toString() == "library.oo" &&
+        bytes.byteAt(layoutEnd(bytes, begin + 10)) == 59;
+}
+
+// Keep offsets stable when handing the remaining imports to the base grammar.
+func objectImports(text: String) -> String {
+    let bytes = view(text);
+    let cursor = 0;
+    let result = text;
+    while (cursor < bytes.size()) {
+        let dep = nextImport(bytes, cursor);
+        if (dep.start < 0) { break; }
+        cursor = dep.next;
+        if (isObjectImport(bytes, dep)) {
+            result = result[0:dep.start] + "      " + result[cursor:len(result)];
+        }
+    }
+    return result;
+}
