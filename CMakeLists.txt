@@ -120,6 +120,7 @@ if(ELITE_BUILD_CODEGEN)
                 ELITE_LLC="${ELITE_LLC}" ELITE_CXX="${CMAKE_CXX_COMPILER}"
                 ELITE_RUNTIME="$<TARGET_FILE:runtime>")
             add_subdirectory(library/oo)
+            add_subdirectory(compiler)
         endif()
     endif()
 endif()

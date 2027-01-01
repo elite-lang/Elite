@@ -1,0 +1,348 @@
+import compiler.ir.flow;
+import std.bitset;
+
+struct FlowCheck {
+    let ok: Bool;
+    let block: Int;
+    let slot: Int;
+    let message: String;
+    let reachable: Int;
+}
+
+@private func invalidFlow(id: Int, slot: Int, message: String) -> FlowCheck {
+    return FlowCheck(false, id, slot, message, 0);
+}
+
+@private func scalar(kind: String) -> Bool {
+    return kind == "Int" || kind == "Bool";
+}
+
+@private func checkBlock(b: Block, slots: SlotTypes, result: String, count: Int) -> String {
+    let w = b.write;
+    if (w.kind == "") {
+        if (w.slot != -1 || w.value != 0) { return "invalid empty store"; }
+    } else {
+        if (slots.getOr(w.slot, "") != w.kind) { return "invalid store type or slot"; }
+        if (w.kind == "Bool" && w.value != 0 && w.value != 1) { return "invalid Bool literal"; }
+    }
+    if (b.op == "return") {
+        if (b.first != -1 || b.second != -1) { return "return has successors"; }
+        if (slots.getOr(b.operand, "") != result) { return "return type mismatch"; }
+        return "";
+    }
+    if (b.op != "jump" && b.op != "branch") { return "unknown terminator"; }
+    if (b.first < 0 || b.first >= count) { return "invalid target"; }
+    if (b.op == "jump") {
+        if (b.operand != -1 || b.second != -1) { return "invalid jump"; }
+        return "";
+    }
+    if (b.second < 0 || b.second >= count) { return "invalid target"; }
+    if (slots.getOr(b.operand, "") != "Bool") { return "expected Bool condition"; }
+    return "";
+}
+
+specialize FlowQueue = std.Vector(Int);
+
+// For slot >= 0, follow only paths that have not yet defined the slot.
+// A store kills that path before the terminator reads its operand.
+// For -1, visit the complete reachable graph, including both branch arms.
+@private func traverse(blocks: FlowBlocks, slot: Int, omit: Int, seen: BitSet) -> FlowCheck {
+    if (omit == 0) { return FlowCheck(true, -1, -1, "", 0); }
+    let queue = makeFlowQueue();
+    seen.add(0);
+    if (!queue.push(0)) { return invalidFlow(0, slot, "queue overflow"); }
+    for (let i = 0; i < queue.size(); i++) {
+        let id = queue.getOr(i, -1);
+        let b = blocks.getOr(id, jump(noStore(), -1));
+        if (slot >= 0) {
+            if (b.write.slot == slot) { continue; }
+            if (b.operand == slot) { return invalidFlow(id, slot, "possibly uninitialized"); }
+        }
+        if (b.first >= 0 && b.first != omit && seen.add(b.first) && !queue.push(b.first)) {
+            return invalidFlow(id, slot, "queue overflow");
+        }
+        if (b.second >= 0 && b.second != omit && seen.add(b.second) && !queue.push(b.second)) {
+            return invalidFlow(id, slot, "queue overflow");
+        }
+    }
+    return FlowCheck(true, -1, -1, "", queue.size());
+}
+
+func verifyFlow(blocks: FlowBlocks, slots: SlotTypes, result: String) -> FlowCheck {
+    if (blocks.size() == 0) { return invalidFlow(-1, -1, "missing entry"); }
+    if (!scalar(result)) { return invalidFlow(-1, -1, "invalid result type"); }
+    for (let i = 0; i < slots.size(); i++) {
+        if (!scalar(slots.getOr(i, ""))) { return invalidFlow(-1, i, "invalid slot type"); }
+    }
+    let used = bitSet(slots.size());
+    for (let i = 0; i < blocks.size(); i++) {
+        let b = blocks.getOr(i, jump(noStore(), -1));
+        let message = checkBlock(b, slots, result, blocks.size());
+        if (message != "") { return invalidFlow(i, -1, message); }
+        if (b.operand >= 0) { used.add(b.operand); }
+    }
+    for (let i = 0; i < slots.size(); i++) {
+        if (!used.contains(i)) { continue; }
+        let check = traverse(blocks, i, -1, bitSet(blocks.size()));
+        if (!check.ok) { return check; }
+    }
+    return traverse(blocks, -1, -1, bitSet(blocks.size()));
+}
+
+// On a reachable CFG, a definition dominates a use iff removing its block
+// disconnects the use from entry. Phi operands are used at predecessor exits.
+@private func available(blocks: FlowBlocks, code: Instructions, value: Int,
+                        useBlock: Int, before: Int) -> Bool {
+    if (value < 0 || value >= code.size()) { return false; }
+    let def = code.getOr(value, intValue(-1, 0));
+    if (def.block == useBlock) { return value < before; }
+    let seen = bitSet(blocks.size());
+    let walk = traverse(blocks, -1, def.block, seen);
+    return walk.ok && !seen.contains(useBlock);
+}
+
+@private func phiEdges(blocks: FlowBlocks, inst: Instruction) -> Bool {
+    if (inst.block == 0 || inst.leftPred == inst.rightPred) { return false; }
+    let count = 0;
+    for (let i = 0; i < blocks.size(); i++) {
+        let pred = blocks.getOr(i, jump(noStore(), -1));
+        if (pred.first == inst.block || pred.second == inst.block) {
+            if (i != inst.leftPred && i != inst.rightPred) { return false; }
+            count++;
+        }
+    }
+    return count == 2;
+}
+
+@private func checkInstruction(blocks: FlowBlocks, code: Instructions, types: SlotTypes,
+                               id: Int, inst: Instruction) -> String {
+    if (inst.op == "phi") {
+        if (!phiEdges(blocks, inst)) { return "phi predecessor mismatch"; }
+        if (types.getOr(inst.left, "") != inst.kind || types.getOr(inst.right, "") != inst.kind) {
+            return "phi type mismatch";
+        }
+        if (!available(blocks, code, inst.left, inst.leftPred, code.size()) ||
+            !available(blocks, code, inst.right, inst.rightPred, code.size())) {
+            return "phi value unavailable on edge";
+        }
+        return "";
+    }
+    if (inst.leftPred != -1 || inst.rightPred != -1) { return "unexpected predecessor"; }
+    if (inst.op == "bool") {
+        if (inst.kind != "Bool" || inst.right != -1 || (inst.left != 0 && inst.left != 1)) {
+            return "invalid boolean";
+        }
+        return "";
+    }
+    if (inst.op == "int") {
+        if (inst.kind != "Int" || inst.right != -1) { return "invalid integer"; }
+        return "";
+    }
+    if (inst.op != "add" && inst.op != "less") { return "unknown instruction"; }
+    if ((inst.op == "add" && inst.kind != "Int") || (inst.op == "less" && inst.kind != "Bool") ||
+        types.getOr(inst.left, "") != "Int" || types.getOr(inst.right, "") != "Int") {
+        return "invalid binary types";
+    }
+    if (!available(blocks, code, inst.left, inst.block, id) ||
+        !available(blocks, code, inst.right, inst.block, id)) {
+        return "value unavailable at instruction";
+    }
+    return "";
+}
+
+// SSA and mutable slots use the same terminators but disjoint operand spaces.
+// In SSA mode FlowCheck.slot identifies the offending value ID.
+func verifySSA(blocks: FlowBlocks, code: Instructions, result: String) -> FlowCheck {
+    if (blocks.size() == 0) { return invalidFlow(-1, -1, "missing entry"); }
+    if (!scalar(result)) { return invalidFlow(-1, -1, "invalid result type"); }
+    let types = makeSlotTypes();
+    let started = bitSet(blocks.size());
+    for (let i = 0; i < code.size(); i++) {
+        let inst = code.getOr(i, intValue(-1, 0));
+        if (inst.block < 0 || inst.block >= blocks.size()) {
+            return invalidFlow(inst.block, i, "invalid instruction block");
+        }
+        if (inst.op == "phi") {
+            if (started.contains(inst.block)) { return invalidFlow(inst.block, i, "late phi"); }
+        } else { started.add(inst.block); }
+        if (!scalar(inst.kind) || !types.push(inst.kind)) {
+            return invalidFlow(inst.block, i, "invalid value type");
+        }
+    }
+    for (let i = 0; i < blocks.size(); i++) {
+        let b = blocks.getOr(i, jump(noStore(), -1));
+        if (b.write.kind != "") { return invalidFlow(i, -1, "slot store in SSA"); }
+        let message = checkBlock(b, types, result, blocks.size());
+        if (message != "") { return invalidFlow(i, b.operand, message); }
+    }
+    let live = bitSet(blocks.size());
+    let walk = traverse(blocks, -1, -1, live);
+    if (!walk.ok) { return walk; }
+    for (let i = 0; i < blocks.size(); i++) {
+        if (!live.contains(i)) { return invalidFlow(i, -1, "unreachable SSA block"); }
+        let b = blocks.getOr(i, jump(noStore(), -1));
+        if (b.operand >= 0 && !available(blocks, code, b.operand, i, code.size())) {
+            return invalidFlow(i, b.operand, "value unavailable at terminator");
+        }
+    }
+    for (let i = 0; i < code.size(); i++) {
+        let inst = code.getOr(i, intValue(-1, 0));
+        let message = checkInstruction(blocks, code, types, i, inst);
+        if (message != "") { return invalidFlow(inst.block, i, message); }
+    }
+    return walk;
+}
+
+// For a verified CFG, deleting d disconnects exactly its dominator subtree.
+// Strict dominators of a block form a chain. The smallest subtree wins.
+func dominatorTree(blocks: FlowBlocks, parent: FlowQueue) -> Bool {
+    let n = blocks.size();
+    if (n == 0 || parent.size() != 0) { return false; }
+    let all = traverse(blocks, -1, -1, bitSet(n));
+    if (!all.ok || all.reachable != n) { return false; }
+    let sizes = makeFlowQueue();
+    for (let i = 0; i < n; i++) {
+        if (!parent.push(-1)) { return false; }
+    }
+    for (let d = 0; d < n; d++) {
+        let seen = bitSet(n);
+        let walk = traverse(blocks, -1, d, seen);
+        let width = n - walk.reachable;
+        if (!walk.ok || !sizes.push(width)) { return false; }
+        for (let i = 1; i < n; i++) {
+            if (i == d || seen.contains(i)) { continue; }
+            let prev = parent.getOr(i, -1);
+            if (prev < 0 || width < sizes.getOr(prev, 0)) { parent.set(i, d); }
+        }
+    }
+    return true;
+}
+
+// Walk each edge's source up to (but excluding) the target's immediate
+// dominator. A loop header can be in its own frontier.
+func inFrontier(blocks: FlowBlocks, parent: FlowQueue, def: Int, target: Int) -> Bool {
+    if (def < 0 || target < 0 || target >= blocks.size()) { return false; }
+    let stop = parent.getOr(target, -1);
+    for (let i = 0; i < blocks.size(); i++) {
+        let b = blocks.getOr(i, jump(noStore(), -1));
+        if (b.first != target && b.second != target) { continue; }
+        let p = i;
+        while (p >= 0 && p != stop) {
+            if (p == def) { return true; }
+            p = parent.getOr(p, -1);
+        }
+    }
+    return false;
+}
+
+// Pruned iterated dominance frontier. A local write precedes the only
+// possible read in a slot block, so it kills liveness at block entry.
+@private func placePhis(blocks: FlowBlocks, parent: FlowQueue, slot: Int, kind: String,
+                        code: Instructions, owners: FlowQueue) -> Bool {
+    let n = blocks.size();
+    let live = bitSet(n);
+    let defs = bitSet(n);
+    let work = makeFlowQueue();
+    for (let i = 0; i < n; i++) {
+        let b = blocks.getOr(i, jump(noStore(), -1));
+        if (b.write.slot == slot) {
+            defs.add(i);
+            if (!work.push(i)) { return false; }
+        }
+    }
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (let i = n - 1; i >= 0; i--) {
+            if (defs.contains(i) || live.contains(i)) { continue; }
+            let b = blocks.getOr(i, jump(noStore(), -1));
+            if (b.operand == slot || live.contains(b.first) || live.contains(b.second)) {
+                live.add(i);
+                changed = true;
+            }
+        }
+    }
+    for (let k = 0; k < work.size(); k++) {
+        let d = work.getOr(k, -1);
+        for (let i = 1; i < n; i++) {
+            if (!live.contains(i) || defs.contains(i)) { continue; }
+            if (!inFrontier(blocks, parent, d, i)) { continue; }
+            defs.add(i);
+            if (!work.push(i) || !owners.push(slot) ||
+                !code.push(phiValue(i, kind, -1, -1, -1, -1))) { return false; }
+        }
+    }
+    return true;
+}
+
+@private func reachingValue(code: Instructions, owners: FlowQueue, parent: FlowQueue,
+                            block: Int, slot: Int) -> Int {
+    let p = block;
+    while (p >= 0) {
+        for (let i = 0; i < code.size(); i++) {
+            if (owners.getOr(i, -1) == slot && code.getOr(i, intValue(-1, 0)).block == p) {
+                return i;
+            }
+        }
+        p = parent.getOr(p, -1);
+    }
+    return -1;
+}
+
+// Allocate all phi IDs before resolving incoming edges, including backedges.
+@private func fillPhis(blocks: FlowBlocks, parent: FlowQueue, owners: FlowQueue,
+                       code: Instructions, count: Int) -> FlowCheck {
+    for (let i = 0; i < count; i++) {
+        let phi = code.getOr(i, intValue(-1, 0));
+        let slot = owners.getOr(i, -1);
+        let a = -1;
+        let b = -1;
+        for (let p = 0; p < blocks.size(); p++) {
+            let pred = blocks.getOr(p, jump(noStore(), -1));
+            if (pred.first != phi.block && pred.second != phi.block) { continue; }
+            if (a < 0) { a = p; }
+            else if (b < 0) { b = p; }
+            else { return invalidFlow(phi.block, slot, "phi needs more than two inputs"); }
+        }
+        let x = reachingValue(code, owners, parent, a, slot);
+        let y = reachingValue(code, owners, parent, b, slot);
+        if (x < 0 || y < 0) { return invalidFlow(phi.block, slot, "missing phi input"); }
+        code.set(i, phiValue(phi.block, phi.kind, a, x, b, y));
+    }
+    return FlowCheck(true, -1, -1, "", blocks.size());
+}
+
+func buildSSA(blocks: FlowBlocks, slots: SlotTypes, result: String,
+              output: FlowBlocks, code: Instructions) -> FlowCheck {
+    if (output.size() != 0 || code.size() != 0) { return invalidFlow(-1, -1, "expected empty output"); }
+    let check = verifyFlow(blocks, slots, result);
+    if (!check.ok) { return check; }
+    if (check.reachable != blocks.size()) { return invalidFlow(-1, -1, "unreachable SSA block"); }
+    let parent = makeFlowQueue();
+    let owners = makeFlowQueue();
+    if (!dominatorTree(blocks, parent)) { return invalidFlow(-1, -1, "cannot build dominator tree"); }
+    for (let s = 0; s < slots.size(); s++) {
+        if (!placePhis(blocks, parent, s, slots.getOr(s, ""), code, owners)) {
+            return invalidFlow(-1, s, "phi allocation failed");
+        }
+    }
+    let count = code.size();
+    for (let i = 0; i < blocks.size(); i++) {
+        let w = blocks.getOr(i, jump(noStore(), -1)).write;
+        if (w.slot < 0) { continue; }
+        let inst = intValue(i, w.value);
+        if (w.kind == "Bool") { inst = boolValue(i, w.value != 0); }
+        if (!code.push(inst) || !owners.push(w.slot)) { return invalidFlow(i, w.slot, "store allocation failed"); }
+    }
+    let filled = fillPhis(blocks, parent, owners, code, count);
+    if (!filled.ok) { return filled; }
+    for (let i = 0; i < blocks.size(); i++) {
+        let b = blocks.getOr(i, jump(noStore(), -1));
+        let value = -1;
+        if (b.operand >= 0) { value = reachingValue(code, owners, parent, i, b.operand); }
+        if (!output.push(Block(noStore(), b.op, value, b.first, b.second))) {
+            return invalidFlow(i, b.operand, "block allocation failed");
+        }
+    }
+    return verifySSA(output, code, result);
+}
