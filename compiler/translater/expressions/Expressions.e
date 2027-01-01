@@ -231,7 +231,7 @@ import std.strings;
 // Speculation must not publish bindings, diagnostics or nested instances.
 @private func tryArgument(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
-    let trial = Analysis(a.cells, makeCaptureLayouts(), a.names, a.rules, makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
+    let trial = Analysis(a.cells, makeCaptureLayouts(), a.meta, a.names, a.rules, makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
                          a.bindings.clone(), a.functions, a.records, a.layouts, a.constants, makeIssues());
     let probe = Scope(trial, s.unit, s.visible, s.locals.clone(), s.assigned.clone(), s.result, s.inference, true, s.loops, s.arguments, s.hints.clone());
     let ty = inferExpected(probe, id, expected);
@@ -246,7 +246,7 @@ import std.strings;
     let kind = kindOf(a.tree, arg);
     if (kind == "LambdaExpr") { return; }
     if (kind != "CallExpr" || !s.inference) { inferExpr(s, arg); return; }
-    let nested = Analysis(a.cells, a.captures, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
+    let nested = Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
                           a.bindings, a.functions, a.records, a.layouts, a.constants, makeIssues());
     let inner = Scope(nested, s.unit, s.visible, s.locals, s.assigned, s.result,
                       s.inference, s.checking, s.loops, s.arguments, s.hints);
@@ -634,6 +634,8 @@ func typeOperand(s: Scope, id: Int) -> String {
     let t = s.analysis.tree;
     if (kindOf(t, id) != "Identifier") { return ""; }
     let label = textOf(t, id, "name");
+    let alias = constantType(s, label);
+    if (alias != "") { return alias; }
     if (localId(s, label, 0) != 0) { return ""; }
     let ty = substitute(s, canonicalType(label));
     if (!knownType(s, ty)) { return ""; }
@@ -668,7 +670,13 @@ func typeOperand(s: Scope, id: Int) -> String {
     for (let i = 0; i < count; i++) {
         let arg = args.getOr(i, 0);
         let target = "Type";
-        if (name == "typeOf") { inferExpr(s, arg); continue; }
+        if (name == "typeOf") {
+            // typeOf observes the static type without reading local storage.
+            let probe = conditionalScope(s);
+            for (let j = 0; j < probe.locals.size(); j++) { probe.assigned.add(probe.locals.getOr(j, 0)); }
+            inferExpr(probe, arg);
+            continue;
+        }
         if (name == "recordOf" && count == 1) { target = "Fields"; }
         else if ((name == "recordOf" || name == "Fields.append") && i % 2 == 0) { target = "String"; }
         else if ((name == "hasField" || name == "hasMethod") && i == 1) { target = "String"; }
@@ -693,6 +701,8 @@ func typeOperand(s: Scope, id: Int) -> String {
     let t = a.tree;
     let callee = childOf(t, id, "callee");
     let name = callName(t, callee);
+    let alias = constantType(s, name);
+    if (alias != "") { name = alias; }
     if (kindOf(t, callee) == "MemberExpr") {
         let base = childOf(t, callee, "object");
         while (kindOf(t, base) == "MemberExpr") { base = childOf(t, base, "object"); }
@@ -769,7 +779,10 @@ func typeOperand(s: Scope, id: Int) -> String {
             let arg = args.getOr(0, 0);
             if (args.size() != 1 || kindOf(t, arg) == "NamedArg") { return reject(s, id, "Expected eval(expression)"); }
             let result = inferExpr(s, arg);
-            if (s.checking && result != "") { checkConstant(s, arg); }
+            if (s.checking && result != "") {
+                checkConstant(s, arg);
+                if (a.meta.folded.contains(arg)) { a.meta.folded.put(id, a.meta.folded.getOr(arg, RuleValue("", "", 0))); }
+            }
             return result;
         }
     }
@@ -1171,9 +1184,6 @@ func typeOperand(s: Scope, id: Int) -> String {
             return reject(s, base, "Field assignment requires a mutable local");
         }
         if (indexed) {
-            let container = a.types.getOr(object, "");
-            if (pointerBase(container) != "") { container = pointerBase(container); }
-            if (kindOf(t, recordFor(s, container)) != "UnionDecl") { return reject(s, target, "Expected mutable union array"); }
             fieldTypeName = arrayElement(fieldTypeName);
             let index = childOf(t, target, "indices");
             if (fieldTypeName == "" || astNode(t, target).count != 2 || inferExpr(s, index) != "Int") {
@@ -1465,10 +1475,20 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (op == "!" && ty == "Bool") { return ty; }
         if (numericWidth(ty) > 0) {
             if (op == "-" || op == "+" || (op == "~" && !floating(ty))) { return ty; }
-            if (kind == "PostfixExpr" && (op == "++" || op == "--") &&
-                kindOf(t, operand) == "IndexExpr" && writableIndex(s, operand)) { return ty; }
-            if ((op == "++" || op == "--") && kindOf(t, operand) == "Identifier"
-                && kindOf(t, s.analysis.bindings.getOr(operand, 0)) == "VarDecl") { return ty; }
+            if (op == "++" || op == "--") {
+                let root = operand;
+                while (kindOf(t, root) == "MemberExpr" || kindOf(t, root) == "IndexExpr") {
+                    if (kindOf(t, root) == "MemberExpr") {
+                        let field = s.analysis.bindings.getOr(childOf(t, root, "member"), 0);
+                        if (field == 0 || kindOf(t, childOf(t, field, "type")) == "ConstType") { return reject(s, id, "Invalid field assignment"); }
+                    } else if (arrayElement(s.analysis.types.getOr(childOf(t, root, "object"), "")) == "") {
+                        return reject(s, id, "Invalid assignment");
+                    }
+                    root = childOf(t, root, "object");
+                }
+                let decl = s.analysis.bindings.getOr(root, 0);
+                if (kindOf(t, decl) == "VarDecl" && kindOf(t, childOf(t, decl, "type")) != "ConstType") { return ty; }
+            }
         }
         return reject(s, id, "Invalid operand for " + op);
     }

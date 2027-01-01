@@ -215,10 +215,10 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 
 - [Project.e](translater/Project.e) 复用源码包图与文件快照。多个文件共用 AST 节点池，节点保存各自的文件编号。函数查找允许同文件声明和直接导入的公开声明。
 - [Model.e](ir/typed/Model.e) 保存声明编号、使用处绑定和推导类型。[Types.e](typesystem/types/Types.e) 定义标量转换和公共数值类型。严格模式默认要求同类型，整数字面量按目标范围检查。`import inference;` 在所在作用域开启数值拓宽和局部 `_` 推导。当前按标准策略执行，要求导入的 `inference/rules.e` 与构建驱动时嵌入的 `library/inference/rules.e` 内容一致。
-- [Expressions.e](translater/expressions/Expressions.e) 检查运算符、调用、结构体字段和一维定长数组。重载按转换、默认参数和泛型约束排序。支持函数值调用、部分标注的函数引用和表达式 Lambda。嵌套调用可以从外层返回类型和其他实参获得类型信息。具名实参按候选函数的参数名匹配，暂不支持跳过中间的默认参数。
+- [Expressions.e](translater/expressions/Expressions.e) 检查运算符、调用、结构体字段和定长数组。重载按转换、默认参数和泛型约束排序。支持函数值调用、部分标注的函数引用和表达式 Lambda。嵌套调用可以从外层返回类型和其他实参获得类型信息。具名实参按候选函数的参数名匹配，暂不支持跳过中间的默认参数。
 - [Shapes.e](typesystem/inference/Shapes.e) 在泛型结构体、定长数组、指针和 `Fn` 签名中推导多个类型参数，按整组实参区分泛型实例。[Constraints.e](typesystem/constraints/Constraints.e) 检查数值、字段和二元运算符约束，复用标准推导包的运算符映射和默认返回类型。支持 `AllOf`、`AnyOf` 和 `Not` 组合。
-- [Reflection.e](translater/declarations/Reflection.e) 按声明文件的直接导入解析公开谓词。支持单条返回语句包装的 `hasField`、`sameType`，以及旧式 `(Int, Int, String) -> Bool` 谓词对类型类别、位宽和名称的字面量比较。[RuleEval.e](translater/declarations/RuleEval.e) 支持类型实参、字段反射、约束传递、列表遍历和条件短路。`eval` 仅检查部分标量常量表达式和单条返回语句的函数调用。
-- 元编程函数中的 `Type` 形参按值检查，普通泛型函数继续按类型参数推导。支持检查 `fields(T)`、`Fields.length`、索引、`append` 和 `Field` 的 `name`、`type`、`offset`、`writable` 属性。直接对已知结构体的字段列表使用整数字面量索引时会检查越界。反射调用目前检查参数和结果类型，尚未执行元编程函数或将 `recordOf`、`arrayOf` 的结果展开为具体类型。
+- [Reflection.e](translater/declarations/Reflection.e) 按声明文件的直接导入解析公开谓词。支持单条返回语句包装的 `hasField`、`sameType`，以及旧式 `(Int, Int, String) -> Bool` 谓词对类型类别、位宽和名称的字面量比较。[RuleEval.e](translater/declarations/RuleEval.e) 支持类型实参、字段反射、约束传递、列表遍历和条件短路。
+- 元编程函数的 `Type` 形参按值传递。普通泛型函数继续按类型参数推导。[RuleEval.e](translater/declarations/RuleEval.e) 在编译期执行顶层 `let`、生成类型的调用和显式 `eval`，把结果用于类型标注、数组长度、字段绑定和 Typed IR 常量。[MetaLayout.e](translater/declarations/MetaLayout.e) 计算原生布局并按有序字段列表复用生成的记录。
 - 矩形数组 `[Int;2,3]` 支持 `a[1,2]` 和线性下标 `a[5]`。嵌套数组 `[[Int;3];2]` 的 `a[1]` 返回一行。检查初始化列表各维长度、下标数量和常量边界。动态数组支持 `[Int;]`、`new Int[n,m]`、独立行 `new Int[n][m]` 和 `delete[]`。`--types` 用空维度表示运行期长度，例如 `[Int;,]` 表示二维动态数组。
 - 一维固定长度支持 Int 范围内的整数四则运算、取余、位运算、移位和负号。局部标注和函数签名可引用已绑定的整数常量和常量数组的 `len`。矩形数组各维长度须为整数字面量。未整体初始化的定长数组按常量下标跟踪写入，分支汇合时保留所有可达路径都已写入的位置。此分析限于至多 1024 个元素的非嵌套数组。
 - 仅含类型参数的结构体支持推导构造、具名字段、嵌套字段访问和部分类型标注。显式构造支持 `Pair(Int, Bool)(42, true)` 这类使用简单类型名的调用。
@@ -226,6 +226,26 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 - [BootstrapSema](../bootstrap/CheckSema.cmake) 用相同输入对照 Stage 0 的接受与拒绝、错误类别、部分位置以及类型化 IR 中的局部引用类型。
 
 标准库模块注册嵌入的声明，供调用方检查参数和返回类型，不检查标准库内部函数体及原生实现。当前语义检查范围不含用户自定义推导策略和通用编译期函数求值。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
+
+### 编译期求值
+
+```elite
+struct Packet { let tag: UInt8; let sequence: UInt32; }
+func sequenceType(T: Type) -> Type { return fields(T)[1].type; }
+let Sequence = sequenceType(Packet);
+let bytes = sizeOf(Packet);
+func read(p: Packet) -> Sequence { return p.sequence; }
+func main() -> Int {
+    let buffer: [Byte; bytes];
+    return sizeOf(typeOf(buffer));
+}
+```
+
+此例的 `Sequence` 为 `UInt32`，`bytes` 包括字段对齐产生的填充，结果为 8。`typeOf` 只查询静态类型。编译期取值不能读取运行时变量。可用 `--check <entry> --types` 查看展开后的签名，用 `--run <entry>` 执行。
+
+求值器支持 Int、Bool、String、定长数组、记录和反射描述符，可执行条件分支、循环、局部赋值和递归调用。复制聚合值后更新其中一条字段或下标路径，不会改写原值。每次求值最多执行 100000 次表达式求值，调用深度上限为 32。尚不支持任意外部调用、堆操作和浮点数运算。运行时后端仍受标量类型和数组访问方式限制。
+
+[BootstrapComptime](../bootstrap/CheckComptime.cmake) 对照 Stage 0 和自举驱动运行反射样例与 `examples/comptime` 中的程序。
 
 ### 泛型结构体
 

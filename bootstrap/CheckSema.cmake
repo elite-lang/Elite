@@ -362,6 +362,13 @@ compare("${row} func f() -> Int { return fields(Row)[0].bad; }" "Unknown field p
 compare("${row} func f() -> Int { return fields(Row)[true].offset; }" "Expected non-negative" "Expected integer index")
 compare("func f() -> Int { return fields().append(\"x\", 1).length; }" "Expected a compile-time Type" "Expected Type")
 
+# Rejections that require evaluating a concrete call, not just its signature.
+compare("func f(n:Int)->Int { let T = arrayOf(Int, n); return 0; }" "cannot access runtime storage")
+compare("func f()->Int { let T = arrayOf(Int, -1); return 0; }" "non-negative fixed array length" "Invalid array length")
+compare("func f()->Int { let T = recordOf(fields()); return 0; }" "nonempty Fields")
+compare("func f()->Int { let T = recordOf(\"a\", Int, \"a\", Bool); return 0; }" "Duplicate field")
+compare("func f()->Int { let T = recordOf(\"a-b\", Int); return 0; }" "valid field name")
+compare("func f()->Int { let n = fields().append(\"n\", Int)[0].offset; return n; }" "Field offset requires a record layout")
 compare("enum E: UInt64 { Max = 18446744073709551615, Zero = 0 } func f()->E{return E.Max;}" ok)
 compare("enum E { A, A }" "Duplicate enum variant")
 compare("enum E { A = 3, B, C = 4 }" "Duplicate enum value")

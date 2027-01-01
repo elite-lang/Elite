@@ -276,6 +276,15 @@ union DoubleBits { real: Float; raw: Int64; }
         transfer(p, id, id, ty.name, "write", 0, loc.ty);
         return id;
     }
+    if (loc.kind == "index" && ty.name != "String") {
+        let index = valueAt(p.module, loc.input);
+        let base = placeAt(p.module, loc.base);
+        let array = typeAt(p.module, base.ty);
+        if (index.op != "literal" || index.literal < Int64(0) || index.literal >= Int64(array.extent)) {
+            report(p.model, id, "Expected constant array index"); return 0;
+        }
+        return fieldSlot(p, place(p, loc.base), -1-Int(index.literal));
+    }
     if (loc.kind == "deref" && ty.kind == "union") {
         let input = valueAt(p.module, loc.input);
         let root = placeAt(p.module, input.place);
@@ -878,9 +887,13 @@ struct ArrayPlace {
             emit(p, id, "Index");
             return;
         }
-        if (op == "load" && loc.kind == "index" && placeAt(p.module, loc.base).kind == "field") {
-            indexedAccess(p, loc, 0);
-            return;
+        if (op == "load" && loc.kind == "index") {
+            let object = placeAt(p.module, loc.base);
+            let owner = typeAt(p.module, placeAt(p.module, object.base).ty);
+            if (object.kind == "field" && owner.kind == "union") {
+                indexedAccess(p, loc, 0);
+                return;
+            }
         }
         if (op == "load" && loc.kind == "index" && shared != v.place) {
             let path = arrayPlace(p, v.place);
@@ -1120,8 +1133,14 @@ struct ArrayPlace {
 }
 
 func sourceFunction(a: Analysis, index: Int) -> Int {
-    if (index < a.functions.size()) { return a.functions.getOr(index, 0); }
-    return a.captures.keyOr(index - a.functions.size(), 0);
+    let slot = index;
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (a.names.metadata.contains(fn)) { continue; }
+        if (slot == 0) { return fn; }
+        slot--;
+    }
+    return a.captures.keyOr(slot, 0);
 }
 
 func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> FlowCheck {
@@ -1151,7 +1170,7 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
         let ret = typeAt(module, item.result);
         let result = ret.name;
         let p = Projection(a, module, file, makeEvents(), makeSymbols(), makeFieldSlots(), memory, stringBuilder(), program.literals, ids);
-        if (i >= a.functions.size() && pointerBase(result) != "") {
+        if (kindOf(a.tree, fn) == "LambdaExpr" && pointerBase(result) != "") {
             report(a, fn, "Pointer results may escape local storage");
             break;
         }

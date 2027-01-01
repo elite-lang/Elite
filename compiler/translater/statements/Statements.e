@@ -1,5 +1,6 @@
 import compiler.translater.declarations.Layout;
 import compiler.translater.declarations.Reflection;
+import compiler.translater.declarations.RuleEval;
 import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
 import compiler.translater.expressions.Expressions;
@@ -18,6 +19,7 @@ import std.strings;
     let a = s.analysis;
     let t = a.tree;
     let declared = "";
+    if (t.resolved.contains(typeId)) { return typeSyntax(t, typeId); }
     if (kindOf(t, typeId) == "ArrayType" || kindOf(t, typeId) == "RectArrayType") {
         let current = typeId;
         while (kindOf(t, current) == "ArrayType" || kindOf(t, current) == "RectArrayType") {
@@ -53,6 +55,9 @@ import std.strings;
     let a = s.analysis;
     let t = a.tree;
     let init = childOf(t, id, "initializer");
+    if (a.meta.folded.size() > 0 && childOf(t, id, "type") != 0) {
+        resolveAnnotations(s, childOf(t, id, "type"));
+    }
     let typeId = childOf(t, id, "type");
     if (kindOf(t, typeId) == "ConstType") { typeId = childOf(t, typeId, "base"); }
     let declared = substitute(s, resolveType(s, typeId));
@@ -80,6 +85,12 @@ import std.strings;
     }
     if (ty == "" || ty == "Void") { reject(s, id, "Cannot infer type: " + declName(t, id)); }
     if (init != 0) { requireType(s, init, actual, ty, "Initializer mismatch"); }
+    // Local aliases must be available before checking the next statement.
+    // In a generator the same syntax can yield a different type on each call.
+    if (ty == "Type" && s.result != "" && !a.meta.deferred.contains(id) && init != 0) {
+        let value = evaluateConstant(s, init);
+        if (value.kind == "Type") { a.meta.folded.put(id, value); }
+    }
     declareLocal(s, start, id, ty, init != 0);
 }
 
@@ -335,6 +346,9 @@ import std.strings;
         let oldHints = hints.clone();
         let s = Scope(a, unit, visible, makeSymbols(), makeAssigned(), result, inference, checking, 0, actual, hints);
         visitFunction(s, fn);
+        if (checking && a.issues.size() == 0 && !a.names.metadata.contains(fn)) {
+            foldBody(s, childOf(t, fn, "body"));
+        }
         if (checking || a.issues.size() > 0) { return; }
         checking = prior.size() == a.types.size() && oldHints.size() == hints.size();
         for (let i = 0; checking && i < hints.size(); i++) {
@@ -475,7 +489,12 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
     let moduleScope = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
-        if (kindOf(t, item.child) == "FunctionDecl") { classifyMetadata(moduleScope, item.child); }
+        if (kindOf(t, item.child) == "FunctionDecl") {
+            classifyMetadata(moduleScope, item.child);
+            if (a.names.metadata.contains(item.child)) {
+                astWalk(t, childOf(t, item.child, "body"), (id: Int) => a.meta.deferred.add(id));
+            }
+        }
     }
     let done = makeAssigned();
     // Check file-level data before any function uses it.
@@ -485,7 +504,15 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
         let kind = kindOf(t, id);
         let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
         if (kind == "ImportDecl" && textOf(t, id, "path") == "inference") { inference = true; }
-        if (kind == "ConstDecl") { local(s, id, 0); }
+        if (kind == "VarDecl" || kind == "ConstDecl") {
+            local(s, id, 0);
+            let init = childOf(t, id, "initializer");
+            if (kind == "VarDecl" && a.issues.size() == 0) {
+                let value = evaluateConstant(s, init);
+                if (value.kind != a.types.getOr(id, "")) { reject(s, id, "Compile-time initializer mismatch"); }
+                a.meta.folded.put(id, value);
+            }
+        }
         if (kind == "EnumDecl") { checkEnum(s, id); }
         if (kind == "UnionDecl") {
             checkRecord(s, id);
@@ -493,6 +520,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
         }
         if (kind == "GenericStructDecl") { checkRecord(s, id); }
         if (kind == "StructDecl" || kind == "RecordSpecialization") {
+            resolveAnnotations(s, id);
             checkRecord(s, id);
             if (recursiveLayout(s, id, makeAssigned(), done)) { report(a, id, "Recursive value field in " + declName(t, id)); }
         }
@@ -501,7 +529,11 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
     let signatureScope = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
-        if (kindOf(t, item.child) == "FunctionDecl") { resolveSignature(signatureScope, item.child); }
+        if (kindOf(t, item.child) == "FunctionDecl") {
+            resolveAnnotations(moduleScope, item.child);
+            a.types.put(item.child, annotation(t, item.child, "result"));
+            resolveSignature(signatureScope, item.child);
+        }
         if (a.issues.size() > 0) { return; }
     }
     inference = inherited;
@@ -513,7 +545,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
             if (textOf(t, id, "path") == "inference") { inference = true; }
         } else if (kind == "FunctionDecl") { checkFunction(a, id, visible, inference, makeTypeArgs()); }
         else if (kind == "NamespaceDecl") { checkUnit(a, childOf(t, id, "body"), visible, inference); }
-        else if (kind != "EnumDecl" && kind != "UnionDecl" && kind != "StructDecl" && kind != "GenericStructDecl" && kind != "RecordSpecialization" && kind != "ConstDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
+        else if (kind != "EnumDecl" && kind != "UnionDecl" && kind != "StructDecl" && kind != "GenericStructDecl" && kind != "RecordSpecialization" && kind != "ConstDecl" && kind != "VarDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
         if (a.issues.size() > 0) { return; }
     }
 }
@@ -530,7 +562,7 @@ func checkInstances(a: Analysis) -> Void {
             let id = a.constants.getOr(j, 0);
             local.types.put(id, a.types.getOr(id, ""));
         }
-        let isolated = Analysis(local.cells, local.captures, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
+        let isolated = Analysis(local.cells, local.captures, a.meta, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
                                 a.functions, a.records, a.layouts, a.constants, a.issues);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }
