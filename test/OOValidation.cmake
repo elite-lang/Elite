@@ -52,3 +52,9 @@ reject("No matching overload" "import inference; ${base}
 reject("No matching overload" "import inference; ${base}
     func read(T: Type(Implements(A)), x: T) -> Int { return 1; }
     func test() -> Int { return read(A()); }")
+file(WRITE "${root}/traits.e" [=[
+@comptime func Wrong(T: Type) -> Bool { return hasMethod(T, "get", Fn(Bool)); }
+]=])
+reject("No matching overload" "import inference; import traits; ${base}
+    func read(T: Type(traits.Wrong), x: T) -> Int { return 1; }
+    func test() -> Int { return read(A()); }")

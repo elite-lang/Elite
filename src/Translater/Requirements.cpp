@@ -10,7 +10,34 @@ using K = I::TypeKind;
 
 Requirement Translation::requirement(A::TypeExpr expr) {
     using Kind = Requirement::Kind;
-    if (expr.is<A::NamedType>()) return {Kind::Policy, expr.as<A::NamedType>().name()};
+    if (expr.is<A::NamedType>()) {
+        auto name = expr.as<A::NamedType>().name();
+        auto dot = name.rfind('.');
+        if (dot == std::string::npos) return {Kind::Policy, name};
+
+        // Bind once at the declaration site. A caller may import a different
+        // package with the same predicate name, or none at all.
+        auto options = candidates(name.substr(dot + 1), name.substr(0, dot));
+        if (hasTypePredicate(name.substr(0, dot), name.substr(dot + 1))) {
+            if (!options.empty()) throw std::invalid_argument("Ambiguous type predicate: " + name);
+            return {Kind::Reflected, name};
+        }
+        if (options.empty()) throw std::invalid_argument("Unknown type predicate: " + name);
+        auto integer = &builder.types.integer(32);
+        auto string = &builder.types.primitive(K::String);
+        const I::FunctionSymbol* predicate = nullptr;
+        for (auto candidate : options) {
+            auto fn = candidate->function;
+            if (!fn || !candidate->staticParameters.empty() ||
+                fn->signature.convention == I::Convention::CVariadic ||
+                fn->signature.parameters != I::Types{integer, integer, string} ||
+                fn->signature.result.kind != K::Bool) continue;
+            if (predicate) throw std::invalid_argument("Ambiguous type predicate: " + name);
+            predicate = fn;
+        }
+        if (!predicate) throw std::invalid_argument("Expected " + name + "(Int, Int, String) -> Bool");
+        return {Kind::Policy, name, nullptr, predicate};
+    }
     if (!expr.is<A::ApplyType>()) throw std::invalid_argument("Expected a type constraint");
     auto call = expr.as<A::ApplyType>();
     auto args = call.arguments();
@@ -141,7 +168,7 @@ struct Translation::LambdaProbe {
                 arg = arg.as<A::NamedArg>().value();
             }
             auto literal = env.literalType(arg);
-            bool deferred = env.inference() && env.resultOnlyCall(arg);
+            bool deferred = env.inference() && env.needsContext(arg);
             auto type = literal || deferred ? nullptr : probe(arg);
             if (!type && !literal && !deferred && !arg.is<A::NullLiteral>()) return nullptr;
             actual.push_back({key, arg, literal, type});
@@ -159,7 +186,7 @@ struct Translation::LambdaProbe {
                 for (auto& param : c->parameters)
                     if (!param.mode.empty()) return nullptr;
         }
-        auto selection = env.selectOverload(choices, actual, hint, name);
+        auto selection = env.selectOverload(choices, actual, hint, name, this);
         auto best = selection.best;
         if (!best || selection.tie) {
             // A projection between OO views needs the full expression checker.
@@ -232,6 +259,24 @@ struct Translation::LambdaProbe {
         return nullptr;
     }
 };
+
+// Trial calls share the enclosing lambda's names and recursion budget.
+// A failed candidate must not poison the next probe or emit any IR.
+bool Translation::acceptsContext(A::Expr expr, const I::Type& target, LambdaProbe* scope, int& cost) {
+    unsigned remaining = 256;
+    bool invalid = false;
+    LambdaProbe local{*this, remaining, invalid, {}, nullptr, {}};
+    auto& trial = scope ? *scope : local;
+    auto previous = trial.invalid;
+    trial.invalid = false;
+    auto result = trial.probe(expr, &target);
+    bool rejected = trial.invalid;
+    trial.invalid = previous;
+    if (rejected) return false;
+    if (!result) return true; // Full checking still happens in apply().
+    cost = implicitCost(*result, target);
+    return cost >= 0;
+}
 
 bool Translation::lambdaCompatible(A::LambdaExpr lambda, const I::FunctionType& fn) {
     auto args = lambda.parameters();

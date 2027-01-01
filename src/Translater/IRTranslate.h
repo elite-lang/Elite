@@ -218,12 +218,13 @@ private:
     Run* recordFamily(AST::Expr callee, std::string& name) const;
     const Callable& instantiateRecord(Run&, const std::string&, const IR::Types&, AST::Syntax, Callable* = nullptr);
     const Callable& recordConstructor(Run&, const std::string&, AST::CallExpr, IR::Values&);
-    void defineFields(Callable&, AST::Block, bool, IR::Origin);
+    void defineFields(Callable&, AST::Block, bool, IR::Origin, IR::Types = {});
     void checkLayout(const IR::StructType&);
     const IR::Type& placeholder(size_t index);
     const IR::FunctionSymbol& functionReference(const std::vector<const Callable*>&, const IR::FunctionType&, const std::string&);
     struct ResultHint { AST::NodeRef node; const IR::Type* type = nullptr; } resultHint;
     bool declareGeneric(Callable&, AST::FunctionDecl);
+    bool hasTypePredicate(const std::string&, const std::string&) const;
     bool satisfies(const IR::Type&, const TypeSystem::Requirement&);
     TypeSystem::Requirement requirement(AST::TypeExpr);
     std::string operatorToken(const std::string&);
@@ -252,9 +253,10 @@ private:
         bool tie = false;
     };
     const IR::Type* literalType(AST::Expr);
-    const Callable* resultOnlyCall(AST::Expr) const;
-    Selection selectOverload(const Candidates&, std::vector<Actual>&, const IR::Type*, const std::string&);
     struct LambdaProbe;
+    bool needsContext(AST::Expr, unsigned depth = 0) const;
+    bool acceptsContext(AST::Expr, const IR::Type&, LambdaProbe*, int&);
+    Selection selectOverload(const Candidates&, std::vector<Actual>&, const IR::Type*, const std::string&, LambdaProbe* = nullptr);
     std::optional<std::pair<Run*, AST::MacroDecl>> probeMacro(const std::string&);
     Candidates candidates(const std::string&, const std::string& package = {}) const;
     Candidates lookupCallee(AST::Expr);

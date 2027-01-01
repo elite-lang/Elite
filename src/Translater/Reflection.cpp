@@ -338,14 +338,44 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
     if (!call.callee().is<A::Identifier>()) return {};
     auto name = call.callee().as<A::Identifier>().name();
     static const std::set<std::string> builtins{
+        "sameType", "hasField", "hasMethod", "typeArgumentCount", "typeArgument",
         "typeOf", "typeName", "sizeOf", "alignOf", "fields", "fieldCount", "isInteger",
         "isFloat", "isSigned", "isStruct", "isUnion", "isEnum", "underlyingType", "isArray", "isPointer", "isFunction", "bitWidth"
     };
     if (!builtins.contains(name) || shadowsBuiltin(name)) return {};
     auto args = call.arguments();
+    if (name == "sameType" || name == "typeArgument") {
+        if (args.size() != 2) throw std::invalid_argument(name + " expects two arguments");
+        const auto& target = reflectionTarget(args.front());
+        if (name == "sameType") return boolean(&target == &reflectionTarget(args.back()));
+        auto record = dynamic_cast<const I::StructType*>(&target);
+        auto index = dynamic_cast<const I::IntegerConstant*>(&fold(expression(args.back())));
+        if (!record || !index || index->value < 0)
+            throw std::invalid_argument("Expected a record and a non-negative type argument index");
+        const auto& types = builder.types.definition(*record).typeArguments;
+        if (static_cast<size_t>(index->value) >= types.size())
+            throw std::invalid_argument("Type argument index out of bounds");
+        return types[index->value];
+    }
+    if (name == "hasField" || name == "hasMethod") {
+        if (args.size() != 2 && args.size() != 3)
+            throw std::invalid_argument(name + " expects (Type, name[, Type])");
+        auto key = dynamic_cast<const I::StringConstant*>(&fold(expression(args[1])));
+        if (!key) throw std::invalid_argument("Expected constant member name");
+        using Rule = TypeSystem::Requirement;
+        auto kind = name == "hasField" ? Rule::Kind::Member : Rule::Kind::Method;
+        auto expected = args.size() == 3 ? &reflectionTarget(args.back()) : nullptr;
+        if (kind == Rule::Kind::Method && expected && expected->kind != I::TypeKind::Function)
+            throw std::invalid_argument("hasMethod requires a Fn signature");
+        return boolean(satisfies(reflectionTarget(args.front()), {kind, key->value, expected}));
+    }
     if (args.size() != 1) throw std::invalid_argument(name + " expects one argument");
     if (name == "typeOf") return &expression(args.front()).type;
     const auto* type = &reflectionTarget(args.front());
+    if (name == "typeArgumentCount") {
+        auto record = dynamic_cast<const I::StructType*>(type);
+        return number(record ? builder.types.definition(*record).typeArguments.size() : 0);
+    }
     if (name == "typeName") return text(I::typeName(*type));
     if (name == "sizeOf") return number(I::nativeLayout(*type).size);
     if (name == "alignOf") return number(I::nativeLayout(*type).alignment);

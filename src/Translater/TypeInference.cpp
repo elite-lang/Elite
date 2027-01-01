@@ -134,28 +134,52 @@ const IR::Type* Translation::literalType(AST::Expr arg) {
     return literal;
 }
 
-// A unique nullary generic has no operand evidence of its own. Keep it
-// unevaluated until its enclosing call has a concrete parameter type.
-const Translation::Callable* Translation::resultOnlyCall(AST::Expr expr) const {
-    if (!expr.is<AST::CallExpr>()) return nullptr;
+bool Translation::needsContext(AST::Expr expr, unsigned depth) const {
+    if (depth >= 64 || !expr.is<AST::CallExpr>()) return false;
     auto call = expr.as<AST::CallExpr>();
-    if (!call.arguments().empty()) return nullptr;
     auto callee = call.callee();
     std::string package;
     if (callee.is<AST::MemberExpr>()) {
         auto member = callee.as<AST::MemberExpr>();
-        if (!member.object().is<AST::Identifier>()) return nullptr;
+        if (!member.object().is<AST::Identifier>()) return false;
         package = member.object().as<AST::Identifier>().name();
-        if (!visible.qualifiers.contains(package)) return nullptr;
+        if (!visible.qualifiers.contains(package)) return false;
         callee = member.member();
     }
-    if (!callee.is<AST::Identifier>()) return nullptr;
+    if (!callee.is<AST::Identifier>()) return false;
     auto name = callee.as<AST::Identifier>().name();
-    if (package.empty() && lookup(name)) return nullptr;
+    if (package.empty() && lookup(name)) return false;
     auto options = candidates(name, package);
-    if (options.size() != 1 || !options.front()->generic || !options.front()->parameters.empty())
-        return nullptr;
-    return options.front();
+    if (options.size() != 1 || !options.front()->generic) return false;
+    const auto& fn = *options.front();
+    auto args = call.arguments();
+    if (args.size() != fn.parameters.size()) return false;
+
+    // Only defer result variables without independent operand evidence.
+    // Each call owns its own set even when signatures share placeholders.
+    std::set<const IR::Type*> missing;
+    TypeTerm{*fn.resultPattern}.match(*fn.resultPattern, [&](auto& token, auto&) {
+        missing.insert(&token);
+        return true;
+    });
+    for (size_t i = 0; i < args.size() && !missing.empty(); ++i) {
+        auto arg = args[i];
+        auto param = &fn.parameters[i];
+        if (arg.is<AST::NamedArg>()) {
+            auto named = arg.as<AST::NamedArg>();
+            auto it = std::ranges::find(fn.parameters, named.name(), &Callable::Parameter::name);
+            if (it == fn.parameters.end()) return false;
+            param = &*it;
+            arg = named.value();
+        }
+        if (arg.is<AST::NullLiteral>() || needsContext(arg, depth + 1)) continue;
+        if (arg.is<AST::LambdaExpr>() && needsContext(arg.as<AST::LambdaExpr>().body(), depth + 1)) continue;
+        TypeTerm{*param->type}.match(*param->type, [&](auto& token, auto&) {
+            missing.erase(&token);
+            return true;
+        });
+    }
+    return !missing.empty();
 }
 
 const IR::ValueExpr& Translation::resolveOverload(const std::vector<const Callable*>& choices,
@@ -173,7 +197,7 @@ const IR::ValueExpr& Translation::resolveOverload(const std::vector<const Callab
                 auto t = p.type();
                 return t.template is<AST::NamedType>() && t.template as<AST::NamedType>().name() == "_";
             });
-        bool deferred = literal || hole || arg.is<AST::NullLiteral>() || resultOnlyCall(arg);
+        bool deferred = literal || hole || arg.is<AST::NullLiteral>() || needsContext(arg);
         auto value = deferred ? nullptr : &expression(arg);
         actual.push_back({std::move(key), arg, literal, value ? &value->type : nullptr, value});
     };
@@ -214,7 +238,7 @@ const IR::ValueExpr& Translation::resolveOverload(const std::vector<const Callab
 }
 
 Translation::Selection Translation::selectOverload(const Candidates& choices, std::vector<Actual>& actual,
-        const IR::Type* hint, const std::string& name) {
+        const IR::Type* hint, const std::string& name, LambdaProbe* scope) {
     const Callable* best = nullptr;
     int minimum = 0;
     IR::Types bindings;
@@ -347,11 +371,10 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
             }
             if (!arg.type) {
                 if (arg.syntax.is<AST::CallExpr>()) {
-                    auto nested = resultOnlyCall(arg.syntax);
-                    if (!nested) return;
-                    std::vector<Actual> empty;
-                    auto match = selectOverload({nested}, empty, &target, name);
-                    if (!match.best) return;
+                    int step = 0;
+                    if (!acceptsContext(arg.syntax, target, scope, step)) return;
+                    cost += step;
+                    if (step) ++conversions;
                     continue;
                 }
                 if (target.kind != IR::TypeKind::Pointer) return;

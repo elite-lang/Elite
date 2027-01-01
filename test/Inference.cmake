@@ -204,3 +204,90 @@ check_case(inner_ambiguous "${use} ${zero}
     func choose(a: Int) -> Int { return a; }
     func choose(a: Int16) -> Int16 { return a; }
     func test() -> Int { return choose(zero()); }" "Ambiguous overload: choose")
+
+set(seed "func seed(A: Type, R: Type(Integer), value: A) -> R { return 0; }")
+check_case(context_chain "${use} ${seed} ${generic}
+    func test() -> Int16 { return id(id(seed(value: true))); }" ok)
+check_case(context_operand "${use} ${seed} ${generic}
+    func choose(T: Type, a: T, b: T) -> T { return a; }
+    func test(n: Int16) -> Int16 { let x = choose(b: id(seed(1)), a: n); return x; }" ok)
+check_case(context_constraint "${use} ${seed} ${generic}
+    func test() -> Bool { return id(id(seed(true))); }" "No matching overload")
+check_case(context_unknown "${use} ${seed} ${generic}
+    func test() -> Int { let x = id(seed(1)); return x; }" "No matching overload")
+check_case(context_independent "${use} ${generic}
+    func test(n: Int16) -> Int16 { let x = id(id(n)); return x; }" ok)
+check_case(context_overload "${use} ${seed} ${generic}
+    func choose(x: Bool) -> Bool { return x; }
+    func choose(x: Int16) -> Int16 { return x; }
+    func test() -> Int16 { return choose(id(seed(true))); }" ok)
+check_case(context_array "${use} ${generic}
+    func pair(T: Type(Integer), n: Int) -> [T; 2] { return [1,2]; }
+    func test() -> [Int16; 2] { return id(pair(1)); }" ok)
+check_case(context_map "${use} ${seed} ${generic} ${map_fn}
+    func test() -> Int16 { return id(map(42, (x: _) => seed(x))); }" ok)
+
+# Packages can extend constraints independently of library/inference.
+file(MAKE_DIRECTORY "${root}/widths" "${root}/other" "${root}/ops")
+file(WRITE "${root}/widths/rules.e" [=[
+    @comptime func Word(family: Int, bits: Int, name: String) -> Bool {
+        return family < 2 && bits == 32;
+    }
+    @comptime func HasValue(T: Type) -> Bool { return hasField(T, "value", Int); }
+    @comptime func FirstInt(T: Type) -> Bool {
+        if (typeArgumentCount(T) == 0) { return false; }
+        return sameType(typeArgument(T, 0), Int);
+    }
+    @comptime func BadIndex(T: Type) -> Bool { return sameType(typeArgument(T, 2), Int); }
+    @private @comptime func Local(T: Type) -> Bool { return true; }
+    func NamedBox(f: Int, b: Int, n: String) -> Bool { return f == 3 && n == "Box"; }
+    @private func Hidden(f: Int, b: Int, n: String) -> Bool { return true; }
+    func Wrong(f: Int, b: Int, n: String) -> Int { return b; }
+]=])
+file(WRITE "${root}/other/rules.e" [=[
+    func Word(f: Int, b: Int, n: String) -> Bool { return f == 0 && b == 16; }
+]=])
+file(WRITE "${root}/ops/api.e" [=[
+    import inference;
+    import widths;
+    func take(T: Type(widths.Word, Signed), x: T) -> T { return x; }
+]=])
+set(pred "${use} import ops; import other;")
+check_case(predicate_owner "${pred} func f(x: Int) -> Int { return take(x); }" ok)
+check_case(predicate_reject "${pred} func f(x: Int16) -> Int16 { return take(x); }" "No matching overload")
+check_case(predicate_compound "${pred} func f(x: UInt32) -> UInt32 { return take(x); }" "No matching overload")
+check_case(predicate_coexist "${pred} import widths;
+    func pick(T: Type(other.Word), x: T) -> Bool { return true; }
+    func pick(T: Type(widths.Word), x: T) -> Int { return 42; }
+    func f(x: Int16, y: Int) -> Int { if (pick(x)) { return pick(y); } return 0; }" ok)
+check_case(predicate_private "${use} import widths;
+    func f(T: Type(widths.Hidden), x: T) -> T { return x; }" "Unknown type predicate")
+check_case(predicate_signature "${use} import widths;
+    func f(T: Type(widths.Wrong), x: T) -> T { return x; }" "Expected widths.Wrong")
+check_case(predicate_no_import "${use}
+    func f(T: Type(widths.Word), x: T) -> T { return x; }" "Unknown package: widths")
+check_case(predicate_named "${use} import widths; struct Box { let value: Int; }
+    func get(T: Type(widths.NamedBox, Member(value, Int)), x: T) -> Int { return x.value; }
+    func test() -> Int { return get(Box(42)); }" ok)
+check_case(predicate_nested "${pred} ${generic} ${zero}
+    func test() -> Int { return take(id(zero())); }" ok)
+set(reflect "${use} import widths;")
+set(value_fn "func get(T: Type(widths.HasValue), x: T) -> Int { return x.value; }")
+check_case(reflect_field "${reflect} ${value_fn} struct Data { let value: Int; }
+    func test() -> Int { return get(Data(42)); }" ok)
+check_case(reflect_field_wrong "${reflect} ${value_fn} struct Data { let value: Bool; }
+    func test() -> Int { return get(Data(true)); }" "No matching overload")
+check_case(reflect_fallback "${reflect} ${value_fn}
+    func get(T: Type, x: T) -> Int { return 42; }
+    func test() -> Int { return get(true); }" ok)
+set(pair_template "struct Pair(A: Type, B: Type) { let x: A; let y: B; }
+    func first(T: Type(widths.FirstInt), p: T) -> Int { return p.x; }")
+check_case(reflect_pair "${reflect} ${pair_template}
+    func test() -> Int { return first(Pair(Int, Bool)(42, true)); }" ok)
+check_case(reflect_pair_wrong "${reflect} ${pair_template}
+    func test() -> Int { return first(Pair(Bool, Int)(true, 42)); }" "No matching overload")
+check_case(reflect_bounds "${reflect} ${pair_template}
+    func bad(T: Type(widths.BadIndex), p: T) -> Int { return 0; }
+    func test() -> Int { return bad(Pair(Int, Bool)(42, true)); }" "Type argument index out of bounds")
+check_case(reflect_private "${reflect}
+    func f(T: Type(widths.Local), x: T) -> T { return x; }" "Unknown type predicate")

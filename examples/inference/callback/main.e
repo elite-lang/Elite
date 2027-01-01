@@ -18,6 +18,7 @@ func main() -> Int {
     let base: Int = map(1, (x: _) => twice(lib.zero()));
     let add: Fn(Int, Int) = map(40, (x: _) => (y: _) => x + y);
     if (add(base + 2) != 42) { return 7; }
+    if (run((x: _) => twice(lib.seed(value: tick(x, p)))) != 42 || count != 2) { return 8; }
     let g: Fn(Int, Int) = (a: Int) => a + 1;
     return run((x: _) => g(x));
 }

@@ -23,3 +23,8 @@ exit 42
 >>> --run {root}/examples/inference/callback/main.e
 exit 42
 #case end
+#case imported Elite predicate combined with a structural operator constraint
+<<< app
+>>> --run {root}/examples/inference/predicates/main.e
+exit 42
+#case end

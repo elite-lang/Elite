@@ -41,6 +41,7 @@ struct Translation::Run {
     std::map<std::string, A::MacroDecl> macros;
     std::map<std::string, A::FunctionDecl> generators;
     std::set<std::string> syntaxExports;
+    std::set<std::string> predicateExports;
     // ELP must partition the declarations we actually lowered. Replaying
     // expansion requests alongside restored IR would define symbols twice.
     std::vector<A::Decl> expanded;
@@ -500,7 +501,7 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
                             throw std::invalid_argument("Generated function signature mismatch: " + name);
                         return &ref->function;
                     }
-                    if (syntaxFunction(fn) && !metaType(fn.result(), true) && !metaType(fn.result(), false)) {
+                    if (!metaType(fn.result(), true) && !metaType(fn.result(), false)) {
                         const auto& target = frame.type(fn.result());
                         const auto& value = frame.checkedExpression(result.value(), target);
                         if (&value.type != &target)
@@ -900,7 +901,7 @@ const Translation::Callable& Translation::instantiateRecord(Run& unit, const std
     }
     // Publish the shell before resolving fields so self pointers can refer to it.
     unit.building.emplace(key, &ctor);
-    frame.defineFields(ctor, decl.body(), false, source(site));
+    frame.defineFields(ctor, decl.body(), false, source(site), args);
     unit.building.erase(key);
     if (!named) unit.generated.push_back(&builder.types.definition(*ctor.record));
     if (!named) {
@@ -1029,7 +1030,7 @@ const I::ValueExpr* Translation::defaultValue(A::OptionalChild<A::Expr> syntax,
     });
 }
 
-void Translation::defineFields(Callable& ctor, A::Block body, bool overlap, I::Origin at) {
+void Translation::defineFields(Callable& ctor, A::Block body, bool overlap, I::Origin at, I::Types args) {
     auto& symbol = ctor.record->symbol;
     std::vector<const I::FieldSymbol*> fields;
     for (auto s : body.statements()) {
@@ -1045,7 +1046,7 @@ void Translation::defineFields(Callable& ctor, A::Block body, bool overlap, I::O
         if (!overlap) ctor.parameters.push_back({name, &t, defaultValue(field.initializer(), t, name)});
         fields.push_back(&context.create<I::FieldSymbol>(source(field), name, t, writable, &symbol));
     }
-    builder.types.define(context.create<I::StructDecl>(at, symbol, std::move(fields), overlap));
+    builder.types.define(context.create<I::StructDecl>(at, symbol, std::move(fields), overlap, std::move(args)));
 }
 
 void Translation::prescan(A::Decl decl) {
@@ -1281,8 +1282,28 @@ std::string Translation::operatorToken(const std::string& name) {
     return token;
 }
 
+bool Translation::hasTypePredicate(const std::string& package, const std::string& name) const {
+    return std::ranges::any_of(visible.units, [&](const auto& entry) {
+        auto& [path, dep] = entry;
+        return visible.qualifiers.at(package).contains(path) && dep->predicateExports.contains(name) &&
+               visible.accessible(*dep, name);
+    });
+}
+
 bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rule) {
     using Kind = TypeSystem::Requirement::Kind;
+    if (rule.kind == Kind::Reflected) {
+        auto dot = rule.name.rfind('.');
+        auto name = rule.name.substr(dot + 1);
+        auto& owner = visible.imported(name, &Run::predicateExports, "type predicate", rule.name.substr(0, dot));
+        auto key = std::tuple{owner.module->id, t.id, rule.name};
+        if (auto it = run.constraintResults.find(key); it != run.constraintResults.end()) return it->second;
+        auto value = Translation(owner).invoke(name, {Meta{&t}});
+        auto result = dynamic_cast<const I::BoolConstant*>(std::get<const I::ConstantExpr*>(value));
+        if (!result) throw std::invalid_argument("Expected Bool from type predicate: " + rule.name);
+        run.constraintResults.emplace(key, result->value);
+        return result->value;
+    }
     if (rule.kind == Kind::Operator) {
         auto result = binaryResult(rule.name, t, t);
         return result && result == (rule.expected ? rule.expected : &t);
@@ -1314,21 +1335,26 @@ bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rul
         });
     }
     auto& constraint = rule.name;
-    auto& policy = visible.imported("acceptType", &Run::exports, "type constraint", "inference");
-    auto fn = policy.exports.at("acceptType").front()->function;
-    if (!fn) throw std::invalid_argument("Expected inference.acceptType function");
+    auto fn = rule.predicate;
+    if (!fn) {
+        auto& policy = visible.imported("acceptType", &Run::exports, "type constraint", "inference");
+        fn = policy.exports.at("acceptType").front()->function;
+        if (!fn) throw std::invalid_argument("Expected inference.acceptType function");
+    }
     auto key = std::tuple{fn->id, t.id, constraint};
     if (auto it = run.constraintResults.find(key); it != run.constraintResults.end()) return it->second;
     auto& string = builder.types.primitive(I::TypeKind::String);
     auto& integer = builder.types.integer(32);
     auto i = dynamic_cast<const I::IntegerType*>(&t);
     auto f = dynamic_cast<const I::FloatType*>(&t);
-    auto& tag = context.create<I::StringConstant>(builder.source(), string, constraint);
     auto& family = builder.integer(integer, i ? (i->isSigned ? 0 : 1) : f ? 2 : 3);
     auto& width = builder.integer(integer, i ? i->bits : f ? f->bits : 0);
     auto& type = context.create<I::StringConstant>(builder.source(), string, I::typeName(t));
-    auto* valid = dynamic_cast<const I::BoolConstant*>(&fold(builder.call(*fn, {&tag, &family, &width, &type})));
-    if (!valid) throw std::invalid_argument("inference.acceptType must return Bool");
+    I::Values args;
+    if (!rule.predicate) args.push_back(&context.create<I::StringConstant>(builder.source(), string, constraint));
+    args.insert(args.end(), {&family, &width, &type});
+    auto* valid = dynamic_cast<const I::BoolConstant*>(&fold(builder.call(*fn, std::move(args))));
+    if (!valid) throw std::invalid_argument("Expected Bool from type constraint: " + constraint);
     run.constraintResults.emplace(key, valid->value);
     return valid->value;
 }
@@ -1654,16 +1680,21 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
             fn.result().as<A::ApplyType>().name() == "Fn" &&
             std::ranges::any_of(fn.parameters(), [](auto p) { return metaType(p.type(), false); });
         bool syntax = syntaxFunction(fn);
-        if (!generatesFunction && !metaType(fn.result(), false) && !syntax) continue;
+        bool predicate = fn.parameters().size() == 1 && metaType(fn.parameters().front().type(), false) &&
+            fn.result().is<A::NamedType>() && fn.result().as<A::NamedType>().name() == "Bool" &&
+            std::ranges::any_of(fn.modifiers(), [](auto m) { return m.name() == "comptime"; });
+        if (!generatesFunction && !metaType(fn.result(), false) && !syntax && !predicate) continue;
         auto modifiers = fn.modifiers();
         if (std::erase_if(modifiers, [](auto mod) { return mod.name() == "comptime"; }) > 1)
             throw std::invalid_argument("Duplicate annotation: @comptime");
-        if (!fn.body() || (!modifiers.empty() && (!syntax || modifiers.size() != 1 ||
+        if (!fn.body() || (!modifiers.empty() && (!(syntax || predicate) || modifiers.size() != 1 ||
             (modifiers.front().name() != "public" && modifiers.front().name() != "private"))) ||
             !run.generators.emplace(name, fn).second)
             throw std::invalid_argument("Invalid compile-time function: " + name);
         if (syntax && (modifiers.empty() || modifiers.front().name() == "public"))
             run.syntaxExports.insert(name);
+        if (predicate && (modifiers.empty() || modifiers.front().name() == "public"))
+            run.predicateExports.insert(name);
     }
     for (auto d : declarations) {
         if (d.is<A::ConstDecl>()) {

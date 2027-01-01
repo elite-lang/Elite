@@ -112,14 +112,18 @@ func main() -> Int { let leaf = Leaf(); return leaf.read(); }
 check("${root}/lookup.e" 42)
 # The nominal constraint and the method signature are independent.
 file(COPY "${SOURCE}/library/inference" DESTINATION "${root}")
+file(WRITE "${root}/traits.e" [=[
+@comptime func Readable(T: Type) -> Bool { return hasMethod(T, "value", Fn(Int)); }
+]=])
 file(WRITE "${root}/generic.e" "${imports}" [=[
+import traits;
 import inference;
 interface Readable { func value() -> Int; }
 class Counter implements Readable {
     let n: Int;
     func value() -> Int { return self.n; }
 }
-func read(T: Type(Implements(Readable), Method(value, Fn(Int))), x: T) -> Int {
+func read(T: Type(Implements(Readable), Method(value, Fn(Int)), traits.Readable), x: T) -> Int {
     return x.value();
 }
 func main() -> Int {
