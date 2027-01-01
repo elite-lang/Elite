@@ -51,7 +51,15 @@ func analyzeEntry(grammar: Grammar, grammarPath: String, entry: String, dump: Bo
     for (let i = 0; i < order.size(); i++) {
         let name = order.getOr(i, "");
         let unit = graph.getOr(unitIndex(graph, name), empty);
-        if (unit.fileId == 0) { eprintln("Unsupported embedded module: " + name); return 1; }
+        let embedded = unit.fileId == 0 && startsWith(name, "@std.");
+        if (embedded) {
+            let source = standardSource(name);
+            if (source == "") { eprintln("Missing standard module: " + name); return 1; }
+            let id = addSource(files, indexSource(name, source));
+            unit = PackageUnit(name, id, unit.imports);
+            if (id == 0 || !graph.set(unitIndex(graph, name), unit)) { return 1; }
+        }
+        if (unit.fileId == 0) { eprintln("Unsupported binary module: " + name); return 1; }
         let file = snapshot(files, unit.fileId);
         // The built-in inference policy uses compile-time Type reflection.
         // Its scalar conversion rules run in the bootstrap type checker.
@@ -66,7 +74,8 @@ func analyzeEntry(grammar: Grammar, grammarPath: String, entry: String, dump: Bo
         let result = loadAst(a, grammar, file, unit.fileId);
         if (result.error != "") { eprintln(result.error); return 1; }
         registerUnit(a, result.id);
-        roots.put(unit.fileId, result.id);
+        // Only register declarations for trusted modules containing native intrinsics.
+        if (!embedded) { roots.put(unit.fileId, result.id); }
     }
     for (let i = 0; i < order.size(); i++) {
         let name = order.getOr(i, "");

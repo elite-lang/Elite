@@ -58,7 +58,7 @@ ctest --test-dir build -R '^Bootstrap(LLVM|TypedIR)$' --output-on-failure
 
 调用 `loadPackage(entry, files, graph, order)` 时分别传入新建的 `makeSourceFiles()`、`makePackageGraph()`、`makeSourceNames()`。空串表示成功，此时可按 `order` 消费依赖。图节点保留直接导入、导入位置及对应的文件编号，内置模块编号为 0。失败时丢弃这三组输出。
 
-[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。它不执行宏和模板，也不负责完整语法检查。二进制 `.elp` 暂由 Stage 0 处理。内置模块名和依赖目前在加载器中显式列出，增改标准库时需同步维护。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
+[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。它不执行宏和模板，也不负责完整语法检查。`--deps` 读取二进制 `.elp` 的 IR 和残留语法依赖。增改标准库后执行 `python3 tools/bootstrap_stdlib.py`，从 `library/std/modules` 更新模块依赖和嵌入声明。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
 
 ## B6 语义检查
 
@@ -76,7 +76,7 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 - [Statements.e](sema/Statements.e) 反复传播局部类型直到稳定。分支共享类型约束，各自记录确定赋值的变量。合流只保留每条可继续执行路径都已写入的变量。循环体可能执行零次。
 - [BootstrapSema](../bootstrap/CheckSema.cmake) 用相同输入对照 Stage 0 的接受与拒绝、错误类别、部分位置以及类型化 IR 中的局部引用类型。
 
-当前范围不含嵌入式标准库、ELP、用户自定义推导策略、泛型结构体和自定义类型谓词。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
+标准库模块注册嵌入的声明，供调用方检查参数和返回类型，不检查标准库内部函数体及原生实现。当前语义检查范围不含 ELP、用户自定义推导策略、泛型结构体和自定义类型谓词。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
 
 ## SDF3 文法读取
 

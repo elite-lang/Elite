@@ -230,6 +230,17 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         if (numericWidth(target) > 0 && numericWidth(value) > 0) { return target; }
         return reject(s, id, "Invalid cast");
     }
+    // Resolve visibility before inspecting arguments of an inaccessible function.
+    let record = recordFor(s, name);
+    let overloads = makeSymbols();
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (declName(t, fn) == name && visibleDecl(s, fn)) { overloads.push(fn); }
+    }
+    let found = overloads.size();
+    if (found == 0 && record == 0 && name != "len" && numericWidth(canonicalType(name)) == 0) {
+        return reject(s, callee, "Unknown function: " + name);
+    }
     for (let i = 0; i < args.size(); i++) {
         let arg = args.getOr(i, 0);
         if (kindOf(t, arg) != "LambdaExpr") { inferExpr(s, arg); }
@@ -242,7 +253,6 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         let ty = a.types.getOr(args.getOr(0, 0), "");
         if (ty == "String" || arrayElement(ty) != "") { return "Int"; }
     }
-    let record = recordFor(s, name);
     if (record != 0) {
         let body = childOf(t, record, "body");
         let fields = astNode(t, body);
@@ -260,12 +270,9 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     let instance = makeTypeArgs();
     let result = "";
     let tied = false;
-    let found = 0;
     let only = 0;
-    for (let i = 0; i < a.functions.size(); i++) {
-        let fn = a.functions.getOr(i, 0);
-        if (declName(t, fn) != name || !visibleDecl(s, fn)) { continue; }
-        found++;
+    for (let i = 0; i < found; i++) {
+        let fn = overloads.getOr(i, 0);
         only = fn;
         let matchResult = candidate(s, fn, args, expected);
         if (matchResult.score < 0) { continue; }

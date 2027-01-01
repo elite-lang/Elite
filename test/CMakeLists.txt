@@ -46,7 +46,9 @@ find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME BootstrapAstSchema COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tools/bootstrap_ast.py" --check)
-    set_tests_properties(BootstrapAstSchema PROPERTIES LABELS "bootstrap")
+    add_test(NAME BootstrapStandardIndex COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tools/bootstrap_stdlib.py" --check)
+    set_tests_properties(BootstrapAstSchema BootstrapStandardIndex PROPERTIES LABELS "bootstrap")
 endif()
 
 if(TARGET EliteCodeGen)
@@ -80,6 +82,11 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckDriver.cmake")
         add_test(NAME BootstrapSourceSpans COMMAND $<TARGET_FILE:elite_cli> --run
             "${PROJECT_SOURCE_DIR}/bootstrap/SourceTest.e" WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME BootstrapParsedAst COMMAND "${Python3_EXECUTABLE}"
+                "${PROJECT_SOURCE_DIR}/bootstrap/CheckParsedAst.py" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap")
+            set_tests_properties(BootstrapParsedAst PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        endif()
         add_executable(sdf_reference ../bootstrap/SdfReference.cpp)
         target_link_libraries(sdf_reference PRIVATE Elite)
         add_test(NAME BootstrapPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
@@ -88,7 +95,10 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_test(NAME BootstrapSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
-        set_tests_properties(BootstrapSema PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        add_test(NAME BootstrapStandardSema COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DSTANDARD_ONLY=ON
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSema.cmake")
+        set_tests_properties(BootstrapSema BootstrapStandardSema PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapGoldenAst COMMAND ${CMAKE_COMMAND} -DGOLDEN=$<TARGET_FILE:golden_test>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckGoldenAst.cmake")

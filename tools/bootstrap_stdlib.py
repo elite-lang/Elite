@@ -1,10 +1,43 @@
 """Generate the bootstrap dependency index from the embedded standard library."""
 import argparse
+import json
 from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "compiler/package/Standard.e"
+
+
+def declarations(path):
+    """Keep module declarations, replacing function bodies with semicolons."""
+    source = path.read_text(encoding="utf-8")
+    result = []
+    start = depth = 0
+    body = None
+    tokens = re.compile(r'//[^\n]*|"(?:\\.|[^"\\])*"|\bfunc\b|[{};]')
+    function = False
+    for match in tokens.finditer(source):
+        token = match[0]
+        if token == "func" and not depth:
+            function = True
+        elif token == ";" and not depth:
+            function = False
+        elif token == "{":
+            if function and not depth:
+                body = match.start()
+            depth += 1
+        elif token == "}":
+            depth -= 1
+            if depth < 0:
+                raise ValueError(f"Unbalanced braces in {path}")
+            if depth == 0 and body is not None:
+                result.append(source[start:body] + ";" + "\n" * source.count("\n", body, match.end()))
+                start = match.end()
+                body = None
+                function = False
+    if depth or function:
+        raise ValueError(f"Incomplete declaration in {path}")
+    return "".join(result) + source[start:]
 
 
 def render():
@@ -42,7 +75,11 @@ def render():
             for dep in dict.fromkeys(imports):
                 lines.append(f'        if (!names.push("@{dep}")) {{ return false; }}')
             lines.append("    }")
-    return "\n".join(lines + ["    return true;", "}", ""])
+    lines.extend(["    return true;", "}", "", "func standardSource(unit: String) -> String {"])
+    for path, name in zip(paths, modules):
+        source = json.dumps(declarations(path), ensure_ascii=False)
+        lines.append(f'    if (unit == "@{name}") {{ return {source}; }}')
+    return "\n".join(lines + ['    return "";', "}", ""])
 
 
 if __name__ == "__main__":
