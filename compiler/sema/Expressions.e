@@ -5,6 +5,27 @@ import compiler.sema.Model;
 import compiler.sema.Types;
 import std.strings;
 
+// A later use can fill a local result hole, but cannot select a bare
+// overload or supply missing evidence for callbacks inside an earlier call.
+@private func acceptsHint(s: Scope, decl: Int) -> Bool {
+    let a = s.analysis;
+    let t = a.tree;
+    let init = childOf(t, decl, "initializer");
+    if (init == 0) { return false; }
+    let kind = kindOf(t, init);
+    if (kind == "Identifier") { return a.bindings.getOr(init, 0) != 0; }
+    if (kind != "CallExpr") { return kind == "LambdaExpr"; }
+    let node = astNode(t, init);
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, init, i);
+        if (item.field != "arguments") { continue; }
+        let arg = item.child;
+        if (kindOf(t, arg) == "NamedArg") { arg = childOf(t, arg, "value"); }
+        if (kindOf(t, arg) == "LambdaExpr") { return false; }
+    }
+    return true;
+}
+
 @private func identifier(s: Scope, id: Int, read: Bool, expected: String = "") -> String {
     let a = s.analysis;
     let name = textOf(a.tree, id, "name");
@@ -28,7 +49,12 @@ import std.strings;
     if (s.checking && read && !s.assigned.contains(decl)) {
         return reject(s, id, "possibly uninitialized variable: " + name);
     }
-    return a.types.getOr(decl, "");
+    let ty = a.types.getOr(decl, "");
+    if (read && s.inference && !s.checking && ty == "" && expected != "" && expected != "_"
+        && acceptsHint(s, decl) && !s.hints.contains(decl)) {
+        s.hints.put(decl, expected);
+    }
+    return ty;
 }
 
 @private func fieldType(s: Scope, id: Int, owner: String, name: String) -> String {
@@ -56,7 +82,7 @@ import std.strings;
     }
     let parts = makeTypeParts();
     let inner = Scope(s.analysis, s.unit, s.visible, s.locals.clone(), s.assigned.clone(),
-                      "", s.inference, s.checking, 0, s.arguments);
+                      "", s.inference, s.checking, 0, s.arguments, s.hints);
     let start = s.locals.size();
     for (let i = 0; i < params.size(); i++) {
         let param = params.getOr(i, 0);
@@ -90,19 +116,64 @@ import std.strings;
 }
 
 // Speculation must not publish bindings, diagnostics or nested instances.
-@private func tryLambda(s: Scope, id: Int, expected: String) -> String {
+@private func tryArgument(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
     let trial = Analysis(makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
                          a.bindings.clone(), a.functions, a.records, a.constants, makeIssues());
-    let probe = Scope(trial, s.unit, s.visible, s.locals, s.assigned, s.result, s.inference, true, s.loops, s.arguments);
-    let ty = lambdaType(probe, id, expected);
+    let probe = Scope(trial, s.unit, s.visible, s.locals.clone(), s.assigned.clone(), s.result, s.inference, true, s.loops, s.arguments, s.hints.clone());
+    let ty = inferExpected(probe, id, expected);
     if (trial.issues.size() > 0) { return ""; }
     return ty;
 }
 
+// Keep diagnostics local until a nested call has a contextual result type.
+// Preserve source-order effects and surface errors unrelated to overloads.
+@private func inferArgument(s: Scope, arg: Int) -> Void {
+    let a = s.analysis;
+    let kind = kindOf(a.tree, arg);
+    if (kind == "LambdaExpr") { return; }
+    if (kind != "CallExpr" || !s.inference) { inferExpr(s, arg); return; }
+    let nested = Analysis(a.instances, a.imports, a.policies, a.tree, a.types,
+                          a.bindings, a.functions, a.records, a.constants, makeIssues());
+    let inner = Scope(nested, s.unit, s.visible, s.locals, s.assigned, s.result,
+                      s.inference, s.checking, s.loops, s.arguments, s.hints);
+    let ty = inferExpr(inner, arg);
+    if (nested.issues.size() > 0) {
+        let issue = nested.issues.getOr(0, Issue(0, ""));
+        if (ty != "" || !startsWith(issue.message, "No matching overload: ")) {
+            report(a, issue.node, issue.message);
+        }
+    }
+}
+
+@private func pendingCall(a: Analysis, arg: Int) -> Bool {
+    return kindOf(a.tree, arg) == "CallExpr" && a.types.getOr(arg, "") == "";
+}
+
+// Explicit lambda parameters constrain siblings before the body is typable.
+// An identity body can also propagate its required result back to its input.
+@private func callbackEvidence(s: Scope, arg: Int, pattern: String, bound: TypeArgs) -> Bool {
+    let t = s.analysis.tree;
+    let parts = fnParts(pattern);
+    let params = parameters(t, arg);
+    if (parts.size() != params.size() + 1) { return true; }
+    let body = childOf(t, arg, "body");
+    for (let i = 0; i < params.size(); i++) {
+        let p = params.getOr(i, 0);
+        let ty = substitute(s, annotation(t, p, "type"));
+        let input = parts.getOr(i, "");
+        if (ty == "_" && kindOf(t, body) == "Identifier" && textOf(t, body, "name") == declName(t, p)
+            && bound.contains(input) && bound.getOr(input, "") == "") {
+            ty = callbackHint(bound, parts.getOr(params.size(), ""));
+        }
+        if (ty != "" && !mentions(ty, "_") && !matchShape(bound, input, ty)) { return false; }
+    }
+    return true;
+}
+
 struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
 
-@private func candidate(s: Scope, fn: Int, args: Symbols, expected: String) -> Candidate {
+@private func candidate(s: Scope, fn: Int, args: Symbols, expected: String, unique: Bool) -> Candidate {
     let a = s.analysis;
     let t = a.tree;
     let params = parameters(t, fn);
@@ -141,6 +212,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
                 if (kindOf(t, arg) == "LambdaExpr") { continue; }
                 let pattern = targets.getOr(i, "");
                 let ty = a.types.getOr(arg, "");
+                if (pendingCall(a, arg)) { continue; }
                 if (ty == "") { return bad; }
                 if (!bound.contains(pattern)) {
                     if (phase == 0 && !scalarType(pattern) && !matchShape(bound, pattern, ty)) { return bad; }
@@ -171,7 +243,8 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
                 let arg = args.getOr(i, 0);
                 if (kindOf(t, arg) != "LambdaExpr") { continue; }
                 let pattern = targets.getOr(i, "");
-                let ty = tryLambda(s, arg, callbackHint(bound, pattern));
+                if (!callbackEvidence(s, arg, pattern, bound)) { return bad; }
+                let ty = tryArgument(s, arg, callbackHint(bound, pattern));
                 if (ty != "" && !matchShape(bound, pattern, ty)) { return bad; }
             }
             if (sameTypes(prior, bound)) { break; }
@@ -189,14 +262,81 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         let arg = args.getOr(i, 0);
         let target = applyTypes(bound, targets.getOr(i, ""));
         if (kindOf(t, arg) == "LambdaExpr") {
-            if (tryLambda(s, arg, target) != target) { return bad; }
+            if (tryArgument(s, arg, target) != target) { return bad; }
             continue;
         }
-        let rank = argumentCost(s, arg, a.types.getOr(arg, ""), target);
+        let actual = a.types.getOr(arg, "");
+        if (pendingCall(a, arg)) {
+            // A unique callee can commit immediately. Replaying its entire
+            // argument tree at every level would be exponential for id(id(...)).
+            if (unique) { actual = inferExpected(s, arg, target); }
+            else { actual = tryArgument(s, arg, target); }
+            if (actual == "") { return bad; }
+        }
+        let rank = argumentCost(s, arg, actual, target);
         if (rank < 0) { return bad; }
         if (rank > 0) { cost += rank + 1; }
     }
     return Candidate((cost + defaults) * 3 + penalty, applyTypes(bound, result), bound);
+}
+
+// Evaluate in source order, then align named arguments with each overload.
+@private func orderedArgs(t: AstTree, fn: Int, args: Symbols) -> Symbols {
+    let ordered = makeSymbols();
+    let params = parameters(t, fn);
+    let named = false;
+    for (let i = 0; i < args.size(); i++) {
+        let arg = args.getOr(i, 0);
+        if (kindOf(t, arg) == "NamedArg") { named = true; }
+        else if (named) { return makeSymbols(); }
+        else { ordered.push(arg); }
+    }
+    if (!named) { return args; }
+    let start = ordered.size();
+    let index = 0;
+    for (let i = 0; i < params.size() && ordered.size() < args.size(); i++) {
+        let p = params.getOr(i, 0);
+        if (annotation(t, p, "type") == "Type") { continue; }
+        index++;
+        if (index <= start) { continue; }
+        let value = 0;
+        for (let j = start; j < args.size(); j++) {
+            let arg = args.getOr(j, 0);
+            if (textOf(t, arg, "name") == declName(t, p)) { value = childOf(t, arg, "value"); break; }
+        }
+        if (value == 0) { return makeSymbols(); }
+        ordered.push(value);
+    }
+    return ordered;
+}
+
+// Infer missing lambda inputs from all calls, including calls in different
+// branches. Leave the result open so the lambda body can determine it.
+@private func collectInputs(s: Scope, decl: Int, args: Symbols) -> Void {
+    let t = s.analysis.tree;
+    let init = childOf(t, decl, "initializer");
+    let kind = kindOf(t, init);
+    if (kind != "LambdaExpr" && kind != "Identifier") { return; }
+    if (!acceptsHint(s, decl)) { return; }
+    let declared = annotation(t, decl, "type");
+    if (declared != "" && !mentions(declared, "_")) { return; }
+    let fixed = fnParts(declared);
+    let parts = fnParts(s.hints.getOr(decl, declared));
+    if (parts.size() == 0) {
+        for (let i = 0; i <= args.size(); i++) { parts.push("_"); }
+    }
+    if (parts.size() != args.size() + 1) { return; }
+    for (let i = 0; i < args.size(); i++) {
+        if (fixed.getOr(i, "_") != "_") { continue; }
+        let actual = s.analysis.types.getOr(args.getOr(i, 0), "");
+        if (actual == "") { continue; }
+        let old = parts.getOr(i, "_");
+        if (old == "_") { old = ""; }
+        let joined = commonType(old, actual, true);
+        if (joined == "") { return; }
+        parts.set(i, joined);
+    }
+    s.hints.put(decl, fnName(parts));
 }
 
 @private func callType(s: Scope, id: Int, expected: String) -> String {
@@ -214,6 +354,13 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     if (name == "" || localId(s, name, 0) != 0) {
         let ty = inferExpr(s, callee);
         let parts = fnParts(ty);
+        let decl = localId(s, name, 0);
+        let collect = s.inference && !s.checking && decl != 0 && (ty == "" || s.hints.contains(decl));
+        if (collect && parts.size() == 0) {
+            for (let i = 0; i < args.size(); i++) { inferExpr(s, args.getOr(i, 0)); }
+            collectInputs(s, decl, args);
+            return "";
+        }
         if (parts.size() == 0) { return reject(s, callee, "Not callable: " + name); }
         if (parts.size() != args.size() + 1) { return reject(s, id, "Wrong argument count"); }
         for (let i = 0; i < args.size(); i++) {
@@ -222,6 +369,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
             let actual = inferExpected(s, arg, target);
             requireType(s, arg, actual, target, "Argument type mismatch");
         }
+        if (collect) { collectInputs(s, decl, args); }
         return parts.getOr(args.size(), "");
     }
     if (name == "cast" && args.size() == 2) {
@@ -230,9 +378,24 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         if (numericWidth(target) > 0 && numericWidth(value) > 0) { return target; }
         return reject(s, id, "Invalid cast");
     }
+    let record = recordFor(s, name);
+    let named = false;
+    let builtin = name == "len" || numericWidth(canonicalType(name)) > 0 || record != 0;
     for (let i = 0; i < args.size(); i++) {
         let arg = args.getOr(i, 0);
-        if (kindOf(t, arg) != "LambdaExpr") { inferExpr(s, arg); }
+        if (!builtin && kindOf(t, arg) == "NamedArg") {
+            named = true;
+            let label = textOf(t, arg, "name");
+            for (let j = 0; j < i; j++) {
+                let prior = args.getOr(j, 0);
+                if (kindOf(t, prior) == "NamedArg" && textOf(t, prior, "name") == label) {
+                    return reject(s, arg, "Duplicate argument: " + label);
+                }
+            }
+            arg = childOf(t, arg, "value");
+        }
+        if (builtin) { inferExpr(s, arg); }
+        else { inferArgument(s, arg); }
     }
     if (numericWidth(canonicalType(name)) > 0 && args.size() == 1) {
         if (numericWidth(a.types.getOr(args.getOr(0, 0), "")) == 0) { return reject(s, id, "Invalid conversion"); }
@@ -242,7 +405,6 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         let ty = a.types.getOr(args.getOr(0, 0), "");
         if (ty == "String" || arrayElement(ty) != "") { return "Int"; }
     }
-    let record = recordFor(s, name);
     if (record != 0) {
         let body = childOf(t, record, "body");
         let fields = astNode(t, body);
@@ -255,6 +417,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         a.bindings.put(callee, record);
         return name;
     }
+    let selectedArgs = args;
     let best = -1;
     let selected = 0;
     let instance = makeTypeArgs();
@@ -267,18 +430,26 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         if (declName(t, fn) != name || !visibleDecl(s, fn)) { continue; }
         found++;
         only = fn;
-        let matchResult = candidate(s, fn, args, expected);
+    }
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (declName(t, fn) != name || !visibleDecl(s, fn)) { continue; }
+        let aligned = args;
+        if (named) { aligned = orderedArgs(t, fn, args); }
+        if (aligned.size() != args.size()) { continue; }
+        let matchResult = candidate(s, fn, aligned, expected, found == 1);
         if (matchResult.score < 0) { continue; }
         if (best < 0 || matchResult.score < best) {
             best = matchResult.score;
             result = matchResult.result;
             selected = fn;
+            selectedArgs = aligned;
             instance = matchResult.bound;
             tied = false;
         } else if (matchResult.score == best) { tied = true; }
     }
     if (found == 0) { return reject(s, callee, "Unknown function: " + name); }
-    if (selected == 0 && found == 1) {
+    if (selected == 0 && found == 1 && !named) {
         let params = parameters(t, only);
         if (params.size() == args.size()) {
             for (let i = 0; i < args.size(); i++) {
@@ -302,8 +473,8 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     for (let i = 0; i < selectedParams.size() && used < args.size(); i++) {
         let formal = annotation(t, selectedParams.getOr(i, 0), "type");
         if (formal == "Type") { continue; }
-        let arg = args.getOr(used, 0);
-        if (kindOf(t, arg) == "LambdaExpr") { inferExpected(s, arg, applyTypes(instance, formal)); }
+        let arg = selectedArgs.getOr(used, 0);
+        if (kindOf(t, arg) == "LambdaExpr" || pendingCall(a, arg)) { inferExpected(s, arg, applyTypes(instance, formal)); }
         used++;
     }
     return bindFunction(s, callee, selected, instance, result);
