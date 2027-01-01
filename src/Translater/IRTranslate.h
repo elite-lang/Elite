@@ -11,6 +11,7 @@
 #include <set>
 #include <variant>
 #include <optional>
+#include <span>
 
 namespace Elite {
 namespace Translater {
@@ -177,12 +178,18 @@ private:
     const IR::ValueExpr& conditional(AST::IfExpr, const IR::Type* expected);
     IR::Parameters captures;
     IR::Values snapshots;
-    const IR::ValueExpr& lambda(AST::LambdaExpr, const IR::Type*, const IR::Types& hints = {});
+    const IR::ValueExpr& lambda(AST::LambdaExpr, const IR::Type*, const IR::Types& hints = {},
+                                std::optional<AST::TypeExpr> resultPattern = {});
     bool inference() const;
     Run* reflectedPolicy(const std::string&, IR::Types, const IR::Type&);
     int64_t promotionRank(const IR::Type&, int64_t);
     int conversionCost(const IR::Type&, const IR::Type&);
     const IR::ValueExpr& coerce(const IR::ValueExpr&, const IR::Type&);
+    const IR::Type& completeType(AST::TypeExpr, const IR::Type*);
+    const IR::ValueExpr& partialInitializer(AST::TypeExpr, AST::Expr, const IR::Types& = {});
+    std::span<const AST::Stmt> currentStatements;
+    struct LocalHints { const IR::Type* target = nullptr; IR::Types inputs; };
+    LocalHints localHints(AST::VarDecl, size_t arity);
     const IR::ValueExpr& checkedExpression(AST::Expr, const IR::Type&);
     struct MetaExecution;
     Meta invoke(const std::string&, std::vector<Meta>);
@@ -253,12 +260,15 @@ private:
     const Callable& materializeRecord(InstanceKey,
         const std::string&, AST::Block, AST::Syntax, const IR::Types&, const IR::Types*, Callable*);
     const Callable& instantiateRecord(Run&, const std::string&, const IR::Types&, AST::Syntax, Callable* = nullptr);
-    const Callable& recordConstructor(Run&, const std::string&, AST::CallExpr, IR::Values&);
+    const Callable& recordConstructor(Run&, const std::string&, AST::CallExpr, IR::Values&,
+                                      const std::vector<AST::TypeExpr>& patterns = {});
     void checkLayout(const IR::StructType&);
     IR::Types fieldTypes(AST::Block);
     const IR::StructDecl& defineRecord(AST::Block, const IR::Types&, IR::Origin, Callable&, bool overlap = false, IR::Types args = {});
     const IR::Type& placeholder(size_t index);
-    const IR::FunctionSymbol& functionReference(const std::vector<const Callable*>&, const IR::FunctionType&, const std::string&);
+    std::string referenceName(AST::Expr);
+    const IR::FunctionSymbol& functionReference(const std::vector<const Callable*>&, const IR::Types&, const IR::Type*,
+                                                const std::string&, const IR::FunctionType* exact = nullptr);
     struct ResultHint { AST::NodeRef node; const IR::Type* type = nullptr; } resultHint;
     bool declareGeneric(Callable&, AST::FunctionDecl);
     bool hasTypePredicate(const std::string&, const std::string&) const;
