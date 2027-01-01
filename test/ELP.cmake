@@ -257,7 +257,7 @@ if(NOT graph STREQUAL log)
     message(FATAL_ERROR "IR numbering changed across compiler processes")
 endif()
 elite(0 --emit-ir client/useMixed.e)
-if(log MATCHES "compileValue|twiceMacro" OR NOT log MATCHES "DirectCallExpr : Int32 [^ \n]*::@twice#")
+if(log MATCHES "compileValue|twiceMacro" OR NOT log MATCHES "DirectCallExpr : Int32 [^\n]*::@twice#")
     message(FATAL_ERROR "Expected the expanded macro to reference its private helper")
 endif()
 
