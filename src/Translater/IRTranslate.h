@@ -4,6 +4,7 @@
 #include "TypeSystem/Requirement.h"
 #include "IR/IRBuilder.h"
 #include "Lifecycle.h"
+#include "ComptimeValue.h"
 #include <functional>
 #include <map>
 #include <memory>
@@ -120,13 +121,7 @@ private:
     IR::Cleanups cleanups(bool loopExit) const;
     const IR::Stmt& branch(AST::Stmt);
     // Keep the immutable tree available for inspection without elaborating it.
-    struct SyntaxValue {
-        AST::Syntax fragment;
-        std::shared_ptr<Translation> environment;
-        const IR::ValueExpr* literal = nullptr; // Preserve width and signedness when lifting a scalar.
-        // Only populated for the current occurrence in a rewrite callback.
-        std::string parentKind, parentField;
-    };
+    using SyntaxValue = CT::Syntax;
     SyntaxValue quote(AST::Syntax);
     SyntaxValue literal(AST::Expr);
     SyntaxValue splice(AST::SpliceExpr);
@@ -137,14 +132,20 @@ private:
     const IR::PlaceExpr& reference(AST::Expr, const IR::VariableSymbol&);
     std::map<const IR::VariableSymbol*, const IR::ParameterSymbol*> captured;
     Run* generator(const std::string&, const std::string& qualifier = {}, bool types = false);
-    struct Fields { const IR::StructType* record; };
-    struct Field { const IR::StructType* record; size_t index; };
-    using Meta = std::variant<const IR::Type*, SyntaxValue, const IR::FunctionSymbol*,
-                              Fields, Field, const IR::ConstantExpr*>;
+    using Fields = CT::Fields;
+    using Field = CT::Field;
+    using Pack = CT::Storage;
+    using Meta = CT::Value;
+    bool metadata(AST::TypeExpr) const;
+    bool metadataFunction(AST::FunctionDecl) const;
+    Meta metaInput(AST::Expr, AST::TypeExpr);
+    Meta checkedMeta(AST::Expr, AST::TypeExpr);
+    Meta constructMeta(AST::StructDecl, AST::CallExpr);
+    bool metaCall(AST::Expr) const;
     void checkRewriteRule(const std::string&, size_t arity) const;
     Meta generate(Run&, AST::FunctionDecl, const std::vector<AST::Syntax>&, bool autoQuote);
-    std::optional<Meta> syntaxConstant(AST::ConstDecl);
-    static bool matchesMeta(AST::TypeExpr, const Meta&);
+    std::optional<Meta> metaConstant(AST::ConstDecl);
+    bool matchesMeta(AST::TypeExpr, const Meta&);
     const IR::Type& reflectionTarget(AST::Expr);
     std::optional<Meta> reflect(AST::Expr);
     bool shadowsBuiltin(const std::string&) const;
@@ -159,15 +160,18 @@ private:
     int conversionCost(const IR::Type&, const IR::Type&);
     const IR::ValueExpr& coerce(const IR::ValueExpr&, const IR::Type&);
     const IR::ValueExpr& checkedExpression(AST::Expr, const IR::Type&);
+    struct MetaExecution;
     Meta invoke(const std::string&, std::vector<Meta>);
-    const IR::ValueExpr& foldResult(const IR::ValueExpr&, bool staged = false);
-    const IR::ConstantExpr& fold(const IR::ValueExpr&, bool staged = false);
-    const IR::ConstantExpr& scalar(AST::ConstDecl);
-    bool bindConstant(AST::VarDecl, bool foldScalar = false);
+    Meta executeGenerator(AST::FunctionDecl, size_t, const std::function<Meta(Translation&, size_t)>&);
+    Meta interpret(const IR::ValueExpr&, bool staged = false);
+    const IR::ValueExpr* runtimeConstant(const Meta&);
+    const IR::ValueExpr& fold(const IR::ValueExpr&, bool staged = false);
+    const IR::ValueExpr& foldConstant(AST::ConstDecl);
+    bool bindConstant(AST::VarDecl);
     struct Argument { Translation& caller; AST::Expr syntax; };
     // Each Translation owns one lexical frame. Its lifetime pushes/pops the
     // frame without mutating the caller's environment (including on errors).
-    using Binding = std::variant<const IR::VariableSymbol*, Meta, Argument>;
+    using Binding = std::variant<const IR::VariableSymbol*, CT::Local, Argument>;
     using Symbols = std::map<std::string, Binding>;
     Symbols symbols;
     const Binding* lookup(const std::string&) const;
@@ -188,9 +192,9 @@ private:
     const IR::Module& lowerModule(const std::vector<AST::Decl>&);
     void prescan(AST::Decl);
     // Interpreter-only bodies read formal and local values from the active
-    // scalar frame. They must never enter the runtime module.
+    // interpreter frame. They must never enter the runtime module.
     bool interpreting = false;
-    using Known = std::map<size_t, const IR::ConstantExpr*>;
+    using Known = std::map<size_t, const IR::ValueExpr*>;
     const IR::FunctionDecl* define(AST::FunctionDecl, const IR::FunctionSymbol&, const Known& = {});
     const IR::FunctionSymbol& specialize(const IR::FunctionSymbol&, IR::Values&, std::vector<size_t>&);
     void checkStages() const;
@@ -219,8 +223,9 @@ private:
     Run* recordFamily(AST::Expr callee, std::string& name) const;
     const Callable& instantiateRecord(Run&, const std::string&, const IR::Types&, AST::Syntax, Callable* = nullptr);
     const Callable& recordConstructor(Run&, const std::string&, AST::CallExpr, IR::Values&);
-    void defineFields(Callable&, AST::Block, bool, IR::Origin, IR::Types = {});
     void checkLayout(const IR::StructType&);
+    IR::Types fieldTypes(AST::Block);
+    const IR::StructDecl& defineRecord(AST::Block, const IR::Types&, IR::Origin, Callable&, bool overlap = false, IR::Types args = {});
     const IR::Type& placeholder(size_t index);
     const IR::FunctionSymbol& functionReference(const std::vector<const Callable*>&, const IR::FunctionType&, const std::string&);
     struct ResultHint { AST::NodeRef node; const IR::Type* type = nullptr; } resultHint;

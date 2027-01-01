@@ -1,0 +1,64 @@
+#case callee binds type before checking the dependent value
+<<< dependent
+func choose(T: Type, value: T) -> Type {
+    if (value == 42) { return T; }
+    return Bool;
+}
+func main() -> Int {
+    let T = Bool;
+    const value = 42;
+    let U = choose(value: value, T: Int);
+    let n: U = 42;
+    return n;
+}
+>>> --run
+exit 42
+#case end
+#case dependent array shapes and a default evaluated in the callee
+<<< shape
+func pick(n: Int, ts: [Type; n], i: Int = n - 1) -> Type { return ts[i]; }
+func main() -> Int {
+    let n = 1;
+    let R = pick(ts: [Bool, Int], n: 2);
+    let answer: R = 42;
+    return answer;
+}
+>>> --run
+exit 42
+#case end
+#case syntax default snapshots an earlier argument before shadowing
+<<< capture
+func add(x: Syntax, y: Syntax = x) -> Syntax { return quote { $(x) + $(y) }; }
+func main() -> Int {
+    let x = 21;
+    let s = add(quote { x });
+    return $(s);
+}
+>>> --run
+exit 42
+#case end
+#case explicit compile time function with dependent return and default
+<<< plus
+@comptime func plus(T: Type, a: T, b: T = a) -> T {
+    return a + b;
+}
+func main() -> Int { return plus(a: 21, T: Int); }
+>>> --run
+exit 42
+#case end
+#case IR locals survive deferred actions and reset on each iteration
+<<< scope
+@comptime func sum(n: Int) -> Int {
+    let s = 0;
+    for (let i = 0; i < n; i++) {
+        let t = i;
+        if (i == 1) { continue; }
+        defer s = s + t;
+        if (i == 3) { break; }
+    }
+    return s;
+}
+func main() -> Int { return sum(5) + 37; }
+>>> --run
+exit 42
+#case end

@@ -5,6 +5,7 @@
 #include "SyntaxEditor.h"
 #include "Translater/EmbeddedSyntax.h"
 #include "Namespace.h"
+#include "DefiniteAssignment.h"
 #include "IR/Traversal.h"
 #include "IR/Reflection.h"
 #include "Comptime.h"
@@ -47,6 +48,7 @@ struct Translation::Run {
     std::map<std::string, Meta> globals;
     Imports fileImports;
     std::function<void(Imports&, const std::string&)> addImport;
+    std::map<std::string, A::StructDecl> metaRecords;
     std::map<std::string, A::GenericStructDecl> families;
     using RecordKey = std::pair<std::string, std::vector<uint64_t>>;
     std::map<RecordKey, Callable> records;
@@ -68,12 +70,29 @@ struct Translation::Run {
     unsigned steps = 100000;
     std::map<const I::FunctionSymbol*, A::FunctionDecl> sources;
     std::map<const I::FunctionSymbol*, const I::FunctionDecl*> definitions;
-    // Each node requests just one more argument. Its children are cached
-    // by exact scalar value; argument type and position are fixed by the node.
     using ScalarKey = std::variant<int64_t, uint64_t, bool, std::string>;
+    // Local declarations are nominal. The same declaration instantiated
+    // with the same compile-time arguments denotes one record.
+    using LocalRecordKey = std::pair<A::NodeRef, std::vector<ScalarKey>>;
+    std::map<LocalRecordKey, const I::StructType*> localRecords;
+    std::map<const I::StructType*, Callable> constructors;
+    static void appendKey(std::vector<ScalarKey>& parts, const I::ValueExpr& value) {
+        auto key = [](const I::ConstantExpr& c) -> Run::ScalarKey {
+            if (auto e = dynamic_cast<const I::EnumConstant*>(&c)) return uint64_t(e->tag);
+            if (auto i = dynamic_cast<const I::IntegerConstant*>(&c)) return i->value;
+            if (auto f = dynamic_cast<const I::FloatConstant*>(&c)) return std::bit_cast<uint64_t>(f->value);
+            if (auto b = dynamic_cast<const I::BoolConstant*>(&c)) return b->value;
+            if (auto s = dynamic_cast<const I::StringConstant*>(&c)) return s->value;
+            throw std::invalid_argument("Unsupported specialization argument");
+        };
+        I::walk(value, [&](const I::IRNode& node) {
+            if (auto leaf = dynamic_cast<const I::ConstantExpr*>(&node)) parts.push_back(key(*leaf));
+        });
+    }
+    // Each node requests one more argument, keyed by its scalar leaves.
     struct Demand {
         size_t index;
-        std::map<ScalarKey, const I::FunctionSymbol*> variants;
+        std::map<std::vector<ScalarKey>, const I::FunctionSymbol*> variants;
     };
     std::map<const I::FunctionSymbol*, Demand> demands;
     std::set<const I::FunctionSymbol*> residualUses;
@@ -228,7 +247,10 @@ Translation::Symbols Translation::snapshot() const {
 }
 
 const Translation::Meta* Translation::constant(const std::string& name) const {
-    if (auto binding = lookup(name)) return std::get_if<Meta>(binding);
+    if (auto binding = lookup(name)) {
+        auto local = std::get_if<CT::Local>(binding);
+        return local ? &local->value : nullptr;
+    }
     if (!run.globals.contains(name) && !run.pending.contains(name)) {
         const Meta* imported = nullptr;
         for (auto& [path, dep] : visible.units) {
@@ -274,9 +296,90 @@ static bool syntaxFunction(A::FunctionDecl fn) {
         std::ranges::any_of(fn.parameters(), [](auto p) { return metaType(p.type(), true); });
 }
 
+bool Translation::metadata(A::TypeExpr annotation) const {
+    if (annotation.is<A::ArrayType>()) return metadata(annotation.as<A::ArrayType>().element());
+    if (!annotation.is<A::NamedType>()) return false;
+    auto name = annotation.as<A::NamedType>().name();
+    return name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" ||
+           run.metaRecords.contains(name);
+}
+
+bool Translation::metadataFunction(A::FunctionDecl fn) const {
+    // An unannotated Type parameter can still be a runtime generic.
+    bool compileTime = std::ranges::any_of(fn.modifiers(), [](auto m) { return m.name() == "comptime"; });
+    return metadata(fn.result()) || std::ranges::any_of(fn.parameters(), [&](auto p) {
+        return metadata(p.type()) && (compileTime || !metaType(p.type(), false));
+    });
+}
+
+bool Translation::metaCall(A::Expr expr) const {
+    if (!expr.is<A::CallExpr>()) return false;
+    auto callee = expr.as<A::CallExpr>().callee();
+    if (!callee.is<A::Identifier>() || lookup(identifier(callee))) return false;
+    auto name = identifier(callee);
+    if (run.metaRecords.contains(name)) return true;
+    auto fn = run.generators.find(name);
+    return fn != run.generators.end() && metadata(fn->second.result());
+}
+
 bool Translation::matchesMeta(A::TypeExpr annotation, const Meta& value) {
-    return (std::holds_alternative<const I::Type*>(value) && metaType(annotation, false)) ||
-           (std::holds_alternative<SyntaxValue>(value) && metaType(annotation, true));
+    if (annotation.is<A::ArrayType>()) {
+        auto array = annotation.as<A::ArrayType>();
+        auto pack = std::get_if<Pack>(&value);
+        if (!pack || (*pack)->runtimeType || (*pack)->record || !array.size()) return false;
+        auto n = dynamic_cast<const I::IntegerConstant*>(&fold(expression(array.size().value())));
+        if (!n || n->value < 0 || uint64_t(n->value) != (*pack)->items.size()) return false;
+        return std::ranges::all_of((*pack)->items, [&](auto& v) { return matchesMeta(array.element(), v); });
+    }
+    if (!annotation.is<A::NamedType>()) return false;
+    auto name = annotation.as<A::NamedType>().name();
+    if (auto pack = std::get_if<Pack>(&value)) {
+        auto it = run.metaRecords.find(name);
+        return it != run.metaRecords.end() && (*pack)->record == it->second.node();
+    }
+    return (std::holds_alternative<const I::Type*>(value) && name == "Type") ||
+           (std::holds_alternative<SyntaxValue>(value) && name == "Syntax") ||
+           (std::holds_alternative<Field>(value) && name == "Field") ||
+           (std::holds_alternative<Fields>(value) && name == "Fields");
+}
+
+Translation::Meta Translation::checkedMeta(A::Expr expr, A::TypeExpr annotation) {
+    if (!metadata(annotation)) {
+        auto& target = type(annotation);
+        auto& input = checkedExpression(expr, target);
+        if (&input.type != &target) throw std::invalid_argument("Compile-time field type mismatch");
+        return interpret(input);
+    }
+    auto value = metaInput(expr, annotation);
+    if (!matchesMeta(annotation, value)) throw std::invalid_argument("Compile-time value type mismatch");
+    return value;
+}
+
+Translation::Meta Translation::metaInput(A::Expr expr, A::TypeExpr annotation) {
+    if (annotation.is<A::ArrayType>() && expr.is<A::ListNode>()) {
+        auto pack = std::make_shared<CT::Aggregate>();
+        auto element = annotation.as<A::ArrayType>().element();
+        for (auto item : expr.as<A::ListNode>().items())
+            pack->items.push_back(metaInput(A::Expr(item.node()), element));
+        return pack;
+    }
+    auto value = evaluate(expr);
+    if (!value) throw std::invalid_argument("Expected compile-time value");
+    return *value;
+}
+
+Translation::Meta Translation::constructMeta(A::StructDecl decl, A::CallExpr call) {
+    auto pack = std::make_shared<CT::Aggregate>();
+    pack->record = decl.node();
+    auto args = call.arguments();
+    auto fields = decl.body().value().statements();
+    if (args.size() != fields.size()) throw std::invalid_argument("Wrong compile-time record argument count");
+    for (size_t i = 0; i < args.size(); ++i) {
+        auto field = fields[i].as<A::VarDecl>();
+        pack->fields.emplace(field.name().name(), i);
+        pack->items.push_back(checkedMeta(args[i], field.type().value()));
+    }
+    return Pack(pack);
 }
 
 static bool cPointer(const I::Type& t) {
@@ -404,6 +507,270 @@ const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& 
     });
 }
 
+// A metadata frame translates only the selected branch. Scalar expressions
+// still go through the ordinary typed IR evaluator and share its step budget.
+struct Translation::MetaExecution {
+    Translation& frame;
+    A::FunctionDecl fn;
+    const std::vector<Meta>& args;
+    Meta& result;
+
+    bool condition(A::Expr expr) {
+        auto flag = dynamic_cast<const I::BoolConstant*>(&frame.fold(frame.expression(expr)));
+        if (!flag) throw std::invalid_argument("Expected compile-time Bool condition");
+        return flag->value;
+    }
+
+    Flow block(A::Block body) {
+        return executeSequence(body.statements(), [&](A::Stmt stmt) { return exec(stmt); });
+    }
+
+    Flow branch(A::Stmt stmt) {
+        Translation scope(frame.run, &frame);
+        MetaExecution child{scope, fn, args, result};
+        return stmt.is<A::Block>() ? child.block(stmt.as<A::Block>()) : child.exec(stmt);
+    }
+
+    // Copy just the projected path. Captured syntax environments and the
+    // caller's argument continue to see the previous immutable value.
+    Meta& destination(A::Expr target, Meta*& binding, Meta& pending) {
+        if (target.is<A::Identifier>()) {
+            auto id = identifier(target);
+            auto owner = &frame;
+            while (owner && !owner->symbols.contains(id)) owner = owner->parent;
+            auto local = owner ? std::get_if<CT::Local>(&owner->symbols.at(id)) : nullptr;
+            if (!local || !local->writable)
+                throw std::invalid_argument("Expected mutable Syntax or value binding: " + id);
+            binding = &local->value;
+            pending = *binding;
+            return pending;
+        }
+        bool member = target.is<A::MemberExpr>();
+        if (!member && !target.is<A::IndexExpr>()) throw std::invalid_argument("Invalid compile-time target");
+        auto& base = destination(member ? target.as<A::MemberExpr>().object() : target.as<A::IndexExpr>().object(),
+                                 binding, pending);
+        auto pack = std::get_if<Pack>(&base);
+        if (!pack) throw std::invalid_argument("Expected compile-time aggregate");
+        size_t index;
+        auto type = (*pack)->runtimeType;
+        const I::Type* element = nullptr;
+        if (member && type) {
+            auto record = dynamic_cast<const I::StructType*>(type);
+            if (!record) throw std::invalid_argument("Expected a record");
+            auto& fields = frame.context.definition(record->symbol).fields;
+            auto name = target.as<A::MemberExpr>().member().name();
+            auto it = std::ranges::find_if(fields, [&](auto f) { return f->name == name; });
+            if (it == fields.end() || !(*it)->writable) throw std::invalid_argument("Not a writable field: " + name);
+            index = it - fields.begin();
+            element = &(*it)->type;
+        } else if (member) {
+            auto it = (*pack)->fields.find(target.as<A::MemberExpr>().member().name());
+            if (it == (*pack)->fields.end()) throw std::invalid_argument("Unknown compile-time field");
+            index = it->second;
+        } else {
+            auto indices = target.as<A::IndexExpr>().indices();
+            auto array = dynamic_cast<const I::ArrayType*>(type);
+            if ((*pack)->record || (type && !array)) throw std::invalid_argument("Expected an array");
+            if (array) element = &array->element;
+            index = arrayOffset(array, (*pack)->items.size(), indices.size(), [&](size_t i) {
+                auto n = dynamic_cast<const I::IntegerConstant*>(&frame.fold(frame.expression(indices[i])));
+                if (!n) throw std::invalid_argument("Expected integer array index");
+                return n->value;
+            });
+        }
+        auto& item = CT::writableElement(*pack, index, frame.run.steps);
+        if (element && !std::holds_alternative<Pack>(item))
+            item = &emitConstant(frame.context, source(target), *element, item, frame.run.steps);
+        return item;
+    }
+
+    static bool compatible(const Meta& a, const Meta& b) {
+        if (a.index() != b.index()) return false;
+        if (auto pack = std::get_if<Pack>(&a)) {
+            auto& other = std::get<Pack>(b);
+            if ((*pack)->runtimeType || other->runtimeType) return (*pack)->runtimeType == other->runtimeType;
+            if ((*pack)->record || other->record) return (*pack)->record == other->record;
+            return (*pack)->items.size() == other->items.size() &&
+                   ((*pack)->items.empty() || compatible((*pack)->items.front(), other->items.front()));
+        }
+        return true;
+    }
+
+    void update(A::Expr expr) {
+        bool post = expr.is<A::PostfixExpr>();
+        if (!post && !expr.is<A::AssignExpr>())
+            throw std::invalid_argument("Expected compile-time assignment");
+        // Publish only after evaluating the RHS. A quote can capture the old binding.
+        Meta* binding = nullptr;
+        Meta pending;
+        auto target = post ? expr.as<A::PostfixExpr>().operand() : expr.as<A::AssignExpr>().target();
+        auto& slot = destination(target, binding, pending);
+        assign(slot, expr, post);
+        *binding = std::move(pending);
+    }
+
+    void assign(Meta& slot, A::Expr expr, bool post) {
+        if (post) {
+            auto value = std::get_if<const I::ValueExpr*>(&slot);
+            if (!value) throw std::invalid_argument("Expected numeric compile-time variable");
+            auto& type = (*value)->type;
+            auto op = expr.as<A::PostfixExpr>().op() == "++" ? I::BinaryOp::Add : I::BinaryOp::Subtract;
+            const I::ValueExpr* one = nullptr;
+            if (auto integer = dynamic_cast<const I::IntegerType*>(&type)) one = &frame.builder.integer(*integer, 1);
+            else if (type.kind == I::TypeKind::Float)
+                one = &frame.context.create<I::FloatConstant>(source(expr), type, 1.0);
+            else throw std::invalid_argument("Expected numeric compile-time variable");
+            slot = &frame.fold(frame.builder.binary(op, **value, *one));
+            return;
+        }
+        auto assignment = expr.as<A::AssignExpr>();
+        if (assignment.op() != "=") throw std::invalid_argument("Unsupported compile-time assignment");
+        if (auto pack = std::get_if<Pack>(&slot); pack && (*pack)->runtimeType) {
+            auto& type = *(*pack)->runtimeType;
+            auto& rhs = frame.checkedExpression(assignment.value(), type);
+            if (&rhs.type != &type) throw std::invalid_argument("Compile-time assignment type mismatch");
+            slot = frame.interpret(rhs);
+            return;
+        }
+        if (auto value = std::get_if<const I::ValueExpr*>(&slot)) {
+            auto& rhs = frame.checkedExpression(assignment.value(), (*value)->type);
+            if (&rhs.type != &(*value)->type) throw std::invalid_argument("Compile-time assignment type mismatch");
+            slot = &frame.fold(rhs);
+            return;
+        }
+        auto next = frame.evaluate(assignment.value());
+        if (!next || !compatible(slot, *next)) {
+            if (std::holds_alternative<SyntaxValue>(slot))
+                throw std::invalid_argument("Expected Syntax assignment");
+            throw std::invalid_argument("Compile-time assignment type mismatch");
+        }
+        slot = *next;
+    }
+
+    Meta returned(A::Stmt stmt) {
+        auto name = fn.name().name();
+        auto result = stmt.as<A::ReturnStmt>().value();
+        if (result) {
+            if (fn.result().is<A::ApplyType>() && fn.result().as<A::ApplyType>().name() == "Fn") {
+                const auto& expected = frame.type(fn.result());
+                auto ref = dynamic_cast<const I::FunctionRefExpr*>(&frame.checkedExpression(result.value(), expected));
+                if (!ref || &ref->type != &expected)
+                    throw std::invalid_argument("Generated function signature mismatch: " + name);
+                return &ref->function;
+            }
+            if (!frame.metadata(fn.result())) {
+                const auto& target = frame.type(fn.result());
+                const auto& value = frame.checkedExpression(result.value(), target);
+                if (&value.type != &target)
+                    throw std::invalid_argument("Compile-time result type mismatch: " + name);
+                if (dynamic_cast<const I::ConstantExpr*>(&value)) return &value;
+                return &frame.fold(value);
+            }
+            return frame.checkedMeta(result.value(), fn.result());
+        }
+        throw std::invalid_argument("Compile-time result type mismatch: " + name);
+    }
+
+    Flow exec(A::Stmt stmt) {
+        auto& run = frame.run;
+        if (!run.steps) throw std::invalid_argument("Compile-time evaluation: step limit exceeded");
+        --run.steps;
+        if (stmt.is<A::ReturnStmt>()) {
+            result = returned(stmt);
+            return Flow::Return;
+        }
+        if (stmt.is<A::Block>()) return branch(stmt);
+        if (stmt.is<A::BreakStmt>()) return Flow::Break;
+        if (stmt.is<A::ContinueStmt>()) return Flow::Continue;
+        if (stmt.is<A::IfStmt>()) {
+            auto item = stmt.as<A::IfStmt>();
+            if (condition(item.condition())) return branch(item.thenBranch());
+            auto other = item.elseBranch();
+            return other ? branch(other.value()) : Flow::Next;
+        }
+        using Test = I::WhileStmt::Test;
+        if (stmt.is<A::ForStmt>()) {
+            auto loop = stmt.as<A::ForStmt>();
+            Translation scope(run, &frame);
+            MetaExecution child{scope, fn, args, result};
+            auto init = child.exec(loop.init());
+            if (init != Flow::Next) throw std::invalid_argument("Invalid for initializer");
+            return executeLoop(Test::While, [&] { return child.condition(loop.condition()); },
+                               [&] { return child.branch(loop.body()); }, [&] { child.update(loop.step()); });
+        }
+        auto repeat = [&](auto loop, Test test) {
+            return executeLoop(test, [&] { return condition(loop.condition()); },
+                               [&] { return branch(loop.body()); }, [] {});
+        };
+        if (stmt.is<A::WhileStmt>()) return repeat(stmt.as<A::WhileStmt>(), Test::While);
+        if (stmt.is<A::DoWhileStmt>()) return repeat(stmt.as<A::DoWhileStmt>(), Test::DoWhile);
+        if (stmt.is<A::DoUntilStmt>()) return repeat(stmt.as<A::DoUntilStmt>(), Test::DoUntil);
+        if (stmt.is<A::ExprStmt>()) {
+            update(stmt.as<A::ExprStmt>().expression());
+            return Flow::Next;
+        }
+        if (stmt.is<A::ConstDecl>()) {
+            auto decl = stmt.as<A::ConstDecl>();
+            auto value = frame.metaConstant(decl);
+            if (!value) value = &frame.foldConstant(decl);
+            if (!frame.symbols.emplace(decl.name().name(), *value).second)
+                throw std::invalid_argument("Duplicate constant: " + decl.name().name());
+            return Flow::Next;
+        }
+        if (stmt.is<A::VarDecl>()) {
+            auto decl = stmt.as<A::VarDecl>();
+            auto id = decl.name().name();
+            if (!frame.bindConstant(decl)) {
+                if (!decl.initializer()) throw std::invalid_argument("Expected compile-time initializer: " + id);
+                auto init = decl.initializer().value();
+                auto target = decl.type() ? &frame.type(decl.type().value()) : nullptr;
+                auto& expr = target ? frame.checkedExpression(init, *target) : frame.expression(init);
+                if (target && target != &expr.type) throw std::invalid_argument("Compile-time variable type mismatch");
+                if (!frame.symbols.emplace(id, frame.interpret(expr)).second)
+                    throw std::invalid_argument("Duplicate variable: " + id);
+            }
+            std::get<CT::Local>(frame.symbols.at(id)).writable = true;
+            return Flow::Next;
+        }
+        if (stmt.is<A::StructDecl>() && metaType(fn.result(), false)) {
+            auto name = fn.name().name();
+            auto& context = frame.context;
+            auto& builder = frame.builder;
+            auto decl = stmt.as<A::StructDecl>();
+            auto local = decl.name().name();
+            if (!decl.body()) throw std::invalid_argument("Missing struct body: " + local);
+            Run::LocalRecordKey key{stmt.node(), {}};
+            for (auto& arg : args) {
+                if (auto t = std::get_if<const I::Type*>(&arg)) key.second.push_back((*t)->id);
+                else if (auto v = frame.runtimeConstant(arg)) Run::appendKey(key.second, *v);
+                else throw std::invalid_argument("Expected type or constant for record generation");
+            }
+            // The same declaration may run several times with different
+            // field types or array extents supplied by the loop body.
+            auto types = frame.fieldTypes(decl.body().value());
+            for (auto type : types) key.second.push_back(type->id);
+            auto found = run.localRecords.find(key);
+            if (found == run.localRecords.end()) {
+                auto id = name + "$" + local + "$" + std::to_string(run.serial++);
+                auto& symbol = context.create<I::TypeSymbol>(source(stmt), id, run.module);
+                auto& record = builder.types.record(symbol);
+                auto& ctor = run.constructors[&record];
+                ctor.record = &record;
+                ctor.module = run.module;
+                // Bind only completed layouts. A field can refer to earlier
+                // local records, but cannot embed an unfinished record.
+                auto& layout = frame.defineRecord(decl.body().value(), types, source(stmt), ctor);
+                run.generated.push_back(&layout);
+                found = run.localRecords.emplace(std::move(key), &record).first;
+            }
+            if (!frame.symbols.emplace(local, Meta{found->second}).second)
+                throw std::invalid_argument("Duplicate local type: " + local);
+            return Flow::Next;
+        }
+        throw std::invalid_argument("Unsupported compile-time statement: " + stmt.kind());
+    }
+};
+
 Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta> args) {
     if (name == "Fn" || name == "CFn") {
         if (args.empty()) throw std::invalid_argument("Fn requires a result type");
@@ -420,108 +787,42 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
     }
     auto it = run.generators.find(name);
     if (it == run.generators.end()) throw std::invalid_argument("Unknown type function: " + name);
-    if (run.depth >= 64 || !run.remaining)
-        throw std::invalid_argument("Compile-time evaluation limit: " + name);
+    auto count = it->second.parameters().size();
+    if (args.size() > count) throw std::invalid_argument("Wrong argument count: " + name);
+    return executeGenerator(it->second, count, [&](Translation&, size_t i) {
+        return i < args.size() ? std::move(args[i]) : Meta{};
+    });
+}
+
+Translation::Meta Translation::executeGenerator(A::FunctionDecl fn, size_t count,
+        const std::function<Meta(Translation&, size_t)>& argument) {
+    auto name = fn.name().name();
+    if (!run.remaining) throw std::invalid_argument("Compile-time evaluation limit: " + name);
     --run.remaining;
-    ++run.depth;
-    struct Guard { unsigned& depth; ~Guard() { --depth; } } guard{run.depth};
-    auto fn = it->second;
-    auto params = fn.parameters();
-    if (args.size() != params.size()) throw std::invalid_argument("Wrong argument count: " + name);
     Translation frame(run);
-    for (size_t i = 0; i < params.size(); ++i) {
-        auto p = params[i];
-        bool matches = matchesMeta(p.type(), args[i]);
-        if (auto scalar = std::get_if<const I::ConstantExpr*>(&args[i]); scalar && (syntaxFunction(fn) || metaType(fn.result(), false)))
-            matches = &frame.type(p.type()) == &(*scalar)->type;
-        if (p.defaultValue() || !matches ||
-            !frame.symbols.emplace(p.name().name(), args[i]).second)
-            throw std::invalid_argument("Invalid compile-time argument: " + p.name().name());
-    }
-    auto execute = [&](auto& self, Translation& frame, const std::vector<A::Stmt>& statements,
-                       std::map<std::string, Translation*> mutableSyntax) -> std::optional<Meta> {
-        auto condition = [&](A::Expr test) {
-            auto flag = dynamic_cast<const I::BoolConstant*>(&frame.fold(frame.expression(test)));
-            if (!flag) throw std::invalid_argument("Expected compile-time Bool condition");
-            return flag->value;
-        };
-        auto branch = [&](A::Stmt stmt) -> std::optional<Meta> {
-            Run::Expansion guard(run);
-            Translation scope(run, &frame);
-            return self(self, scope, stmt.is<A::Block>() ? stmt.as<A::Block>().statements()
-                                                         : std::vector<A::Stmt>{stmt}, mutableSyntax);
-        };
-        for (auto stmt : statements) {
-            if (stmt.is<A::IfStmt>()) {
-                auto choice = stmt.as<A::IfStmt>();
-                if (condition(choice.condition())) {
-                    if (auto result = branch(choice.thenBranch())) return result;
-                } else if (auto other = choice.elseBranch()) {
-                    if (auto result = branch(other.value())) return result;
-                }
-                continue;
+    std::vector<Meta> values;
+    return CT::call(run.depth, name, fn.parameters(), count, true,
+        [&](size_t i) { return argument(frame, i); },
+        [&](auto p, CT::Local local) {
+            auto& value = local.value;
+            if (std::holds_alternative<std::monostate>(value)) {
+                if (!p.defaultValue()) throw std::invalid_argument("Missing argument: " + p.name().name());
+                value = frame.checkedMeta(p.defaultValue().value(), p.type());
             }
-            if (stmt.is<A::WhileStmt>()) {
-                auto loop = stmt.as<A::WhileStmt>();
-                while (condition(loop.condition()))
-                    if (auto result = branch(loop.body())) return result;
-                continue;
-            }
-            if (stmt.is<A::ConstDecl>()) {
-                auto decl = stmt.as<A::ConstDecl>();
-                auto value = frame.syntaxConstant(decl);
-                if (!value || !frame.symbols.emplace(decl.name().name(), *value).second)
-                    throw std::invalid_argument("Invalid Syntax constant: " + decl.name().name());
-                mutableSyntax.erase(decl.name().name());
-                continue;
-            }
-            if (stmt.is<A::VarDecl>() && frame.bindConstant(stmt.as<A::VarDecl>(), syntaxFunction(fn))) {
-                auto id = stmt.as<A::VarDecl>().name().name();
-                if (std::holds_alternative<SyntaxValue>(*frame.constant(id))) mutableSyntax[id] = &frame;
-                else mutableSyntax.erase(id);
-                continue;
-            }
-            if (stmt.is<A::ExprStmt>() && stmt.as<A::ExprStmt>().expression().is<A::AssignExpr>()) {
-                auto assignment = stmt.as<A::ExprStmt>().expression().as<A::AssignExpr>();
-                auto id = identifier(assignment.target());
-                if (assignment.op() != "=" || !mutableSyntax.contains(id))
-                    throw std::invalid_argument("Expected mutable Syntax binding: " + id);
-                auto next = frame.evaluate(assignment.value());
-                if (!next || !std::holds_alternative<SyntaxValue>(*next))
-                    throw std::invalid_argument("Expected Syntax assignment: " + id);
-                std::get<Meta>(mutableSyntax.at(id)->symbols.at(id)) = *next;
-                continue;
-            }
-            if (stmt.is<A::ReturnStmt>()) {
-                auto result = stmt.as<A::ReturnStmt>().value();
-                if (result) {
-                    if (fn.result().is<A::ApplyType>()) {
-                        const auto& expected = frame.type(fn.result());
-                        auto ref = dynamic_cast<const I::FunctionRefExpr*>(&frame.checkedExpression(result.value(), expected));
-                        if (!ref || &ref->type != &expected)
-                            throw std::invalid_argument("Generated function signature mismatch: " + name);
-                        return &ref->function;
-                    }
-                    if (!metaType(fn.result(), true) && !metaType(fn.result(), false)) {
-                        const auto& target = frame.type(fn.result());
-                        const auto& value = frame.checkedExpression(result.value(), target);
-                        if (&value.type != &target)
-                            throw std::invalid_argument("Compile-time result type mismatch: " + name);
-                        if (auto scalar = dynamic_cast<const I::ConstantExpr*>(&value)) return scalar;
-                        return &frame.fold(value);
-                    }
-                    auto value = frame.evaluate(result.value());
-                    if (value && matchesMeta(fn.result(), *value))
-                        return *value;
-                }
-                throw std::invalid_argument("Compile-time result type mismatch: " + name);
-            }
-            throw std::invalid_argument("Unsupported compile-time statement: " + stmt.kind());
-        }
-        return {};
-    };
-    if (auto result = execute(execute, frame, fn.body().value().statements(), {})) return *result;
-    throw std::invalid_argument("Missing compile-time return: " + name);
+            bool matches = false;
+            if (frame.metadata(p.type())) matches = frame.matchesMeta(p.type(), value);
+            else if (auto data = std::get_if<Pack>(&value))
+                matches = &frame.type(p.type()) == (*data)->runtimeType;
+            else if (auto scalar = std::get_if<const I::ValueExpr*>(&value))
+                matches = &frame.type(p.type()) == &(*scalar)->type;
+            if (!matches) throw std::invalid_argument("Invalid compile-time argument: " + p.name().name());
+            values.push_back(value);
+            return frame.symbols.emplace(p.name().name(), std::move(local)).second;
+        },
+        [&](Meta& result) {
+            MetaExecution execution{frame, fn, values, result};
+            return execution.block(fn.body().value());
+        });
 }
 
 bool Translation::shadowsBuiltin(const std::string& name) const {
@@ -571,31 +872,47 @@ Translation::SyntaxValue Translation::literal(A::Expr expr) {
     throw std::invalid_argument("literal expects a compile-time scalar");
 }
 
+// Resolve the formal slot without changing the caller's evaluation order.
+template<class Params, class Name>
+static size_t argumentIndex(const Params& params, A::Syntax arg, size_t position, bool& named, Name name) {
+    if (!arg.is<A::NamedArg>()) {
+        if (named) throw LocatedError(arg.node()->source, "Positional argument after named argument");
+        return position;
+    }
+    named = true;
+    auto keyword = arg.as<A::NamedArg>().name();
+    auto it = std::ranges::find(params, keyword, name);
+    if (it == params.end()) throw LocatedError(arg.node()->source, "Unknown parameter: " + keyword);
+    return it - params.begin();
+}
+
 Translation::Meta Translation::generate(Run& owner, A::FunctionDecl fn,
                                          const std::vector<A::Syntax>& args, bool autoQuote) {
     auto params = fn.parameters();
-    auto name = fn.name().name();
-    if (params.size() != args.size()) throw std::invalid_argument("Wrong argument count: " + name);
-    std::vector<Meta> values;
+    std::vector<std::optional<A::Syntax>> supplied(params.size());
+    bool named = false;
     for (size_t i = 0; i < args.size(); ++i) {
-        auto annotation = params[i].type();
-        if (autoQuote && metaType(annotation, true)) {
-            values.emplace_back(quote(args[i]));
-        } else if (metaType(annotation, false)) {
-            values.emplace_back(&reflectionTarget(args[i].as<A::Expr>()));
-        } else if (metaType(annotation, true)) {
-            auto value = evaluate(args[i].as<A::Expr>());
-            if (!value || !matchesMeta(annotation, *value))
-                throw std::invalid_argument("Invalid compile-time argument: " + params[i].name().name());
-            values.push_back(*value);
-        } else {
-            const auto& target = Translation(owner).type(annotation);
-            const auto& value = checkedExpression(args[i].as<A::Expr>(), target);
-            if (&value.type != &target) throw std::invalid_argument("Scalar argument type mismatch: " + name);
-            values.emplace_back(&fold(value));
-        }
+        auto arg = args[i];
+        auto index = argumentIndex(params, arg, i, named, [](auto p) { return p.name().name(); });
+        if (index >= params.size()) throw std::invalid_argument("Wrong argument count: " + fn.name().name());
+        if (supplied[index]) throw std::invalid_argument("Duplicate argument: " + params[index].name().name());
+        supplied[index] = arg.is<A::NamedArg>() ? A::Syntax(arg.as<A::NamedArg>().value()) : arg;
     }
-    return Translation(owner).invoke(name, std::move(values));
+    // Resolve annotations and defaults in the defining scope. Explicit
+    // expressions and quotations always see the caller's lexical bindings.
+    Translation callee(owner);
+    return callee.executeGenerator(fn, params.size(), [&](Translation& frame, size_t i) -> Meta {
+        if (!supplied[i]) return {};
+        auto annotation = params[i].type();
+        auto arg = *supplied[i];
+        if (autoQuote && metaType(annotation, true)) return quote(arg);
+        if (frame.metadata(annotation))
+            return metaInput(arg.as<A::Expr>(), annotation);
+        const auto& target = frame.type(annotation);
+        const auto& value = checkedExpression(arg.as<A::Expr>(), target);
+        if (&value.type != &target) throw std::invalid_argument("Scalar argument type mismatch: " + fn.name().name());
+        return interpret(value, metaType(fn.result(), false));
+    });
 }
 
 Translation::SyntaxValue Translation::splice(A::SpliceExpr node) {
@@ -641,7 +958,17 @@ Translation::Run* Translation::generator(const std::string& name, const std::str
     return &visible.imported(name, exports, types ? "type function" : "syntax function", qualifier);
 }
 
-std::optional<Translation::Meta> Translation::syntaxConstant(A::ConstDecl decl) {
+std::optional<Translation::Meta> Translation::metaConstant(A::ConstDecl decl) {
+    auto init = decl.initializer();
+    if (decl.type() && metadata(decl.type().value()) && !metaType(decl.type().value(), true) &&
+        !metaType(decl.type().value(), false)) return checkedMeta(init, decl.type().value());
+    if (!decl.type() && metaCall(init)) return evaluate(init);
+    if (decl.type() && metaType(decl.type().value(), false)) {
+        auto value = evaluate(init);
+        if (!value || !std::holds_alternative<const I::Type*>(*value))
+            throw std::invalid_argument("Expected Type initializer: " + decl.name().name());
+        return value;
+    }
     if (decl.type() ? !metaType(decl.type().value(), true) : !decl.initializer().is<A::QuoteExpr>())
         return {};
     auto value = evaluate(decl.initializer());
@@ -655,7 +982,7 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
     if (expr.is<A::Identifier>()) {
         auto name = identifier(expr);
         if (auto value = constant(name)) {
-            if (std::holds_alternative<const I::ConstantExpr*>(*value)) return {};
+            if (std::holds_alternative<const I::ValueExpr*>(*value)) return {};
             return *value;
         }
         if (lookup(name)) return {};
@@ -669,6 +996,8 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
         if (call.callee().is<A::Identifier>()) {
             name = identifier(call.callee());
             if (lookup(name)) return {};
+            if (auto record = run.metaRecords.find(name); record != run.metaRecords.end())
+                return constructMeta(record->second, call);
             if (run.embedded && (name == "syntaxIdentifier" || name == "syntaxFresh")) {
                 auto args = call.arguments();
                 if (args.size() != 1) throw std::invalid_argument("Expected one identifier spelling");
@@ -701,7 +1030,7 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
         if (!owner) owner = generator(name, qualifier, true);
         if (!owner) return {};
         if (auto fn = owner->generators.find(name); fn != owner->generators.end() &&
-            (syntaxFunction(fn->second) || metaType(fn->second.result(), false))) {
+            Translation(*owner).metadataFunction(fn->second)) {
             auto args = call.arguments();
             return generate(*owner, fn->second, {args.begin(), args.end()}, false);
         }
@@ -716,15 +1045,23 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
     return {};
 }
 
-const I::ConstantExpr& Translation::fold(const I::ValueExpr& expr, bool staged) {
-    auto& result = foldResult(expr, staged);
-    if (auto scalar = dynamic_cast<const I::ConstantExpr*>(&result)) return *scalar;
-    throw std::invalid_argument("Compile-time evaluation: expected a scalar result");
+const I::ValueExpr* Translation::runtimeConstant(const Meta& value) {
+    if (auto leaf = std::get_if<const I::ValueExpr*>(&value)) return *leaf;
+    if (auto data = std::get_if<Pack>(&value); data && (*data)->runtimeType)
+        return &emitConstant(context, builder.source(), *(*data)->runtimeType, value, run.steps);
+    return nullptr;
 }
 
-const I::ValueExpr& Translation::foldResult(const I::ValueExpr& expr, bool staged) {
-    if (managed(expr.type)) throw std::invalid_argument("Cannot fold a managed result");
-    return foldValue(context, builder.source(), expr, [&](const I::FunctionSymbol& fn) -> const I::FunctionDecl& {
+const I::ValueExpr& Translation::fold(const I::ValueExpr& expr, bool staged) {
+    auto value = interpret(expr, staged);
+    if (auto result = runtimeConstant(value)) return *result;
+    throw std::invalid_argument("Compile-time result has no runtime layout");
+}
+
+Translation::Meta Translation::interpret(const I::ValueExpr& expr, bool staged) {
+    if ((expr.type.kind == I::TypeKind::Struct || expr.type.kind == I::TypeKind::Array) && managed(expr.type))
+        throw std::invalid_argument("Compile-time result requires runtime lifecycle handlers");
+    auto result = evaluateValue(expr, [&](const I::FunctionSymbol& fn) -> const I::FunctionDecl& {
         if (auto it = run.definitions.find(&fn); it != run.definitions.end()) {
             if (!it->second) throw std::invalid_argument("Cyclic compile-time dependency: " + fn.name);
             return *it->second;
@@ -750,10 +1087,13 @@ const I::ValueExpr& Translation::foldResult(const I::ValueExpr& expr, bool stage
             return *compiler.define(it->second, fn);
         }
         throw std::invalid_argument("No compile-time body for " + fn.name);
-    }, run.steps, staged);
+    }, run.steps, run.depth, staged);
+    // Keep aggregates in the evaluator until a runtime expression needs IR.
+    if (std::holds_alternative<Pack>(result)) return result;
+    return &emitConstant(context, builder.source(), expr.type, result, run.steps);
 }
 
-const I::ConstantExpr& Translation::scalar(A::ConstDecl decl) {
+const I::ValueExpr& Translation::foldConstant(A::ConstDecl decl) {
     if (run.depth >= 64) throw std::invalid_argument("Compile-time dependency limit");
     ++run.depth;
     struct Guard { unsigned& depth; ~Guard() { --depth; } } guard{run.depth};
@@ -768,18 +1108,24 @@ const I::ConstantExpr& Translation::scalar(A::ConstDecl decl) {
     return value;
 }
 
-bool Translation::bindConstant(A::VarDecl decl, bool foldScalar) {
+bool Translation::bindConstant(A::VarDecl decl) {
     if (!decl.initializer()) return false;
+    if (decl.type() && metadata(decl.type().value()) && !metaType(decl.type().value(), true) &&
+        !metaType(decl.type().value(), false)) {
+        auto value = checkedMeta(decl.initializer().value(), decl.type().value());
+        if (!symbols.emplace(decl.name().name(), value).second) throw std::invalid_argument("Duplicate variable");
+        return true;
+    }
     auto value = evaluate(decl.initializer().value());
-    // Syntax generators can name intermediate constant expressions without
-    // making ordinary runtime locals into compile-time bindings.
-    if (!value && foldScalar) value = &fold(expression(decl.initializer().value()));
     if (!value) return false;
     auto name = decl.name().name();
     bool annotated = decl.type() && !(inference() && decl.type().value().is<A::NamedType>() &&
         decl.type().value().as<A::NamedType>().name() == "_");
-    if (auto scalar = std::get_if<const I::ConstantExpr*>(&*value)) {
-        if (annotated && &type(decl.type().value()) != &(*scalar)->type)
+    if (auto data = std::get_if<Pack>(&*value); data && (*data)->runtimeType) {
+        if (annotated && &type(decl.type().value()) != (*data)->runtimeType)
+            throw std::invalid_argument("Aggregate binding type mismatch: " + name);
+    } else if (auto constant = std::get_if<const I::ValueExpr*>(&*value)) {
+        if (annotated && &type(decl.type().value()) != &(*constant)->type)
             throw std::invalid_argument("Reflection result type mismatch: " + name);
     } else if (auto fn = std::get_if<const I::FunctionSymbol*>(&*value)) {
         if (annotated && &type(decl.type().value()) != &(*fn)->signature)
@@ -917,7 +1263,7 @@ const Translation::Callable& Translation::instantiateRecord(Run& unit, const std
     }
     // Publish the shell before resolving fields so self pointers can refer to it.
     unit.building.emplace(key, &ctor);
-    frame.defineFields(ctor, decl.body(), false, source(site), args);
+    frame.defineRecord(decl.body(), frame.fieldTypes(decl.body()), source(site), ctor, false, args);
     unit.building.erase(key);
     if (!named) unit.generated.push_back(&builder.types.definition(*ctor.record));
     if (!named) {
@@ -1074,23 +1420,36 @@ const I::ValueExpr* Translation::defaultValue(A::OptionalChild<A::Expr> syntax,
     });
 }
 
-void Translation::defineFields(Callable& ctor, A::Block body, bool overlap, I::Origin at, I::Types args) {
-    auto& symbol = ctor.record->symbol;
+I::Types Translation::fieldTypes(A::Block body) {
+    I::Types types;
+    for (auto s : body.statements()) {
+        if (!s.is<A::VarDecl>()) throw std::invalid_argument("Expected field in record");
+        auto field = s.as<A::VarDecl>();
+        if (!field.type())
+            throw std::invalid_argument("Expected explicitly typed field: " + field.name().name());
+        auto syntax = field.type().value();
+        if (syntax.is<A::ConstType>()) syntax = syntax.as<A::ConstType>().base();
+        if (syntax.is<A::RefType>()) throw std::invalid_argument("Reference fields are unsupported");
+        types.push_back(&type(syntax));
+    }
+    return types;
+}
+
+const I::StructDecl& Translation::defineRecord(A::Block body, const I::Types& types, I::Origin origin,
+                                                Callable& ctor, bool overlap, I::Types args) {
+    const auto& symbol = ctor.record->symbol;
     std::vector<const I::FieldSymbol*> fields;
     for (auto s : body.statements()) {
         auto field = s.as<A::VarDecl>();
         auto name = field.name().name();
-        if (!field.type())
-            throw std::invalid_argument("Expected explicitly typed field: " + name);
-        auto syntax = field.type().value();
-        const bool writable = !syntax.is<A::ConstType>();
-        if (!writable) syntax = syntax.as<A::ConstType>().base();
-        if (syntax.is<A::RefType>()) throw std::invalid_argument("Reference fields are unsupported");
-        const auto& t = type(syntax);
+        const bool writable = !field.type().value().is<A::ConstType>();
+        const auto& t = *types.at(fields.size());
         if (!overlap) ctor.parameters.push_back({name, &t, defaultValue(field.initializer(), t, name)});
         fields.push_back(&context.create<I::FieldSymbol>(source(field), name, t, writable, &symbol));
     }
-    builder.types.define(context.create<I::StructDecl>(at, symbol, std::move(fields), overlap, std::move(args)));
+    auto& layout = context.create<I::StructDecl>(origin, symbol, std::move(fields), overlap, std::move(args));
+    builder.types.define(layout);
+    return layout;
 }
 
 void Translation::prescan(A::Decl decl) {
@@ -1114,7 +1473,7 @@ void Translation::prescan(A::Decl decl) {
         auto body = overlap ? decl.as<A::UnionDecl>().body() : decl.as<A::StructDecl>().body().value();
         auto hidden = "$view$" + symbol.name;
         auto& ctor = run.callables.at(run.callables.contains(hidden) ? hidden : symbol.name).front();
-        defineFields(ctor, body, overlap, source(decl));
+        defineRecord(body, fieldTypes(body), source(decl), ctor, overlap);
         return;
     }
     if (decl.is<A::MacroDecl>()) {
@@ -1345,7 +1704,7 @@ bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rul
         auto key = std::tuple{owner.module->id, t.id, rule.name};
         if (auto it = run.constraintResults.find(key); it != run.constraintResults.end()) return it->second;
         auto value = Translation(owner).invoke(name, {Meta{&t}});
-        auto result = dynamic_cast<const I::BoolConstant*>(std::get<const I::ConstantExpr*>(value));
+        auto result = dynamic_cast<const I::BoolConstant*>(std::get<const I::ValueExpr*>(value));
         if (!result) throw std::invalid_argument("Expected Bool from type predicate: " + rule.name);
         run.constraintResults.emplace(key, result->value);
         return result->value;
@@ -1555,6 +1914,7 @@ const I::FunctionDecl* Translation::define(A::FunctionDecl fn, const I::Function
     entry->second = &context.create<I::FunctionDecl>(source(fn), *body.function, std::move(params), code,
                                                     target->exported && known.empty() && !body.function->lexical.space &&
                                                     body.function->lexical.visibility == I::Visibility::Public);
+    if (interpreting) checkInterpretedBody(*entry->second);
     return entry->second;
 }
 
@@ -1660,10 +2020,42 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
         for (auto request : deferred) expand(request, &snapshot);
     }
     auto declarations = run.namespaces.bind(context, *run.module, expanded);
-    for (auto d : declarations)
+    // Propagate compile-time-only layout through nested records before
+    // registering runtime types. Declaration order must not affect staging.
+    bool changed;
+    do {
+        changed = false;
+        for (auto d : declarations) {
+            if (!d.is<A::StructDecl>()) continue;
+            auto decl = d.as<A::StructDecl>();
+            if (!decl.body()) continue;
+            auto fields = decl.body().value().statements();
+            if (!std::ranges::any_of(fields, [&](auto s) {
+                if (!s.template is<A::VarDecl>()) return false;
+                auto type = s.template as<A::VarDecl>().type();
+                return type && metadata(type.value());
+            })) continue;
+            auto [it, fresh] = run.metaRecords.emplace(decl.name().name(), decl);
+            if (it->second.node() != decl.node()) throw std::invalid_argument("Duplicate compile-time record");
+            if (!fresh) continue;
+            changed = true;
+            std::set<std::string> names;
+            for (auto s : fields) {
+                if (!s.is<A::VarDecl>()) throw std::invalid_argument("Expected compile-time record field");
+                auto field = s.as<A::VarDecl>();
+                if (!field.type() || field.initializer() || !names.insert(field.name().name()).second)
+                    throw std::invalid_argument("Invalid compile-time field: " + field.name().name());
+            }
+        }
+    } while (changed);
+    auto runtime = declarations;
+    std::erase_if(runtime, [&](A::Decl d) {
+        return d.is<A::StructDecl>() && run.metaRecords.contains(d.as<A::StructDecl>().name().name());
+    });
+    for (auto d : runtime)
         if (d.is<A::RecordSpecialization>() || d.is<A::UnionDecl>() || d.is<A::StructDecl>() || d.is<A::EnumDecl>())
             located(d, [&] { t.declareType(d); });
-    for (auto d : declarations) {
+    for (auto d : runtime) {
         if (!d.is<A::GenericStructDecl>()) continue;
         located(d, [&] {
             auto family = d.as<A::GenericStructDecl>();
@@ -1680,7 +2072,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
         });
     }
     // Resolve annotation definitions independently of declaration order.
-    for (auto d : declarations) {
+    for (auto d : runtime) {
         if (d.is<A::AnnotationDecl>()) {
             auto rule = d.as<A::AnnotationDecl>();
             located(d, [&] {
@@ -1705,7 +2097,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
     for (auto& [tag, rule] : run.annotations)
         if (run.lifecycle.declared(tag)) throw std::invalid_argument("Duplicate annotation: @" + tag);
     // Register generators before resolving any dependent signatures.
-    for (auto d : declarations) {
+    for (auto d : runtime) {
         if (!d.is<A::FunctionDecl>()) continue;
         auto fn = d.as<A::FunctionDecl>();
         auto name = fn.name().name();
@@ -1730,7 +2122,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
         bool predicate = fn.parameters().size() == 1 && metaType(fn.parameters().front().type(), false) &&
             fn.result().is<A::NamedType>() && fn.result().as<A::NamedType>().name() == "Bool" &&
             std::ranges::any_of(fn.modifiers(), [](auto m) { return m.name() == "comptime"; });
-        if (!generatesFunction && !typeFactory && !syntax && !predicate) continue;
+        if (!generatesFunction && !predicate && !metadataFunction(fn)) continue;
         auto modifiers = fn.modifiers();
         if (std::erase_if(modifiers, [](auto mod) { return mod.name() == "comptime"; }) > 1)
             throw std::invalid_argument("Duplicate annotation: @comptime");
@@ -1744,7 +2136,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
             if (predicate) run.predicateExports.insert(name);
         }
     }
-    for (auto d : declarations) {
+    for (auto d : runtime) {
         if (d.is<A::ConstDecl>()) {
             auto decl = d.as<A::ConstDecl>();
             auto name = decl.name().name();
@@ -1753,10 +2145,10 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
                 throw std::invalid_argument("Duplicate constant: " + name);
         }
     }
-    for (auto d : declarations) {
+    for (auto d : runtime) {
         if (d.is<A::ConstDecl>()) {
             auto decl = d.as<A::ConstDecl>();
-            if (auto value = syntaxConstant(decl)) run.globals.emplace(decl.name().name(), *value);
+            if (auto value = metaConstant(decl)) run.globals.emplace(decl.name().name(), *value);
             continue;
         }
         if (d.is<A::ImportDecl>() || d.is<A::EnumDecl>() ||
@@ -1770,7 +2162,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
                     throw std::invalid_argument("Duplicate declaration: " + name);
                 if (!bindConstant(decl))
                     throw std::invalid_argument("Expected file-level compile-time value: " + name);
-                run.globals.emplace(name, std::get<Meta>(symbols.extract(name).mapped()));
+                run.globals.emplace(name, std::get<CT::Local>(symbols.extract(name).mapped()).value);
             });
             continue;
         }
@@ -1802,14 +2194,14 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
     }
 
     run.layoutsReady = true;
-    for (auto d : declarations)
+    for (auto d : runtime)
         if (d.is<A::RecordSpecialization>() || d.is<A::UnionDecl>() || d.is<A::StructDecl>())
             located(d, [&] { checkLayout(static_cast<const I::StructType&>(*run.namedTypes.at(recordName(d).name()))); });
     for (auto& [at, record] : run.pendingLayouts)
         located(at, [&] { checkLayout(*record); });
     run.pendingLayouts.clear();
     I::Declarations members;
-    for (auto d : declarations) {
+    for (auto d : runtime) {
         if (d.is<A::EnumDecl>()) {
             auto type = run.namedTypes.at(d.as<A::EnumDecl>().name().name());
             members.push_back(&context.create<I::EnumDecl>(source(d), static_cast<const I::EnumType&>(*type)));
@@ -2206,7 +2598,7 @@ static decltype(auto) dispatch(Translation& t, const RuleMap& rules, Node node) 
 const I::ValueExpr& Translation::expression(A::Expr e) {
     return located(e, [&]() -> const I::ValueExpr& {
         if (auto value = reflect(e)) {
-            if (auto scalar = std::get_if<const I::ConstantExpr*>(&*value)) return **scalar;
+            if (auto constant = runtimeConstant(*value)) return *constant;
             throw std::invalid_argument("Reflection result requires a compile-time context");
         }
         return dispatch(*this, run.pass.expressions, e);
@@ -2418,8 +2810,8 @@ const I::BlockStmt& Translation::block(const std::vector<A::Stmt>& items, I::Sta
             auto decl = item.as<A::ConstDecl>();
             auto name = decl.name().name();
             located(item, [&] {
-                auto value = syntaxConstant(decl);
-                if (symbols.contains(name) || !symbols.emplace(name, value ? *value : Meta{&scalar(decl)}).second)
+                auto value = metaConstant(decl);
+                if (symbols.contains(name) || !symbols.emplace(name, value ? *value : Meta{&foldConstant(decl)}).second)
                     throw std::invalid_argument("Duplicate constant: " + name);
             });
             continue;
@@ -2735,6 +3127,11 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
             generated = &context.create<I::FunctionRefExpr>(source(callee), **fn);
         } else {
             auto args = syntax.arguments();
+            if (auto t = std::get_if<const I::Type*>(&*value)) {
+                auto record = dynamic_cast<const I::StructType*>(*t);
+                if (auto it = run.constructors.find(record); it != run.constructors.end())
+                    return apply(it->second, {args.begin(), args.end()});
+            }
             if (args.size() != 1) throw std::invalid_argument("Type conversion expects one argument");
             return convert(*value, args.front());
         }
@@ -2786,7 +3183,7 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
                 auto previous = std::exchange(interpreting, true);
                 const auto& input = expression(args.front());
                 interpreting = previous;
-                return foldResult(input);
+                return fold(input);
             }
             if (args.size() != 2) throw std::invalid_argument("Expected cast(Type, value)");
             auto type = evaluate(args.front());
@@ -2844,7 +3241,7 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     if (auto value = evaluate(syntax)) {
         if (auto fn = std::get_if<const I::FunctionSymbol*>(&*value))
             return context.create<I::FunctionRefExpr>(source(syntax), **fn);
-        if (auto scalar = std::get_if<const I::ConstantExpr*>(&*value)) return **scalar;
+        if (auto constant = runtimeConstant(*value)) return *constant;
         throw std::invalid_argument("Compile-time result in runtime position: " +
             (callee.is<A::Identifier>() ? identifier(callee) : callee.as<A::MemberExpr>().member().name()));
     }
@@ -2928,20 +3325,16 @@ const I::FunctionSymbol& Translation::specialize(const I::FunctionSymbol& origin
     if (compiler.define(fn, original)) return original;
     if (owner->interpreterOnly.contains(&original)) throw RequiredLocal();
 
-    auto key = [](const I::ConstantExpr& c) -> Run::ScalarKey {
-        if (auto i = dynamic_cast<const I::IntegerConstant*>(&c)) return i->value;
-        if (auto f = dynamic_cast<const I::FloatConstant*>(&c)) return std::bit_cast<uint64_t>(f->value);
-        if (auto b = dynamic_cast<const I::BoolConstant*>(&c)) return b->value;
-        if (auto s = dynamic_cast<const I::StringConstant*>(&c)) return s->value;
-        throw std::invalid_argument("Unsupported specialization argument");
-    };
     Known known;
     auto* symbol = &original;
     while (owner->demands.contains(symbol)) {
         auto& demand = owner->demands.at(symbol);
         const auto& value = fold(*values.at(demand.index), true);
         known.emplace(demand.index, &value);
-        auto [it, fresh] = demand.variants.try_emplace(key(value), nullptr);
+        // Each demand fixes the argument type, including field order and array shape.
+        std::vector<Run::ScalarKey> parts;
+        Run::appendKey(parts, value);
+        auto [it, fresh] = demand.variants.try_emplace(std::move(parts), nullptr);
         if (fresh) {
             Run::Expansion guard(*owner);
             I::Types residual;
@@ -3009,19 +3402,8 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
     bool named = false;
     for (auto arg : arguments) {
         auto at = arg.node()->source;
-        std::size_t index = order.size();
-        if (arg.is<A::NamedArg>()) {
-            named = true;
-            auto keyword = arg.as<A::NamedArg>();
-            auto it = std::find_if(params.begin(), params.end(), [&](const auto& p) {
-                return p.name == keyword.name();
-            });
-            if (it == params.end()) throw LocatedError(at, "Unknown parameter: " + keyword.name());
-            index = it - params.begin();
-            arg = keyword.value();
-        } else if (named) {
-            throw LocatedError(at, "Positional argument after named argument");
-        }
+        auto index = argumentIndex(params, arg, order.size(), named, &Callable::Parameter::name);
+        if (arg.is<A::NamedArg>()) arg = arg.as<A::NamedArg>().value();
         if (index >= params.size() && function && function->signature.convention == I::Convention::CVariadic) {
             auto* extra = prepared.empty() ? &expression(arg) : prepared.at(index);
             if (!extra || aggregate(&extra->type) || extra->type.kind == I::TypeKind::Void ||
@@ -3091,7 +3473,7 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
     const auto& call = bindArguments(std::move(values), order, function == target.function ? &target : nullptr, invoke);
     if (implicitBorrow) Translation(*target.definingUnit).checkOwnership(call);
     // Nested interpreter calls must see the caller's actual frame (including recursion).
-    if (target.comptime && !interpreting) return foldResult(call, true);
+    if (target.comptime && !interpreting) return fold(call, true);
     return call;
 }
 
@@ -3183,7 +3565,12 @@ const I::PlaceExpr& Translation::projectionBase(A::Expr e) {
         if (constant(name) || (!lookup(name) && run.pending.contains(name)))
             return context.create<I::MaterializeExpr>(source(e), expression(e));
     }
-    if (isPlaceSyntax(e)) return place(e);
+    if (isPlaceSyntax(e)) {
+        if (auto value = reflect(e))
+            if (auto constant = runtimeConstant(*value))
+                return context.create<I::MaterializeExpr>(source(e), *constant);
+        return place(e);
+    }
     const auto& value = expression(e);
     if (managed(value.type))
         throw std::invalid_argument("Bind a managed temporary before accessing its fields or elements");
@@ -3285,7 +3672,7 @@ const I::ValueExpr& Translation::read(A::Identifier id) {
             return arg->caller.expression(arg->syntax);
     }
     if (auto value = constant(id.name())) {
-        if (auto scalar = std::get_if<const I::ConstantExpr*>(value)) return **scalar;
+        if (auto constant = runtimeConstant(*value)) return *constant;
         if (auto fn = std::get_if<const I::FunctionSymbol*>(value))
             return context.create<I::FunctionRefExpr>(source(id), **fn);
         throw std::invalid_argument("Compile-time value in runtime position: " + id.name());
@@ -3294,7 +3681,7 @@ const I::ValueExpr& Translation::read(A::Identifier id) {
         if (!run.evaluating.insert(id.name()).second)
             throw std::invalid_argument("Cyclic constant: " + id.name());
         Translation global(run);
-        const auto& result = global.scalar(it->second);
+        const auto& result = global.foldConstant(it->second);
         run.evaluating.erase(id.name());
         run.globals.emplace(id.name(), &result);
         return result;
@@ -3430,6 +3817,18 @@ const I::ValueExpr& Translation::binary(A::Expr e) {
         };
         return context.create<I::CompareExpr>(source(e), builder.types.primitive(I::TypeKind::Bool),
                                                comparisons.at(x.op()), token(x.left()), token(x.right()));
+    }
+    if (x.op() == "==" || x.op() == "!=") {
+        auto boundType = [&](A::Expr operand) {
+            if (!operand.is<A::Identifier>()) return false;
+            auto binding = constant(identifier(operand));
+            return binding && std::holds_alternative<const I::Type*>(*binding);
+        };
+        if (boundType(x.left()) || boundType(x.right())) {
+            bool same = &reflectionTarget(x.left()) == &reflectionTarget(x.right());
+            return context.create<I::BoolConstant>(source(e), builder.types.primitive(I::TypeKind::Bool),
+                                                   same == (x.op() == "=="));
+        }
     }
     auto op = x.op();
     auto arith = arithmetic.find(op);

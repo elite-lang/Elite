@@ -63,7 +63,7 @@ struct Builder {
                 fallback |= !arm.pattern;
                 arms.push_back(statement(arm.body, next));
             }
-            if (!fallback) arms.push_back(next);
+            if (!fallback && !dynamic_cast<const MatchStmt*>(sw)) arms.push_back(next);
             return add(s, std::move(arms));
         } else if (dynamic_cast<const TryStmt*>(&s) || dynamic_cast<const ThrowStmt*>(&s) ||
                    dynamic_cast<const ExtensionStmt*>(&s)) {

@@ -1,0 +1,48 @@
+#pragma once
+
+#include "AST/EliteNodes.h"
+#include "IR/IRBuilder.h"
+#include <map>
+#include <memory>
+#include <variant>
+
+namespace Elite::Translater {
+class Translation;
+
+namespace CT {
+struct Syntax {
+    AST::Syntax fragment;
+    std::shared_ptr<Translation> environment;
+    const IR::ValueExpr* literal = nullptr;
+    std::string parentKind, parentField;
+};
+struct Fields { const IR::StructType* record; };
+struct Field { const IR::StructType* record; size_t index; };
+
+struct Aggregate;
+using Storage = std::shared_ptr<Aggregate>;
+// Scalar IR constants preserve their declared widths at translation boundaries.
+// The interpreter uses native scalars while evaluating arithmetic.
+using Value = std::variant<std::monostate, int64_t, double, bool, std::string,
+                           const IR::Type*, Syntax, const IR::FunctionSymbol*,
+                           Fields, Field, Storage, const IR::ValueExpr*>;
+
+// A binding owns a value, including the permission to rebind it. Copies
+// made by quote retain the old value even after the original is assigned.
+struct Local {
+    Value value;
+    bool writable;
+    Local(Value initial, bool mut = false) : value(std::move(initial)), writable(mut) {}
+};
+
+struct Aggregate {
+    std::vector<Value> items;
+    // Only metadata records have an AST identity and a field-name table.
+    AST::NodeRef record;
+    std::map<std::string, size_t> fields;
+    const IR::Type* runtimeType = nullptr;
+};
+
+Value& writableElement(Storage&, size_t index, unsigned& budget);
+}
+}

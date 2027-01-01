@@ -8,12 +8,8 @@
 namespace Elite::Translater {
 namespace {
 using namespace IR;
-struct AggregateValue;
-using AggregateStorage = std::shared_ptr<AggregateValue>;
-using EvalValue = std::variant<std::monostate, int64_t, double, bool, std::string, AggregateStorage>;
-struct AggregateValue {
-    std::vector<EvalValue> elements;
-};
+using Value = CT::Value;
+using Aggregate = CT::Storage;
 
 [[noreturn]] void fail(const std::string& why) {
     throw std::invalid_argument("Compile-time evaluation: " + why);
@@ -41,7 +37,7 @@ double floating(T value, const Type& type) {
     return static_cast<double>(value);
 }
 
-EvalValue arithmetic(BinaryOp op, const Type& type, EvalValue left, EvalValue right) {
+Value arithmetic(BinaryOp op, const Type& type, Value left, Value right) {
     if (auto a = std::get_if<double>(&left)) {
         double b = std::get<double>(right);
         switch (op) {
@@ -78,57 +74,54 @@ EvalValue arithmetic(BinaryOp op, const Type& type, EvalValue left, EvalValue ri
     fail("unknown operation");
 }
 
-enum class Flow { Next, Return, Break, Continue };
+// Metadata, storage identities and function pointers have no implicit
+// ordering. Only scalar values participate in IR comparisons and matches.
+std::partial_ordering compare(const Value& left, const Value& right) {
+    return std::visit([&](const auto& v) -> std::partial_ordering {
+        using T = std::decay_t<decltype(v)>;
+        if constexpr (std::is_arithmetic_v<T> || std::is_same_v<T, std::string>) {
+            if (auto other = std::get_if<T>(&right)) return v <=> *other;
+        }
+        fail("invalid compile-time comparison");
+    }, left);
+}
+
+void charge(unsigned& budget, uint64_t cost = 1) {
+    if (cost > budget) fail("step limit exceeded");
+    budget -= cost;
+}
 
 struct Frame {
     const ResolveBody& resolve;
     unsigned& budget;
-    unsigned depth;
-    std::map<const VariableSymbol*, EvalValue> locals;
-    EvalValue result;
+    unsigned& depth;
+    Value& result;
+    std::map<const VariableSymbol*, CT::Local> locals;
     bool staged = false;
 
-    void tick() {
-        if (!budget) fail("step limit exceeded");
-        --budget;
-    }
-
-    // Capture coordinates before evaluating the RHS. Resolve storage afterwards
-    // so replacing or copying an array never leaves a dangling element reference.
-    struct Location {
-        EvalValue* root = nullptr;
-        EvalValue temporary;
-        std::vector<size_t> path;
+    // IR symbols are unique across lexical scopes. Release their values
+    // after exit cleanups, including when a jump exits several blocks.
+    std::vector<const VariableSymbol*> declarations;
+    struct Scope {
+        Frame& frame;
+        size_t start = frame.declarations.size();
+        ~Scope() {
+            while (frame.declarations.size() > start) {
+                frame.locals.erase(frame.declarations.back());
+                frame.declarations.pop_back();
+            }
+        }
     };
 
-    Location locate(const PlaceExpr& p) {
-        if (auto temp = dynamic_cast<const MaterializeExpr*>(&p))
-            return {nullptr, eval(temp->value), {}};
-        if (auto field = dynamic_cast<const FieldRefExpr*>(&p)) {
-            auto record = dynamic_cast<const StructType*>(&field->object.type);
-            if (!record) fail("expected a record");
-            const auto& decl = p.context.definition(record->symbol);
-            auto it = std::find(decl.fields.begin(), decl.fields.end(), &field->field);
-            if (decl.isUnion || it == decl.fields.end()) fail("invalid record field");
-            auto loc = locate(field->object);
-            loc.path.push_back(it - decl.fields.begin());
-            return loc;
-        }
-        if (auto item = dynamic_cast<const IndexExpr*>(&p)) {
-            auto array = dynamic_cast<const ArrayType*>(&item->object.type);
-            if (!array) fail("indexing requires a fixed array");
-            auto loc = locate(item->object);
-            bool linear = item->indices.size() == 1;
-            uint64_t offset = 0;
-            for (size_t i = 0; i < item->indices.size(); ++i) {
-                auto extent = linear ? array->length : array->shape.at(i);
-                auto index = std::get<int64_t>(eval(*item->indices[i]));
-                if (index < 0 || uint64_t(index) >= extent) fail("array index out of bounds");
-                offset = offset * extent + index;
-            }
-            loc.path.push_back(offset);
-            return loc;
-        }
+    void declare(const VariableSymbol& key, Value value) {
+        if (!locals.emplace(&key, CT::Local{std::move(value), key.writable}).second)
+            fail("duplicate local " + key.name);
+        declarations.push_back(&key);
+    }
+
+    void tick(uint64_t cost = 1) { charge(budget, cost); }
+
+    Value& slot(const PlaceExpr& p) {
         const VariableSymbol* key = nullptr;
         if (auto x = dynamic_cast<const LocalRefExpr*>(&p)) key = &x->variable;
         if (auto x = dynamic_cast<const ParameterRefExpr*>(&p)) key = &x->variable;
@@ -137,33 +130,77 @@ struct Frame {
             throw RequiredLocal();
         }
         if (!key || !locals.contains(key)) fail("cannot access runtime storage");
-        return {&locals.at(key), {}, {}};
+        return locals.at(key).value;
     }
 
-    EvalValue& access(Location& loc, bool write) {
-        if (write && !loc.root) fail("cannot write to a temporary");
-        auto value = loc.root ? loc.root : &loc.temporary;
-        for (auto index : loc.path) {
-            auto storage = std::get_if<AggregateStorage>(value);
-            if (!storage) fail("uninitialized aggregate");
-            if (write && storage->use_count() > 1) {
-                auto count = (*storage)->elements.size();
-                if (count > budget) fail("aggregate copy limit exceeded");
-                budget -= count;
-                *storage = std::make_shared<AggregateValue>(**storage);
-            }
-            value = &(*storage)->elements.at(index);
+    struct Step { uint64_t index, count; const Type& type; };
+    struct Location { Value* root; std::vector<Step> path; };
+
+    // Evaluate subscripts once, before the RHS. Resolve the path afterwards
+    // so another write cannot invalidate a reference into shared storage.
+    Location locate(const PlaceExpr& p, Value& temporary) {
+        if (auto tmp = dynamic_cast<const MaterializeExpr*>(&p)) {
+            temporary = eval(tmp->value);
+            return {&temporary, {}};
         }
-        return *value;
+        if (auto field = dynamic_cast<const FieldRefExpr*>(&p)) {
+            auto loc = locate(field->object, temporary);
+            auto& type = static_cast<const StructType&>(field->object.type);
+            auto& layout = type.context.definition(type.symbol);
+            if (layout.isUnion) fail("union access requires runtime storage");
+            auto it = std::ranges::find(layout.fields, &field->field);
+            loc.path.push_back({size_t(it - layout.fields.begin()), layout.fields.size(), type});
+            return loc;
+        }
+        if (auto item = dynamic_cast<const IndexExpr*>(&p)) {
+            auto array = dynamic_cast<const ArrayType*>(&item->object.type);
+            if (!array) fail("indexing requires a fixed array");
+            auto loc = locate(item->object, temporary);
+            auto flat = arrayOffset(array, array->length, item->indices.size(), [&](size_t i) {
+                return std::get<int64_t>(eval(*item->indices[i]));
+            });
+            loc.path.push_back({flat, array->length, *array});
+            return loc;
+        }
+        return {&slot(p), {}};
     }
 
-    EvalValue load(const PlaceExpr& place) {
-        auto loc = locate(place);
-        return access(loc, false);
+    Value& access(const Location& loc, bool write) {
+        auto current = loc.root;
+        for (auto [index, count, type] : loc.path) {
+            if (!current->index()) {
+                if (!write) fail("uninitialized read");
+                tick(count);
+                *current = std::make_shared<CT::Aggregate>();
+                std::get<Aggregate>(*current)->runtimeType = &type;
+                std::get<Aggregate>(*current)->items.resize(count);
+            }
+            auto& data = std::get<Aggregate>(*current);
+            current = write ? &CT::writableElement(data, index, budget) : &data->items.at(index);
+        }
+        return *current;
     }
 
-    EvalValue eval(const Expr& e) {
+    Value read(const PlaceExpr& place) {
+        Value temporary;
+        auto& value = access(locate(place, temporary), false);
+        if (!value.index()) fail("uninitialized read");
+        if (auto text = std::get_if<std::string>(&value)) tick(text->size());
+        return value;
+    }
+
+    template<class Match>
+    const auto& select(const Match& match) {
+        const auto subject = eval(match.subject);
+        for (const auto& arm : match.cases)
+            if (!arm.pattern || compare(eval(*arm.pattern), subject) == 0) return arm.body;
+        fail("no matching arm");
+    }
+
+    Value eval(const Expr& e) {
         tick();
+        if (auto x = dynamic_cast<const MatchExpr*>(&e)) return eval(select(*x));
+        if (auto x = dynamic_cast<const UnsignedConstant*>(&e)) return narrow(x->value, e.type);
         if (auto x = dynamic_cast<const EnumConstant*>(&e)) {
             const auto& type = static_cast<const EnumType&>(x->type);
             return narrow(type.values.at(x->tag), type.underlying);
@@ -182,41 +219,42 @@ struct Frame {
             return text.substr(first, last - first);
         }
         if (auto x = dynamic_cast<const StringConstant*>(&e)) return x->value;
-        if (auto x = dynamic_cast<const AggregateExpr*>(&e)) {
-            if (!dynamic_cast<const ArrayExpr*>(x) && !dynamic_cast<const ConstructExpr*>(x) &&
-                !dynamic_cast<const TupleExpr*>(x)) fail("unsupported aggregate");
-            if (x->elements.size() > budget) fail("aggregate evaluation limit exceeded");
-            auto storage = std::make_shared<AggregateValue>();
-            for (auto item : x->elements) storage->elements.push_back(eval(*item));
-            return storage;
+        if (dynamic_cast<const ArrayExpr*>(&e) || dynamic_cast<const TupleExpr*>(&e) || dynamic_cast<const ConstructExpr*>(&e)) {
+            if (auto t = dynamic_cast<const StructType*>(&e.type);
+                t && t->context.definition(t->symbol).isUnion) fail("union construction requires runtime storage");
+            auto& args = static_cast<const AggregateExpr&>(e).elements;
+            tick(args.size());
+            auto data = std::make_shared<CT::Aggregate>();
+            data->runtimeType = &e.type;
+            data->items.reserve(args.size());
+            for (auto arg : args) data->items.push_back(eval(*arg));
+            return data;
         }
         if (auto x = dynamic_cast<const LoadExpr*>(&e)) {
             if (auto item = dynamic_cast<const IndexExpr*>(&x->place);
                 item && item->object.type.kind == TypeKind::String) {
-                auto text = load(item->object);
+                auto text = read(item->object);
                 if (!std::holds_alternative<std::string>(text)) fail("uninitialized string");
                 auto index = std::get<int64_t>(eval(*item->indices.front()));
                 auto& bytes = std::get<std::string>(text);
                 if (index < 0 || uint64_t(index) >= bytes.size()) fail("String index out of bounds");
                 return int64_t(static_cast<unsigned char>(bytes[index]));
             }
-            auto value = load(x->place);
-            if (!value.index()) fail("uninitialized read");
-            return value;
+            return read(x->place);
         }
         if (auto x = dynamic_cast<const AssignExpr*>(&e)) {
-            auto loc = locate(x->target);
-            auto value = eval(x->value);
-            access(loc, true) = std::move(value);
+            Value temporary;
+            auto loc = locate(x->target, temporary);
+            access(loc, true) = eval(x->value);
             return {};
         }
         if (auto x = dynamic_cast<const PostfixExpr*>(&e)) {
-            auto loc = locate(x->target);
-            auto& target = access(loc, true);
+            Value temporary;
+            auto& target = access(locate(x->target, temporary), true);
             auto old = target;
             if (!old.index()) fail("uninitialized update");
             target = arithmetic(x->operation, e.type, old,
-                                std::holds_alternative<double>(old) ? EvalValue{1.0} : EvalValue{int64_t{1}});
+                                std::holds_alternative<double>(old) ? Value{1.0} : Value{int64_t{1}});
             return old;
         }
         if (auto x = dynamic_cast<const ConversionExpr*>(&e)) {
@@ -241,10 +279,8 @@ struct Frame {
         if (auto x = dynamic_cast<const UnaryExpr*>(&e)) {
             auto v = eval(x->operand);
             if (x->operation == UnaryOp::Length) {
-                if (auto array = std::get_if<AggregateStorage>(&v))
-                    return int64_t((*array)->elements.size());
-                if (auto text = std::get_if<std::string>(&v)) return int64_t(text->size());
-                fail("length requires a string or fixed array");
+                if (auto data = std::get_if<Aggregate>(&v)) return int64_t((*data)->items.size());
+                return int64_t(std::get<std::string>(v).size());
             }
             if (x->operation == UnaryOp::Not) return !std::get<bool>(v);
             if (auto f = std::get_if<double>(&v)) return -*f;
@@ -276,16 +312,18 @@ struct Frame {
                 std::get<int64_t>(a) ^= INT64_MIN;
                 std::get<int64_t>(b) ^= INT64_MIN;
             }
+            auto order = compare(a, b);
             switch (x->operation) {
-            case CompareOp::Equal: return a == b;
-            case CompareOp::NotEqual: return a != b;
-            case CompareOp::Less: return a < b;
-            case CompareOp::LessEqual: return a <= b;
-            case CompareOp::Greater: return a > b;
-            case CompareOp::GreaterEqual: return a >= b;
+            case CompareOp::Equal: return order == 0;
+            case CompareOp::NotEqual: return order != 0;
+            case CompareOp::Less: return order < 0;
+            case CompareOp::LessEqual: return order <= 0;
+            case CompareOp::Greater: return order > 0;
+            case CompareOp::GreaterEqual: return order >= 0;
             }
         }
         if (auto x = dynamic_cast<const BlockExpr*>(&e)) {
+            Scope scope{*this};
             for (auto stmt : x->body.statements)
                 if (exec(*stmt) != Flow::Next) fail("block expression terminated before result");
             auto value = eval(x->result);
@@ -293,19 +331,24 @@ struct Frame {
             return value;
         }
         if (auto x = dynamic_cast<const LetExpr*>(&e)) {
-            locals[&x->variable] = eval(x->initializer);
+            Scope scope{*this};
+            declare(x->variable, eval(x->initializer));
             return eval(x->body);
         }
         if (auto x = dynamic_cast<const DirectCallExpr*>(&e)) {
-            if (depth >= 64) fail("call depth limit exceeded");
             auto& fn = resolve(x->function);
             if (!fn.body) fail("external function " + fn.function.name);
-            Frame child{resolve, budget, depth + 1, {}, {}};
-            for (size_t i = 0; i < x->arguments.size(); ++i)
-                child.locals[fn.parameters.at(i)] = eval(*x->arguments[i]);
-            if (child.exec(*fn.body) != Flow::Return && e.type.kind != TypeKind::Void)
-                fail("missing return in " + fn.function.name);
-            return child.result;
+            std::map<const VariableSymbol*, CT::Local> parameters;
+            return CT::call(depth, fn.function.name, fn.parameters, x->arguments.size(),
+                e.type.kind != TypeKind::Void,
+                [&](size_t i) { return eval(*x->arguments[i]); },
+                [&](auto param, CT::Local local) {
+                    return parameters.emplace(param, std::move(local)).second;
+                },
+                [&](Value& output) {
+                    Frame child{resolve, budget, depth, output, std::move(parameters)};
+                    return child.exec(*fn.body);
+                });
         }
         fail("unsupported expression");
     }
@@ -317,19 +360,20 @@ struct Frame {
     Flow exec(const Stmt& s) {
         tick();
         if (auto x = dynamic_cast<const BlockStmt*>(&s)) {
-            for (auto item : x->statements) {
-                auto flow = exec(*item);
-                if (flow != Flow::Next) return flow;
-            }
+            Scope scope{*this};
+            auto flow = executeSequence(x->statements, [&](auto item) { return exec(*item); });
+            if (flow != Flow::Next) return flow;
             cleanup(x->onFallthrough);
         } else if (auto x = dynamic_cast<const ReturnStmt*>(&s)) {
             if (x->result) result = eval(*x->result);
             cleanup(x->onExit);
             return Flow::Return;
         } else if (auto x = dynamic_cast<const VariableDeclStmt*>(&s)) {
-            locals[&x->variable] = x->initializer ? eval(*x->initializer) : EvalValue{};
+            declare(x->variable, x->initializer ? eval(*x->initializer) : Value{});
         } else if (auto x = dynamic_cast<const ExprStmt*>(&s)) {
             eval(x->expression);
+        } else if (auto x = dynamic_cast<const MatchStmt*>(&s)) {
+            return exec(select(*x));
         } else if (auto x = dynamic_cast<const IfStmt*>(&s)) {
             if (std::get<bool>(eval(x->condition))) return exec(x->thenBranch);
             if (x->elseBranch) return exec(*x->elseBranch);
@@ -337,65 +381,72 @@ struct Frame {
             cleanup(x->onExit);
             return dynamic_cast<const BreakStmt*>(x) ? Flow::Break : Flow::Continue;
         } else if (auto x = dynamic_cast<const WhileStmt*>(&s)) {
-            using Test = WhileStmt::Test;
+            Scope loopScope{*this};
             auto counted = dynamic_cast<const ForStmt*>(x);
             if (counted) exec(counted->init);
-            bool first = x->test != Test::While;
-            while (first || std::get<bool>(eval(x->condition)) != (x->test == Test::DoUntil)) {
-                first = false;
-                auto flow = exec(x->body);
-                if (flow == Flow::Return) return flow;
-                if (flow == Flow::Break) break;
-                if (counted) eval(counted->step);
-            }
+            return executeLoop(x->test, [&] { return std::get<bool>(eval(x->condition)); },
+                               [&] { Scope iteration{*this}; return exec(x->body); }, [&] { if (counted) eval(counted->step); });
         } else if (!dynamic_cast<const CleanupStmt*>(&s)) fail("unsupported statement");
         return Flow::Next;
     }
 };
 
-// Rebuild only values. Never retain a reference to an interpreter local or
-// duplicate a call when the same computed value occurs in several fields.
-const ValueExpr& emitValue(IRContext& ctx, const Origin& origin, const Type& type,
-                           const EvalValue& value, unsigned& budget) {
-    if (auto storage = std::get_if<AggregateStorage>(&value)) {
-        auto& items = (*storage)->elements;
-        if (items.size() > budget) fail("aggregate result limit exceeded");
-        budget -= items.size();
+const ValueExpr& constant(IRContext& ctx, Origin origin, const Type& type, const Value& value, unsigned& budget) {
+    charge(budget);
+    if (auto leaf = std::get_if<const ValueExpr*>(&value)) {
+        if (&(*leaf)->type != &type) fail("constant type mismatch");
+        return **leaf;
+    }
+    if (!value.index()) fail("uninitialized result");
+    if (auto data = std::get_if<Aggregate>(&value)) {
+        if ((*data)->runtimeType != &type) fail("metadata has no runtime layout");
+        Values items;
         auto array = dynamic_cast<const ArrayType*>(&type);
-        auto tuple = dynamic_cast<const TupleType*>(&type);
         auto record = dynamic_cast<const StructType*>(&type);
-        auto decl = record ? &ctx.definition(record->symbol) : nullptr;
-        if ((!array && !tuple && !decl) || (decl && decl->isUnion)) fail("invalid aggregate type");
-        auto count = array ? array->length : tuple ? tuple->elements.size() : decl->fields.size();
-        if (items.size() != count) fail("aggregate result size mismatch");
-        Values elements;
-        for (size_t i = 0; i < items.size(); ++i) {
-            const auto& element = array ? array->element : tuple ? *tuple->elements[i] : decl->fields[i]->type;
-            elements.push_back(&emitValue(ctx, origin, element, items[i], budget));
+        auto tuple = dynamic_cast<const TupleType*>(&type);
+        if (!array && !record && !tuple) fail("invalid aggregate type");
+        for (auto& child : (*data)->items) {
+            auto& target = array ? array->element : tuple ? *tuple->elements.at(items.size()) : ctx.definition(record->symbol).fields.at(items.size())->type;
+            items.push_back(&constant(ctx, origin, target, child, budget));
         }
-        if (array) return ctx.create<ArrayExpr>(origin, type, std::move(elements));
-        if (tuple) return ctx.create<TupleExpr>(origin, type, std::move(elements));
-        return ctx.create<ConstructExpr>(origin, type, std::move(elements));
+        if (tuple) return ctx.create<TupleExpr>(origin, type, std::move(items));
+        if (array) return ctx.create<ArrayExpr>(origin, type, std::move(items));
+        return ctx.create<ConstructExpr>(origin, type, std::move(items));
     }
-    if (auto i = std::get_if<int64_t>(&value)) {
-        if (auto enumeration = dynamic_cast<const EnumType*>(&type)) {
-            for (size_t tag = 0; tag < enumeration->values.size(); ++tag)
-                if (narrow(enumeration->values[tag], enumeration->underlying) == *i)
-                    return ctx.create<EnumConstant>(origin, *enumeration, tag);
-            fail("unknown enum value");
-        }
-        return ctx.create<IntegerConstant>(origin, type, *i);
+    if (auto enumeration = dynamic_cast<const IR::EnumType*>(&type)) {
+        auto bits = static_cast<uint64_t>(std::get<int64_t>(value));
+        auto it = std::ranges::find(enumeration->values, bits);
+        if (it == enumeration->values.end()) fail("invalid enum value");
+        return ctx.create<IR::EnumConstant>(origin, *enumeration, it - enumeration->values.begin());
     }
-    if (auto b = std::get_if<bool>(&value)) return ctx.create<BoolConstant>(origin, type, *b);
-    if (auto f = std::get_if<double>(&value)) return ctx.create<FloatConstant>(origin, type, *f);
-    if (auto s = std::get_if<std::string>(&value)) return ctx.create<StringConstant>(origin, type, *s);
-    fail("expected a value");
+    if (auto i = std::get_if<int64_t>(&value)) return ctx.create<IR::IntegerConstant>(origin, type, *i);
+    if (auto b = std::get_if<bool>(&value)) return ctx.create<IR::BoolConstant>(origin, type, *b);
+    if (auto f = std::get_if<double>(&value)) return ctx.create<IR::FloatConstant>(origin, type, *f);
+    if (auto s = std::get_if<std::string>(&value)) {
+        charge(budget, s->size());
+        return ctx.create<IR::StringConstant>(origin, type, *s);
+    }
+    fail("unsupported constant result");
 }
 }
 
-const IR::ValueExpr& foldValue(IR::IRContext& ctx, IR::Origin origin, const IR::ValueExpr& expr,
-                               const ResolveBody& resolve, unsigned& budget, bool staged) {
-    auto value = Frame{resolve, budget, 0, {}, {}, staged}.eval(expr);
-    return emitValue(ctx, origin, expr.type, value, budget);
+CT::Value& CT::writableElement(Storage& storage, size_t index, unsigned& budget) {
+    if (!storage.unique()) {
+        charge(budget, storage->items.size());
+        for (auto& item : storage->items)
+            if (auto text = std::get_if<std::string>(&item)) charge(budget, text->size());
+        storage = std::make_shared<Aggregate>(*storage);
+    }
+    return storage->items.at(index);
+}
+
+CT::Value evaluateValue(const IR::ValueExpr& expr, const ResolveBody& resolve, unsigned& budget, unsigned& depth, bool staged) {
+    CT::Value result;
+    return Frame{resolve, budget, depth, result, {}, staged}.eval(expr);
+}
+
+const IR::ValueExpr& emitConstant(IR::IRContext& ctx, IR::Origin origin, const IR::Type& type,
+                                  const CT::Value& value, unsigned& budget) {
+    return constant(ctx, origin, type, value, budget);
 }
 }
