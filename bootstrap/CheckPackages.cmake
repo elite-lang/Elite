@@ -70,7 +70,7 @@ file(WRITE "${root}/pkg/helper.e" "func localHelper() -> Int { return 1; }")
 file(WRITE "${root}/helper.e" "import wrong;")
 file(WRITE "${root}/library/util.e" "import std.strings;")
 file(CREATE_LINK "${root}/helper.e" "${root}/pkg/skipped.e" SYMBOLIC)
-compare("${root}/app" "pkg/helper.e\n@std.records\n@std.strings\nlibrary/util.e\npkg/a.e\npkg/z.e\n@std.io\napp/main.e\n")
+compare("${root}/app" "pkg/helper.e\n@std.records\n@std.strings\nlibrary/util.e\npkg/a.e\npkg/z.e\n@std.bytes\n@std.errors\n@std.io\napp/main.e\n")
 file(WRITE "${root}/app/main.e" "import std;")
 compare("${root}/app/main.e")
 file(WRITE "${root}/app/main.e" "import pkg;")
@@ -107,7 +107,7 @@ file(WRITE "${root}/a.e" "import wrong;")
 execute_process(COMMAND "${ELITE}" --lib "${root}/publish" -o "${root}/tools.elp"
     COMMAND_ERROR_IS_FATAL ANY)
 file(WRITE "${root}/app/main.e" "import tools;")
-compare("${root}/app" "@std.math\ntools.elp/a.e\ntools.elp/b.e\napp/main.e\n")
+compare("${root}/app" "@std.records\n@std.math\ntools.elp/a.e\ntools.elp/b.e\napp/main.e\n")
 
 # A corrupted directory must not leak partially decoded units.
 file(APPEND "${root}/tools.elp" "trailing")
@@ -121,4 +121,4 @@ endif()
 execute_process(COMMAND "${ELITE}" --lib "${CMAKE_CURRENT_LIST_DIR}/../test/fixtures/packages/tools"
     -o "${root}/macros.elp" COMMAND_ERROR_IS_FATAL ANY)
 file(WRITE "${root}/app/main.e" "import macros;")
-compare("${root}/app" "@std.math\nmacros.elp/macros.e\napp/main.e\n")
+compare("${root}/app" "@std.records\n@std.math\nmacros.elp/macros.e\napp/main.e\n")

@@ -30,6 +30,10 @@ template Map(K: Type, V: Type) {
         if (index < 0 || index >= size(m)) { return fallback; }
         return m.entries.state.slots[index].box.value.key;
     }
+    func valueOr(m: Self, index: Int, fallback: V) -> V {
+        if (index < 0 || index >= size(m)) { return fallback; }
+        return m.entries.state.slots[index].box.value.value;
+    }
     func put(m: Self, key: K, value: V) -> Bool {
         let i = __lower(m, key);
         if (__found(m, i, key)) { return set(m.entries, i, __Entry(key, value)); }
