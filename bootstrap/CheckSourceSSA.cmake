@@ -28,6 +28,49 @@ function(compare source expected)
 endfunction()
 
 compare([=[
+struct Pair { let x: Int; let y: Int; }
+struct Item { let pair: Pair; let active: Bool; }
+func sum(a: Item, b: Int) -> Int {
+    if (a.active) { return a.pair.x + a.pair.y + b; }
+    return b;
+}
+func main() -> Int {
+    let a = Item(Pair(10, 20), true);
+    let copy = a;
+    a.pair.x += 2;
+    return sum(copy, a.pair.x);
+}
+]=] 42 "Bool = parameter")
+
+compare([=[
+struct Point { let x: Int; let y: Int; }
+func main() -> Int {
+    let p = Point(1, 2);
+    if (p.x < p.y) { p.x = 40; } else { p.y = 20; }
+    return p.x + p.y;
+}
+]=] 42 "phi")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func main() -> Int {
+    let p = Pair(1, 2);
+    for (let i = 0; i < 5; i++) { p = Pair(p.y, p.x + p.y); }
+    return p.x + p.y;
+}
+]=] 34 "phi")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func sub(p: Pair) -> Int { return p.y - p.x; }
+func main() -> Int {
+    let n = 0;
+    let v = Pair(n++, n++).x;
+    return n * 10 + sub(Pair(n++, n++)) + v;
+}
+]=] 21 "DirectCall")
+
+compare([=[
 func main() -> Int {
     let total = 0;
     for (let i = 0; i < 7; i++) {
@@ -88,6 +131,10 @@ function(reject source expected)
         message(FATAL_ERROR "Expected ${expected} with no partial output, got ${status} ${ir} ${error}")
     endif()
 endfunction()
+reject("struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }" "Field assignment requires a mutable local")
+reject("struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; return p.x; }" "Field assignment type mismatch")
+reject("struct P { let x: Int64; } func main() -> Int { let p = P(1); return 1; }" "Expected Int, Bool or nonempty plain record")
+reject("func main() -> Int { if (2147483648 > 2147483647) { return 1; } return 0; }" "Expected Int, Bool or nonempty plain record")
 reject("func main() -> Int { return true; }" "Return type mismatch")
 reject("func main() -> Int { return 12 / 2; }" "Unsupported scalar operator")
 reject("func main() -> Int { let x: Int; x = 7; return x; }" "Scalar locals require")
