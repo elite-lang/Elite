@@ -159,6 +159,7 @@ import std.strings;
     if (node.kind == "Identifier") {
         let decl = a.bindings.getOr(id, 0);
         if (outer.contains(decl) && !seen.contains(decl)) {
+            if (sliceElement(a.types.getOr(decl, "")) != "") { reject(s, id, "Cannot capture a borrowed slice"); }
             seen.add(decl);
             slots.push(decl);
         }
@@ -203,6 +204,7 @@ import std.strings;
     let result = context.getOr(params.size(), "");
     let actual = inferExpected(inner, body, result);
     if (actual == "") { return ""; }
+    if (sliceElement(actual) != "") { return reject(s, body, "Cannot return a borrowed slice"); }
     if (result == "" || mentions(result, "_")) { result = actual; }
     else { requireType(inner, body, actual, result, "Lambda result type mismatch"); }
     if (s.checking) {
@@ -910,7 +912,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     }
     if (name == "len" && args.size() == 1) {
         let ty = a.types.getOr(args.getOr(0, 0), "");
-        if (ty == "String" || arrayElement(ty) != "") { return "Int"; }
+        if (ty == "String" || arrayElement(ty) != "" || sliceElement(ty) != "") { return "Int"; }
     }
     if (record != 0) {
         let layout = recordLayout(a, record);
@@ -1064,6 +1066,66 @@ func typeOperand(s: Scope, id: Int) -> String {
     s.assigned.add(decl);
 }
 
+// Keep borrowed views distinct from both owned heap arrays and strings.
+// Re-slicing preserves the access mode of the original storage.
+@private func sliceElement(name: String) -> String {
+    if (startsWith(name, "[]const ")) { return name[8:len(name)]; }
+    if (startsWith(name, "[]")) { return name[2:len(name)]; }
+    return "";
+}
+
+@private func sliceBound(s: Scope, id: Int, fallback: Int64, length: Int64) -> Int64 {
+    if (id == 0) { return fallback; }
+    let a = s.analysis;
+    let ty = inferExpr(s, id);
+    if (numericWidth(ty) == 0 || floating(ty)) {
+        reject(s, id, "Expected integer slice bound");
+        return Int64(-1);
+    }
+    let value = Int64(-1);
+    if (kindOf(a.tree, id) == "IntLiteral") {
+        let lit = astGet(a.tree, id, "value");
+        value = lit.number;
+    } else {
+        let n = constantInt(a.tree, id, a.bindings, a.types);
+        if (!n.ok) { return Int64(-1); }
+        value = Int64(n.value);
+    }
+    if (value < Int64(0)) { reject(s, id, "Negative slice bound"); }
+    if (length >= Int64(0) && value > length) { reject(s, id, "Slice bound out of range"); }
+    return value;
+}
+
+@private func sliceType(s: Scope, id: Int) -> String {
+    let t = s.analysis.tree;
+    let base = childOf(t, id, "object");
+    let ty = inferExpr(s, base);
+    let length = Int64(-1);
+    let element = arrayElement(ty);
+    if (element != "") {
+        if (!scalarType(element)) {
+            return reject(s, id, "Expected a scalar array");
+        }
+        if (kindOf(t, base) != "Identifier") { return reject(s, base, "Cannot borrow a temporary array"); }
+        length = Int64(fixedLength(arrayShape(ty)));
+        let decl = s.analysis.bindings.getOr(base, 0);
+        let writable = heapArray(ty) || (kindOf(t, decl) == "VarDecl" && kindOf(t, childOf(t, decl, "type")) != "ConstType");
+        if (writable) { ty = "[]" + element; }
+        else { ty = "[]const " + element; }
+    } else if (ty == "String") {
+        let lo = childOf(t, id, "lower");
+        let hi = childOf(t, id, "upper");
+        if ((lo != 0 && inferExpr(s, lo) != "Int") || (hi != 0 && inferExpr(s, hi) != "Int")) {
+            return reject(s, id, "Expected Int slice bounds");
+        }
+        return "String";
+    } else if (sliceElement(ty) == "") { return reject(s, base, "Slicing requires a string or array"); }
+    let lower = sliceBound(s, childOf(t, id, "lower"), Int64(0), length);
+    let upper = sliceBound(s, childOf(t, id, "upper"), length, length);
+    if (upper >= Int64(0) && lower > upper) { return reject(s, id, "Reversed slice bounds"); }
+    return ty;
+}
+
 @private func indexType(s: Scope, id: Int, writing: Bool = false) -> String {
     let a = s.analysis;
     let t = a.tree;
@@ -1079,6 +1141,10 @@ func typeOperand(s: Scope, id: Int) -> String {
     let node = astNode(t, id);
     let count = node.count - 1;
     let element = arrayElement(obj);
+    if (sliceElement(obj) != "") {
+        if (count != 1) { return reject(s, id, "Array index rank mismatch"); }
+        element = sliceElement(obj);
+    }
     if (obj == "String" || obj == "Fields") {
         let pos = childOf(t, id, "indices");
         let index = inferExpr(s, pos);
@@ -1132,7 +1198,8 @@ func typeOperand(s: Scope, id: Int) -> String {
     while (kindOf(t, root) == "IndexExpr") {
         root = childOf(t, root, "object");
         let owner = a.types.getOr(root, "");
-        if (owner == "String") { return false; }
+        if (owner == "String" || startsWith(owner, "[]const ")) { return false; }
+        if (sliceElement(owner) != "") { return true; }
         if (heapArray(owner)) { return true; }
     }
     let decl = a.bindings.getOr(root, 0);
@@ -1220,6 +1287,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     }
     if (kindOf(t, target) != "Identifier") { return reject(s, target, "Unsupported assignment target"); }
     let expected = identifier(s, target, op != "=");
+    if (sliceElement(expected) != "") { return reject(s, id, "Cannot rebind a borrowed slice"); }
     let decl = a.bindings.getOr(target, 0);
     if (decl == 0) { return ""; }
     if (kindOf(t, decl) == "Parameter") { return reject(s, target, "Invalid assignment"); }
@@ -1264,7 +1332,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     let kind = kindOf(t, id);
     if (kind == "MatchExpr") {
         let subject = inferExpr(s, childOf(t, id, "subject"));
-        if (!enumPatterns(s, id, subject)) { return ""; }
+        if (!matchPatterns(s, id, subject)) { return ""; }
         let result = expected;
         let node = astNode(t, id);
         for (let i = 0; i < node.count; i++) {
@@ -1330,6 +1398,7 @@ func typeOperand(s: Scope, id: Int) -> String {
             let item = astAt(t, id, i);
             if (rectangular && kindOf(t, item.child) != "ListNode") { return reject(s, item.child, "Expected nested array"); }
             let actual = inferExpected(s, item.child, element);
+            if (sliceElement(actual) != "") { return reject(s, item.child, "Cannot store a borrowed slice in an owning value"); }
             if (element == "" || (mentions(element, "_") && matchShape(makeTypeArgs(), element, actual))) { element = actual; }
             else if (argumentCost(s, item.child, actual, element) < 0) {
                 return reject(s, item.child, "Array element type mismatch");
@@ -1341,15 +1410,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (rectangular) { return "[" + arrayElement(element) + ";" + arrayShape(expected) + "]"; }
         return "[" + element + ";" + toString(node.count) + "]";
     }
-    if (kind == "SliceExpr") {
-        let lo = childOf(t, id, "lower");
-        let hi = childOf(t, id, "upper");
-        if (inferExpr(s, childOf(t, id, "object")) != "String") { return reject(s, id, "Expected String slice"); }
-        if ((lo != 0 && inferExpr(s, lo) != "Int") || (hi != 0 && inferExpr(s, hi) != "Int")) {
-            return reject(s, id, "Expected Int slice bounds");
-        }
-        return "String";
-    }
+    if (kind == "SliceExpr") { return sliceType(s, id); }
     if (kind == "IndexExpr") { return indexType(s, id); }
     if (kind == "NewExpr" || kind == "NewRows") { return allocationType(s, id); }
     if (kind == "IfExpr") {
@@ -1464,6 +1525,10 @@ func typeOperand(s: Scope, id: Int) -> String {
         let hint = "";
         if ((op == "-" || op == "+") && expected == "Float32") { hint = expected; }
         let ty = inferExpected(s, operand, hint);
+        if (op == "&" && (sliceElement(ty) != "" || (kindOf(t, operand) == "IndexExpr" &&
+            sliceElement(s.analysis.types.getOr(childOf(t, operand, "object"), "")) != ""))) {
+            return reject(s, id, "Cannot take a raw address through a borrowed slice");
+        }
         if (op == "*" && pointerBase(ty) != "") { return pointerBase(ty); }
         if (op == "&" && kindOf(t, operand) == "MemberExpr" && ty != "") {
             let root = operand;
@@ -1490,6 +1555,11 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (numericWidth(ty) > 0) {
             if (op == "-" || op == "+" || (op == "~" && !floating(ty))) { return ty; }
             if (op == "++" || op == "--") {
+                if (kindOf(t, operand) == "IndexExpr" &&
+                    sliceElement(s.analysis.types.getOr(childOf(t, operand, "object"), "")) != "") {
+                    if (writableIndex(s, operand)) { return ty; }
+                    return reject(s, id, "Invalid assignment");
+                }
                 let root = operand;
                 while (kindOf(t, root) == "MemberExpr" || kindOf(t, root) == "IndexExpr") {
                     if (kindOf(t, root) == "MemberExpr") {
@@ -1515,6 +1585,12 @@ func inferExpr(s: Scope, id: Int) -> String {
 
 func inferExpected(s: Scope, id: Int, expected: String) -> String {
     let result = expressionType(s, id, expected);
+    if (sliceElement(result) != "") {
+        let kind = kindOf(s.analysis.tree, id);
+        if (kind == "IfExpr" || kind == "MatchExpr" || kind == "BlockExpr") {
+            return reject(s, id, "Cannot store a borrowed slice in an owning value");
+        }
+    }
     s.analysis.types.put(id, result);
     return result;
 }
@@ -1572,11 +1648,46 @@ func inferExpected(s: Scope, id: Int, expected: String) -> String {
     return bindFunction(s, id, selected, instance, result);
 }
 
-func enumPatterns(s: Scope, id: Int, subject: String) -> Bool {
+specialize MatchKeys = std.Set(Int64);
+
+@private func scalarPattern(s: Scope, pattern: Int, subject: String, seen: MatchKeys) -> Bool {
+    let t = s.analysis.tree;
+    let literal = pattern;
+    if (kindOf(t, pattern) == "UnaryExpr" && textOf(t, pattern, "op") == "-") {
+        literal = childOf(t, pattern, "operand");
+    }
+    let kind = kindOf(t, literal);
+    if (kind != "IntLiteral" && (kind != "BoolLiteral" || literal != pattern)) {
+        reject(s, pattern, "Expected constant match pattern"); return false;
+    }
+    let number = astGet(t, literal, "value").number;
+    let valid = subject == "Bool";
+    if (kind == "IntLiteral") {
+        valid = fitsLiteral(number, subject);
+        if (literal != pattern && number > Int64(0)) {
+            // The most negative signed integer has no positive counterpart.
+            valid = !unsignedInteger(subject) && fitsLiteral(number - Int64(1), subject);
+            number = -number;
+        }
+    }
+    if (!valid) { reject(s, pattern, "Match pattern type mismatch"); return false; }
+    if (!seen.add(number)) { reject(s, pattern, "Duplicate match pattern"); return false; }
+    if (s.checking) {
+        s.analysis.types.put(literal, subject);
+        s.analysis.types.put(pattern, subject);
+    }
+    return true;
+}
+
+func matchPatterns(s: Scope, id: Int, subject: String) -> Bool {
     let a = s.analysis;
     let t = a.tree;
     let decl = recordFor(s, subject);
-    if (kindOf(t, decl) != "EnumDecl") { reject(s, id, "Expected enum subject"); return false; }
+    let scalar = subject == "Bool" || (numericWidth(subject) > 0 && !floating(subject));
+    if (!scalar && kindOf(t, decl) != "EnumDecl") {
+        reject(s, id, "Expected enum, Bool or integer match subject"); return false;
+    }
+    let keys = makeMatchKeys();
     let seen = makeAssigned();
     let wildcard = false;
     let node = astNode(t, id);
@@ -1589,11 +1700,21 @@ func enumPatterns(s: Scope, id: Int, subject: String) -> Bool {
             wildcard = true;
             continue;
         }
+        if (scalar) {
+            if (!scalarPattern(s, pattern, subject, keys)) { return false; }
+            continue;
+        }
         let ty = inferExpr(conditionalScope(s), pattern);
         let variant = a.bindings.getOr(pattern, 0);
         if (ty != subject || kindOf(t, variant) != "EnumCase") { reject(s, pattern, "Expected enum pattern: " + subject); return false; }
         if (seen.contains(variant)) { reject(s, pattern, "Duplicate match pattern"); return false; }
         seen.add(variant);
+    }
+    if (scalar) {
+        if (!wildcard && (subject != "Bool" || keys.size() != 2)) {
+            reject(s, id, "Non-exhaustive match, add a wildcard"); return false;
+        }
+        return true;
     }
     let variants = astNode(t, decl);
     for (let i = 0; i < variants.count && !wildcard; i++) {

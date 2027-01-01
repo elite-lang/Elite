@@ -70,6 +70,8 @@ template Vector(T: Type) {
         if (index < 0 || index >= size(v)) { return fallback; }
         return v.state.slots[index].box.value;
     }
+    func frontOr(v: Self, fallback: T) -> T { return getOr(v, 0, fallback); }
+    func backOr(v: Self, fallback: T) -> T { return getOr(v, size(v) - 1, fallback); }
 
     func set(v: Self, index: Int, value: T) -> Bool {
         if (index < 0 || index >= size(v)) { return false; }
@@ -88,6 +90,8 @@ template Vector(T: Type) {
         delete old;
         return true;
     }
+
+    func pop(v: Self) -> Bool { return removeAt(v, size(v) - 1); }
 
     func clone(v: Self) -> Self {
         let copy = makeSelf();
@@ -131,6 +135,21 @@ template Vector(T: Type) {
             if (predicate(v.state.slots[i].box.value)) { n++; }
         }
         return n;
+    }
+
+    // Compact through a temporary so ownership stays consistent across branches.
+    // The predicate must not mutate the vector.
+    func eraseIf(v: Self, predicate: Fn(T, Bool)) -> Int {
+        let kept = makeSelf();
+        reserve(kept, size(v));
+        let removed = 0;
+        for (let i = 0; i < size(v); i++) {
+            if (predicate(v.state.slots[i].box.value)) { removed++; }
+            else { push(kept, v.state.slots[i].box.value); }
+        }
+        clear(v);
+        for (let i = 0; i < size(kept); i++) { push(v, kept.state.slots[i].box.value); }
+        return removed;
     }
 
     @private func __sift(v: Self, start: Int, n: Int, less: Fn(T, T, Bool)) -> Void {
