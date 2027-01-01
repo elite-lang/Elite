@@ -142,7 +142,12 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             "child", "children", "withChild", "appendChild", "withoutChild", "instantiate", "rewrite",
             "symbolCount", "symbol", "sameTree", "sortedByName"
         };
-        if (op == "sameBinding" || op == "replacing" || op == "parameterName" || op == "parameterType") {
+        static const std::set<std::string> irMethods{
+            "argument", "sameBinding", "replacing", "parameterName", "parameterType",
+            "caseBody", "casePattern", "isDefaultCase", "statement", "cleanup",
+            "index", "dimension", "typeArgument", "element", "operand"
+        };
+        if (irMethods.contains(op)) {
             auto base = object(member.object());
             if (base)
                 if (auto node = std::get_if<CT::Node>(&*base)) return irMethod(*node, op, call);

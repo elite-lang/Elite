@@ -1,3 +1,4 @@
+#include "IR/OperationName.h"
 #include "IRTranslate.h"
 #include "IR/Schema.h"
 
@@ -8,13 +9,34 @@ const I::Symbol* binding(const I::IRNode& node) {
     if (auto n = dynamic_cast<const I::Declaration*>(&node)) return &n->symbol;
     if (auto n = dynamic_cast<const I::DirectCallExpr*>(&node)) return &n->function;
     if (auto n = dynamic_cast<const I::GenericCallExpr*>(&node)) return &n->function;
+    if (auto n = dynamic_cast<const I::VirtualCallExpr*>(&node)) return &n->method;
+    if (auto n = dynamic_cast<const I::BoundGenericExpr*>(&node)) return &n->function;
     if (auto n = dynamic_cast<const I::FunctionRefExpr*>(&node)) return &n->function;
     if (auto n = dynamic_cast<const I::VariableDeclStmt*>(&node)) return &n->variable;
     if (auto n = dynamic_cast<const I::LocalRefExpr*>(&node)) return &n->variable;
     if (auto n = dynamic_cast<const I::ParameterRefExpr*>(&node)) return &n->variable;
     if (auto n = dynamic_cast<const I::GlobalRefExpr*>(&node)) return &n->variable;
     if (auto n = dynamic_cast<const I::FieldRefExpr*>(&node)) return &n->field;
+    if (auto n = dynamic_cast<const I::LoopStmt*>(&node)) return &n->label;
+    if (auto n = dynamic_cast<const I::JumpStmt*>(&node)) return &n->target;
+    if (auto n = dynamic_cast<const I::ReturnStmt*>(&node)) return &n->target;
+    if (auto n = dynamic_cast<const I::CleanupStmt*>(&node)) return &n->region;
+    if (auto n = dynamic_cast<const I::ClosureExpr*>(&node)) return &n->function;
+    if (auto n = dynamic_cast<const I::LetExpr*>(&node)) return &n->variable;
     return nullptr;
+}
+
+struct CallView {
+    const I::FunctionType& signature;
+    const I::Values& arguments;
+};
+
+std::optional<CallView> callView(const I::IRNode& node) {
+    if (auto call = dynamic_cast<const I::CallExpr*>(&node))
+        return CallView{call->signature, call->arguments};
+    if (auto call = dynamic_cast<const I::GenericCallExpr*>(&node))
+        return CallView{call->function.signature, call->arguments};
+    return std::nullopt;
 }
 
 const I::Type* nodeType(const I::IRNode& node) {
@@ -57,8 +79,14 @@ Translation::Meta Translation::irProperty(CT::Node handle, const std::string& ke
         I::forEachChild(n, [&](const I::IRNode&) { chargeIR(); ++count; });
         return number(count);
     }
-    if (auto ret = dynamic_cast<const I::ReturnStmt*>(&n); ret && key == "hasResult")
-        return flag(ret->result);
+    if (key == "isStatement") return flag(dynamic_cast<const I::Stmt*>(&n));
+    if (key == "isExpression") return flag(dynamic_cast<const I::Expr*>(&n));
+    if (key == "isPlace") return flag(dynamic_cast<const I::PlaceExpr*>(&n));
+    if (key == "isConstant") return flag(dynamic_cast<const I::ConstantExpr*>(&n));
+    if (key == "writable") {
+        auto place = dynamic_cast<const I::PlaceExpr*>(&n);
+        return flag(place && place->writable);
+    }
     if (key == "hasType") return flag(nodeType(n));
     if (key == "type" && nodeType(n)) return nodeType(n);
     if (key == "hasBinding") return flag(binding(n));
@@ -66,13 +94,200 @@ Translation::Meta Translation::irProperty(CT::Node handle, const std::string& ke
     if (key == "value")
         if (auto literal = dynamic_cast<const I::ConstantExpr*>(&n)) return literal;
     if (auto f = dynamic_cast<const I::FunctionDecl*>(&n)) {
+        if (key == "body" && f->body) return CT::Node{f->body};
         if (key == "hasBody") return flag(f->body);
         if (key == "parameterCount") return number(f->parameters.size());
         if (key == "resultType") return &f->function.signature.result;
     }
-    if (auto call = dynamic_cast<const I::DirectCallExpr*>(&n)) {
-        if (key == "signature") return &call->function.signature;
+    auto call = callView(n);
+    if (key == "isCall") return flag(call.has_value());
+    if (call) {
+        if (key == "signature") return &call->signature;
         if (key == "argumentCount") return number(call->arguments.size());
+    }
+    if (auto x = dynamic_cast<const I::BlockStmt*>(&n)) {
+        if (key == "statementCount") return number(x->statements.size());
+        if (key == "cleanupCount") return number(x->onFallthrough.size());
+    }
+    if (auto x = dynamic_cast<const I::CleanupStmt*>(&n)) {
+        if (key == "action") return CT::Node{&x->action};
+    }
+    if (auto x = dynamic_cast<const I::FreeStmt*>(&n)) {
+        if (key == "target") return CT::Node{&x->target};
+    }
+    if (auto x = dynamic_cast<const I::ExprStmt*>(&n)) {
+        if (key == "expression") return CT::Node{&x->expression};
+    }
+    if (auto x = dynamic_cast<const I::VariableDeclStmt*>(&n)) {
+        if (key == "hasInitializer") return flag(x->initializer);
+        if (key == "initializer" && x->initializer) return CT::Node{x->initializer};
+    }
+    if (auto x = dynamic_cast<const I::IfStmt*>(&n)) {
+        if (key == "condition") return CT::Node{&x->condition};
+        if (key == "thenBranch") return CT::Node{&x->thenBranch};
+        if (key == "hasElseBranch") return flag(x->elseBranch);
+        if (key == "elseBranch" && x->elseBranch) return CT::Node{x->elseBranch};
+    }
+    if (auto x = dynamic_cast<const I::LoopStmt*>(&n)) {
+        if (key == "body") return CT::Node{&x->body};
+    }
+    if (auto x = dynamic_cast<const I::WhileStmt*>(&n)) {
+        if (key == "condition") return CT::Node{&x->condition};
+        if (key == "test") return text(I::operationName(x->test));
+    }
+    if (auto x = dynamic_cast<const I::ForStmt*>(&n)) {
+        if (key == "init") return CT::Node{&x->init};
+        if (key == "step") return CT::Node{&x->step};
+    }
+    if (auto x = dynamic_cast<const I::JumpStmt*>(&n)) {
+        if (key == "cleanupCount") return number(x->onExit.size());
+    }
+    if (auto x = dynamic_cast<const I::ReturnStmt*>(&n)) {
+        if (key == "hasResult") return flag(x->result);
+        if (key == "result" && x->result) return CT::Node{x->result};
+        if (key == "cleanupCount") return number(x->onExit.size());
+    }
+    if (auto x = dynamic_cast<const I::SwitchStmt*>(&n)) {
+        if (key == "subject") return CT::Node{&x->subject};
+        if (key == "caseCount") return number(x->cases.size());
+    }
+    if (auto x = dynamic_cast<const I::MatchExpr*>(&n)) {
+        if (key == "subject") return CT::Node{&x->subject};
+        if (key == "caseCount") return number(x->cases.size());
+    }
+    if (auto x = dynamic_cast<const I::ThrowStmt*>(&n)) {
+        if (key == "error") return CT::Node{&x->error};
+    }
+    if (auto x = dynamic_cast<const I::TryStmt*>(&n)) {
+        if (key == "body") return CT::Node{&x->body};
+        if (key == "handler") return CT::Node{&x->handler};
+    }
+    if (auto x = dynamic_cast<const I::ExtensionStmt*>(&n)) {
+        if (key == "expression") return CT::Node{&x->operation};
+    }
+    if (auto x = dynamic_cast<const I::MaterializeExpr*>(&n)) {
+        if (key == "storedValue") return CT::Node{&x->value};
+    }
+    if (auto x = dynamic_cast<const I::FieldRefExpr*>(&n)) {
+        if (key == "object") return CT::Node{&x->object};
+    }
+    if (auto x = dynamic_cast<const I::IndexExpr*>(&n)) {
+        if (key == "object") return CT::Node{&x->object};
+        if (key == "indexCount") return number(x->indices.size());
+    }
+    if (auto x = dynamic_cast<const I::SliceExpr*>(&n)) {
+        if (key == "object") return CT::Node{&x->object};
+        if (key == "hasLower") return flag(x->lower);
+        if (key == "lower" && x->lower) return CT::Node{x->lower};
+        if (key == "hasUpper") return flag(x->upper);
+        if (key == "upper" && x->upper) return CT::Node{x->upper};
+    }
+    if (auto x = dynamic_cast<const I::AllocateExpr*>(&n)) {
+        if (key == "elementType") return &x->element;
+        if (key == "hasInitial") return flag(x->initial);
+        if (key == "initial" && x->initial) return CT::Node{x->initial};
+        if (key == "dimensionCount") return number(x->dimensions.size());
+    }
+    if (auto x = dynamic_cast<const I::DereferenceExpr*>(&n)) {
+        if (key == "pointer") return CT::Node{&x->pointer};
+    }
+    if (auto x = dynamic_cast<const I::LoadExpr*>(&n)) {
+        if (key == "place") return CT::Node{&x->place};
+    }
+    if (auto x = dynamic_cast<const I::AddressOfExpr*>(&n)) {
+        if (key == "place") return CT::Node{&x->place};
+    }
+    if (auto x = dynamic_cast<const I::BorrowExpr*>(&n)) {
+        if (key == "place") return CT::Node{&x->place};
+    }
+    if (auto x = dynamic_cast<const I::MoveExpr*>(&n)) {
+        if (key == "place") return CT::Node{&x->place};
+    }
+    if (auto x = dynamic_cast<const I::CopyExpr*>(&n)) {
+        if (key == "place") return CT::Node{&x->place};
+    }
+    if (auto x = dynamic_cast<const I::UnaryExpr*>(&n)) {
+        if (key == "operation") return text(I::operationName(x->operation));
+        if (key == "operand") return CT::Node{&x->operand};
+    }
+    if (auto x = dynamic_cast<const I::ConversionExpr*>(&n)) {
+        if (key == "operation") return text(I::operationName(x->operation));
+        if (key == "operand") return CT::Node{&x->operand};
+    }
+    if (auto x = dynamic_cast<const I::BinaryExpr*>(&n)) {
+        if (key == "operation") return text(I::operationName(x->operation));
+        if (key == "left") return CT::Node{&x->left};
+        if (key == "right") return CT::Node{&x->right};
+    }
+    if (auto x = dynamic_cast<const I::PointerExpr*>(&n)) {
+        if (key == "operation") return text(I::operationName(x->operation));
+        if (key == "left") return CT::Node{&x->left};
+        if (key == "right") return CT::Node{&x->right};
+    }
+    if (auto x = dynamic_cast<const I::CompareExpr*>(&n)) {
+        if (key == "operation") return text(I::operationName(x->operation));
+        if (key == "left") return CT::Node{&x->left};
+        if (key == "right") return CT::Node{&x->right};
+    }
+    if (auto x = dynamic_cast<const I::LogicalExpr*>(&n)) {
+        if (key == "operation") return text(I::operationName(x->operation));
+        if (key == "left") return CT::Node{&x->left};
+        if (key == "right") return CT::Node{&x->right};
+    }
+    if (auto x = dynamic_cast<const I::IndirectCallExpr*>(&n)) {
+        if (key == "callee") return CT::Node{&x->callee};
+    }
+    if (auto x = dynamic_cast<const I::DirectCallExpr*>(&n)) {
+        if (key == "typeArgumentCount") return number(x->typeArguments.size());
+    }
+    if (auto x = dynamic_cast<const I::GenericCallExpr*>(&n)) {
+        if (key == "descriptor") return CT::Node{&x->descriptor};
+        if (key == "actualType") return &x->actualType;
+    }
+    if (auto x = dynamic_cast<const I::BoundGenericExpr*>(&n)) {
+        if (key == "descriptor") return CT::Node{&x->descriptor};
+    }
+    if (auto x = dynamic_cast<const I::AggregateExpr*>(&n)) {
+        if (key == "elementCount") return number(x->elements.size());
+    }
+    if (auto x = dynamic_cast<const I::PointerUpdateExpr*>(&n)) {
+        if (key == "target") return CT::Node{&x->target};
+        if (key == "offset") return CT::Node{&x->offset};
+        if (key == "subtract") return flag(x->subtract);
+    }
+    if (auto x = dynamic_cast<const I::PostfixExpr*>(&n)) {
+        if (key == "target") return CT::Node{&x->target};
+        if (key == "operation") return text(I::operationName(x->operation));
+    }
+    if (auto x = dynamic_cast<const I::AssignExpr*>(&n)) {
+        if (key == "target") return CT::Node{&x->target};
+        if (key == "storedValue") return CT::Node{&x->value};
+    }
+    if (auto x = dynamic_cast<const I::ConditionalExpr*>(&n)) {
+        if (key == "condition") return CT::Node{&x->condition};
+        if (key == "thenValue") return CT::Node{&x->thenValue};
+        if (key == "elseValue") return CT::Node{&x->elseValue};
+    }
+    if (auto x = dynamic_cast<const I::LetExpr*>(&n)) {
+        if (key == "initializer") return CT::Node{&x->initializer};
+        if (key == "body") return CT::Node{&x->body};
+    }
+    if (auto x = dynamic_cast<const I::BlockExpr*>(&n)) {
+        if (key == "body") return CT::Node{&x->body};
+        if (key == "result") return CT::Node{&x->result};
+    }
+    if (auto x = dynamic_cast<const I::TypeViewExpr*>(&n)) {
+        if (key == "operand") return CT::Node{&x->operand};
+    }
+    if (auto x = dynamic_cast<const I::TypeValueExpr*>(&n)) {
+        if (key == "representedType") return &x->represented;
+    }
+    if (auto x = dynamic_cast<const I::EnumConstant*>(&n)) {
+        if (key == "tag") return number(x->tag);
+    }
+    if (auto x = dynamic_cast<const I::ExtensionExpr*>(&n)) {
+        if (key == "operandCount") return number(x->operands.size());
+        if (key == "operation") return text(x->operation.qualifiedName);
     }
     throw std::invalid_argument("Unavailable IR property " + key + " on " + std::string(I::nodeName(I::kindOf(n))));
 }
@@ -89,6 +304,47 @@ Translation::Meta Translation::irMethod(CT::Node handle, const std::string& op, 
         return *node->value;
     };
     auto& n = *handle.value;
+    auto checkedIndex = [&](size_t size, const std::string& role) {
+        auto index = dynamic_cast<const I::IntegerConstant*>(&fold(expression(args.front())));
+        if (!index || index->value < 0 || uint64_t(index->value) >= size)
+            throw std::invalid_argument("IR " + role + " index out of bounds");
+        return static_cast<size_t>(index->value);
+    };
+    if (op == "argument") {
+        auto view = callView(n);
+        if (!view) throw std::invalid_argument("Expected an IR call");
+        return CT::Node{view->arguments[checkedIndex(view->arguments.size(), op)]};
+    }
+    if (op == "caseBody" || op == "casePattern" || op == "isDefaultCase") {
+        auto arm = [&](const auto& cases) -> Meta {
+            auto& item = cases[checkedIndex(cases.size(), "case")];
+            if (op == "caseBody") return CT::Node{&item.body};
+            if (op == "isDefaultCase")
+                return &context.create<I::BoolConstant>(n.origin, builder.types.primitive(I::TypeKind::Bool), !item.pattern);
+            if (!item.pattern) throw std::invalid_argument("Default IR case has no pattern");
+            return CT::Node{item.pattern};
+        };
+        if (auto x = dynamic_cast<const I::SwitchStmt*>(&n)) return arm(x->cases);
+        if (auto x = dynamic_cast<const I::MatchExpr*>(&n)) return arm(x->cases);
+    }
+    if (auto x = dynamic_cast<const I::BlockStmt*>(&n); x && op == "statement")
+        return CT::Node{x->statements[checkedIndex(x->statements.size(), op)]};
+    if (auto x = dynamic_cast<const I::BlockStmt*>(&n); x && op == "cleanup")
+        return CT::Node{x->onFallthrough[checkedIndex(x->onFallthrough.size(), op)]};
+    if (auto x = dynamic_cast<const I::JumpStmt*>(&n); x && op == "cleanup")
+        return CT::Node{x->onExit[checkedIndex(x->onExit.size(), op)]};
+    if (auto x = dynamic_cast<const I::ReturnStmt*>(&n); x && op == "cleanup")
+        return CT::Node{x->onExit[checkedIndex(x->onExit.size(), op)]};
+    if (auto x = dynamic_cast<const I::IndexExpr*>(&n); x && op == "index")
+        return CT::Node{x->indices[checkedIndex(x->indices.size(), op)]};
+    if (auto x = dynamic_cast<const I::AllocateExpr*>(&n); x && op == "dimension")
+        return CT::Node{x->dimensions[checkedIndex(x->dimensions.size(), op)]};
+    if (auto x = dynamic_cast<const I::DirectCallExpr*>(&n); x && op == "typeArgument")
+        return x->typeArguments[checkedIndex(x->typeArguments.size(), op)];
+    if (auto x = dynamic_cast<const I::AggregateExpr*>(&n); x && op == "element")
+        return CT::Node{x->elements[checkedIndex(x->elements.size(), op)]};
+    if (auto x = dynamic_cast<const I::ExtensionExpr*>(&n); x && op == "operand")
+        return CT::Node{x->operands[checkedIndex(x->operands.size(), op)]};
     if (op == "sameBinding") {
         auto a = binding(n);
         auto b = binding(argument(0));
@@ -111,12 +367,11 @@ Translation::Meta Translation::irMethod(CT::Node handle, const std::string& op, 
         if (!found) throw std::invalid_argument("IR expression does not belong to this function");
         return CT::Node{&result};
     }
+    if (op != "parameterType" && op != "parameterName")
+        throw std::invalid_argument("Unavailable IR method " + op + " on " + std::string(I::nodeName(I::kindOf(n))));
     auto fn = dynamic_cast<const I::FunctionDecl*>(&n);
     if (!fn) throw std::invalid_argument("Expected an IR function declaration");
-    auto index = dynamic_cast<const I::IntegerConstant*>(&fold(expression(args.front())));
-    if (!index || index->value < 0 || uint64_t(index->value) >= fn->parameters.size())
-        throw std::invalid_argument("IR parameter index out of bounds");
-    auto p = fn->parameters[index->value];
+    auto p = fn->parameters[checkedIndex(fn->parameters.size(), "parameter")];
     if (op == "parameterType") return &p->type;
     return &context.create<I::StringConstant>(n.origin, builder.types.primitive(I::TypeKind::String), p->name);
 }
