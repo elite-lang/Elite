@@ -186,6 +186,17 @@ let check = buildSSA(blocks, slots, "Int", output, code);
 
 `dominatorTree(blocks, parent)` 要求已验证、全部可达的图和空的 `makeFlowQueue()`。成功后按块编号读取直接支配者，入口对应 -1。`inFrontier(blocks, parent, d, target)` 判断 target 是否位于 d 的支配边界。仅在槽值仍活跃时插入 phi，汇合后立即覆盖的槽无需合并。转换保留块编号，允许三个及以上前驱汇合。
 
+### 从源码生成 SSA
+
+```sh
+printf 'func main() -> Int { let n = 0; while (n < 6) { n++; } return n * 7; }\n' > answer.e
+build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
+```
+
+[源码转换器](ir/frontend/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
+
+当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、聚合类型、闭包和清理动作。此命令只输出 SSA，尚未连接 LLVM。[对照测试](../bootstrap/CheckSourceSSA.cmake)用独立的测试解释器执行 SSA，并与 Stage 0 运行源码的结果比较。
+
 ### 从已绑定的函数生成 SSA
 
 [TypedFlow.e](../bootstrap/TypedFlow.e) 演示如何在 Stage 0 反射函数体，再交给 Elite 实现的 CFG 和 SSA 构造器。
