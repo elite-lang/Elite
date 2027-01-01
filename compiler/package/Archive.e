@@ -271,7 +271,7 @@ struct ImageReader {
     return true;
 }
 
-func archiveIndex(units: ArchiveUnits, name: String) -> Int {
+func archiveUnitIndex(units: ArchiveUnits, name: String) -> Int {
     for (let i = 0; i < units.size(); i++) {
         let item = units.getOr(i, ArchiveUnit("", makeSourceNames(), makeSourceNames()));
         if (item.name == name) { return i; }
@@ -306,7 +306,7 @@ func archiveIndex(units: ArchiveUnits, name: String) -> Int {
         if (v != 1 || len(name) <= 2 || !endsWith(name, ".e") ||
             view(name).find("/") >= 0 || view(name).find("\\") >= 0) { return false; }
         let unit = joinPath(path, name);
-        let index = archiveIndex(units, unit);
+        let index = archiveUnitIndex(units, unit);
         let item = units.getOr(index, ArchiveUnit(unit, makeSourceNames(), makeSourceNames()));
         if (index < 0 && !units.push(item)) { return false; }
         let payload = Cursor(c.pos, c.pos + n, 1000000);

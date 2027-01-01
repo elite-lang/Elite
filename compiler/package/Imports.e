@@ -75,15 +75,17 @@ func nextImport(s: StringView, start: Int) -> SourceImport {
     return SourceImport("", -1, s.size());
 }
 
+// Archive import keys have no surrounding source tokens. Validate the entire
+// spelling before converting dots to directory separators.
 func validImportName(name: String) -> Bool {
-    let s = view(name);
-    let i = 0;
-    while (i < s.size()) {
-        let stop = wordEnd(s, i);
-        if (stop == i) { return false; }
-        if (stop == s.size()) { return true; }
-        if (s.byteAt(stop) != 46) { return false; }
-        i = stop + 1;
+    let text = view(name);
+    let start = 0;
+    while (start < text.size()) {
+        let end = wordEnd(text, start);
+        if (end == start) { return false; }
+        if (end == text.size()) { return true; }
+        if (text.byteAt(end) != 46) { return false; }
+        start = end + 1;
     }
     return false;
 }

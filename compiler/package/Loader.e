@@ -1,3 +1,4 @@
+import compiler.elp.Manifest;
 import compiler.package.Standard;
 import library.compiler.loader;
 import compiler.package.Archive;
@@ -7,14 +8,14 @@ import compiler.source;
 import std.fs;
 import std.strings;
 
-struct Project { let root: String; let parent: String; let archives: ArchiveUnits; let semantic: Bool; }
+struct Project { let root: String; let parent: String; let archives: ArchiveUnits; let manifests: ElpArchives; let semantic: Bool; }
 
 @private func projectFor(entry: String, semantic: Bool) -> Project {
     let dir = entry;
     if (!isDirectory(entry)) { dir = parentPath(entry); }
     let root = projectRoot(entry);
-    if (root == dir) { return Project(root, root, makeArchiveUnits(), semantic); }
-    return Project(root, parentPath(dir), makeArchiveUnits(), semantic);
+    if (root == dir) { return Project(root, root, makeArchiveUnits(), makeElpArchives(), semantic); }
+    return Project(root, parentPath(dir), makeArchiveUnits(), makeElpArchives(), semantic);
 }
 
 @private func relative(root: String, path: String) -> String {
@@ -36,9 +37,22 @@ func lessUnit(a: String, b: String) -> Bool { return a < b; }
     }
     if (units.size() == 0) {
         first = archives.size();
+        let manifest = manifestFor(path);
+        let problem = loadManifest(manifest);
+        if (problem != "") {
+            if (project.semantic) { return "invalid or unsupported binary package: " + path + ": " + problem; }
+            return "invalid binary package: " + path + ": " + problem;
+        }
+        let manifests = project.manifests;
+        if (!manifests.push(manifest)) { return "too many packages"; }
         if (!readArchive(path, prefix, archives, project.semantic)) {
             if (project.semantic) { return "invalid or unsupported binary package: " + path; }
-            return "invalid binary package: " + path;
+            // Opaque payloads still expose package dependencies via the manifest.
+            while (archives.size() > first) { archives.removeAt(archives.size() - 1); }
+            for (let i = 0; i < manifest.members.size(); i++) {
+                let member = joinPath(prefix, manifest.members.getOr(i, ""));
+                if (!archives.push(ArchiveUnit(member, makeSourceNames(), makeSourceNames()))) { return "too many units"; }
+            }
         }
         for (let i = first; i < archives.size(); i++) {
             let item = archives.getOr(i, ArchiveUnit("", makeSourceNames(), makeSourceNames()));
@@ -68,9 +82,9 @@ func lessUnit(a: String, b: String) -> Bool { return a < b; }
 @private func lookup(project: Project, unit: String, name: String, units: SourceNames) -> String {
     let root = project.root;
     let local = parentPath(joinPath(root, unit));
-    if (archiveIndex(project.archives, unit) >= 0) {
+    if (archiveUnitIndex(project.archives, unit) >= 0) {
         let sibling = joinPath(parentPath(unit), name + ".e");
-        if (archiveIndex(project.archives, sibling) >= 0) {
+        if (archiveUnitIndex(project.archives, sibling) >= 0) {
             units.push(sibling);
             return "";
         }
@@ -110,9 +124,23 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
     if (unitIndex(graph, unit) >= 0) { return ""; }
     let imports = makeDependencies();
     let fileId = 0;
-    let index = archiveIndex(project.archives, unit);
+    let index = archiveUnitIndex(project.archives, unit);
     if (index >= 0) {
         let item = project.archives.getOr(index, ArchiveUnit("", makeSourceNames(), makeSourceNames()));
+        fileId = -1;
+        let archive = parentPath(unit);
+        let manifestId = archiveIndex(project.manifests, joinPath(project.root, archive));
+        let manifest = project.manifests.getOr(manifestId, manifestFor(""));
+        for (let i = 0; i < manifest.imports.size(); i++) {
+            let name = manifest.imports.getOr(i, "");
+            let origin = archive + ": import/" + name + ": ";
+            let targets = makeSourceNames();
+            let error = lookup(project, archive, name, targets);
+            if (error != "") { return origin + error; }
+            for (let j = 0; j < targets.size(); j++) {
+                if (!imports.push(Dependency(targets.getOr(j, ""), origin, name))) { return "too many imports"; }
+            }
+        }
         if (project.semantic) {
             let source = stringBuilder();
             for (let j = 0; j < item.declarations.size(); j++) {

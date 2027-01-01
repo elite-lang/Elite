@@ -57,7 +57,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             unit = PackageUnit(name, id, unit.imports);
             if (id == 0 || !graph.set(unitIndex(graph, name), unit)) { return 1; }
         }
-        if (unit.fileId == 0) { eprintln("Unsupported binary module: " + name); return 1; }
+        if (unit.fileId <= 0) { eprintln("Unsupported binary module: " + name); return 1; }
         let file = snapshot(files, unit.fileId);
         // The built-in inference policy uses compile-time Type reflection.
         // Its scalar conversion rules run in the bootstrap type checker.
