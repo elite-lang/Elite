@@ -14,7 +14,8 @@ struct Instruction {
     let left: Int;
     let right: Int;
     let inputs: PhiInputs;
-    // For DirectCall, left is the function binding and arguments are SSA IDs.
+    // DirectCall and Closure use a target binding, IndirectCall a callee SSA ID.
+    // Arguments hold SSA IDs of captures for Closure and actuals for calls.
     let arguments: CallArguments;
 }
 

@@ -20,7 +20,10 @@ specialize ImportsByFile = std.Map(Int, Assigned);
 struct ReflectedRule { let kind: String; let field: String; let expected: String; let fn: Int; }
 specialize ReflectedRules = std.Map(Int, ReflectedRule);
 
+specialize CaptureLayouts = std.Map(Int, Symbols);
+
 struct Analysis {
+    let captures: CaptureLayouts;
     let rules: ReflectedRules;
     let instances: Instances;
     let imports: ImportsByFile;
@@ -35,7 +38,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
+    return Analysis(makeCaptureLayouts(), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {

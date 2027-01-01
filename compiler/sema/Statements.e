@@ -121,6 +121,20 @@ import std.strings;
     if (kind == "Block") { return block(s, id, s.locals.size()); }
     if (kind == "VarDecl" || kind == "ConstDecl") { local(s, id, start); return false; }
     if (kind == "ExprStmt") { inferExpr(s, childOf(t, id, "expression")); return false; }
+    if (kind == "DeferStmt") {
+        let action = childOf(t, id, "action");
+        if (kindOf(t, action) != "ExprStmt") {
+            reject(s, action, "defer requires an expression statement");
+            return false;
+        }
+        // Registration checks names now but doesn't initialize any local.
+        let expr = childOf(t, action, "expression");
+        let ty = inferExpr(conditionalScope(s), expr);
+        if (kindOf(t, expr) != "AssignExpr" && ty != "Void") {
+            reject(s, expr, "defer requires a Void action");
+        }
+        return false;
+    }
     if (kind == "ReturnStmt") {
         let value = childOf(t, id, "value");
         if (value == 0) {
@@ -329,7 +343,7 @@ func checkInstances(a: Analysis) -> Void {
             let id = a.constants.getOr(j, 0);
             local.types.put(id, a.types.getOr(id, ""));
         }
-        let isolated = Analysis(a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
+        let isolated = Analysis(local.captures, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
                                 a.functions, a.records, a.constants, a.issues);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }

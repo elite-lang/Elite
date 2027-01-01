@@ -458,3 +458,9 @@ compare("${use} import widths; struct Box{let value:Int;}
     func get(T:Type(widths.NamedBox,Member(value,Int)),x:T)->Int{return x.value;}
     func f()->Int{return get(Box(42));}" ok)
 compare("${use} import widths; func f(T:Type(widths.Wrong),x:T)->T{return x;}" "Expected widths.Wrong")
+
+compare("func f() -> Int { let x = 1; defer x += 2; return x; }" ok)
+compare("func f() -> Int { defer 1; return 0; }" "defer requires a Void action")
+compare("func f() -> Int { defer return 1; return 0; }" "defer requires an expression statement")
+compare("func f() -> Int { let x = 0; let g: Fn(Int, Int) = (n: Int) => x += n; return g(1); }" "Invalid assignment")
+compare("func f() -> Int { let x: Int; defer x = 2; return x; }" "possibly uninitialized")

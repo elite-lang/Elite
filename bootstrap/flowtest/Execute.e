@@ -2,23 +2,28 @@ import compiler.ir.lowering;
 import compiler.ir.flow;
 import compiler.analysis;
 
+// Handles are indices into one execution-owned arena. No environment borrows
+// registers from a returning frame. Escaping snapshots move to the caller.
+struct Environment { let target: Int; let captures: FlowQueue; }
+specialize Environments = std.Vector(Environment);
+
 // Read all phis from the predecessor snapshot before executing a block.
 func execute(f: ScalarFlow, arg: Int) -> Int {
     let args = makeFlowQueue();
     args.push(arg);
     let fuel = makeFlowQueue();
     fuel.push(300);
-    return runBody(scalarProgram(), f, args, fuel, 0);
+    return runBody(scalarProgram(), f, args, fuel, 0, makeEnvironments());
 }
 
 func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int {
     let fuel = makeFlowQueue();
     fuel.push(1000);
     let entry = program.bodies.getOr(index, scalarFlow());
-    return runBody(program, entry, args, fuel, 0);
+    return runBody(program, entry, args, fuel, 0, makeEnvironments());
 }
 
-@private func runBody(program: ScalarProgram, f: ScalarFlow, args: FlowQueue, fuel: FlowQueue, depth: Int) -> Int {
+@private func runBody(program: ScalarProgram, f: ScalarFlow, args: FlowQueue, fuel: FlowQueue, depth: Int, heap: Environments) -> Int {
     if (depth > 64) { return -1004; }
     let values = makeFlowQueue();
     for (let i = 0; i < f.code.size(); i++) { values.push(0); }
@@ -44,15 +49,31 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                     }
                 }
                 if (!found) { return -1000; }
-            } else if (op == "DirectCall") {
-                let index = signatureIndex(program.signatures, inst.left);
-                if (index < 0) { return -1005; }
-                let callee = program.bodies.getOr(index, scalarFlow());
+            } else if (op == "DirectCall" || op == "Closure" || op == "IndirectCall") {
+                let target = inst.left;
                 let actuals = makeFlowQueue();
+                if (op == "IndirectCall") {
+                    let env = heap.getOr(x, Environment(-1, makeFlowQueue()));
+                    target = env.target;
+                    actuals = env.captures.clone();
+                }
                 for (let j = 0; j < inst.arguments.size(); j++) {
                     actuals.push(values.getOr(inst.arguments.getOr(j, -1), -1006));
                 }
-                v = runBody(program, callee, actuals, fuel, depth + 1);
+                if (op == "Closure") {
+                    v = heap.size();
+                    if (!heap.push(Environment(target, actuals))) { return -1008; }
+                } else {
+                    let index = signatureIndex(program.signatures, target);
+                    if (index < 0) { return -1005; }
+                    let callee = program.bodies.getOr(index, scalarFlow());
+                    let keep = heap.size();
+                    v = runBody(program, callee, actuals, fuel, depth + 1, heap);
+                    // Immutable captures can only refer to older handles. A returned
+                    // closure needs at most the prefix through its own snapshot.
+                    if (inst.kind != "Int" && inst.kind != "Bool" && v >= keep) { keep = v + 1; }
+                    while (heap.size() > keep) { heap.removeAt(heap.size() - 1); }
+                }
             } else if (op == "parameter") { v = args.getOr(inst.left, -1007); }
             else if (op == "int" || op == "bool") { v = inst.left; }
             else if (op == "Add") { v = x + y; }

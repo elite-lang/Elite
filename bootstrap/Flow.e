@@ -44,6 +44,8 @@ func main() -> Int {
     blocks.set(0, branch(storeBool(0, false), 0, 0, 0));
     let cycle = verifyFlow(blocks, slots, "Int");
     if (!cycle.ok || cycle.reachable != 1) { return 11; }
+    let closures = checkClosures();
+    if (closures != 0) { return closures; }
     return checkSSA();
 }
 
@@ -166,5 +168,34 @@ func checkConversion() -> Int {
     if (edges.size() != 3) { return 34; }
     edges.set(2, edges.getOr(0, PhiInput(-1, -1)));
     if (verifySSA(wideBody, wideCode, "Int").message != "phi predecessor mismatch") { return 35; }
+    return 0;
+}
+
+func checkClosures() -> Int {
+    let blocks = makeFlowBlocks();
+    blocks.push(returnValueId(3));
+    let signatures = makeSignatures();
+    let params = makeSlotTypes();
+    params.push("Int");
+    params.push("Bool");
+    signatures.push(ScalarSignature(7, "Int", params));
+    let code = makeInstructions();
+    code.push(intValue(0, 42));
+    code.push(boolValue(0, true));
+    let captures = makeCallArguments();
+    captures.push(0);
+    let args = makeCallArguments();
+    args.push(1);
+    code.push(Instruction(0, "Closure", "Fn(Bool,Int)", 7, -1, makePhiInputs(), captures));
+    code.push(Instruction(0, "IndirectCall", "Int", 2, -1, makePhiInputs(), args));
+    if (!verifyLinkedSSA(blocks, code, "Int", signatures).ok) { return 71; }
+    captures.set(0, 1);
+    if (verifyLinkedSSA(blocks, code, "Int", signatures).ok) { return 72; }
+    captures.set(0, 0);
+    args.set(0, 0);
+    if (verifyLinkedSSA(blocks, code, "Int", signatures).ok) { return 73; }
+    args.set(0, 1);
+    code.set(3, Instruction(0, "IndirectCall", "Int", 3, -1, makePhiInputs(), args));
+    if (verifyLinkedSSA(blocks, code, "Int", signatures).ok) { return 74; }
     return 0;
 }

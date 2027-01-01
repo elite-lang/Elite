@@ -91,3 +91,55 @@ endfunction()
 reject("func main() -> Int { return true; }" "Return type mismatch")
 reject("func main() -> Int { return 12 / 2; }" "Unsupported scalar operator")
 reject("func main() -> Int { let x: Int; x = 7; return x; }" "Scalar locals require")
+
+compare([=[
+func makeAdder(x: Int) -> Fn(Int, Int) { return (n: Int) => x + n; }
+func apply(f: Fn(Int, Int), n: Int) -> Int { return f(n); }
+func inc(n: Int) -> Int { return n + 1; }
+func main() -> Int {
+    let a = makeAdder(10);
+    let b = makeAdder(20);
+    let f: Fn(Int, Int) = inc;
+    if (a(1) == 11) { f = b; }
+    return apply(f, a(12));
+}
+]=] 42 "Closure" "IndirectCall" "phi")
+
+compare([=[
+func main() -> Int {
+    let x = 10;
+    let outer: Fn(Int, Fn(Int, Int)) = (n: Int) => (m: Int) => x + x + n + m;
+    x = 0;
+    let inner = outer(12);
+    let twice: Fn(Int, Int) = (n: Int) => inner(n);
+    return twice(10);
+}
+]=] 42 "lambda" "IndirectCall")
+
+compare([=[
+func main() -> Int {
+    let x = 0;
+    for (let i = 0; i < 4; i++) {
+        defer x = x * 2;
+        defer x += 1;
+        if (i == 0) { continue; }
+        if (i == 2) { break; }
+    }
+    defer x = 0;
+    return x;
+}
+]=] 14 "Multiply" "phi")
+
+compare([=[
+func choose(x: Int) -> Fn(Int, Int) {
+    let g: Fn(Int, Int) = (n: Int) => n + x;
+    let h: Fn(Int, Int) = (x: Int) => x + 100;
+    defer g = h;
+    return g;
+}
+func main() -> Int {
+    let add = choose(2);
+    let other = choose(7);
+    return add(other(33));
+}
+]=] 42 "Closure" "IndirectCall")

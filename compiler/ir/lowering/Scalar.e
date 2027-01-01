@@ -70,7 +70,7 @@ struct State { let locals: Registers; let stack: FlowQueue; }
 }
 
 @private func emitEvent(f: ScalarFlow, s: State, block: Int, e: Event) -> Bool {
-    if (e.op == "read" || e.op == "write" || e.op == "paramInt" || e.op == "paramBool") {
+    if (e.op == "read" || e.op == "write" || startsWith(e.op, "param")) {
         if (e.arg < 0) { return false; }
         let index = lookup(s, e.arg);
         let prior = s.locals.getOr(index, Register(-1, -1));
@@ -86,8 +86,7 @@ struct State { let locals: Registers; let stack: FlowQueue; }
             return s.locals.set(index, Register(e.arg, id));
         }
         if (index >= 0 || block != 0 || s.locals.size() != f.code.size()) { return false; }
-        let ty = "Int";
-        if (e.op == "paramBool") { ty = "Bool"; }
+        let ty = e.op[5:len(e.op)];
         let param = Instruction(0, "parameter", ty, s.locals.size(), -1, makePhiInputs(), makeCallArguments());
         let id = emitValue(f, param, e.at);
         return id >= 0 && s.locals.push(Register(e.arg, id));
@@ -322,7 +321,11 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
         }
         if (e.op == "arity") {
             let call = events.getOr(i + 1, missing());
-            if (call.op != "callInt" && call.op != "callBool") { return failure(); }
+            let op = "DirectCall";
+            let prefix = 4;
+            if (startsWith(call.op, "closure")) { op = "Closure"; prefix = 7; }
+            else if (startsWith(call.op, "indirect")) { op = "IndirectCall"; prefix = 8; }
+            else if (!startsWith(call.op, "call")) { return failure(); }
             if (e.arg < 0 || e.arg > s.stack.size() || call.arg < 0) { return failure(); }
             // Nested calls consume only the top arity values, in source order.
             let args = makeCallArguments();
@@ -331,9 +334,11 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
                 if (!args.push(s.stack.getOr(j, -1))) { return failure(); }
             }
             while (s.stack.size() > first) { popValue(s); }
-            let kind = "Int";
-            if (call.op == "callBool") { kind = "Bool"; }
-            let value = emitValue(f, callValue(block, kind, call.arg, args), call.at);
+            let kind = call.op[prefix:len(call.op)];
+            let target = call.arg;
+            if (op == "IndirectCall") { target = popValue(s); }
+            let inst = Instruction(block, op, kind, target, -1, makePhiInputs(), args);
+            let value = emitValue(f, inst, call.at);
             if (value < 0 || !s.stack.push(value)) { return failure(); }
             i += 2;
             continue;
@@ -368,9 +373,8 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
     let params = makeSlotTypes();
     for (let i = 1; i < events.size(); i++) {
         let op = events.getOr(i, missing()).op;
-        if (op == "paramInt") { params.push("Int"); }
-        else if (op == "paramBool") { params.push("Bool"); }
-        else { break; }
+        if (!startsWith(op, "param")) { break; }
+        params.push(op[5:len(op)]);
     }
     return ScalarSignature(header.arg, header.op, params);
 }
