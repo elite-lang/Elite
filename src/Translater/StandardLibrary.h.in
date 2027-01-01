@@ -1,5 +1,6 @@
 #pragma once
 #include <map>
+#include <set>
 #include <string_view>
 
 namespace Elite::Translater {
@@ -7,4 +8,8 @@ inline const std::map<std::string_view, std::string_view> standardLibrary{
 @ELITE_STD_MODULES@};
 inline const std::map<std::string_view, std::string_view> standardTemplates{
 @ELITE_STD_TEMPLATES@};
+// Hash containers and Arena depend on functions supplied by the importing unit.
+inline const std::set<std::string_view> closedTemplates{
+    "std.Vector", "std.Deque", "std.Pair", "std.Option", "std.Result", "std.Map", "std.Set"
+};
 }

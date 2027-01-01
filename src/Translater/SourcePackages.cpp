@@ -3,6 +3,7 @@
 #include "SourcePackages.h"
 #include "SyntaxEditor.h"
 #include "StandardLibrary.h"
+#include "IR/Type.h"
 #include "Parser/EliteGrammar.h"
 #include "ImportPaths.h"
 #include <algorithm>
@@ -170,7 +171,9 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             throw std::invalid_argument(unit + ": " + e.what());
         }
     };
+    IR::TypeContext types(context);
     auto resolve = [&](const std::string& unit, const std::string& name) {
+        if (name.starts_with(Sdf::instancePrefix)) return IRTranslate::Units{name};
         if (owners.contains(unit)) {
             auto file = owners.at(unit);
             if (archive(file).find("ast/" + name + ".e") || archive(file).find("ir/" + name + ".e"))
@@ -216,6 +219,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         return tree;
     };
     auto load = [&](const std::string& unit) -> AST::NodeRef {
+        if (unit.starts_with(Sdf::instancePrefix)) return Sdf::standardInstance(parser, unit, types);
         auto tree = raw(unit);
         if (unit.starts_with("@std.")) return tree;
         auto program = AST::Program(tree);
@@ -230,8 +234,18 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         for (auto item : program.statements()) {
             if (!item.is<AST::ImportDecl>()) continue;
             auto path = item.as<AST::ImportDecl>().path();
-            if (imports.contains(path)) continue;
-            auto& visible = imports[path];
+            if (imports.declarations.contains(path)) continue;
+            auto& visible = imports.declarations[path];
+            // A synthetic instance resolves imports from the project root.
+            // A caller-local package with the same spelling must stay local.
+            auto target = locate(unit, path);
+            if (!target.empty()) {
+                try {
+                    if (target == locate("", path)) imports.stablePackages.insert(path);
+                } catch (const std::invalid_argument&) {
+                    // The package is only visible relative to the caller.
+                }
+            }
             for (auto& dep : resolve(unit, path)) {
                 if (dep.starts_with("@std.")) continue;
                 raw(dep);
@@ -240,7 +254,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             }
         }
         try {
-            return Sdf::specializeStandard(parser, tree, imports);
+            return Sdf::specializeStandard(parser, tree, imports, types);
         } catch (const std::invalid_argument& e) {
             throw std::invalid_argument(unit + ": " + e.what());
         }

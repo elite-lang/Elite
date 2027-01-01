@@ -1,11 +1,18 @@
 #pragma once
 #include "Sdf.h"
+#include <set>
 
+namespace Elite::IR { class TypeContext; }
 namespace Elite::Sdf {
 void loadElite(Grammar& grammar, AstBindings& bindings);
 Grammar::Parser eliteParser();
-using TemplateImports = std::map<std::string, std::vector<AST::NodeRef>>;
-AST::NodeRef specializeStandard(const Grammar::Parser&, AST::NodeRef, const TemplateImports&);
+struct TemplateImports {
+    std::map<std::string, std::vector<AST::NodeRef>> declarations;
+    std::set<std::string> stablePackages;
+};
+AST::NodeRef specializeStandard(const Grammar::Parser&, AST::NodeRef, const TemplateImports&, IR::TypeContext&);
+inline constexpr std::string_view instancePrefix = "$std$";
+AST::NodeRef standardInstance(const Grammar::Parser&, const std::string&, IR::TypeContext&);
 
 using Extensions = std::map<std::string, std::string>;
 struct PackageImport { std::string name; size_t offset; };

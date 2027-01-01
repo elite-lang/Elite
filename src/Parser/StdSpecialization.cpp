@@ -2,7 +2,10 @@
 #include "StandardLibrary.h"
 #include "AST/EliteNodes.h"
 #include "AST/Print.h"
+#include "IR/Reflection.h"
 #include <set>
+#include <charconv>
+#include <algorithm>
 
 namespace Elite::Sdf {
 namespace {
@@ -49,8 +52,11 @@ struct Instance {
 struct Expansion {
     const Grammar::Parser& parser;
     const A::Registry& r;
+    IR::TypeContext& types;
     std::map<std::string, A::TemplateDecl> templates;
     std::map<std::string, std::string> anonymous;
+    std::set<std::string> stablePackages;
+    std::set<std::string> shared;
     std::set<std::string> active;
     std::set<std::string> factories;
     std::vector<A::Stmt> out;
@@ -73,8 +79,7 @@ struct Expansion {
         return templates.contains(resolve(path));
     }
 
-    void expand(const std::string& path, const std::string& name,
-                const std::vector<A::TypeExpr>& args, A::SourceRange site) {
+    A::TemplateDecl lookup(const std::string& path, A::SourceRange site) {
         auto fail = [&](const std::string& why) {
             throw std::invalid_argument("line " + std::to_string(site.line) + ": " + path + " " + why);
         };
@@ -88,7 +93,15 @@ struct Expansion {
             if ("std." + decl.name().name() != path) fail("has a mismatched template name");
             templates.emplace(path, decl);
         }
-        auto decl = templates.at(path);
+        return templates.at(path);
+    }
+
+    void expand(const std::string& path, const std::string& name,
+                const std::vector<A::TypeExpr>& args, A::SourceRange site) {
+        auto decl = lookup(path, site);
+        auto fail = [&](const std::string& why) {
+            throw std::invalid_argument("line " + std::to_string(site.line) + ": " + path + " " + why);
+        };
         auto params = decl.parameters();
         if (params.size() != args.size()) fail("has wrong type argument count");
         Instance instance{r, site, name, {}};
@@ -108,12 +121,44 @@ struct Expansion {
         active.erase(path);
     }
 
-    // Canonicalize anonymous applications within one source unit. Explicitly
-    // named specializations always keep their own nominal identity.
+    // Only templates whose dependencies are closed over the standard library
+    // can be moved out of the caller. Never key a nominal type by its spelling.
+    std::string sharedName(const std::string& path, const std::vector<A::TypeExpr>& args) {
+        if (!Translater::closedTemplates.contains(path)) return {};
+        std::string name = std::string(instancePrefix) + path.substr(4);
+        for (auto arg : args) {
+            if (!arg.is<A::NamedType>()) return {};
+            auto key = arg.as<A::NamedType>().name();
+            if (auto type = IR::builtinType(types, key)) {
+                name += "$" + IR::typeName(*type);
+                continue;
+            }
+            // Preserve the complete child key, including its argument boundaries.
+            // Qualified names use '$' for dots so the result is a single identifier.
+            if (!shared.contains(key)) {
+                auto dot = key.rfind('.');
+                if (dot == std::string::npos || !stablePackages.contains(key.substr(0, dot))) return {};
+                std::replace(key.begin(), key.end(), '.', '$');
+            }
+            name += "$" + std::to_string(key.size()) + "_" + key;
+        }
+        return name;
+    }
+
     std::string application(A::ApplyType app) {
         auto path = resolve(app.name());
         auto args = app.arguments();
         for (auto& arg : args) arg = A::TypeExpr(rewrite(arg.node()));
+        if (auto name = sharedName(path, args); !name.empty()) {
+            if (shared.insert(name).second) {
+                auto decl = lookup(path, app.node()->source);
+                for (auto item : decl.body().statements())
+                    if (item.is<A::FunctionDecl>() && item.as<A::FunctionDecl>().name().name() == "makeSelf")
+                        factories.insert(name);
+                out.emplace_back(A::ImportDecl(r, name));
+            }
+            return name;
+        }
         auto key = A::print(*app.withName(r, path).withArguments(r, args).node());
         if (auto it = anonymous.find(key); it != anonymous.end()) return it->second;
         auto name = "$template" + std::to_string(anonymous.size());
@@ -191,7 +236,8 @@ struct Expansion {
     }
 
     A::NodeRef run(A::Program program, const TemplateImports& imports) {
-        for (auto& [package, nodes] : imports) {
+        stablePackages = imports.stablePackages;
+        for (auto& [package, nodes] : imports.declarations) {
             for (auto& node : nodes) {
                 auto decl = A::TemplateDecl(node);
                 auto name = decl.name().name();
@@ -215,7 +261,54 @@ struct Expansion {
 };
 }
 
-AST::NodeRef specializeStandard(const Grammar::Parser& parser, AST::NodeRef root, const TemplateImports& imports) {
-    return Expansion{parser, parser.astRegistry()}.run(A::Program(root), imports);
+AST::NodeRef specializeStandard(const Grammar::Parser& parser, AST::NodeRef root, const TemplateImports& imports, IR::TypeContext& types) {
+    return Expansion{parser, parser.astRegistry(), types}.run(A::Program(root), imports);
+}
+
+// Reconstruct the same module from an import recorded in a published ELP.
+AST::NodeRef standardInstance(const Grammar::Parser& parser, const std::string& name, IR::TypeContext& types) {
+    auto& registry = parser.astRegistry();
+    Expansion expansion{parser, registry, types};
+    std::string_view input(name);
+    input.remove_prefix(instancePrefix.size());
+    auto family = std::string(input.substr(0, input.find('$')));
+    input.remove_prefix(family.size());
+    std::vector<AST::TypeExpr> args;
+    auto invalid = [&] { return std::invalid_argument("Invalid standard template instance: " + name); };
+    while (!input.empty()) {
+        if (input.front() != '$') throw invalid();
+        input.remove_prefix(1);
+        std::string arg;
+        if (!input.empty() && input.front() >= '0' && input.front() <= '9') {
+            size_t length;
+            auto end = input.data() + input.size();
+            auto [next, error] = std::from_chars(input.data(), end, length);
+            if (error != std::errc{} || next == end || *next != '_') throw invalid();
+            input.remove_prefix(next + 1 - input.data());
+            if (length > input.size()) throw invalid();
+            arg = input.substr(0, length);
+            input.remove_prefix(length);
+            if (arg.starts_with(instancePrefix)) {
+                if (expansion.shared.insert(arg).second)
+                    expansion.out.emplace_back(AST::ImportDecl(registry, arg));
+            } else {
+                std::replace(arg.begin(), arg.end(), '$', '.');
+                auto dot = arg.rfind('.');
+                if (dot == std::string::npos) throw invalid();
+                auto package = arg.substr(0, dot);
+                if (expansion.stablePackages.insert(package).second)
+                    expansion.out.emplace_back(AST::ImportDecl(registry, package));
+            }
+        } else {
+            arg = input.substr(0, input.find('$'));
+            input.remove_prefix(arg.size());
+            if (!IR::builtinType(types, arg)) throw invalid();
+        }
+        args.emplace_back(AST::NamedType(registry, arg));
+    }
+    auto path = "std." + family;
+    if (expansion.sharedName(path, args) != name) throw invalid();
+    expansion.expand(path, name, args, {});
+    return AST::Program(registry, expansion.out).node();
 }
 }

@@ -182,3 +182,71 @@ func main() -> Int {
 run("${root}/nested-client.e" 42 "")
 reject("import wrappers; struct Both(T: Type) { let x: wrappers.Box(T); let y: T; } func f() -> Int { let b = Both(wrappers.Box(1), false); return 0; }" "Conflicting types for Both.T")
 reject("struct Box(T: Type) { let value: T; } specialize B = Box(Int); struct Wrap(T: Type) { let x: Box(T); } func f() -> Int { let w = Wrap(B(1)); return 0; }" "Expected record application")
+
+# Closed anonymous applications use one type, constructor and set of hooks.
+# Different spellings and a different order of instantiation must not matter.
+file(MAKE_DIRECTORY "${root}/shared/app" "${root}/shared-elp")
+file(WRITE "${root}/shared/rows.e" [=[
+func read(v: std.Vector(Int)) -> Int { return v.getOr(0, 0); }
+func create() -> std.Vector(Int) {
+    let v = std.Vector(Int)();
+    v.push(21);
+    return v;
+}
+]=])
+file(WRITE "${root}/shared/app/main.e" [=[
+import rows;
+func main() -> Int {
+    let other = std.Vector(String)();
+    let v = std.Vector(Int32)();
+    v.push(21);
+    let w: std.Vector(Int) = rows.create();
+    return rows.read(v) + w.getOr(0, 0) + other.size();
+}
+]=])
+run("${root}/shared/app/main.e" 42 "")
+execute_process(COMMAND "${ELITE}" --lib "${root}/shared/rows.e" -o "${root}/shared-elp/rows.elp"
+    COMMAND_ERROR_IS_FATAL ANY)
+file(COPY "${root}/shared/app/main.e" DESTINATION "${root}/shared-elp")
+run("${root}/shared-elp/main.e" 42 "")
+reject("func read(v: std.Vector(Int)) -> Int { return v.size(); }
+func bad() -> Int { return read(std.Vector(String)()); }" "Argument type mismatch")
+reject("specialize Numbers = std.Vector(Int);
+func read(v: std.Vector(Int)) -> Int { return v.size(); }
+func bad() -> Int { return read(makeNumbers()); }" "Argument type mismatch")
+
+# Nested instances retain the package of a nominal leaf, including through ELP.
+set(nested "${root}/nested-identity")
+file(MAKE_DIRECTORY "${nested}/app" "${nested}/client" "${nested}/shadow")
+file(WRITE "${nested}/.elite-root" "")
+file(WRITE "${nested}/model.e" "struct Item { let value: Int; }")
+file(WRITE "${nested}/rows.e" [=[
+import model;
+func read(v: std.Vector(std.Vector(model.Item))) -> Int {
+    let row = v.getOr(0, std.Vector(model.Item)());
+    return row.getOr(0, model.Item(0)).value;
+}
+]=])
+file(WRITE "${nested}/app/main.e" [=[
+import rows;
+import model;
+func main() -> Int {
+    let row = std.Vector(model.Item)();
+    row.push(model.Item(42));
+    let matrix = std.Vector(std.Vector(model.Item))();
+    matrix.push(row);
+    return rows.read(matrix);
+}
+]=])
+run("${nested}/app/main.e" 42 "")
+execute_process(COMMAND "${ELITE}" --lib "${nested}/rows.e" -o "${nested}/client/rows.elp"
+    COMMAND_ERROR_IS_FATAL ANY)
+file(COPY "${nested}/app/main.e" DESTINATION "${nested}/client")
+file(COPY "${nested}/app/main.e" DESTINATION "${nested}/shadow")
+run("${nested}/client/main.e" 42 "")
+file(COPY "${nested}/model.e" DESTINATION "${nested}/shadow")
+execute_process(COMMAND "${ELITE}" --check "${nested}/shadow/main.e"
+    RESULT_VARIABLE status ERROR_VARIABLE errors)
+if(NOT status STREQUAL "1" OR NOT errors MATCHES "Argument type mismatch")
+    message(FATAL_ERROR "A shadowed model.Item must remain distinct. Got ${status} ${errors}")
+endif()
