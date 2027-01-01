@@ -4,6 +4,7 @@
 @private func elite_fs_size(path: String, code: *Int) -> Int64;
 @private func elite_fs_change(op: Int, a: String, b: String) -> Int;
 @private func elite_fs_list(path: String, count: *Int, code: *Int) -> *Void;
+@private func elite_fs_walk(path: String, count: *Int, code: *Int) -> *Void;
 @private func elite_fs_entry(handle: *Void, index: Int) -> String;
 @private func elite_fs_release(handle: *Void) -> Void;
 
@@ -70,6 +71,15 @@ func listDirectory(path: String) -> Directory {
     let count = 0;
     let code = 0;
     let handle = elite_fs_list(path, &count, &code);
+    return Directory(new DirectoryState(1, handle), code == 0, code, count);
+}
+
+// Recursive snapshot of relative paths under path, sorted by byte order.
+// Directory symbolic links are listed and not followed.
+func walkDirectory(path: String) -> Directory {
+    let count = 0;
+    let code = 0;
+    let handle = elite_fs_walk(path, &count, &code);
     return Directory(new DirectoryState(1, handle), code == 0, code, count);
 }
 

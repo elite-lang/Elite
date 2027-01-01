@@ -179,6 +179,7 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                 }
             } else if (op == "parameter") { v = args.getOr(inst.left, -1007); }
             else if (op == "int" || op == "bool" || op == "string") { v = inst.left; }
+            else if (op == "null") { v = -1; }
             else if (op == "Length") { v = len(program.literals.getOr(x, "")); }
             else if (op == "ByteAt") {
                 let text = program.literals.getOr(x, "");
@@ -253,6 +254,7 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
         if (term.op == "trap") { return -1008; }
         if (term.op == "return") {
             while (memory.size() > frame) { memory.removeAt(memory.size() - 1); }
+            if (term.operand < 0) { return 0; }
             return result;
         }
         pred = block;

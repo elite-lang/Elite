@@ -170,73 +170,92 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     return directCall(b, id, op, ty, decl, params);
 }
 
-// Preserve source order in the operands. Named arguments additionally
-// record the destination index, for permutation after evaluation.
+// Source lowering recovers evaluation order from the argument expression IDs.
+// A no-op cast or empty block can return the inner value directly. Keep the
+// outer site without changing the source of a nested call.
+@private func callOperand(b: Builder, site: Int, expected: Int) -> Int {
+    let arg = 0;
+    if (expected == 0) { arg = expression(b, site); }
+    else { arg = operand(b, site, expected); }
+    if (arg == 0) { return 0; }
+    let value = valueAt(b.m, arg);
+    if (value.source == site) { return arg; }
+    let items = makeIRIds();
+    items.push(arg);
+    return emit(b, site, "valueBlock", value.ty, 0, items);
+}
+
 @private func directCall(b: Builder, id: Int, op: String, ty: Int, decl: Int, params: IRFields) -> Int {
     let t = b.a.tree;
-    let args = makeIRIds();
-    let used = makeAssigned();
+    let node = astNode(t, id);
+    let actuals = makeIRIds();
     let callee = childOf(t, id, "callee");
     if (op == "call" && kindOf(t, callee) == "MemberExpr" &&
         b.a.bindings.getOr(childOf(t, callee, "member"), 0) == decl) {
-        let first = params.getOr(0, IRField(0, "", 0));
-        let receiver = operand(b, childOf(t, callee, "object"), first.ty);
-        if (receiver == 0 || !args.push(receiver)) { return 0; }
-        used.add(0);
+        actuals.push(childOf(t, callee, "object"));
     }
-    let node = astNode(t, id);
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
-        if (item.field != "arguments") { continue; }
-        let index = args.size();
-        let input = item.child;
-        if (kindOf(t, input) == "NamedArg") {
-            let name = textOf(t, input, "name");
-            input = childOf(t, input, "value");
-            index = 0;
-            while (index < params.size()) {
-                let field = params.getOr(index, IRField(0, "", 0));
-                if (field.name == name) { break; }
-                index++;
+        if (item.field == "arguments") { actuals.push(item.child); }
+    }
+    if (op == "call" && hasModifier(t, decl, "$variadic")) {
+        let args = makeIRIds();
+        for (let i = 0; i < actuals.size(); i++) {
+            let actual = actuals.getOr(i, 0);
+            if (kindOf(t, actual) == "NamedArg") { actual = childOf(t, actual, "value"); }
+            let param = params.getOr(i, IRField(0, "", 0));
+            if (param.ty == 0) {
+                if (kindOf(t, actual) == "FloatLiteral") {
+                    let index = b.m.strings.size();
+                    if (!b.m.strings.push(textOf(t, actual, "spelling"))) { return fail(b, actual, "Missing float"); }
+                    args.push(emit(b, actual, "double", resolveType(b.m, b.a, actual, "Float"), 0, makeIRIds(), 0, Int64(index)));
+                } else { args.push(callOperand(b, actual, 0)); }
+            } else {
+                let arg = callOperand(b, actual, param.ty);
+                if (arg == 0 || !args.push(arg)) { return 0; }
             }
-            if (index == params.size()) { return fail(b, id, "Unknown argument: " + name); }
         }
+        if (args.size() < params.size()) { return fail(b, id, "Typed IR requires all arguments"); }
+        return emit(b, id, op, ty, decl, args);
+    }
+    let filled = makeIRIds();
+    for (let i = 0; i < params.size(); i++) { filled.push(0); }
+    let named = false;
+    let positional = 0;
+    for (let i = 0; i < actuals.size(); i++) {
+        let actual = actuals.getOr(i, 0);
+        let value = actual;
+        let index = positional;
+        if (kindOf(t, actual) == "NamedArg") {
+            named = true;
+            value = childOf(t, actual, "value");
+            index = -1;
+            let label = textOf(t, actual, "name");
+            for (let j = 0; j < params.size(); j++) {
+                if (params.getOr(j, IRField(0, "", 0)).name == label) { index = j; break; }
+            }
+            if (index < 0) { return fail(b, actual, "Unknown argument: " + label); }
+        } else if (named) { return fail(b, actual, "Positional argument after named argument"); }
+        else { positional++; }
+        if (index >= params.size()) { return fail(b, id, "Too many arguments"); }
+        if (filled.getOr(index, 0) != 0) { return fail(b, actual, "Duplicate argument"); }
         let param = params.getOr(index, IRField(0, "", 0));
-        if (param.ty == 0 && op == "call" && hasModifier(t, decl, "$variadic")) {
-            let actual = item.child;
-            if (kindOf(t, actual) == "FloatLiteral") {
-                let index = b.m.strings.size();
-                if (!b.m.strings.push(textOf(t, actual, "spelling"))) { return fail(b, actual, "Missing float"); }
-                args.push(emit(b, actual, "double", resolveType(b.m, b.a, actual, "Float"), 0, makeIRIds(), 0, Int64(index)));
-            } else { args.push(expression(b, actual)); }
-            continue;
-        }
-        if (param.ty == 0) { return fail(b, id, "Too many arguments"); }
-        if (!used.add(index)) { return fail(b, id, "Duplicate argument: " + param.name); }
-        let arg = operand(b, input, param.ty);
-        if (arg == 0) { return 0; }
-        if (index != args.size()) {
-            let value = makeIRIds();
-            value.push(arg);
-            arg = emit(b, input, "argument", param.ty, index, value);
+        let arg = callOperand(b, value, param.ty);
+        if (arg == 0 || !filled.set(index, arg)) { return 0; }
+    }
+    let args = makeIRIds();
+    for (let i = 0; i < params.size(); i++) {
+        let arg = filled.getOr(i, 0);
+        if (arg == 0) {
+            let param = params.getOr(i, IRField(0, "", 0));
+            let key = "defaultValue";
+            if (op == "construct") { key = "initializer"; }
+            let fallback = childOf(t, param.decl, key);
+            if (fallback == 0) { return fail(b, id, "Typed IR requires all arguments"); }
+            arg = callOperand(b, fallback, param.ty);
+            if (arg == 0) { return 0; }
         }
         if (!args.push(arg)) { return 0; }
-    }
-    for (let i = 0; i < params.size(); i++) {
-        if (used.contains(i)) { continue; }
-        let param = params.getOr(i, IRField(0, "", 0));
-        let key = "initializer";
-        if (op == "call") { key = "defaultValue"; }
-        let init = childOf(t, param.decl, key);
-        if (init == 0) { return fail(b, id, "Missing argument: " + param.name); }
-        let arg = operand(b, init, param.ty);
-        if (arg == 0) { return 0; }
-        if (i != args.size()) {
-            let value = makeIRIds();
-            value.push(arg);
-            arg = emit(b, init, "argument", param.ty, i, value);
-        }
-        args.push(arg);
     }
     return emit(b, id, op, ty, decl, args);
 }
@@ -744,11 +763,11 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     if (kind == "UnaryExpr") {
         let op = textOf(t, id, "op");
         let input = childOf(t, id, "operand");
+        if (op == "++" || op == "--") { return update(b, id, false); }
         if (kindOf(t, binding) == "FunctionDecl") {
             args.push(expression(b, input));
             return emit(b, id, "call", ty, binding, args);
         }
-        if (op == "++" || op == "--") { return update(b, id, false); }
         if (op == "!" || op == "-" || op == "+" || op == "~") {
             let x = expression(b, input);
             if (x == 0 || !args.push(x)) { return 0; }
@@ -770,10 +789,14 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         if (!b.m.strings.push(textOf(t, id, "value"))) { return fail(b, id, "Cannot allocate string"); }
         return emit(b, id, "string", ty, 0, args, 0, Int64(index));
     }
-    if (kind == "NullLiteral") { return emit(b, id, "null", ty, 0, args); }
     if (kind == "IntLiteral" || kind == "BoolLiteral") {
         let v = astGet(t, id, "value");
         return emit(b, id, "literal", ty, 0, args, 0, v.number);
+    }
+    if (kind == "NullLiteral") {
+        let pointer = typeAt(b.m, ty);
+        if (pointer.kind != "ptr" && pointer.kind != "constptr") { return fail(b, id, "Expected pointer type"); }
+        return emit(b, id, "null", ty, 0, args);
     }
     if (kind == "BinaryExpr") {
         let left = childOf(t, id, "left");
@@ -918,7 +941,7 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     }
     if (kind == "IfStmt" || kind == "WhileStmt" || kind == "ForStmt" || kind == "DoWhileStmt" || kind == "DoUntilStmt") {
         if (kind == "ForStmt") { args.push(statement(b, fn, childOf(t, id, "init"))); }
-        args.push(expression(b, childOf(t, id, "condition")));
+        if (kind != "DoWhileStmt" && kind != "DoUntilStmt") { args.push(expression(b, childOf(t, id, "condition"))); }
         if (kind == "IfStmt") {
             args.push(statement(b, fn, childOf(t, id, "thenBranch")));
             let other = childOf(t, id, "elseBranch");
@@ -926,6 +949,7 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         } else {
             args.push(statement(b, fn, childOf(t, id, "body")));
             if (kind == "ForStmt") { args.push(expression(b, childOf(t, id, "step"))); }
+            if (kind == "DoWhileStmt" || kind == "DoUntilStmt") { args.push(expression(b, childOf(t, id, "condition"))); }
         }
         return emit(b, id, kind, resolveType(b.m, b.a, id, "Void"), 0, args);
     }

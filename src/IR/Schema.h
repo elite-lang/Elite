@@ -1,6 +1,7 @@
 #pragma once
 #include "Extension.h"
 #include "Traversal.h"
+#include <optional>
 #include <string_view>
 #include <span>
 
@@ -15,6 +16,10 @@ enum class NodeKind {
 
 NodeKind kindOf(const IRNode&);
 std::string_view nodeName(NodeKind);
+std::size_t kindCount();
+NodeKind kindAt(std::size_t index);
+std::optional<NodeKind> findKind(std::string_view name);
+std::span<const std::string_view> fieldsOf(NodeKind kind);
 
 // Exact dispatch also works for inherited nodes such as ForStmt and WhileStmt.
 // A visitor can overload operator() and provide a common IRNode fallback.

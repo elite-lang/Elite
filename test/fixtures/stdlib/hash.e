@@ -26,6 +26,11 @@ func main() -> Int {
         if (m.contains(Key(i)) != (i % 2 == 1)) { return 7; }
     }
     if (m.getOr(Key(7), 0) != 42 || m.getOr(Key(0), -1) != -1) { return 8; }
+    let found = false;
+    for (let i = 0; i < m.size(); i++) {
+        if (m.keyOr(i, Key(-1)).id == 7 && m.valueOr(i, -1) == 42) { found = true; }
+    }
+    if (!found || m.valueOr(-1, 0) != 0 || m.valueOr(m.size(), 0) != 0) { return 14; }
     m.clear();
     if (alias.size() != 0 || !m.put(Key(0), 1)) { return 9; }
 

@@ -180,6 +180,37 @@ func main() -> Int {
 }
 ]=])
 
+check(catalog [=[
+func main() -> Int {
+    let tree = quote { func compute() -> Int { return 40 + 2; } };
+    let decl = tree.child("statements", 0);
+    if (syntaxHasKind("Elite.FunctionDecl") &&
+        syntaxFieldCount("Elite.FunctionDecl") == 5 &&
+        syntaxFieldName("Elite.FunctionDecl", 0) == "name" &&
+        syntaxFieldType("Elite.FunctionDecl", "name") == "child" &&
+        syntaxFieldCard("Elite.FunctionDecl", "name") == "one" &&
+        syntaxFieldTarget("Elite.FunctionDecl", "name") == "Elite.Identifier" &&
+        syntaxFieldMatch("Elite.FunctionDecl", "name") == "exactKind" &&
+        syntaxFieldCard("Elite.FunctionDecl", "body") == "optional" &&
+        decl.fieldCard("body") == "optional" &&
+        decl.fieldTarget("name") == "Elite.Identifier" &&
+        decl.fieldMatch("name") == "exactKind" &&
+        irHasKind("FunctionDecl") &&
+        irFieldCount("FunctionDecl") == 5 &&
+        irFieldName("FunctionDecl", 0) == "function" &&
+        irFieldName("FunctionDecl", 2) == "body" &&
+        syntaxKind(0) == "Elite.Identifier" &&
+        irKind(0) == "Module" &&
+        syntaxKindCount() > 0 &&
+        irKindCount() > 0) {
+        return 42;
+    }
+    return 0;
+}
+]=])
+
+reject([=[return syntaxFieldCount("Elite.Missing");]=] "Unknown kind")
+
 check(declaration [=[
 func main() -> Int {
     let a = quote { let x: Int; };

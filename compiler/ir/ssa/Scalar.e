@@ -83,7 +83,7 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         let ref = emitValue(f, binaryValue(block, op, ty, base, e.arg), e.at);
         return ref >= 0 && s.stack.push(ref);
     }
-    if (e.op == "Load" || e.op == "Store") {
+    if (e.op == "Load" || startsWith(e.op, "Load*") || e.op == "Store") {
         let ptr = popValue(s);
         if (ptr < 0) { return false; }
         if (e.op == "Store") {
@@ -91,9 +91,8 @@ struct State { let locals: Registers; let stack: FlowQueue; }
             return input >= 0 && emitValue(f, binaryValue(block, "Store", "Void", ptr, input), e.at) >= 0;
         }
         let ty = "Int";
-        if (valueType(f, ptr) == "*B") { ty = "Bool"; }
-        if (valueType(f, ptr) == "*PI") { ty = "*I"; }
-        if (valueType(f, ptr) == "*PB") { ty = "*B"; }
+        if (startsWith(e.op, "Load*")) { ty = e.op[4:len(e.op)]; }
+        else if (valueType(f, ptr) == "*B") { ty = "Bool"; }
         let result = emitValue(f, binaryValue(block, "Load", ty, ptr, -1), e.at);
         return result >= 0 && s.stack.push(result);
     }
@@ -147,8 +146,6 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         inst = binaryValue(block, "int64", "Int64", e.arg, e.high);
     } else if (e.op == "double") {
         inst = binaryValue(block, "double", "Float", e.arg, -1);
-    } else if (startsWith(e.op, "null*")) {
-        inst = binaryValue(block, "Null", e.op[4:len(e.op)], -1, -1);
     } else if (e.op == "Truncate") {
         inst = binaryValue(block, "Truncate", "Int", popValue(s), -1);
     } else if (e.op == "Extend") {
@@ -182,6 +179,8 @@ struct State { let locals: Registers; let stack: FlowQueue; }
     } else if (e.op == "bool") {
         if (e.arg != 0 && e.arg != 1) { return false; }
         inst = boolValue(block, e.arg == 1);
+    } else if (startsWith(e.op, "null") && len(e.op) > 4) {
+        inst = binaryValue(block, "null", e.op[4:len(e.op)], -1, -1);
     } else if (unaryScalarType(e.op) != "") {
         let operand = popValue(s);
         if (operand < 0) { return false; }
@@ -308,6 +307,24 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
     return op == "While" || op == "DoWhile" || op == "DoUntil";
 }
 
+// After a return, break or continue, later events in the same region are
+// unreachable. Nested if and loop markers stay inside that dead span.
+@private func skipDead(events: Events, start: Int) -> Int {
+    let nest = 0;
+    let i = start;
+    while (i < events.size()) {
+        let e = events.getOr(i, missing());
+        if (nest == 0 && (e.op == "else" || e.op == "end" || e.op == "body" || e.op == "step" ||
+            e.op == "back" || e.op == "fallthrough" || e.op == "finish")) {
+            return i;
+        }
+        if (e.op == "if" || startsLoop(e.op)) { nest++; }
+        if ((e.op == "end" || e.op == "back") && nest > 0) { nest = nest - 1; }
+        i++;
+    }
+    return i;
+}
+
 // Reserve loop-carried definitions before lowering the header. A loop whose
 // body always transfers out has only the entry operand and no artificial latch.
 @private func loopFlow(f: ScalarFlow, events: Events, i: Int, block: Int, s: State, depth: Int) -> Exit {
@@ -405,7 +422,10 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
             continue;
         }
         if (e.op == "finish") { i++; continue; }
-        if (block < 0) { return failure(); }
+        if (block < 0) {
+            i = skipDead(events, i);
+            continue;
+        }
         if (startsLoop(e.op)) {
             let loopExit = loopFlow(f, events, i, block, s, depth);
             if (loopExit.next < 0) { return failure(); }
@@ -441,7 +461,7 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
             let inst = Instruction(block, op, kind, target, -1, makePhiInputs(), args);
             let value = emitValue(f, inst, call.at);
             let width = tupleWidth(kind);
-            if (value < 0 || (width == 0 && !s.stack.push(value))) { return failure(); }
+            if (value < 0 || (kind != "Void" && width == 0 && !s.stack.push(value))) { return failure(); }
             for (let j = 0; j < width; j++) {
                 let field = extractValue(block, tupleElement(kind, j), value, j);
                 let part = emitValue(f, field, call.at);
@@ -463,7 +483,8 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
             let result = events.getOr(0, missing()).op;
             let width = tupleWidth(result);
             let id = -1;
-            if (width == 0) { id = popValue(s); }
+            if (result == "Void") { id = -1; }
+            else if (width == 0) { id = popValue(s); }
             else {
                 if (s.stack.size() != width) { return failure(); }
                 let fields = makeCallArguments();
@@ -473,7 +494,7 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
                 while (s.stack.size() > 0) { popValue(s); }
                 id = emitValue(f, packValue(block, result, fields), e.at);
             }
-            if (id < 0 || s.stack.size() != 0 || !f.blocks.set(block, returnValueId(id))) { return failure(); }
+            if ((result != "Void" && id < 0) || s.stack.size() != 0 || !f.blocks.set(block, returnValueId(id))) { return failure(); }
             block = -1;
         } else if (!emitEvent(f, s, block, e)) { return failure(); }
         i++;
@@ -484,8 +505,14 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
 @private func lowerBody(events: Events, f: ScalarFlow, signatures: Signatures, literalCount: Int = 0, linked: Bool = false) -> FlowCheck {
     let state = State(makeRegisters(), makeFlowQueue());
     let exit = region(f, events, 1, newBlock(f), state, 0, targets(-1));
-    if (exit.block != -1 || exit.next != events.size()) {
+    if (exit.next != events.size()) {
         return FlowCheck(false, exit.block, -1, "invalid scalar control flow", 0);
+    }
+    if (exit.block >= 0) {
+        if (events.getOr(0, missing()).op != "Void" || state.stack.size() != 0 ||
+            !f.blocks.set(exit.block, returnValueId(-1))) {
+            return FlowCheck(false, exit.block, -1, "invalid scalar control flow", 0);
+        }
     }
     if (linked) { return verifySSAStructure(f.blocks, f.code, events.getOr(0, missing()).op, signatures, literalCount); }
     return verifyLinkedSSA(f.blocks, f.code, events.getOr(0, missing()).op, signatures, literalCount);

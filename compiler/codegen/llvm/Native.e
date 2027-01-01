@@ -20,6 +20,7 @@ struct Backend {
 
 @private func scalarType(ctx: *Void, kind: String) -> *Void {
     if (startsWith(kind, "*")) { return LLVMPointerTypeInContext(ctx, 0); }
+    if (kind == "Void") { return LLVMVoidTypeInContext(ctx); }
     if (kind == "Bool") { return LLVMInt1TypeInContext(ctx); }
     let width = tupleWidth(kind);
     if (width == 0) { return LLVMInt32TypeInContext(ctx); }
@@ -54,6 +55,7 @@ struct Backend {
     if (op == "int" || op == "bool") {
         return LLVMConstInt(scalarType(e.ctx, inst.kind), Int64(inst.left), 0);
     }
+    if (op == "null") { return LLVMConstNull(LLVMPointerTypeInContext(e.ctx, 0)); }
     if (op == "phi") { return LLVMBuildPhi(b, scalarType(e.ctx, inst.kind), ""); }
     if (op == "Pack") {
         let record = LLVMGetUndef(scalarType(e.ctx, inst.kind));
@@ -112,13 +114,16 @@ struct Backend {
     if (op == "BitXor") { return LLVMBuildXor(b, x, y, ""); }
     if (op == "ShiftLeft") { return LLVMBuildShl(b, x, y, ""); }
     if (op == "ShiftRight") { return LLVMBuildAShr(b, x, y, ""); }
-    // LLVMIntPredicate uses signed ordering for Int.
+    // LLVMIntPredicate 34..37 compare addresses unsigned, 38..41 compare Int signed.
+    let operand = f.code.getOr(inst.left, intValue(-1, 0));
+    let order = 38;
+    if (addressType(operand.kind)) { order = 34; }
     if (op == "Equal") { return LLVMBuildICmp(b, 32, x, y, ""); }
     if (op == "NotEqual") { return LLVMBuildICmp(b, 33, x, y, ""); }
-    if (op == "Greater") { return LLVMBuildICmp(b, 38, x, y, ""); }
-    if (op == "GreaterEqual") { return LLVMBuildICmp(b, 39, x, y, ""); }
-    if (op == "Less") { return LLVMBuildICmp(b, 40, x, y, ""); }
-    if (op == "LessEqual") { return LLVMBuildICmp(b, 41, x, y, ""); }
+    if (op == "Greater") { return LLVMBuildICmp(b, order, x, y, ""); }
+    if (op == "GreaterEqual") { return LLVMBuildICmp(b, order + 1, x, y, ""); }
+    if (op == "Less") { return LLVMBuildICmp(b, order + 2, x, y, ""); }
+    if (op == "LessEqual") { return LLVMBuildICmp(b, order + 3, x, y, ""); }
     return null;
 }
 
@@ -157,7 +162,10 @@ struct Backend {
     for (let i = 0; i < f.blocks.size(); i++) {
         LLVMPositionBuilderAtEnd(e.builder, blocks[i].value);
         let t = f.blocks.getOr(i, jump(noStore(), -1));
-        if (t.op == "return") { LLVMBuildRet(e.builder, values[t.operand].value); }
+        if (t.op == "return") {
+            if (t.operand < 0) { LLVMBuildRetVoid(e.builder); }
+            else { LLVMBuildRet(e.builder, values[t.operand].value); }
+        }
         else if (t.op == "jump") { LLVMBuildBr(e.builder, blocks[t.first].value); }
         else { LLVMBuildCondBr(e.builder, values[t.operand].value, blocks[t.first].value, blocks[t.second].value); }
     }
@@ -184,8 +192,7 @@ struct ScalarOptions {
         }
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
-            if (inst.kind == "*PI" || inst.kind == "*PB" || inst.op == "Null") { return true; }
-            if (scalarFunctionPointer(inst.kind) || inst.kind == "String" || inst.kind == "Int64" || inst.kind == "Float" || inst.op == "Strings") { return true; }
+            if (scalarFunctionPointer(inst.kind) || inst.kind == "String" || inst.kind == "Int64" || inst.kind == "Float" || inst.kind == "Void" || inst.kind == "*P" || inst.op == "Strings" || inst.op == "null") { return true; }
         }
     }
     return false;

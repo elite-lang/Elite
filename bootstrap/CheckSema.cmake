@@ -141,7 +141,7 @@ endif()
 if(STANDARD_ONLY)
     # Embedded declarations should work without a stdlib source directory in cwd.
     compare("import std.math; func f()->Int {return min(1,2);}" ok)
-    compare("import std.math; func f()->Int {return min(true,2);}" "Argument type mismatch" "Argument type mismatch|No matching overload")
+    compare("import std.math; func f()->Int {return min(true,2);}" "No matching overload" "No matching overload")
     compare("import std.io; func f()->Bool{return println(\"ok\");}" ok)
     compare("import std.io; func f()->Int{return fclose(null);}" "Unknown function: fclose")
     compare("import std.strings; func f()->Bool{return startsWith(\"abc\",\"a\");}" ok)

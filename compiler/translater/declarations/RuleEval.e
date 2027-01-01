@@ -2,6 +2,7 @@ import compiler.translater.declarations.Reflection;
 import compiler.translater.declarations.MetaLayout;
 import std.strings;
 import compiler.ast.Tree;
+import compiler.ast.Catalog;
 import compiler.ir.typed.Model;
 import compiler.translater.declarations.Scope;
 import compiler.typesystem.types.Types;
@@ -143,6 +144,17 @@ struct RuleFrame {
         return factoryResult(inner, selected);
     }
     let arg = childOf(t, id, "arguments");
+    if (selected == 0 && catalogResult(name) != "") {
+        let query = makeCatalogArgs();
+        for (let i = 0; i < count; i++) {
+            let value = expression(f, astGet(t, id, "arguments", i).child);
+            if (value.kind == "error") { return value; }
+            query.push(CatalogArg(value.kind, value.text, value.number));
+        }
+        let result = catalogQuery(name, query);
+        if (result.error != "") { return invalid(f, id, result.error); }
+        return RuleValue(result.kind, result.text, result.number);
+    }
     if (name == "fields" && count == 0) { return describeFields(f.scope, id, ""); }
     if (name == "typeOf" && count == 1 && a.types.contains(arg)) {
         return RuleValue("Type", a.types.getOr(arg, ""), 0);

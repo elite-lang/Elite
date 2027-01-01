@@ -533,6 +533,93 @@ func main() -> Int {
 }
 ]=] 42 "[*]I = DirectCall" "Bool = phi")
 
+compare([=[
+func main() -> Int {
+    let n = 0;
+    do { n++; } while (n < 6);
+    do { n++; } until (n >= 7);
+    return n * 6;
+}
+]=] 42 "Int = phi" "branch")
+
+compare([=[
+func first(flag: Bool) -> Int {
+    do { return 42; } while (flag);
+}
+func main() -> Int { return first(false); }
+]=] 42)
+
+compare([=[
+func isNull(p: *Int) -> Bool { return p == null; }
+func main() -> Int {
+    let p: *Int = null;
+    let n = 42;
+    if (isNull(p) && !isNull(&n) && null != &n) { return 42; }
+    return 0;
+}
+]=] 42 "[*]I = null")
+
+compare([=[
+func pick(a: Int, b: Int = 1) -> Int { return a + b; }
+func pick(a: Bool) -> Int { return 6; }
+func tick(p: *Int) -> Int { *p = *p + 1; return *p; }
+func sub(a: Int, b: Int) -> Int { return a - b; }
+func main() -> Int {
+    let n = 0;
+    let d = sub(b: tick(&n), a: tick(&n));
+    if (n != 2 || d != 1) { return 0; }
+    return pick(true) + pick(b: 2, a: 30) + pick(3);
+}
+]=] 42)
+
+compare([=[
+func bump(p: *Int) -> Void { *p = *p + 1; }
+func clear(p: *Int) -> Void { *p = 0; return; }
+func main() -> Int {
+    let n = 41;
+    bump(&n);
+    return n;
+}
+]=] 42 "Void = DirectCall" "-> Void")
+
+compare([=[
+struct Box { let x: Int; }
+operator +(a: Box, b: Box) -> Box { return Box(a.x + b.x); }
+operator -(a: Box) -> Box { return Box(-a.x); }
+operator -(a: Box, b: Int) -> Box { return Box(a.x - b); }
+operator ==(a: Box, b: Box) -> Bool { return a.x == b.x; }
+func main() -> Int {
+    let c = -Box(2) + Box(45) - 1;
+    if (c == Box(42)) { return c.x; }
+    return 0;
+}
+]=] 42)
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func tick(p: *Int) -> Int { *p = *p + 1; return *p; }
+func main() -> Int {
+    let n = 0;
+    let pair = Pair(y: tick(&n), x: tick(&n));
+    if (n == 2 && pair.x == 2 && pair.y == 1) { return pair.x + pair.y + 39; }
+    return 0;
+}
+]=] 42)
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func write(p: *Int) -> Void { *p = 40; }
+func read(p: *const Int) -> Int { return *p; }
+func main() -> Int {
+    let a = Pair(0, 2);
+    let p = &a;
+    write(&p.x);
+    let q = &a.y;
+    let pp = &q;
+    return read(&a.x) + **pp;
+}
+]=] 42 "[*]P = Alloca" "[*]I = Load")
+
 reject([=[
 func leak() -> *Int {
     let x = 42;

@@ -1,4 +1,4 @@
-import library.compiler.ir;
+import compiler.ir;
 
 func score(x: Int, y: Int) -> Int {
     let sum = x + y;

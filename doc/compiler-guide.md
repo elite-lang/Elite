@@ -126,7 +126,8 @@ build/bin/elite-jit sum.ll
 echo $?  # 42
 ```
 
-A package directory loads all its direct `.e` files. A single file loads only
+A package directory loads all its direct `.e` files. A directory with only
+nested folders is a namespace and does not match. A single file loads only
 that file plus its imports. Imports search the importing file’s directory and the entry package’s parent.
 The nearest ancestor directory containing a regular `.elite-root` file marks the
 project boundary. In a marked project the compiler also searches the project
@@ -156,24 +157,27 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 
 | Module | Operations |
 | --- | --- |
-| `std.math` | Integer min, max, clamp, absolute value and GCD |
-| `std.strings` | Borrowed StringView, reusable StringBuilder, ASCII trim, search and integer conversion |
+| `std.math` | Integer and Float min, max, clamp and absolute value, integer GCD, Float parse and round-trip formatting |
+| `std.strings` | Borrowed StringView, reusable StringBuilder, ASCII classification, search, split, join, replace, escape, and integer conversion |
+| `std.utf8` | UTF-8 validity, code-point count, and decoding from a byte offset |
+| `std.bytes` | Shared `Bytes` buffers that store NUL and 255, with indexed access, append, copy and clone |
 | `std.vector` | Growable IntVector with indexed updates, insertion, removal and sorting |
 | `std.map` | StringMap with String keys and Int values, linear lookup |
-| `std.fs` | Path operations, canonical root checks, file metadata, sorted directory snapshots and file operations |
-| `std.io` | Console output, stderr, whole files, lines, text chunks and bytes |
+| `std.fs` | Path operations, canonical root checks, file metadata, sorted one-level and recursive directory snapshots, and file operations |
+| `std.io` | Console output, stderr, whole files, lines, text chunks, raw bytes, seek/tell and host error codes |
 | `std.records` | Generic ValueResult and ValuePair records with constructor inference |
 | `std.bitset` | Fixed-width bit sets with membership, population count, union and intersection |
 | `std.hash` | Hash and equality functions for Int, Bool and String keys |
 | `std.memory` | ArenaId and generation checks for typed arenas |
 | `std.errors` | Error codes and messages with immutable context via `withContext` |
-| `std.process` | User arguments through `argCount()` and zero-based `argument(i)` |
+| `std.process` | User arguments, environment lookup, and argv-style process spawn with exit status |
+| `std.time` | Unix timestamps in seconds and milliseconds, plus a monotonic millisecond clock |
 
 Run `build/bin/elite --run examples/stdlib/sources.e -- library/std/modules` to forward arguments after the separator. Native executables built with `--build` accept arguments directly through the Linux linker wrapper for main. Both omit the executable name. Check `.ok` to distinguish an empty argument from an invalid index. Standalone JIT hosts default to zero arguments.
 
-Use `eprint` or `eprintln` for flushed diagnostics. A positive `file.readChunk(limit)` byte limit can split UTF-8 characters. A final short chunk succeeds before the next call reports EOF. Embedded NUL is an error and may consume input.
+Use `eprint` or `eprintln` for flushed diagnostics. A positive `file.readChunk(limit)` byte limit can split UTF-8 characters. A final short chunk succeeds before the next call reports EOF. Embedded NUL is an error and may consume input. Keep binary payloads in `Bytes` and use `readBytes`, `writeBytes`, `readFileBytes` and `writeFileBytes`. `seek` origin `0`, `1` and `2` mean start, current and end.
 
-Copies of a container or file share its state. The last owner releases it automatically. Check `.ok` before reading `.value` or `.text`. For line input, `.eof` distinguishes end of input from an error. Use byte operations for embedded NULs. Returned strings share the runtime intern pool for the process lifetime. Link native objects with a C++ linker and `build/lib/libruntime.a`. See the [API reference in Chinese](standard-library.md).
+Copies of a container, file or `Bytes` buffer share its state. The last owner releases it automatically. Check `.ok` before reading `.value` or `.text`. For line input, `.eof` distinguishes end of input from an error. Text results and files also expose a host `code` and byte `position`. Use `Bytes` for embedded NULs. Returned strings share the runtime intern pool for the process lifetime. Link native objects with a C++ linker and `build/lib/libruntime.a`. See the [API reference in Chinese](standard-library.md).
 
 Run [examples/stdlib/sources.e](../examples/stdlib/sources.e) from the checkout root to scan the standard library. StringView operations use byte offsets and borrow immutable input. Bind the view to a local before calling its methods. A StringBuilder is shared on assignment, while `clone()` creates independent storage and `toString()` interns an immutable snapshot. Filesystem results expose `ok` and a host error `code`. `resolveWithin` compares canonical path components but cannot prevent a later symlink swap.
 
@@ -315,8 +319,10 @@ from `std.bitset` with `specialize Pending = std.Deque(Int);`. Bit set size
 is the width. Count reports the number of members. Deque uses a ring buffer.
 Read with `frontOr` or `backOr` before popping. Pop returns a success flag.
 
-Named Vector specializations provide `reverse`, `findIf`, `countIf`, `sortBy`,
-`lowerBound` and `upperBound`. The in-place heap sort is unstable. Use the same
+Named Vector specializations provide `pop`, `frontOr`, `backOr`, `reverse`,
+`findIf`, `countIf`, `eraseIf`, `sortBy`, `lowerBound` and `upperBound`.
+`pop` returns a success flag. `eraseIf` removes matching elements and returns
+the removed count. The in-place heap sort is unstable. Use the same
 strict weak ordering for sorting and binary searches. Callbacks must leave
 the vector unchanged. See the [algorithm tests](../test/fixtures/stdlib/algorithms.e).
 
@@ -325,8 +331,9 @@ the vector unchanged. See the [algorithm tests](../test/fixtures/stdlib/algorith
 Import `std.hash` and declare `specialize Counts = std.HashMap(String, Int);`
 or `specialize Names = std.HashSet(String);`. See the [counting example](../examples/stdlib/hash.e).
 For custom keys overload `hashKey(K) -> Int` and `keysEqual(K, K) -> Bool`.
-Equal keys must hash identically. Keep keys stable while stored. Erasure moves
-the last slot into the gap. Use ordered Map and Set for sorted output.
+Equal keys must hash identically. Keep keys stable while stored. `keyOr` and
+`valueOr` read a slot by index. Erasure moves the last slot into the gap, so
+saved indexes become invalid. Use ordered Map and Set for sorted output.
 A map clone shares nested handles unless you provide a copier to `cloneWith`.
 
 #### Typed arenas
@@ -651,6 +658,8 @@ compilation and cannot inspect a definition that is still being built.
 
 Import [compiler.model](../library/compiler/README.md) to inspect a quoted
 function, its parameters and body, call arguments and binary expressions.
+The [schema example](../examples/compiler/schema.e) checks
+`Elite.FunctionDecl` and IR `FunctionDecl` through the catalog builtins.
 The [example](../examples/compiler/inspect.e) extracts an argument without
 resolving the callee. Source annotations retain their `Syntax`. Semantic
 descriptions such as `fieldAt(describeRecord(T), 0).valueType` retain the
@@ -690,6 +699,14 @@ change the binding saved by the quote.
 | `s.fieldCount`, `s.fieldName(i)` | Number of declared fields and name by zero-based index |
 | `s.hasField(key)`, `s.fieldSize(key)` | Whether the schema declares the field and how many values are present |
 | `s.fieldType(key)` | `child`, `text`, `integer` or `reference` |
+| `s.fieldCard(key)` | `one`, `optional`, `many` or `oneOrMore` |
+| `s.fieldTarget(key)`, `s.fieldMatch(key)` | Child category or kind, and `category` or `exactKind` |
+| `syntaxKindCount()`, `syntaxKind(i)` | Registered syntax kinds in schema order |
+| `syntaxFieldCount(kind)`, `syntaxFieldName(kind, i)` | Fields of a kind without constructing a node |
+| `syntaxFieldType/Card/Target/Match(kind, key)` | Schema details for one field |
+| `irKindCount()`, `irKind(i)`, `irFieldName(kind, i)` | IR constructor kinds and field names |
+
+The bootstrap compiler answers the same catalog queries from generated schema tables.
 | `s.text(key)`, `s.integer(key)` | A single String or Int64 value |
 | `s.child(key, i)` | Child in a named field |
 | `s.sortedByName(key)` | New tree with a repeated child field sorted stably by identifier spelling |

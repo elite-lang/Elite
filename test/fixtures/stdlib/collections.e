@@ -31,6 +31,7 @@ func main() -> Int {
     m.put("a", 1);
     m.put("z", 42);
     if (m.size() != 2 || m.keyOr(0, "") != "a" || m.getOr("b", -1) != -1) { return 8; }
+    if (m.valueOr(0, -1) != 1 || m.valueOr(1, -1) != 42 || m.valueOr(2, -1) != -1) { return 11; }
     let saved = m.clone();
     if (!m.erase("z") || m.erase("z") || m.contains("z")) { return 9; }
     let legacy = vector();

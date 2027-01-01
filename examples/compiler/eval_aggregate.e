@@ -1,4 +1,4 @@
-import library.compiler.evaluator;
+import compiler.evaluator;
 
 struct Scores {
     let points: [Int; 2];

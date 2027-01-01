@@ -2,7 +2,7 @@
 
 [自举驱动](../doc/design/bootstrap.md#roadmap)能枚举源码文件、定位字节区间、解析源码依赖，链接多模块 SDF3 文法并解析单个输入文件。B6 已接入部分类型推导和语义检查。标量程序可经 B8 SSA 和 LLVM C API 编译为原生程序。构建驱动本身仍需 Stage 0。
 
-[B5 AST 模块](ast/README.md)已支持内建节点构造、校验、遍历和局部改写，已通过 `--ast` 接入驱动，覆盖部分内建构造器。
+[B5 AST 模块](ast/README.md)已支持内建节点构造、校验、遍历和局部改写，已通过 `--ast` 接入驱动，覆盖部分内建构造器。编译期可用与 Stage 0 相同的 `syntaxKindCount`、`syntaxField*`、`irKindCount` 和 `irFieldName` 读取模式目录；语法节点也可查询 `fieldCard`、`fieldTarget` 和 `fieldMatch`。`irOf` 仍待接入。
 
 ## 模块边界
 
@@ -497,7 +497,7 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](translater/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int、Int64、Bool、String、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、前缀和后缀自增自减、整数和 Bool 的 match 表达式、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化和通用对象析构。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0 和 SSA 测试解释器的执行结果。可生成 LLVM IR 的程序还对照 LLVM JIT 和原生程序。
+当前支持 Int、Int64、Bool、String、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、前缀和后缀自增自减、整数和 Bool 的 match 表达式、if、while、for、do-while、do-until、break、continue、空指针、默认实参、命名实参和直接调用。支持重载、运算符重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化和通用对象析构。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0 和 SSA 测试解释器的执行结果。可生成 LLVM IR 的程序还对照 LLVM JIT 和原生程序。
 
 #### 函数值、捕获与作用域退出
 
@@ -513,7 +513,7 @@ LLVM 根据 SSA 活跃范围管理环境引用。参数借用调用方的引用�
 
 [测试解释器](../bootstrap/flowtest/Execute.e)让一次执行拥有所有环境。返回、赋值、传参和 phi 复制环境编号，环境不借用调用帧。调用返回标量时回收该帧新建的环境。返回闭包时保留到该快照为止的前缀，包含它引用的所有较早环境。长循环中的旧环境可能保留到所在帧返回。该策略只适用于入口返回标量的测试。
 
-`defer` 的表达式在注册位置绑定，不能让后续语句提前读到尚未初始化的变量。源码 SSA 支持延迟赋值和 `defer delete[]`。块正常结束和跳转时逆序执行离开作用域的动作，循环跳转保留外层动作，返回先保存结果。语义检查也允许 Void 调用，源码 SSA 尚不支持 Void 函数。
+`defer` 的表达式在注册位置绑定，不能让后续语句提前读到尚未初始化的变量。源码 SSA 支持延迟赋值和 `defer delete[]`。块正常结束和跳转时逆序执行离开作用域的动作，循环跳转保留外层动作，返回先保存结果。Void 函数可以没有返回语句；调用 Void 函数不向栈上推入结果。命名实参按源码顺序求值，再按声明顺序传入。取过地址的指针局部变量占用一个指针单元。
 
 #### 数组与下标
 
