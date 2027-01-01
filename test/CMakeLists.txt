@@ -84,6 +84,9 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckGrammar.cmake")
         set_tests_properties(BootstrapSources BootstrapDriver BootstrapSourceSpans BootstrapPackages BootstrapGrammar
             PROPERTIES LABELS "bootstrap" TIMEOUT 90)
+        add_test(NAME BootstrapFlow COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckFlow.cmake")
+        set_tests_properties(BootstrapFlow PROPERTIES LABELS "bootstrap" TIMEOUT 90)
     endif()
     if(ELITE_LLC AND ELITE_OPT AND ELITE_NM)
         add_test(NAME GenericABI COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
