@@ -9,6 +9,8 @@ echo $?
 
 | 主题 | 入口 | 预期结果 |
 | --- | --- | --- |
+| 类型计算 | [从字段类型生成矩阵](comptime/types/main.e) | 返回 42 |
+| 编译期计算 | [构造和读取定长数组](comptime/main.e) · [生成结构体和数组](comptime/records/main.e) | 各返回 42 |
 | 基础语法 | [循环求和](basics/sum.e) · [切片](basics/slices.e) · [变体](basics/variant.e) | 各返回 42 |
 | 字符串 | [拼接与字节访问](basics/strings.e) | 返回 69 |
 | 声明与模块生成 | [调用方](syntax/declarations.e) · [记录包](syntax/records) | 生成结构体、工厂函数和字段读取函数，运行返回 42 |

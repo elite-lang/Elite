@@ -342,3 +342,71 @@ elite(0 --check client/qualified_template.e)
 if(jit)
     elite(42 --run client/qualified_template.e)
 endif()
+
+# Only the archive is visible to the consumer. All array work folds in the front end.
+elite(0 --lib "${root}/examples/comptime/table.e" -o table.elp)
+configure_file("${root}/examples/comptime/main.e" "${work}/client/table_test.e" COPYONLY)
+elite(0 --emit-ir client/table_test.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "DirectCallExpr .*::@(score|buildTable)#")
+    message(FATAL_ERROR "Expected array evaluation to fold to 42: ${log}")
+endif()
+if(jit)
+    elite(42 --run client/table_test.e)
+endif()
+file(WRITE "${work}/client/table_bad.e" [=[import table;
+func read(col: Int) -> Int {
+    let a = buildTable(20);
+    return a[0, col];
+}
+func main() -> Int { return eval(read(2)); }
+]=])
+elite(1 --check client/table_bad.e)
+if(NOT log MATCHES "Compile-time evaluation: array index out of bounds")
+    message(FATAL_ERROR "Expected per-axis bounds check: ${log}")
+endif()
+
+# Fold a whole record and a projected array, but retain the runtime lookup.
+elite(0 --lib "${root}/examples/comptime/records/config.e" -o config.elp)
+configure_file("${root}/examples/comptime/records/main.e" "${work}/client/generated.e" COPYONLY)
+elite(0 --emit-ir client/generated.e)
+if(log MATCHES "DirectCallExpr [^\n]*::@makeConfig#" OR NOT log MATCHES "DirectCallExpr [^\n]*::@lookup#")
+    message(FATAL_ERROR "Incorrect staged record call: ${log}")
+endif()
+if(jit)
+    elite(42 --run client/generated.e)
+endif()
+
+# Type generators can inspect a caller-defined record and pass scalars to private helpers.
+elite(0 --lib "${root}/examples/comptime/types/shapes.e" -o shapes.elp)
+configure_file("${root}/examples/comptime/types/main.e" "${work}/client/type_test.e" COPYONLY)
+elite(0 --emit-ir client/type_test.e)
+string(FIND "${log}" "signature=elite[[Int32; 2, 2]] -> Int32" grid)
+if(grid EQUAL -1 OR log MATCHES "::@(firstField|square|matrix)#")
+    message(FATAL_ERROR "Expected only the generated type in runtime IR: ${log}")
+endif()
+if(jit)
+    elite(42 --run client/type_test.e)
+endif()
+file(WRITE "${work}/client/typed.e" [=[import shapes;
+struct Row { let valid: Bool; let item: Int; }
+let Grid = matrix(Row, 2 - 1, 2);
+func read(a: [Int; 2, 2]) -> Int { return a[1, 1]; }
+func main() -> Int {
+    let a: Grid = [[0, 0], [0, 42]];
+    return read(a);
+}
+]=])
+elite(0 --check client/typed.e)
+function(reject_type expression diagnostic)
+    file(WRITE "${work}/client/bad_type.e"
+        "import shapes; struct Row { let x: Int; } func test(n: Int) -> Int { let M = ${expression}; return 0; }")
+    elite(1 --check client/bad_type.e)
+    if(NOT log MATCHES "${diagnostic}")
+        message(FATAL_ERROR "Unexpected type generator error: ${log}")
+    endif()
+endfunction()
+reject_type("matrix(Row, 1, 2)" "Field index out of bounds")
+reject_type("matrix(Int, 0, n)" "cannot access runtime storage")
+reject_type("matrix(Int, 0, true)" "Scalar argument type mismatch")
+reject_type("arrayOf(Int, -1)" "non-negative fixed array length")
+reject_type("shapes.square(Int, 2)" "Unknown function")

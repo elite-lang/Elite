@@ -123,6 +123,19 @@ class Generator {
     llvm::Type* type(const Type& t) {
         switch (t.kind) {
         case TypeKind::Struct: return record(definition(t));
+        case TypeKind::Tuple: {
+            std::vector<llvm::Type*> fields;
+            for (auto element : static_cast<const TupleType&>(t).elements) {
+                auto field = type(*element);
+                if (!llvm::StructType::isValidElementType(field) || !field->isSized())
+                    fail(t, "invalid tuple element");
+                fields.push_back(field);
+            }
+            auto result = llvm::StructType::get(b.getContext(), fields);
+            if (module.getDataLayout().getTypeAllocSize(result).getFixedValue() > maxBytes())
+                fail(t, "tuple layout overflow");
+            return result;
+        }
         case TypeKind::Array: {
             auto* array = dynamic_cast<const ArrayType*>(&t);
             if (!array) fail(t, "invalid array type");
@@ -1185,14 +1198,15 @@ class Generator {
             const ArrayType* array = nullptr;
             if (dynamic_cast<const ConstructExpr*>(&e)) decl = &definition(e.type);
             if (dynamic_cast<const ArrayExpr*>(&e)) array = dynamic_cast<const ArrayType*>(&e.type);
-            if (!decl && !array) fail(e, "unsupported aggregate");
-            const auto count = decl ? decl->fields.size() : array->length;
+            auto tuple = dynamic_cast<const TupleExpr*>(&e) ? dynamic_cast<const TupleType*>(&e.type) : nullptr;
+            if (!decl && !array && !tuple) fail(e, "unsupported aggregate");
+            const auto count = decl ? decl->fields.size() : tuple ? tuple->elements.size() : array->length;
             if (count != aggregate->elements.size() || count > std::numeric_limits<unsigned>::max())
                 fail(e, "invalid aggregate length");
             Value* result = llvm::Constant::getNullValue(type(e.type));
             for (unsigned i = 0; i < count; ++i) {
                 auto* element = aggregate->elements[i];
-                auto* expected = decl ? &decl->fields[i]->type : &array->element;
+                auto* expected = decl ? &decl->fields[i]->type : tuple ? tuple->elements[i] : &array->element;
                 if (!element || &element->type != expected) fail(e, "invalid aggregate element");
                 result = b.CreateInsertValue(result, value(*element), {i});
             }

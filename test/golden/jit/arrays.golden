@@ -55,3 +55,15 @@ exit 1
 stderr:
 {input}: 1:1: Array length mismatch
 #case end
+#case compile-time nested arrays copy each modified level
+<<< staged
+func nested(i: Int) -> Int {
+    let a: [[Int; 2]; 2] = [[1, 2], [3, 4]];
+    let b = a;
+    b[i][0] = 39;
+    return b[i][0] + a[i][0];
+}
+func main() -> Int { return eval(nested(1)); }
+>>> --run
+exit 42
+#case end

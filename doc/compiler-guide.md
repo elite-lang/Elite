@@ -751,12 +751,47 @@ The front end produces a literal 42 for the return value even without LLVM.
 Fixed array lengths also accept constant expressions such as `[Int; width + 1]`.
 A normal `let` initialized with `eval(...)` still creates runtime storage.
 
-The evaluator interprets typed IR for integers, floating-point numbers and
-booleans. It supports numeric conversions, short-circuit logic, direct calls,
-local updates, branches, loops and deferred cleanup. Runtime storage, external
-calls, indirect calls and aggregate values are unavailable during evaluation.
+The evaluator interprets typed IR for integers, floating-point numbers,
+strings and booleans. It supports numeric conversions, short-circuit logic,
+direct calls, local updates, branches, loops and deferred cleanup.
+
+[Fixed arrays](../examples/comptime/table.e) can be initialized, passed by value,
+updated and returned inside an evaluation. Use `len` for the total number of
+elements of a rectangular array. Each coordinate is bounds checked separately.
+For example, `eval(score(buildTable(20)))` folds to 42 even when both functions
+come from an ELP.
+
+Use `let cfg = eval(makeConfig(38));` to embed a [record with nested arrays](../examples/comptime/records/main.e).
+The evaluator rebuilds typed aggregate expressions from the computed fields.
+Runtime code can read or modify the resulting local. Copying shared storage
+on a write and expanding the result both charge the evaluation budget per
+element. Tuple results are supported at the typed IR and LLVM layers only.
+`const` bindings still require scalars. Managed results, unions, runtime
+storage, external calls, indirect calls, heap arrays and array slices are
+unavailable during evaluation.
 Each source module has a budget of 100,000 evaluation steps and calls may nest
 64 levels. Evaluation errors are reported by `--check`.
+
+#### Computing fixed array types
+
+A function returning `Type` can mix type parameters and scalar arguments.
+Use `arrayOf(T, n)` for a vector or `arrayOf(T, rows, columns)` for a
+rectangular array. Each dimension must fold to a non-negative integer.
+The generated type is identical to the corresponding fixed array type.
+
+```elite
+func square(T: Type, side: Int) -> Type {
+    return arrayOf(T, side, side);
+}
+let Grid = square(Int, 1 + 1);
+```
+
+Bind the result with `let` when arguments include values. A type-only call
+can appear directly in a signature, as in `shapes.firstField(Sample)`.
+[Type generators](../examples/comptime/types/shapes.e) can inspect caller
+types with `fields(T)[i].type`. The field index must fold to an integer.
+Generators are exported by default. Mark local helpers `@private`.
+ELP preserves the generator syntax for evaluation at the import site.
 
 ### Traversing and rewriting typed IR
 

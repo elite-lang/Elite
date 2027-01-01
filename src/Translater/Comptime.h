@@ -15,6 +15,6 @@ struct RequiredParameter : std::invalid_argument {
                                 ": cannot access runtime storage"), parameter(p) {}
 };
 using ResolveBody = std::function<const IR::FunctionDecl&(const IR::FunctionSymbol&)>;
-const IR::ConstantExpr& foldScalar(IR::IRContext&, IR::Origin, const IR::ValueExpr&,
+const IR::ValueExpr& foldValue(IR::IRContext&, IR::Origin, const IR::ValueExpr&,
                                    const ResolveBody&, unsigned& budget, bool staged = false);
 }

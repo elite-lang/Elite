@@ -72,9 +72,10 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         if (!std::holds_alternative<Fields>(*base)) return {};
         auto record = std::get<Fields>(*base).record;
         auto indices = index.indices();
-        if (indices.size() != 1 || !indices.front().is<A::IntLiteral>())
-            throw std::invalid_argument("Expected one constant field index");
-        auto n = indices.front().as<A::IntLiteral>().value();
+        if (indices.size() != 1) throw std::invalid_argument("Expected one constant field index");
+        auto indexValue = dynamic_cast<const I::IntegerConstant*>(&fold(expression(indices.front())));
+        if (!indexValue) throw std::invalid_argument("Expected an integer field index");
+        auto n = indexValue->value;
         if (n < 0 || static_cast<size_t>(n) >= builder.types.definition(*record).fields.size())
             throw std::invalid_argument("Field index out of bounds");
         return Field{record, static_cast<size_t>(n)};
@@ -337,6 +338,19 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
     }
     if (!call.callee().is<A::Identifier>()) return {};
     auto name = call.callee().as<A::Identifier>().name();
+    if (name == "arrayOf" && !shadowsBuiltin(name)) {
+        auto args = call.arguments();
+        if (args.size() < 2) throw std::invalid_argument("arrayOf expects an element type and dimensions");
+        const auto& element = reflectionTarget(args.front());
+        I::Shape shape;
+        for (size_t i = 1; i < args.size(); ++i) {
+            auto length = dynamic_cast<const I::IntegerConstant*>(&fold(expression(args[i])));
+            if (!length || length->value < 0)
+                throw std::invalid_argument("Expected a non-negative fixed array length");
+            shape.push_back(length->value);
+        }
+        return &builder.types.array(element, std::move(shape));
+    }
     static const std::set<std::string> builtins{
         "sameType", "hasField", "hasMethod", "typeArgumentCount", "typeArgument",
         "typeOf", "typeName", "sizeOf", "alignOf", "fields", "fieldCount", "isInteger",

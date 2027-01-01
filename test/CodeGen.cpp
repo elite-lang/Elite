@@ -1,3 +1,4 @@
+#include "Translater/Comptime.h"
 #include "IR/Traversal.h"
 #include "Elite/CodeGen/CFunction.h"
 #include "Elite/CodeGen/CodeGen.h"
@@ -204,4 +205,26 @@ TEST_CASE("Heap dimensions are checked before allocation and both coordinates be
     auto read = text.find("getelementptr inbounds i32", second);
     REQUIRE(read != std::string::npos);
     CHECK(text.find("call void @free", read) != std::string::npos);
+}
+
+TEST_CASE("Folded tuple values lower to native aggregates") {
+    using namespace Elite::IR;
+    IRContext ctx;
+    IRBuilder b(ctx);
+    auto& i = b.types.integer(32);
+    auto& flag = b.types.primitive(TypeKind::Bool);
+    auto& pair = b.types.tuple({&i, &flag});
+    auto& sum = b.binary(BinaryOp::Add, b.integer(i, 40), b.integer(i, 2));
+    auto& value = ctx.create<TupleExpr>({}, pair, Values{&sum, &ctx.create<BoolConstant>({}, flag, true)});
+    unsigned budget = 100;
+    auto& folded = Elite::Translater::foldValue(ctx, {}, value, {}, budget);
+    auto& tuple = dynamic_cast<const TupleExpr&>(folded);
+    CHECK_EQ(dynamic_cast<const IntegerConstant&>(*tuple.elements.at(0)).value, 42);
+    auto& m = ctx.create<ModuleSymbol>({}, "test");
+    auto& f = ctx.create<FunctionSymbol>({}, "pair", b.types.function({}, pair), &m);
+    auto& ret = ctx.create<Elite::IR::ReturnStmt>({}, f, &folded);
+    auto& body = ctx.create<Elite::IR::BlockStmt>({}, Statements{&ret});
+    auto& fn = ctx.create<Elite::IR::FunctionDecl>({}, f, Parameters{}, &body);
+    auto& module = ctx.create<Elite::IR::Module>({}, m, Declarations{&fn});
+    CHECK(Elite::CodeGen::emitIR(module).find("i32 42, i1 true") != std::string::npos);
 }

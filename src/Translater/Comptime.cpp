@@ -1,12 +1,19 @@
 #include "Comptime.h"
+#include <algorithm>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <variant>
 
 namespace Elite::Translater {
 namespace {
 using namespace IR;
-using Scalar = std::variant<std::monostate, int64_t, double, bool, std::string>;
+struct AggregateValue;
+using AggregateStorage = std::shared_ptr<AggregateValue>;
+using EvalValue = std::variant<std::monostate, int64_t, double, bool, std::string, AggregateStorage>;
+struct AggregateValue {
+    std::vector<EvalValue> elements;
+};
 
 [[noreturn]] void fail(const std::string& why) {
     throw std::invalid_argument("Compile-time evaluation: " + why);
@@ -34,7 +41,7 @@ double floating(T value, const Type& type) {
     return static_cast<double>(value);
 }
 
-Scalar arithmetic(BinaryOp op, const Type& type, Scalar left, Scalar right) {
+EvalValue arithmetic(BinaryOp op, const Type& type, EvalValue left, EvalValue right) {
     if (auto a = std::get_if<double>(&left)) {
         double b = std::get<double>(right);
         switch (op) {
@@ -77,8 +84,8 @@ struct Frame {
     const ResolveBody& resolve;
     unsigned& budget;
     unsigned depth;
-    std::map<const VariableSymbol*, Scalar> locals;
-    Scalar result;
+    std::map<const VariableSymbol*, EvalValue> locals;
+    EvalValue result;
     bool staged = false;
 
     void tick() {
@@ -86,7 +93,42 @@ struct Frame {
         --budget;
     }
 
-    Scalar& slot(const PlaceExpr& p) {
+    // Capture coordinates before evaluating the RHS. Resolve storage afterwards
+    // so replacing or copying an array never leaves a dangling element reference.
+    struct Location {
+        EvalValue* root = nullptr;
+        EvalValue temporary;
+        std::vector<size_t> path;
+    };
+
+    Location locate(const PlaceExpr& p) {
+        if (auto temp = dynamic_cast<const MaterializeExpr*>(&p))
+            return {nullptr, eval(temp->value), {}};
+        if (auto field = dynamic_cast<const FieldRefExpr*>(&p)) {
+            auto record = dynamic_cast<const StructType*>(&field->object.type);
+            if (!record) fail("expected a record");
+            const auto& decl = p.context.definition(record->symbol);
+            auto it = std::find(decl.fields.begin(), decl.fields.end(), &field->field);
+            if (decl.isUnion || it == decl.fields.end()) fail("invalid record field");
+            auto loc = locate(field->object);
+            loc.path.push_back(it - decl.fields.begin());
+            return loc;
+        }
+        if (auto item = dynamic_cast<const IndexExpr*>(&p)) {
+            auto array = dynamic_cast<const ArrayType*>(&item->object.type);
+            if (!array) fail("indexing requires a fixed array");
+            auto loc = locate(item->object);
+            bool linear = item->indices.size() == 1;
+            uint64_t offset = 0;
+            for (size_t i = 0; i < item->indices.size(); ++i) {
+                auto extent = linear ? array->length : array->shape.at(i);
+                auto index = std::get<int64_t>(eval(*item->indices[i]));
+                if (index < 0 || uint64_t(index) >= extent) fail("array index out of bounds");
+                offset = offset * extent + index;
+            }
+            loc.path.push_back(offset);
+            return loc;
+        }
         const VariableSymbol* key = nullptr;
         if (auto x = dynamic_cast<const LocalRefExpr*>(&p)) key = &x->variable;
         if (auto x = dynamic_cast<const ParameterRefExpr*>(&p)) key = &x->variable;
@@ -95,10 +137,32 @@ struct Frame {
             throw RequiredLocal();
         }
         if (!key || !locals.contains(key)) fail("cannot access runtime storage");
-        return locals.at(key);
+        return {&locals.at(key), {}, {}};
     }
 
-    Scalar eval(const Expr& e) {
+    EvalValue& access(Location& loc, bool write) {
+        if (write && !loc.root) fail("cannot write to a temporary");
+        auto value = loc.root ? loc.root : &loc.temporary;
+        for (auto index : loc.path) {
+            auto storage = std::get_if<AggregateStorage>(value);
+            if (!storage) fail("uninitialized aggregate");
+            if (write && storage->use_count() > 1) {
+                auto count = (*storage)->elements.size();
+                if (count > budget) fail("aggregate copy limit exceeded");
+                budget -= count;
+                *storage = std::make_shared<AggregateValue>(**storage);
+            }
+            value = &(*storage)->elements.at(index);
+        }
+        return *value;
+    }
+
+    EvalValue load(const PlaceExpr& place) {
+        auto loc = locate(place);
+        return access(loc, false);
+    }
+
+    EvalValue eval(const Expr& e) {
         tick();
         if (auto x = dynamic_cast<const EnumConstant*>(&e)) {
             const auto& type = static_cast<const EnumType&>(x->type);
@@ -118,31 +182,41 @@ struct Frame {
             return text.substr(first, last - first);
         }
         if (auto x = dynamic_cast<const StringConstant*>(&e)) return x->value;
+        if (auto x = dynamic_cast<const AggregateExpr*>(&e)) {
+            if (!dynamic_cast<const ArrayExpr*>(x) && !dynamic_cast<const ConstructExpr*>(x) &&
+                !dynamic_cast<const TupleExpr*>(x)) fail("unsupported aggregate");
+            if (x->elements.size() > budget) fail("aggregate evaluation limit exceeded");
+            auto storage = std::make_shared<AggregateValue>();
+            for (auto item : x->elements) storage->elements.push_back(eval(*item));
+            return storage;
+        }
         if (auto x = dynamic_cast<const LoadExpr*>(&e)) {
             if (auto item = dynamic_cast<const IndexExpr*>(&x->place);
                 item && item->object.type.kind == TypeKind::String) {
-                auto temp = dynamic_cast<const MaterializeExpr*>(&item->object);
-                auto text = temp ? eval(temp->value) : slot(item->object);
+                auto text = load(item->object);
                 if (!std::holds_alternative<std::string>(text)) fail("uninitialized string");
                 auto index = std::get<int64_t>(eval(*item->indices.front()));
                 auto& bytes = std::get<std::string>(text);
                 if (index < 0 || uint64_t(index) >= bytes.size()) fail("String index out of bounds");
                 return int64_t(static_cast<unsigned char>(bytes[index]));
             }
-            auto value = slot(x->place);
+            auto value = load(x->place);
             if (!value.index()) fail("uninitialized read");
             return value;
         }
         if (auto x = dynamic_cast<const AssignExpr*>(&e)) {
-            slot(x->target) = eval(x->value);
+            auto loc = locate(x->target);
+            auto value = eval(x->value);
+            access(loc, true) = std::move(value);
             return {};
         }
         if (auto x = dynamic_cast<const PostfixExpr*>(&e)) {
-            auto& target = slot(x->target);
+            auto loc = locate(x->target);
+            auto& target = access(loc, true);
             auto old = target;
             if (!old.index()) fail("uninitialized update");
             target = arithmetic(x->operation, e.type, old,
-                                std::holds_alternative<double>(old) ? Scalar{1.0} : Scalar{int64_t{1}});
+                                std::holds_alternative<double>(old) ? EvalValue{1.0} : EvalValue{int64_t{1}});
             return old;
         }
         if (auto x = dynamic_cast<const ConversionExpr*>(&e)) {
@@ -166,8 +240,12 @@ struct Frame {
         }
         if (auto x = dynamic_cast<const UnaryExpr*>(&e)) {
             auto v = eval(x->operand);
-            if (x->operation == UnaryOp::Length)
-                return int64_t(std::get<std::string>(v).size());
+            if (x->operation == UnaryOp::Length) {
+                if (auto array = std::get_if<AggregateStorage>(&v))
+                    return int64_t((*array)->elements.size());
+                if (auto text = std::get_if<std::string>(&v)) return int64_t(text->size());
+                fail("length requires a string or fixed array");
+            }
             if (x->operation == UnaryOp::Not) return !std::get<bool>(v);
             if (auto f = std::get_if<double>(&v)) return -*f;
             uint64_t i = std::get<int64_t>(v);
@@ -249,7 +327,7 @@ struct Frame {
             cleanup(x->onExit);
             return Flow::Return;
         } else if (auto x = dynamic_cast<const VariableDeclStmt*>(&s)) {
-            locals[&x->variable] = x->initializer ? eval(*x->initializer) : Scalar{};
+            locals[&x->variable] = x->initializer ? eval(*x->initializer) : EvalValue{};
         } else if (auto x = dynamic_cast<const ExprStmt*>(&s)) {
             eval(x->expression);
         } else if (auto x = dynamic_cast<const IfStmt*>(&s)) {
@@ -274,15 +352,50 @@ struct Frame {
         return Flow::Next;
     }
 };
+
+// Rebuild only values. Never retain a reference to an interpreter local or
+// duplicate a call when the same computed value occurs in several fields.
+const ValueExpr& emitValue(IRContext& ctx, const Origin& origin, const Type& type,
+                           const EvalValue& value, unsigned& budget) {
+    if (auto storage = std::get_if<AggregateStorage>(&value)) {
+        auto& items = (*storage)->elements;
+        if (items.size() > budget) fail("aggregate result limit exceeded");
+        budget -= items.size();
+        auto array = dynamic_cast<const ArrayType*>(&type);
+        auto tuple = dynamic_cast<const TupleType*>(&type);
+        auto record = dynamic_cast<const StructType*>(&type);
+        auto decl = record ? &ctx.definition(record->symbol) : nullptr;
+        if ((!array && !tuple && !decl) || (decl && decl->isUnion)) fail("invalid aggregate type");
+        auto count = array ? array->length : tuple ? tuple->elements.size() : decl->fields.size();
+        if (items.size() != count) fail("aggregate result size mismatch");
+        Values elements;
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto& element = array ? array->element : tuple ? *tuple->elements[i] : decl->fields[i]->type;
+            elements.push_back(&emitValue(ctx, origin, element, items[i], budget));
+        }
+        if (array) return ctx.create<ArrayExpr>(origin, type, std::move(elements));
+        if (tuple) return ctx.create<TupleExpr>(origin, type, std::move(elements));
+        return ctx.create<ConstructExpr>(origin, type, std::move(elements));
+    }
+    if (auto i = std::get_if<int64_t>(&value)) {
+        if (auto enumeration = dynamic_cast<const EnumType*>(&type)) {
+            for (size_t tag = 0; tag < enumeration->values.size(); ++tag)
+                if (narrow(enumeration->values[tag], enumeration->underlying) == *i)
+                    return ctx.create<EnumConstant>(origin, *enumeration, tag);
+            fail("unknown enum value");
+        }
+        return ctx.create<IntegerConstant>(origin, type, *i);
+    }
+    if (auto b = std::get_if<bool>(&value)) return ctx.create<BoolConstant>(origin, type, *b);
+    if (auto f = std::get_if<double>(&value)) return ctx.create<FloatConstant>(origin, type, *f);
+    if (auto s = std::get_if<std::string>(&value)) return ctx.create<StringConstant>(origin, type, *s);
+    fail("expected a value");
+}
 }
 
-const IR::ConstantExpr& foldScalar(IR::IRContext& ctx, IR::Origin origin, const IR::ValueExpr& expr,
-                                   const ResolveBody& resolve, unsigned& budget, bool staged) {
+const IR::ValueExpr& foldValue(IR::IRContext& ctx, IR::Origin origin, const IR::ValueExpr& expr,
+                               const ResolveBody& resolve, unsigned& budget, bool staged) {
     auto value = Frame{resolve, budget, 0, {}, {}, staged}.eval(expr);
-    if (auto i = std::get_if<int64_t>(&value)) return ctx.create<IR::IntegerConstant>(origin, expr.type, *i);
-    if (auto b = std::get_if<bool>(&value)) return ctx.create<IR::BoolConstant>(origin, expr.type, *b);
-    if (auto f = std::get_if<double>(&value)) return ctx.create<IR::FloatConstant>(origin, expr.type, *f);
-    if (auto s = std::get_if<std::string>(&value)) return ctx.create<IR::StringConstant>(origin, expr.type, *s);
-    fail("expected a scalar result");
+    return emitValue(ctx, origin, expr.type, value, budget);
 }
 }

@@ -136,7 +136,7 @@ private:
     Translation* insertionSite = nullptr; // Runtime path to enclosing closures.
     const IR::PlaceExpr& reference(AST::Expr, const IR::VariableSymbol&);
     std::map<const IR::VariableSymbol*, const IR::ParameterSymbol*> captured;
-    Run* syntaxGenerator(const std::string&, const std::string& qualifier = {});
+    Run* generator(const std::string&, const std::string& qualifier = {}, bool types = false);
     struct Fields { const IR::StructType* record; };
     struct Field { const IR::StructType* record; size_t index; };
     using Meta = std::variant<const IR::Type*, SyntaxValue, const IR::FunctionSymbol*,
@@ -160,6 +160,7 @@ private:
     const IR::ValueExpr& coerce(const IR::ValueExpr&, const IR::Type&);
     const IR::ValueExpr& checkedExpression(AST::Expr, const IR::Type&);
     Meta invoke(const std::string&, std::vector<Meta>);
+    const IR::ValueExpr& foldResult(const IR::ValueExpr&, bool staged = false);
     const IR::ConstantExpr& fold(const IR::ValueExpr&, bool staged = false);
     const IR::ConstantExpr& scalar(AST::ConstDecl);
     bool bindConstant(AST::VarDecl, bool foldScalar = false);

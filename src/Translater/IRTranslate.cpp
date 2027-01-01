@@ -40,8 +40,7 @@ struct Translation::Run {
     std::map<std::string, const I::Type*> namedTypes;
     std::map<std::string, A::MacroDecl> macros;
     std::map<std::string, A::FunctionDecl> generators;
-    std::set<std::string> syntaxExports;
-    std::set<std::string> predicateExports;
+    std::set<std::string> syntaxExports, typeExports, predicateExports;
     // ELP must partition the declarations we actually lowered. Replaying
     // expansion requests alongside restored IR would define symbols twice.
     std::vector<A::Decl> expanded;
@@ -433,7 +432,7 @@ Translation::Meta Translation::invoke(const std::string& name, std::vector<Meta>
     for (size_t i = 0; i < params.size(); ++i) {
         auto p = params[i];
         bool matches = matchesMeta(p.type(), args[i]);
-        if (auto scalar = std::get_if<const I::ConstantExpr*>(&args[i]); scalar && syntaxFunction(fn))
+        if (auto scalar = std::get_if<const I::ConstantExpr*>(&args[i]); scalar && (syntaxFunction(fn) || metaType(fn.result(), false)))
             matches = &frame.type(p.type()) == &(*scalar)->type;
         if (p.defaultValue() || !matches ||
             !frame.symbols.emplace(p.name().name(), args[i]).second)
@@ -582,7 +581,9 @@ Translation::Meta Translation::generate(Run& owner, A::FunctionDecl fn,
         auto annotation = params[i].type();
         if (autoQuote && metaType(annotation, true)) {
             values.emplace_back(quote(args[i]));
-        } else if (metaType(annotation, true) || metaType(annotation, false)) {
+        } else if (metaType(annotation, false)) {
+            values.emplace_back(&reflectionTarget(args[i].as<A::Expr>()));
+        } else if (metaType(annotation, true)) {
             auto value = evaluate(args[i].as<A::Expr>());
             if (!value || !matchesMeta(annotation, *value))
                 throw std::invalid_argument("Invalid compile-time argument: " + params[i].name().name());
@@ -625,18 +626,19 @@ const I::ValueExpr& Translation::insert(const SyntaxValue& syntax) {
 }
 
 
-Translation::Run* Translation::syntaxGenerator(const std::string& name, const std::string& qualifier) {
+Translation::Run* Translation::generator(const std::string& name, const std::string& qualifier, bool types) {
     if (qualifier.empty()) {
         if (lookup(name) || run.callables.contains(name)) return nullptr;
         if (auto it = run.generators.find(name); it != run.generators.end())
-            return syntaxFunction(it->second) ? &run : nullptr;
+            return (types ? metaType(it->second.result(), false) : syntaxFunction(it->second)) ? &run : nullptr;
     }
+    auto exports = types ? &Run::typeExports : &Run::syntaxExports;
     if (!std::ranges::any_of(visible.units, [&](const auto& entry) {
-        return entry.second->syntaxExports.contains(name) && visible.accessible(*entry.second, name) &&
+        return (entry.second->*exports).contains(name) && visible.accessible(*entry.second, name) &&
                (qualifier.empty() || (visible.qualifiers.contains(qualifier) &&
                 visible.qualifiers.at(qualifier).contains(entry.first)));
     })) return nullptr;
-    return &visible.imported(name, &Run::syntaxExports, "syntax function", qualifier);
+    return &visible.imported(name, exports, types ? "type function" : "syntax function", qualifier);
 }
 
 std::optional<Translation::Meta> Translation::syntaxConstant(A::ConstDecl decl) {
@@ -688,16 +690,18 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
                 if (args.size() != 1) throw std::invalid_argument("literal expects one argument");
                 return literal(args.front());
             }
-            if (name != "Fn" && !run.generators.contains(name)) owner = syntaxGenerator(name);
+            if (name != "Fn" && !run.generators.contains(name)) owner = generator(name);
         } else if (call.callee().is<A::MemberExpr>()) {
             auto root = call.callee().as<A::MemberExpr>().object();
             while (root.is<A::MemberExpr>()) root = root.as<A::MemberExpr>().object();
             if (!root.is<A::Identifier>() || lookup(identifier(root))) return {};
             std::tie(qualifier, name) = qualifiedName(call.callee().as<A::MemberExpr>());
-            owner = syntaxGenerator(name, qualifier);
+            owner = generator(name, qualifier);
         } else return {};
+        if (!owner) owner = generator(name, qualifier, true);
         if (!owner) return {};
-        if (auto fn = owner->generators.find(name); fn != owner->generators.end() && syntaxFunction(fn->second)) {
+        if (auto fn = owner->generators.find(name); fn != owner->generators.end() &&
+            (syntaxFunction(fn->second) || metaType(fn->second.result(), false))) {
             auto args = call.arguments();
             return generate(*owner, fn->second, {args.begin(), args.end()}, false);
         }
@@ -713,7 +717,14 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
 }
 
 const I::ConstantExpr& Translation::fold(const I::ValueExpr& expr, bool staged) {
-    return foldScalar(context, builder.source(), expr, [&](const I::FunctionSymbol& fn) -> const I::FunctionDecl& {
+    auto& result = foldResult(expr, staged);
+    if (auto scalar = dynamic_cast<const I::ConstantExpr*>(&result)) return *scalar;
+    throw std::invalid_argument("Compile-time evaluation: expected a scalar result");
+}
+
+const I::ValueExpr& Translation::foldResult(const I::ValueExpr& expr, bool staged) {
+    if (managed(expr.type)) throw std::invalid_argument("Cannot fold a managed result");
+    return foldValue(context, builder.source(), expr, [&](const I::FunctionSymbol& fn) -> const I::FunctionDecl& {
         if (auto it = run.definitions.find(&fn); it != run.definitions.end()) {
             if (!it->second) throw std::invalid_argument("Cyclic compile-time dependency: " + fn.name);
             return *it->second;
@@ -830,7 +841,9 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
         }
         std::vector<Meta> args;
         for (auto arg : call.arguments()) args.emplace_back(&type(arg));
-        auto value = invoke(call.name(), std::move(args));
+        auto owner = generator(local, dot == std::string::npos ? "" : path.substr(0, dot), true);
+        auto value = owner ? Translation(*owner).invoke(local, std::move(args))
+                           : invoke(call.name(), std::move(args));
         if (auto t = std::get_if<const I::Type*>(&value)) return **t;
         throw std::invalid_argument("Expected a type from " + call.name());
     }
@@ -1713,21 +1726,23 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
             fn.result().as<A::ApplyType>().name() == "Fn" &&
             std::ranges::any_of(fn.parameters(), [](auto p) { return metaType(p.type(), false); });
         bool syntax = syntaxFunction(fn);
+        bool typeFactory = metaType(fn.result(), false);
         bool predicate = fn.parameters().size() == 1 && metaType(fn.parameters().front().type(), false) &&
             fn.result().is<A::NamedType>() && fn.result().as<A::NamedType>().name() == "Bool" &&
             std::ranges::any_of(fn.modifiers(), [](auto m) { return m.name() == "comptime"; });
-        if (!generatesFunction && !metaType(fn.result(), false) && !syntax && !predicate) continue;
+        if (!generatesFunction && !typeFactory && !syntax && !predicate) continue;
         auto modifiers = fn.modifiers();
         if (std::erase_if(modifiers, [](auto mod) { return mod.name() == "comptime"; }) > 1)
             throw std::invalid_argument("Duplicate annotation: @comptime");
-        if (!fn.body() || (!modifiers.empty() && (!(syntax || predicate) || modifiers.size() != 1 ||
+        if (!fn.body() || (!modifiers.empty() && (!(syntax || predicate || typeFactory) || modifiers.size() != 1 ||
             (modifiers.front().name() != "public" && modifiers.front().name() != "private"))) ||
             !run.generators.emplace(name, fn).second)
             throw std::invalid_argument("Invalid compile-time function: " + name);
-        if (syntax && (modifiers.empty() || modifiers.front().name() == "public"))
-            run.syntaxExports.insert(name);
-        if (predicate && (modifiers.empty() || modifiers.front().name() == "public"))
-            run.predicateExports.insert(name);
+        if (modifiers.empty() || modifiers.front().name() == "public") {
+            if (typeFactory) run.typeExports.insert(name);
+            else if (syntax) run.syntaxExports.insert(name);
+            if (predicate) run.predicateExports.insert(name);
+        }
     }
     for (auto d : declarations) {
         if (d.is<A::ConstDecl>()) {
@@ -2771,7 +2786,7 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
                 auto previous = std::exchange(interpreting, true);
                 const auto& input = expression(args.front());
                 interpreting = previous;
-                return fold(input);
+                return foldResult(input);
             }
             if (args.size() != 2) throw std::invalid_argument("Expected cast(Type, value)");
             auto type = evaluate(args.front());
@@ -3076,7 +3091,7 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
     const auto& call = bindArguments(std::move(values), order, function == target.function ? &target : nullptr, invoke);
     if (implicitBorrow) Translation(*target.definingUnit).checkOwnership(call);
     // Nested interpreter calls must see the caller's actual frame (including recursion).
-    if (target.comptime && !interpreting) return fold(call, true);
+    if (target.comptime && !interpreting) return foldResult(call, true);
     return call;
 }
 
@@ -3309,7 +3324,7 @@ const I::ValueExpr& Translation::read(A::Identifier id) {
 std::optional<std::pair<Translation::Run*, A::MacroDecl>> Translation::probeMacro(const std::string& name) {
     if (run.pass.macros.contains(name)) return {};
     if (auto it = run.macros.find(name); it != run.macros.end()) return std::pair{&run, it->second};
-    if (syntaxGenerator(name)) return {};
+    if (generator(name) || generator(name, {}, true)) return {};
     Run* owner = nullptr;
     for (auto& [_, dep] : visible.units) {
         if (!visible.accessible(*dep, name) || !dep->macros.contains(name)) continue;
@@ -3324,7 +3339,7 @@ std::optional<std::pair<Translation::Run*, A::MacroDecl>> Translation::probeMacr
 std::optional<Translation::SyntaxValue> Translation::syntaxCall(A::MacroCall call) {
     auto name = identifier(call.callee());
     if (run.macros.contains(name) || run.pass.macros.contains(name)) return {};
-    auto owner = syntaxGenerator(name);
+    auto owner = generator(name);
     if (!owner || !metaType(owner->generators.at(name).result(), true)) return {};
     auto actual = call.arguments();
     std::vector<A::Syntax> args(actual.begin(), actual.end());
