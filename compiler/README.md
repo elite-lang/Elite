@@ -43,7 +43,9 @@ echo "$?"  # 42
 
 在启用测试和 LLVM 23 的 Linux 本机构建中，[Elite 翻译器](codegen/Lower.e)通过[只读适配器](../bootstrap/TypedIR.cpp)读取 Stage 0 的类型化 IR，使用 [LLVM C API](llvm/Core.e) 生成代码。独立入口接受一个源文件，入口函数为 `func main() -> Int`。其他公开函数的参数和返回值支持 Int、Bool、裸指针、`CFn` 函数指针以及由它们组成的非空嵌套结构体。支持结构体构造、按值复制、字段读写、局部变量、赋值、整数后缀自增自减、加减乘、整数比较、布尔取反和短路求值、直接调用、递归及条件表达式。语句支持 if、for、while、do-while、do-until、break、continue、return 和 defer。清理动作只能使用已支持的语句和表达式。失败时向标准错误报告原因，不输出部分 IR。
 
-支持取地址、解引用、通过指针读写结构体字段和空指针比较。`CFn` 可保存匹配 C 调用约定的函数引用。间接调用先求值一次被调表达式，再按声明的 C 签名传参。解引用空指针或调用空回调会触发 `llvm.trap`。指针算术、带环境的 `Fn` 和闭包尚未接入。以上能力只用于 B9 类型化 IR 后端，B8 标量 SSA 仍限于 Int 和 Bool。
+支持取地址、解引用、通过指针读写结构体字段和空指针比较。`CFn` 可保存匹配 C 调用约定的函数引用。间接调用先求值一次被调表达式，再按声明的 C 签名传参。解引用空指针或调用空回调会触发 `llvm.trap`。带环境的 `Fn` 和闭包尚未接入。
+
+B9 类型化 IR 后端支持按元素进行裸指针偏移。偏移量可以是 Int 或 Int64，支持 `p + n`、`n + p`、`p - n`。同类型指针相减返回 Int64 元素数。后缀 `++`、`--` 返回旧地址，`+=`、`-=` 返回更新后的地址，目标只求值一次。空指针参与算术时触发 `llvm.trap`。裸指针不携带边界，调用方须保证解引用有效，求差时两个指针须指向同一数组内或尾后一位。
 
 普通 Elite 函数直接按值传递结构体。在 x86-64 Linux 上，`@c` 函数按 SysV ABI 传递上述结构体。大小不超过 16 字节时最多使用两个整数寄存器，寄存器不足时整体转入栈上。更大的参数使用 `byval`，更大的返回值使用 `sret`。联合体和浮点字段暂不支持。
 
@@ -262,7 +264,7 @@ let check = buildSSA(blocks, slots, "Int", output, code);
 
 ### B8 源码 SSA 的局部地址
 
-源码前端预先标记被取址的局部变量，每次调用在入口分配独立的栈空间。未取址的变量继续使用 SSA 值。地址可通过参数传给其他函数，函数返回值限于 Int 和 Bool，结构体内不能保存指针。这样可以防止局部地址随返回值逃逸。
+源码前端预先标记被取址的局部变量，每次调用在入口分配独立的栈空间。未取址的变量继续使用 SSA 值。地址可通过参数传给其他函数，函数可以按值返回结构体，但不能返回指针或在结构体内保存指针。这样可以防止局部地址随返回值逃逸。
 
 `Alloca` 分配连续单元，`FieldGEP` 定位嵌套字段，`Load` 和 `Store` 读写对应单元。内部布局按声明顺序展开，每个 Int 或 Bool 叶子占四字节，Bool 用 i1 读写。该布局仅在自举程序内部使用。按值复制时先读取全部字段，再写入目标。
 
@@ -270,13 +272,14 @@ let check = buildSSA(blocks, slots, "Int", output, code);
 
 ### 结构体的标量拆分
 
-普通非空结构体可以用作带初值的局部变量和按值参数。字段可以是 Int、Bool 或同样满足条件的结构体。函数返回值仍限于 Int 和 Bool。
+普通非空结构体可以用作带初值的局部变量、按值参数和返回值。字段可以是 Int、Bool 或同样满足条件的结构体。可执行程序的入口仍须是 `func main() -> Int`。
 
 ```elite
 struct Point { let x: Int; let y: Int; }
+func point(n: Int) -> Point { return Point(n, n * 3); }
 func total(p: Point) -> Int { return p.x + p.y; }
 func main() -> Int {
-    let p = Point(10, 30);
+    let p = point(10);
     let copy = p;
     p.x += 2;
     return total(copy) + p.x - copy.x;
@@ -287,7 +290,7 @@ func main() -> Int {
 
 该表示仅供程序内部调用，不定义 C ABI。当前要求记录类型名称在已加载项目内唯一，不支持泛型记录、指针字段或递归布局。为限制展开开销，单个值最多嵌套 64 层、包含 1024 个标量字段。
 
-拆分在生成 SSA 前完成，下面的标量限制适用于拆分后的值。
+返回结构体时，`Pack` 将各字段按声明顺序合成一个值。调用方只执行一次 `DirectCall`，再用 `Extract` 按从零开始的下标取字段。例如 `Tuple:IIB` 表示两个 Int 和一个 Bool，LLVM 类型是 `{ i32, i32, i1 }`。B6 检查源码类型，SSA 验证器检查字段类型、数量、下标及操作数可用性。
 
 ### 从源码生成 SSA
 
@@ -298,7 +301,7 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](ir/frontend/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、聚合类型、闭包和清理动作。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0、SSA 测试解释器、LLVM JIT 和原生程序的执行结果。
+当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、数组、闭包和清理动作。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0、SSA 测试解释器、LLVM JIT 和原生程序的执行结果。
 
 ### 从已绑定的函数生成 SSA
 
@@ -344,4 +347,4 @@ let check = lowerProgram(sources, program);
 
 `lowerProgram` 先收集签名，再生成并验证各函数体。`program.bodies` 和 `program.signatures` 的下标与输入顺序一致。仅在 `check.ok` 时使用结果。调用目标按函数绑定编号解析，允许前向引用、自递归和相互递归。单函数的 `lowerScalar` 也可以解析自身。
 
-`DirectCall` 指令的 `left` 保存目标绑定编号，`arguments` 按从左到右的求值顺序保存实参值编号。参数和返回值限于 Int 和 Bool。验证器检查每个实参在调用点是否可用、参数数量与类型以及结果类型。[FlowRecursion.e](../bootstrap/FlowRecursion.e) 和调用测试分别通过 JIT 和原生执行，对照源函数和独立 SSA 解释器的结果。
+`DirectCall` 指令的 `left` 保存目标绑定编号，`arguments` 按从左到右的求值顺序保存实参值编号。反射入口的参数和返回值限于 Int 和 Bool。源码入口还支持上文的结构体拆分和元组返回。验证器检查每个实参在调用点是否可用、参数数量与类型以及结果类型。[FlowRecursion.e](../bootstrap/FlowRecursion.e) 和调用测试分别通过 JIT 和原生执行，对照源函数和独立 SSA 解释器的结果。

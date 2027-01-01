@@ -15,6 +15,7 @@ struct Projection {
     let events: Events;
     let fields: FieldSlots;
     let memory: FieldSlots;
+    let layout: StringBuilder;
 }
 
 @private func emit(p: Projection, id: Int, op: String, arg: Int = 0) -> Void {
@@ -132,6 +133,11 @@ struct Projection {
     }
     if (ty == "Int" || ty == "Bool") {
         if (op == "param") { emit(p, id, "param" + ty, slot); }
+        else if (op == "layout") {
+            let tag = "I";
+            if (ty == "Bool") { tag = "B"; }
+            if (!p.layout.append(tag)) { report(a, id, "Cannot allocate result layout"); }
+        }
         else if (op != "width") { emit(p, id, op, slot); }
         return 1;
     }
@@ -148,11 +154,18 @@ struct Projection {
         if (op == "write") { index = node.count - 1 - i; }
         let field = astAt(a.tree, body, index).child;
         let child = 0;
-        if (op != "width" && op != "discard") { child = fieldSlot(p, slot, field); }
+        if (op != "width" && op != "discard" && op != "layout") { child = fieldSlot(p, slot, field); }
         count += transfer(p, id, child, a.types.getOr(field, ""), op, depth + 1);
         if (count > 1024) { report(a, id, "Record exceeds 1024 scalar fields"); }
     }
     return count;
+}
+
+@private func resultKind(p: Projection, id: Int, ty: String) -> String {
+    if (ty == "Int" || ty == "Bool") { return ty; }
+    p.layout.clear();
+    transfer(p, id, 0, ty, "layout");
+    return "Tuple:" + toString(p.layout);
 }
 
 @private func place(p: Projection, id: Int) -> Int {
@@ -276,7 +289,7 @@ struct Projection {
             return;
         }
         emit(p, id, "arity", arity);
-        emit(p, id, "call" + ty, fn);
+        emit(p, id, "call" + resultKind(p, id, ty), fn);
         return;
     }
     let op = textOf(t, id, "op");
@@ -381,14 +394,18 @@ func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> Flo
     for (let i = 0; i < a.functions.size() && a.issues.size() == 0; i++) {
         let fn = a.functions.getOr(i, 0);
         let file = files.getOr(fileOf(t, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
-        let p = Projection(a, file, makeEvents(), makeFieldSlots(), makeFieldSlots());
+        let p = Projection(a, file, makeEvents(), makeFieldSlots(), makeFieldSlots(), stringBuilder());
         let result = annotation(t, fn, "result");
         let body = childOf(t, fn, "body");
-        if (body == 0 || (result != "Int" && result != "Bool")) {
-            report(a, fn, "Expected a scalar function definition");
+        if (pointerBase(result) != "") {
+            report(a, fn, "Pointer results may escape local storage");
             break;
         }
-        emit(p, fn, result, fn);
+        if (body == 0) {
+            report(a, fn, "Expected a function definition");
+            break;
+        }
+        emit(p, fn, resultKind(p, fn, result), fn);
         let params = parameters(t, fn);
         for (let j = 0; j < params.size(); j++) {
             let param = params.getOr(j, 0);

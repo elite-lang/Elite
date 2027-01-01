@@ -61,3 +61,5 @@ func LLVMBuildExtractValue(b: *Void, value: *Void, index: Int, name: String) -> 
 func LLVMBuildGEP2(b: *Void, ty: *Void, base: *Void, indices: **Void, count: Int, name: String) -> *Void;
 func LLVMBuildRetVoid(b: *Void) -> *Void;
 func LLVMCreateTypeAttribute(ctx: *Void, kind: Int, ty: *Void) -> *Void;
+func LLVMBuildIntCast2(b: *Void, value: *Void, ty: *Void, signedValue: Int, name: String) -> *Void;
+func LLVMBuildPtrDiff2(b: *Void, element: *Void, left: *Void, right: *Void, name: String) -> *Void;

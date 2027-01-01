@@ -54,6 +54,60 @@ endfunction()
 
 compare([=[
 struct Pair { let x: Int; let y: Int; }
+func snapshot(p: *Pair) -> Pair { return *p; }
+func main() -> Int {
+    let pair = Pair(12, 20);
+    let copy = snapshot(&pair);
+    pair.x += 10;
+    return copy.x + copy.y + pair.x - 12;
+}
+]=] 42 "Pack" "Extract" "Load")
+
+compare([=[
+struct Point { let x: Int; let y: Int; }
+struct Item { let pt: Point; let active: Bool; }
+func make(n: Int) -> Item {
+    if (n < 0) { return Item(Point(1, 2), false); }
+    return Item(Point(n, n + 2), true);
+}
+func relay(n: Int) -> Item {
+    if (n == 20) { return make(n); }
+    return relay(n + 1);
+}
+func total(p: Item) -> Int {
+    if (p.active) { return p.pt.x + p.pt.y; }
+    return 0;
+}
+func main() -> Int { return total(relay(17)) + total(make(-1)); }
+]=] 42 "Tuple:IIB = Pack" "Tuple:IIB = DirectCall" "Extract")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
+func pair(n: Int) -> Pair { return Pair(n, n + 1); }
+func main() -> Int {
+    let n = 1;
+    let a = pair(n++);
+    let b = pair(n++).y;
+    return a.x + a.y + b + n;
+}
+]=] 9 "Tuple:II = Pack" "Tuple:II = DirectCall" "Extract")
+
+compare([=[
+struct Flag { let ok: Bool; }
+func ready(x: Int) -> Flag { return Flag(x > 2); }
+func main() -> Int {
+    let f = ready(0);
+    let n = 0;
+    while (!f.ok) {
+        n++;
+        f = ready(n);
+    }
+    return n;
+}
+]=] 3 "Tuple:B = Pack" "Tuple:B = DirectCall" "Extract")
+
+compare([=[
+struct Pair { let x: Int; let y: Int; }
 func update(p: *Pair) -> Int {
     p.x += 10;
     return p.x + p.y;
@@ -224,7 +278,7 @@ function(reject source expected)
         message(FATAL_ERROR "Expected ${expected} with no partial output, got ${status} ${ir} ${error}")
     endif()
 endfunction()
-reject("func escape() -> *Int { let x = 1; return &x; }" "Expected a scalar function definition")
+reject("func escape() -> *Int { let x = 1; return &x; }" "Pointer results may escape local storage")
 reject("struct P { let x: Int; } func f(p: *const P) -> Int { p.x = 1; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; return p.x; }" "Field assignment type mismatch")
