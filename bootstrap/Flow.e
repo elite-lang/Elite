@@ -110,9 +110,11 @@ func checkConversion() -> Int {
     let code = makeInstructions();
     if (!buildSSA(blocks, slots, "Int", out, code).ok || code.size() != 4) { return 23; }
     let phi = code.getOr(out.getOr(3, jump(noStore(), -1)).operand, intValue(-1, 0));
-    if (phi.op != "phi" || phi.leftPred != 1 || phi.rightPred != 2 ||
-        code.getOr(phi.left, intValue(-1, 0)).left != 40 ||
-        code.getOr(phi.right, intValue(-1, 0)).left != 42) { return 24; }
+    let left = code.getOr(phiInput(phi, 0).value, intValue(-1, 0));
+    let right = code.getOr(phiInput(phi, 1).value, intValue(-1, 0));
+    if (phi.op != "phi" || phiInput(phi, 0).pred != 1 || phiInput(phi, 1).pred != 2 ||
+        left.left != 40 ||
+        right.left != 42) { return 24; }
     if (!verifyFlow(blocks, slots, "Int").ok) { return 25; }
 
     // A store at the join kills both incoming definitions.
@@ -130,8 +132,9 @@ func checkConversion() -> Int {
     let values = makeInstructions();
     if (!buildSSA(blocks, slots, "Int", body, values).ok) { return 28; }
     let carried = values.getOr(body.getOr(3, jump(noStore(), -1)).operand, intValue(-1, 0));
-    if (carried.op != "phi" || carried.block != 1 || carried.leftPred != 0 ||
-        carried.rightPred != 2 || values.getOr(carried.right, intValue(-1, 0)).left != 9) { return 29; }
+    let latch = values.getOr(phiInput(carried, 1).value, intValue(-1, 0));
+    if (carried.op != "phi" || carried.block != 1 || phiInput(carried, 0).pred != 0 ||
+        phiInput(carried, 1).pred != 2 || latch.left != 9) { return 29; }
     blocks.set(0, jump(noStore(), 1));
     let bad = buildSSA(blocks, slots, "Int", makeFlowBlocks(), makeInstructions());
     if (bad.ok || bad.message != "possibly uninitialized") { return 30; }
@@ -147,10 +150,25 @@ func checkConversion() -> Int {
     let merged = makeFlowBlocks();
     if (!buildSSA(blocks, slots, "Int", merged, nested).ok || nested.size() != 5) { return 31; }
     let outer = nested.getOr(merged.getOr(5, jump(noStore(), -1)).operand, intValue(-1, 0));
-    let inner = nested.getOr(outer.right, intValue(-1, 0));
+    let inner = nested.getOr(phiInput(outer, 1).value, intValue(-1, 0));
     if (outer.op != "phi" || outer.block != 5 || inner.op != "phi" || inner.block != 4) { return 32; }
     blocks.set(2, branch(noStore(), 0, 3, 5));
-    let wide = buildSSA(blocks, slots, "Int", makeFlowBlocks(), makeInstructions());
-    if (wide.ok || wide.message != "phi needs more than two inputs") { return 33; }
+    let wideBlocks = makeFlowBlocks();
+    let wideCode = makeInstructions();
+    if (!buildSSA(blocks, slots, "Int", wideBlocks, wideCode).ok) { return 33; }
+    let id = wideBlocks.getOr(5, jump(noStore(), -1)).operand;
+    let join = wideCode.getOr(id, intValue(-1, 0));
+    if (join.incoming.size() != 3 || phiInput(join, 0).pred != 1 ||
+        phiInput(join, 1).pred != 2 || phiInput(join, 2).pred != 4) { return 34; }
+    let last = phiInput(join, 2).value;
+    let lastValue = wideCode.getOr(last, intValue(-1, 0));
+    if (lastValue.left != 8) { return 35; }
+    let edges = join.incoming;
+    edges.set(2, PhiInput(4, -1));
+    wideCode.set(id, mergeValue(5, "Int", edges));
+    if (verifySSA(wideBlocks, wideCode, "Int").message != "phi type mismatch") { return 36; }
+    edges.set(2, PhiInput(2, last));
+    wideCode.set(id, mergeValue(5, "Int", edges));
+    if (verifySSA(wideBlocks, wideCode, "Int").message != "phi predecessor mismatch") { return 37; }
     return 0;
 }

@@ -102,32 +102,34 @@ func verifyFlow(blocks: FlowBlocks, slots: SlotTypes, result: String) -> FlowChe
 }
 
 @private func phiEdges(blocks: FlowBlocks, inst: Instruction) -> Bool {
-    if (inst.block == 0 || inst.leftPred == inst.rightPred) { return false; }
-    let count = 0;
+    if (inst.block == 0 || inst.incoming.size() < 2) { return false; }
+    let seen = bitSet(blocks.size());
+    for (let i = 0; i < inst.incoming.size(); i++) {
+        if (!seen.add(phiInput(inst, i).pred)) { return false; }
+    }
     for (let i = 0; i < blocks.size(); i++) {
         let pred = blocks.getOr(i, jump(noStore(), -1));
-        if (pred.first == inst.block || pred.second == inst.block) {
-            if (i != inst.leftPred && i != inst.rightPred) { return false; }
-            count++;
+        if (seen.contains(i) != (pred.first == inst.block || pred.second == inst.block)) {
+            return false;
         }
     }
-    return count == 2;
+    return true;
 }
 
 @private func checkInstruction(blocks: FlowBlocks, code: Instructions, types: SlotTypes,
                                id: Int, inst: Instruction) -> String {
     if (inst.op == "phi") {
         if (!phiEdges(blocks, inst)) { return "phi predecessor mismatch"; }
-        if (types.getOr(inst.left, "") != inst.kind || types.getOr(inst.right, "") != inst.kind) {
-            return "phi type mismatch";
-        }
-        if (!available(blocks, code, inst.left, inst.leftPred, code.size()) ||
-            !available(blocks, code, inst.right, inst.rightPred, code.size())) {
-            return "phi value unavailable on edge";
+        for (let i = 0; i < inst.incoming.size(); i++) {
+            let edge = phiInput(inst, i);
+            if (types.getOr(edge.value, "") != inst.kind) { return "phi type mismatch"; }
+            if (!available(blocks, code, edge.value, edge.pred, code.size())) {
+                return "phi value unavailable on edge";
+            }
         }
         return "";
     }
-    if (inst.leftPred != -1 || inst.rightPred != -1) { return "unexpected predecessor"; }
+    if (inst.incoming.size() != 0) { return "unexpected predecessor"; }
     if (inst.op == "bool") {
         if (inst.kind != "Bool" || inst.right != -1 || (inst.left != 0 && inst.left != 1)) {
             return "invalid boolean";
@@ -269,7 +271,7 @@ func inFrontier(blocks: FlowBlocks, parent: FlowQueue, def: Int, target: Int) ->
             if (!inFrontier(blocks, parent, d, i)) { continue; }
             defs.add(i);
             if (!work.push(i) || !owners.push(slot) ||
-                !code.push(phiValue(i, kind, -1, -1, -1, -1))) { return false; }
+                !code.push(mergeValue(i, kind, makePhiInputs()))) { return false; }
         }
     }
     return true;
@@ -280,7 +282,9 @@ func inFrontier(blocks: FlowBlocks, parent: FlowQueue, def: Int, target: Int) ->
     let p = block;
     while (p >= 0) {
         for (let i = 0; i < code.size(); i++) {
-            if (owners.getOr(i, -1) == slot && code.getOr(i, intValue(-1, 0)).block == p) {
+            if (owners.getOr(i, -1) != slot) { continue; }
+            let inst = code.getOr(i, intValue(-1, 0));
+            if (inst.block == p) {
                 return i;
             }
         }
@@ -295,19 +299,17 @@ func inFrontier(blocks: FlowBlocks, parent: FlowQueue, def: Int, target: Int) ->
     for (let i = 0; i < count; i++) {
         let phi = code.getOr(i, intValue(-1, 0));
         let slot = owners.getOr(i, -1);
-        let a = -1;
-        let b = -1;
+        let inputs = makePhiInputs();
         for (let p = 0; p < blocks.size(); p++) {
             let pred = blocks.getOr(p, jump(noStore(), -1));
             if (pred.first != phi.block && pred.second != phi.block) { continue; }
-            if (a < 0) { a = p; }
-            else if (b < 0) { b = p; }
-            else { return invalidFlow(phi.block, slot, "phi needs more than two inputs"); }
+            let value = reachingValue(code, owners, parent, p, slot);
+            if (value < 0) { return invalidFlow(phi.block, slot, "missing phi input"); }
+            if (!inputs.push(PhiInput(p, value))) {
+                return invalidFlow(phi.block, slot, "phi allocation failed");
+            }
         }
-        let x = reachingValue(code, owners, parent, a, slot);
-        let y = reachingValue(code, owners, parent, b, slot);
-        if (x < 0 || y < 0) { return invalidFlow(phi.block, slot, "missing phi input"); }
-        code.set(i, phiValue(phi.block, phi.kind, a, x, b, y));
+        code.set(i, mergeValue(phi.block, phi.kind, inputs));
     }
     return FlowCheck(true, -1, -1, "", blocks.size());
 }
