@@ -82,6 +82,12 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             "${PROJECT_SOURCE_DIR}/bootstrap/SourceTest.e" WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
         add_executable(sdf_reference ../bootstrap/SdfReference.cpp)
         target_link_libraries(sdf_reference PRIVATE Elite)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME BootstrapELP COMMAND "${Python3_EXECUTABLE}"
+                "${PROJECT_SOURCE_DIR}/bootstrap/check_elp.py" $<TARGET_FILE:elite_cli>
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap")
+            set_tests_properties(BootstrapELP PROPERTIES LABELS "bootstrap" TIMEOUT 120)
+        endif()
         add_test(NAME BootstrapPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckPackages.cmake")

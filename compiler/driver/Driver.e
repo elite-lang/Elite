@@ -1,3 +1,4 @@
+import compiler.elp.Package;
 import compiler.sema.Project;
 import compiler.ast;
 import compiler.parser;
@@ -9,7 +10,7 @@ import std.process;
 import std.strings;
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --check <grammar> <entry> | --types <grammar> <entry>";
+    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --repack <input.elp> <output.elp> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --check <grammar> <entry> | --types <grammar> <entry>";
 }
 
 @private func failure(path: String, message: String) -> Int {
@@ -113,6 +114,19 @@ func runDriver() -> Int {
     }
     if (count == 1 && cmd == "--version") {
         if (!println("Elite bootstrap driver B0")) { return 1; }
+        return 0;
+    }
+    if ((count == 2 && cmd == "--inspect") || (count == 3 && cmd == "--repack")) {
+        let path = argument(1).text;
+        let pkg = readElp(path);
+        if (pkg.error != "") { return failure(path, "ELP: " + pkg.error); }
+        if (cmd == "--inspect") {
+            if (!inspectElp(pkg)) { return failure(path, "cannot print directory"); }
+            return 0;
+        }
+        let output = argument(2).text;
+        let error = writeElp(output, pkg.bytes.state.data, pkg.records);
+        if (error != "") { return failure(output, "ELP: " + error); }
         return 0;
     }
     if (count == 2 && cmd == "--sdf") {
