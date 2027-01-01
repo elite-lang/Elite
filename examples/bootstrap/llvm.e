@@ -1,4 +1,4 @@
-import compiler.llvm;
+import compiler.codegen.llvm.api;
 
 func puts(text: *Int8) -> Int;
 

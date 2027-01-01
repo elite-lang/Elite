@@ -1,14 +1,17 @@
-import compiler.backend;
-import compiler.parser;
-import compiler.implode;
-import compiler.codegen.Scalar;
+import compiler.driver.Typed;
+import compiler.analysis.dataflow;
+import compiler.codegen.llvm.Native;
+import compiler.parser.sglr;
+import compiler.parser.implode;
+import compiler.codegen.llvm.Scalar;
 import std.fs;
 import compiler.ast.Tree;
-import compiler.sema.Model;
-import compiler.sema.Project;
+import compiler.ir.typed.Model;
+import compiler.translater.declarations.Scope;
+import compiler.translater.Project;
 import compiler.source;
-import compiler.ir.frontend;
-import compiler.ir.lowering;
+import compiler.translater.Source;
+import compiler.ir.ssa.Scalar;
 import compiler.ir.flow;
 import std.io;
 import std.strings;
@@ -23,18 +26,25 @@ import std.strings;
         return text;
     }
     if (inst.op == "Extract") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
-    if (inst.op == "DirectCall" || inst.op == "Pack" || arraySignature(inst.op) != "") {
-        if (inst.op == "DirectCall") { text = " @" + toString(inst.left); }
+    if (inst.op == "int64") { return " " + wideText(UInt64(wideLiteral(inst))); }
+    if (inst.op == "Length" || inst.op == "Count" || inst.op == "Extend") { return " %" + toString(inst.left); }
+    if (arraySignature(inst.op) != "" || inst.op == "Strings" || inst.op == "Slice" || inst.op == "Pack" || inst.op == "DirectCall" || inst.op == "IndirectCall" || inst.op == "Closure") {
+        if (inst.op == "DirectCall" || inst.op == "Closure") { text = " @" + toString(inst.left); }
+        if (inst.op == "IndirectCall") { text = " %" + toString(inst.left); }
         for (let i = 0; i < inst.arguments.size(); i++) {
             text = text + " %" + toString(inst.arguments.getOr(i, -1));
         }
         return text;
     }
+    if (unaryScalarType(inst.op) != "") { return " %" + toString(inst.left); }
+    if (inst.op == "Alloca") { return " " + toString(len(inst.kind) - 1); }
+    if (inst.op == "FieldGEP") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
+    if (inst.op == "Load") { return " %" + toString(inst.left); }
     if (inst.right < 0) { return " " + toString(inst.left); }
     return " %" + toString(inst.left) + " %" + toString(inst.right);
 }
 
-@private func emitModule(a: Analysis, files: SourceFiles, program: ScalarProgram, path: String, output: String) -> Int {
+@private func emitModule(a: Analysis, files: SourceFiles, program: ScalarProgram, path: String, options: ScalarOptions) -> Int {
     let root = canonicalPath(path).path;
     let directory = isDirectory(root);
     let entry = 0;
@@ -50,16 +60,17 @@ import std.strings;
         entry = fn;
     }
     if (entry == 0) { eprintln(path + ": missing func main() -> Int"); return 1; }
-    if (output != "") { return compileScalar(program, entry, output); }
+    if (options.command != "--emit-llvm") { return compileScalar(program, entry, options); }
     let ir = scalarLLVM(program, entry);
     if (ir == "" || !print(ir)) { eprintln(path + ": cannot emit LLVM IR"); return 1; }
     return 0;
 }
 
-func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, output: String) -> Int {
+func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOptions) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
     if (analyzeProject(grammar, bindings, path, a, files) != 0) { return 1; }
+    if (options.command == "--typed-ir") { return dumpTypedIR(a, files, path); }
     let program = scalarProgram();
     let check = lowerSource(a, files, program);
     if (!check.ok) {
@@ -68,11 +79,14 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, outp
         else { eprintln(path + ": " + check.message); }
         return 1;
     }
-    if (cmd != "--ssa") { return emitModule(a, files, program, path, output); }
+    if (options.command != "--ssa") { return emitModule(a, files, program, path, options); }
     for (let i = 0; i < program.bodies.size(); i++) {
-        let id = a.functions.getOr(i, 0);
+        let id = sourceFunction(a, i);
         let f = program.bodies.getOr(i, scalarFlow());
-        println("func @" + toString(id) + " " + declName(a.tree, id) + " -> " + annotation(a.tree, id, "result"));
+        let name = "lambda";
+        if (i < a.functions.size()) { name = declName(a.tree, id); }
+        let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
+        println("func @" + toString(id) + " " + name + " -> " + sig.result);
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
             println("  b" + toString(inst.block) + " %" + toString(j) + " " + inst.kind +

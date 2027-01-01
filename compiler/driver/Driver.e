@@ -1,15 +1,15 @@
+import compiler.codegen.llvm.Native;
 import compiler.elp.AstCodec;
 import compiler.package;
 import compiler.driver.SSA;
 import compiler.elp.Package;
-import compiler.sema.Project;
-import compiler.sema.Elite;
+import compiler.translater.Project;
 import std.fs;
-import compiler.implode;
+import compiler.parser.implode;
 import compiler.ast;
 import std.bitset;
-import compiler.parser;
-import compiler.grammar;
+import compiler.parser.sglr;
+import compiler.parser.grammar;
 import compiler.source;
 import std.io;
 import std.process;
@@ -21,7 +21,7 @@ import std.strings;
 }
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
+    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --run [--load library] <input> [-- args...] | --typed-ir <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
 }
 
 @private func sources(root: String) -> Int {
@@ -99,11 +99,24 @@ func runDriver() -> Int {
     let count = argCount();
     let cmd = argument(0).text;
     let build = count == 5 && cmd == "--build" && argument(3).text == "-o" && argument(4).text != "";
-    let implicit = cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types"));
-    if (build || implicit || (count == 3 && (cmd == "--ssa" || cmd == "--emit-llvm" || cmd == "--types"
+    let run = cmd == "--run";
+    let input = 1;
+    let library = "";
+    if (run) {
+        if (argument(1).text == "--load") {
+            library = argument(2).text;
+            input = 3;
+        }
+        if (count <= input || (count > input + 1 && argument(input + 1).text != "--")) {
+            eprintln(usage());
+            return 2;
+        }
+    }
+    let implicit = run || (cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types")));
+    if (build || implicit || (count == 3 && (cmd == "--typed-ir" || cmd == "--ssa" || cmd == "--emit-llvm" || cmd == "--types"
         || (cmd == "--check" && !startsWith(argument(2).text, "--"))))) {
         let grammar = indexSource("Elite.sdf3", "");
-        let entry = argument(1).text;
+        let entry = argument(input).text;
         if (implicit) { grammar = indexSource("Elite.sdf3", eliteGrammar()); }
         else {
             grammar = loadSource(entry);
@@ -115,9 +128,12 @@ func runDriver() -> Int {
         let error = loadSyntax(grammar, table, bindings);
         if (error != "") { return failure(grammar.path, error); }
         let lr = buildLR(table, bitSet(0));
-        if (build) { return processSSA(lr, bindings, entry, cmd, argument(4).text); }
-        if (cmd == "--ssa" || cmd == "--emit-llvm") {
-            return processSSA(lr, bindings, entry, cmd, "");
+        if (run || build || cmd == "--typed-ir" || cmd == "--ssa" || cmd == "--emit-llvm") {
+            let first = count;
+            if (run && count > input + 1) { first = input + 2; }
+            let output = "";
+            if (build) { output = argument(4).text; }
+            return processSSA(lr, bindings, entry, ScalarOptions(cmd, output, library, first));
         }
         return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3));
     }

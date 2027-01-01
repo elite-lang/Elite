@@ -1,5 +1,5 @@
 import compiler.ir.flow;
-import compiler.ir.lowering;
+import compiler.ir.ssa.Scalar;
 import std.strings;
 
 func usesArrays(program: ScalarProgram) -> Bool {
