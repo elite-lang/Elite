@@ -1,10 +1,11 @@
+import compiler.elp.Manifest;
 import compiler.package.Sources;
 import compiler.package.Imports;
 import compiler.source;
 import std.fs;
 import std.strings;
 
-struct Project { let root: String; let parent: String; let marked: Bool; }
+struct Project { let root: String; let parent: String; let marked: Bool; let archives: ElpArchives; }
 
 @private func projectFor(entry: String) -> Project {
     let dir = entry;
@@ -12,14 +13,14 @@ struct Project { let root: String; let parent: String; let marked: Bool; }
     let base = dir;
     while (true) {
         if (isFile(joinPath(base, ".elite-root"))) {
-            if (base == dir) { return Project(base, base, true); }
-            return Project(base, parentPath(dir), true);
+            if (base == dir) { return Project(base, base, true, makeElpArchives()); }
+            return Project(base, parentPath(dir), true, makeElpArchives());
         }
         let up = parentPath(base);
         if (up == base) { break; }
         base = up;
     }
-    return Project(parentPath(dir), parentPath(dir), false);
+    return Project(parentPath(dir), parentPath(dir), false, makeElpArchives());
 }
 
 @private func relative(root: String, path: String) -> String {
@@ -44,7 +45,22 @@ struct Project { let root: String; let parent: String; let marked: Bool; }
 
 @private func expand(project: Project, path: String, units: SourceNames) -> String {
     if (!isDirectory(path)) {
-        if (extension(path) == ".elp") { return "unsupported binary package: " + path; }
+        if (extension(path) == ".elp") {
+            let archives = project.archives;
+            let index = archiveIndex(archives, path);
+            let item = manifestFor(path);
+            if (index < 0) {
+                let problem = loadManifest(item);
+                if (problem != "") { return path + ": ELP: " + problem; }
+                if (!archives.push(item)) { return "too many archives"; }
+            } else { item = archives.getOr(index, item); }
+            let prefix = relative(project.root, path) + "/";
+            let members = item.members;
+            for (let i = 0; i < members.size(); i++) {
+                if (!units.push(prefix + members.getOr(i, ""))) { return "too many sources"; }
+            }
+            return "";
+        }
         if (extension(path) != ".e" || !isFile(path)) { return "expected a directory or .e file: " + path; }
         if (!units.push(relative(project.root, path))) { return "too many sources"; }
         return "";
@@ -100,7 +116,7 @@ struct Project { let root: String; let parent: String; let marked: Bool; }
 
 struct Dependency { let unit: String; let origin: String; }
 specialize Dependencies = std.Vector(Dependency);
-// File ID zero denotes an embedded module.
+// File ID zero denotes an embedded module and -1 denotes a binary unit.
 struct PackageUnit { let name: String; let fileId: Int; let imports: Dependencies; }
 specialize PackageGraph = std.Vector(PackageUnit);
 
@@ -117,7 +133,29 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
     if (unitIndex(graph, unit) >= 0) { return ""; }
     let imports = makeDependencies();
     let fileId = 0;
-    if (startsWith(unit, "@std.")) {
+    let archive = parentPath(unit);
+    let index = -1;
+    if (extension(archive) == ".elp") {
+        index = archiveIndex(project.archives, joinPath(project.root, archive));
+    }
+    if (index >= 0) {
+        // External imports belong to the archive. Resolve relative to its
+        // containing directory, never to the synthetic member path.
+        fileId = -1;
+        let archives = project.archives;
+        let item = archives.getOr(index, manifestFor(""));
+        let names = item.imports;
+        for (let i = 0; i < names.size(); i++) {
+            let name = names.getOr(i, "");
+            let origin = archive + ": import/" + name + ": ";
+            let targets = makeSourceNames();
+            let error = lookup(project, archive, name, targets);
+            if (error != "") { return origin + error; }
+            for (let j = 0; j < targets.size(); j++) {
+                if (!imports.push(Dependency(targets.getOr(j, ""), origin))) { return "too many imports"; }
+            }
+        }
+    } else if (startsWith(unit, "@std.")) {
         if (unit == "@std.map" || unit == "@std.strings" || unit == "@std.vector") {
             if (!imports.push(Dependency("@std.records", ""))) { return "too many imports"; }
         }
