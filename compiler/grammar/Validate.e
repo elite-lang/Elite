@@ -11,7 +11,7 @@ import std.strings;
 
 struct SdfByte { let value: Int; let next: Int; }
 
-@private func decodeByte(text: StringView, i: Int) -> SdfByte {
+func decodeByte(text: StringView, i: Int) -> SdfByte {
     let c = text.byteAt(i);
     if (c != 92) { return SdfByte(c, i + 1); }
     let escaped = text.byteAt(i + 1);
@@ -99,7 +99,7 @@ struct SdfByte { let value: Int; let next: Int; }
     return "";
 }
 
-// Cross-module name resolution and lowering to parse-table rules come later.
+// Validate individual declarations before resolving names in the linker.
 func validateSdf(file: SourceFile, m: SdfModule) -> String {
     if (m.error != "") { return m.error; }
     let lines = m.lines;
