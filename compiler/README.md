@@ -264,13 +264,14 @@ let check = buildSSA(blocks, slots, "Int", output, code);
 
 ### 结构体的标量拆分
 
-普通非空结构体可以用作带初值的局部变量和按值参数。字段可以是 Int、Bool 或同样满足条件的结构体。函数返回值仍限于 Int 和 Bool。
+普通非空结构体可以用作带初值的局部变量、按值参数和返回值。字段可以是 Int、Bool 或同样满足条件的结构体。可执行程序的入口仍须是 `func main() -> Int`。
 
 ```elite
 struct Point { let x: Int; let y: Int; }
+func point(n: Int) -> Point { return Point(n, n * 3); }
 func total(p: Point) -> Int { return p.x + p.y; }
 func main() -> Int {
-    let p = Point(10, 30);
+    let p = point(10);
     let copy = p;
     p.x += 2;
     return total(copy) + p.x - copy.x;
@@ -281,7 +282,7 @@ func main() -> Int {
 
 该表示仅供程序内部调用，不定义 C ABI。当前要求记录类型名称在已加载项目内唯一，不支持泛型记录、指针字段或递归布局。为限制展开开销，单个值最多嵌套 64 层、包含 1024 个标量字段。
 
-拆分在生成 SSA 前完成，下面的标量限制适用于拆分后的值。
+返回结构体时，`Pack` 将各字段按声明顺序合成一个值。调用方只执行一次 `DirectCall`，再用 `Extract` 按从零开始的下标取字段。例如 `Tuple:IIB` 表示两个 Int 和一个 Bool，LLVM 类型是 `{ i32, i32, i1 }`。B6 检查源码类型，SSA 验证器检查字段类型、数量、下标及操作数可用性。
 
 ### 从源码生成 SSA
 
@@ -292,7 +293,7 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](ir/frontend/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、聚合类型、闭包和清理动作。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0、SSA 测试解释器、LLVM JIT 和原生程序的执行结果。
+当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、数组、闭包和清理动作。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0、SSA 测试解释器、LLVM JIT 和原生程序的执行结果。
 
 ### 从已绑定的函数生成 SSA
 
@@ -338,4 +339,4 @@ let check = lowerProgram(sources, program);
 
 `lowerProgram` 先收集签名，再生成并验证各函数体。`program.bodies` 和 `program.signatures` 的下标与输入顺序一致。仅在 `check.ok` 时使用结果。调用目标按函数绑定编号解析，允许前向引用、自递归和相互递归。单函数的 `lowerScalar` 也可以解析自身。
 
-`DirectCall` 指令的 `left` 保存目标绑定编号，`arguments` 按从左到右的求值顺序保存实参值编号。参数和返回值限于 Int 和 Bool。验证器检查每个实参在调用点是否可用、参数数量与类型以及结果类型。[FlowRecursion.e](../bootstrap/FlowRecursion.e) 和调用测试分别通过 JIT 和原生执行，对照源函数和独立 SSA 解释器的结果。
+`DirectCall` 指令的 `left` 保存目标绑定编号，`arguments` 按从左到右的求值顺序保存实参值编号。反射入口的参数和返回值限于 Int 和 Bool。源码入口还支持上文的结构体拆分和元组返回。验证器检查每个实参在调用点是否可用、参数数量与类型以及结果类型。[FlowRecursion.e](../bootstrap/FlowRecursion.e) 和调用测试分别通过 JIT 和原生执行，对照源函数和独立 SSA 解释器的结果。
