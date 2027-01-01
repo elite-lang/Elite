@@ -1,3 +1,6 @@
+func LLVMCreateMemoryBufferWithMemoryRangeCopy(text: String, size: Int64, name: String) -> *Void;
+func LLVMDisposeMemoryBuffer(buffer: *Void) -> Void;
+func LLVMParseIRInContext2(ctx: *Void, buffer: *Void, moduleOut: **Void, message: **Int8) -> Int;
 // LLVM 23 handles are borrowed unless created here.
 func LLVMContextCreate() -> *Void;
 func LLVMContextDispose(ctx: *Void) -> Void;

@@ -1,3 +1,4 @@
+import compiler.backend;
 import compiler.parser;
 import compiler.implode;
 import compiler.codegen.Scalar;
@@ -35,7 +36,7 @@ import std.strings;
     return " %" + toString(inst.left) + " %" + toString(inst.right);
 }
 
-@private func emitModule(a: Analysis, files: SourceFiles, program: ScalarProgram, path: String) -> Int {
+@private func emitModule(a: Analysis, files: SourceFiles, program: ScalarProgram, path: String, output: String) -> Int {
     let root = canonicalPath(path).path;
     let directory = isDirectory(root);
     let entry = 0;
@@ -51,12 +52,13 @@ import std.strings;
         entry = fn;
     }
     if (entry == 0) { eprintln(path + ": missing func main() -> Int"); return 1; }
+    if (output != "") { return compileScalar(program, entry, output); }
     let ir = scalarLLVM(program, entry);
     if (ir == "" || !print(ir)) { eprintln(path + ": cannot emit LLVM IR"); return 1; }
     return 0;
 }
 
-func dumpSourceSSA(grammar: LR, bindings: Bindings, path: String, llvm: Bool) -> Int {
+func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, output: String) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
     if (analyzeProject(grammar, bindings, path, a, files) != 0) { return 1; }
@@ -68,7 +70,7 @@ func dumpSourceSSA(grammar: LR, bindings: Bindings, path: String, llvm: Bool) ->
         else { eprintln(path + ": " + check.message); }
         return 1;
     }
-    if (llvm) { return emitModule(a, files, program, path); }
+    if (cmd != "--ssa") { return emitModule(a, files, program, path, output); }
     for (let i = 0; i < program.bodies.size(); i++) {
         let id = a.functions.getOr(i, 0);
         let f = program.bodies.getOr(i, scalarFlow());

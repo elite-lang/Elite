@@ -10,11 +10,15 @@ else()
 endif()
 
 file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.e")
-set(driver "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap")
-add_custom_command(OUTPUT "${driver}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-    COMMAND "${seed}" --build "${CMAKE_CURRENT_SOURCE_DIR}" -o "${driver}"
+add_custom_command(OUTPUT driver.o BYPRODUCTS driver.ll
+    COMMAND "${seed}" --emit-llvm "${CMAKE_CURRENT_SOURCE_DIR}" > driver.ll
+    COMMAND "${ELITE_LLC}" -filetype=obj -relocation-model=pic driver.ll -o driver.o
     DEPENDS ${seed_dependency} ${sources} "${PROJECT_SOURCE_DIR}/library/inference/rules.e"
     COMMENT "Building the Elite bootstrap driver"
     VERBATIM)
-add_custom_target(elite_bootstrap ALL DEPENDS "${driver}")
+add_executable(elite_bootstrap driver.o)
+# The native linker passes the compiler library path even with an external seed.
+add_dependencies(elite_bootstrap EliteCompiler)
+set_target_properties(elite_bootstrap PROPERTIES OUTPUT_NAME elite-bootstrap LINKER_LANGUAGE CXX)
+target_link_options(elite_bootstrap PRIVATE "LINKER:--wrap=main")
+target_link_libraries(elite_bootstrap PRIVATE runtime ${llvm_libs})
