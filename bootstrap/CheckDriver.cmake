@@ -119,3 +119,35 @@ func main() -> Int {
 }
 ]=])
 check(42 "" "" --run "${program}")
+
+# Standalone scripts share ordinary function lowering, including cleanups.
+file(WRITE "${program}" "let n = 40; { defer n += 2; } return n;")
+check(42 "" "" --run "${program}")
+file(WRITE "${program}" "let n = 40; n += 2;")
+check(0 "" "" --run "${program}")
+
+# Unused syntax remains unevaluated even through a nested macro invocation.
+file(WRITE "${program}" [=[
+macro twice(x) { return x + x; }
+macro forward(n, ignored) { return @twice(n); }
+func main() -> Int { return @forward(21, missing()); }
+]=])
+check(42 "" "" --run "${program}")
+
+file(WRITE "${program}" [=[
+func main() -> Int {
+    let f: Fn(Int, Int) = (x: Int) => { let twice = x + x; return twice; };
+    return f(21);
+}
+]=])
+check(42 "" "" --run "${program}")
+
+# Save the tail before cleanup, and resolve names at registration time.
+file(WRITE "${program}" [=[
+func main() -> Int {
+    let n = 0;
+    let saved = { defer n *= 2; defer n += 1; let n = 40; n };
+    return saved + n;
+}
+]=])
+check(42 "" "" --run "${program}")

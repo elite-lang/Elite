@@ -45,6 +45,33 @@ struct RuleFrame {
     return "";
 }
 
+// The same nominal key must be used in annotations and calls.
+@private func argumentIdentity(value: RuleValue) -> String {
+    if (value.kind != "Int" && value.kind != "Bool" && value.kind != "String" && value.kind != "Type") { return ""; }
+    return ":" + value.kind + ":" + toString(value.number) + ":" + toString(view(value.text).size()) + ":" + value.text;
+}
+
+@private func factoryResult(f: RuleFrame, fn: Int) -> RuleValue {
+    let a = f.scope.analysis;
+    let t = a.tree;
+    let body = childOf(t, fn, "body");
+    let value = execute(f, body);
+    if (value.kind == "Type" && declName(t, astAt(t, body, 0).child) == "$data") {
+        // Value-parameter record declarations are parsed into a factory
+        // returning a synthetic local record. Reflect only the type arguments.
+        let parts = makeTypeParts();
+        let params = parameters(t, fn);
+        for (let i = 0; i < params.size(); i++) {
+            let param = params.getOr(i, 0);
+            if (annotation(t, param, "type") != "Type") { continue; }
+            let arg = f.locals.getOr(declName(t, param), RuleValue("", "", 0));
+            parts.push(arg.text);
+        }
+        a.meta.arguments.put(value.text, parts);
+    }
+    return value;
+}
+
 @private func invoke(f: RuleFrame, id: Int) -> RuleValue {
     let a = f.scope.analysis;
     let t = a.tree;
@@ -104,12 +131,7 @@ struct RuleFrame {
             let value = expression(f, item.child);
             if (value.kind == "error") { return value; }
             locals.put(declName(t, p), value);
-            // Layout alone cannot distinguish two nominal instantiations
-            // with different scalar arguments. Length-prefix arbitrary text.
-            if (value.kind == "Int" || value.kind == "Bool" || value.kind == "String" || value.kind == "Type") {
-                identity = identity + ":" + value.kind + ":" + toString(value.number) + ":" +
-                    toString(view(value.text).size()) + ":" + value.text;
-            }
+            identity = identity + argumentIdentity(value);
             used++;
         }
         let body = childOf(t, selected, "body");
@@ -118,7 +140,7 @@ struct RuleFrame {
             return invalid(f, id, "Unsupported compile-time call");
         }
         let inner = RuleFrame(f.scope, locals, f.test, f.depth + 1, f.budget, identity);
-        return execute(inner, body);
+        return factoryResult(inner, selected);
     }
     let arg = childOf(t, id, "arguments");
     if (name == "fields" && count == 0) { return describeFields(f.scope, id, ""); }
@@ -214,6 +236,7 @@ struct RuleFrame {
         if (family != "" && genericRecord(f.scope, family) > 0) {
             parts = typeParts(x.text);
         } else {
+            parts = a.meta.arguments.getOr(x.text, parts);
             // Named specializations keep their arguments on the declaration.
             let record = recordFor(f.scope, x.text);
             if (kindOf(t, record) == "RecordSpecialization") {
@@ -260,7 +283,7 @@ struct RuleFrame {
         let element = arrayElement(ty);
         if (element == "") { reject(f.scope, id, "Invalid array rank"); return -1; }
         let n = parseInt(ty[len(element)+2:len(ty)-1]).value;
-        if (node.count == 2) { n = count; }
+        if (node.count == 2 && arrayElement(f.scope.analysis.types.getOr(id, "")) == "") { n = count; }
         if (key.kind != "Int" || key.number < 0 || key.number >= n) {
             reject(f.scope, id, "Array index out of bounds"); return -1;
         }
@@ -268,6 +291,31 @@ struct RuleFrame {
         ty = element;
     }
     return offset;
+}
+
+// The arena flattens array literals. A partial subscript on a nested array
+// returns a snapshot of one row; rectangular linear indices remain scalar.
+@private func arrayItem(f: RuleFrame, id: Int, parent: RuleValue, index: Int) -> RuleValue {
+    let a = f.scope.analysis;
+    let values = a.meta.objects.getOr(parent.number, makeFolded());
+    let ty = a.types.getOr(id, "");
+    if (index < 0) { return RuleValue("error", "", 0); }
+    if (arrayElement(ty) == "") { return values.getOr(index, RuleValue("error", "", 0)); }
+    let width = 1;
+    let rest = ty;
+    while (arrayElement(rest) != "") {
+        let extent = fixedLength(arrayShape(rest));
+        if (extent < 0 || Int64(width)*Int64(extent) > Int64(values.size())) {
+            return invalid(f, id, "Invalid compile-time array row");
+        }
+        width *= extent;
+        rest = arrayElement(rest);
+    }
+    if (width > 0 && index >= values.size()/width) { return invalid(f, id, "Array index out of bounds"); }
+    let row = makeFolded();
+    for (let i = 0; i < width; i++) { row.put(i, values.getOr(index*width+i, RuleValue("", "", 0))); }
+    a.meta.objects.push(row);
+    return RuleValue(ty, "array", a.meta.objects.size()-1);
 }
 
 @private func arithmetic(f: RuleFrame, id: Int, op: String, x: RuleValue, y: RuleValue) -> RuleValue {
@@ -285,6 +333,28 @@ struct RuleFrame {
     return invalid(f, id, "Unsupported compile-time operator: " + op);
 }
 
+// The subject and each selected arm share the evaluator's existing step
+// budget. An unselected arm must never run, even for constant expressions.
+@private func evaluateMatch(f: RuleFrame, id: Int, blocks: Bool) -> RuleValue {
+    let t = f.scope.analysis.tree;
+    let subject = expression(f, childOf(t, id, "subject"));
+    if (subject.kind == "error") { return subject; }
+    let node = astNode(t, id);
+    for (let i = 0; i < node.count; i++) {
+        let arm = astAt(t, id, i);
+        if (arm.field != "arms") { continue; }
+        let pattern = childOf(t, arm.child, "pattern");
+        if (kindOf(t, pattern) != "Identifier" || textOf(t, pattern, "name") != "_") {
+            let value = expression(f, pattern);
+            if (value.kind == "error") { return value; }
+            if (subject.kind != value.kind || subject.text != value.text || subject.number != value.number) { continue; }
+        }
+        if (blocks) { return scopedBlock(f, childOf(t, arm.child, "body")); }
+        return expression(f, childOf(t, arm.child, "result"));
+    }
+    return invalid(f, id, "No matching compile-time pattern");
+}
+
 @private func expression(f: RuleFrame, id: Int) -> RuleValue {
     let t = f.scope.analysis.tree;
     let kind = kindOf(t, id);
@@ -292,6 +362,15 @@ struct RuleFrame {
     let steps = f.budget.getOr(0, 0);
     if (steps >= 100000) { return invalid(f, id, "Compile-time evaluation limit exceeded"); }
     f.budget.put(0, steps+1);
+    if (kind == "MatchExpr") { return evaluateMatch(f, id, false); }
+    if (kind == "MemberExpr") {
+        let variant = a.bindings.getOr(id, 0);
+        if (kindOf(t, variant) == "EnumCase") {
+            // Keep the declaration identity so a 64-bit discriminant never
+            // needs to fit into the evaluator's Int slot.
+            return RuleValue(a.types.getOr(id, ""), "enum", variant);
+        }
+    }
     if (kind == "CallExpr" && a.names.numbers.contains(id)) {
         return RuleValue(a.types.getOr(id, ""), "", Int(a.names.numbers.getOr(id, Int64(0))));
     }
@@ -301,6 +380,14 @@ struct RuleFrame {
         let decl = a.bindings.getOr(id, 0);
         if (decl == 0 && f.depth == 0) { decl = constantDecl(f.scope, name); }
         if (a.meta.folded.contains(decl)) { return a.meta.folded.getOr(decl, RuleValue("", "", 0)); }
+        if (kindOf(t, decl) == "ConstDecl" && f.depth < 32) {
+            // Evaluate the initializer in its lexical scope, without importing
+            // equally named arguments from the caller's frame.
+            let inner = RuleFrame(f.scope, makeRuleLocals(), f.test, f.depth+1, f.budget, "");
+            let value = expression(inner, childOf(t, decl, "initializer"));
+            if (value.kind != "error") { a.meta.folded.put(decl, value); }
+            return value;
+        }
         if (decl != 0) { return invalid(f, id, "Compile-time evaluation: cannot access runtime storage"); }
         let ty = substitute(f.scope, canonicalType(name));
         if (knownType(f.scope, ty)) { return RuleValue("Type", ty, 0); }
@@ -359,7 +446,8 @@ struct RuleFrame {
             if (!values.contains(key)) { return invalid(f, site, "Invalid compile-time place"); }
             chain.put(keys.size(), old);
             keys.push(key);
-            old = values.getOr(key, RuleValue("", "", 0));
+            if (kindOf(t, site) == "IndexExpr") { old = arrayItem(f, site, old, key); }
+            else { old = values.getOr(key, RuleValue("", "", 0)); }
         }
         let op = textOf(t, id, "op");
         if (old.kind == "") { return invalid(f, id, "Unknown compile-time local: " + name); }
@@ -379,7 +467,13 @@ struct RuleFrame {
         for (let i = keys.size()-1; i >= 0; i--) {
             let parent = chain.getOr(i, RuleValue("", "", 0));
             let copy = a.meta.objects.getOr(parent.number, makeFolded()).clone();
-            copy.put(keys.getOr(i, 0), updated);
+            let index = keys.getOr(i, 0);
+            if (arrayElement(parent.kind) != "" && arrayElement(updated.kind) != "") {
+                let row = a.meta.objects.getOr(updated.number, makeFolded());
+                for (let j = 0; j < row.size(); j++) {
+                    copy.put(index*row.size()+j, row.getOr(j, RuleValue("", "", 0)));
+                }
+            } else { copy.put(index, updated); }
             a.meta.objects.push(copy);
             updated = RuleValue(parent.kind, parent.text, a.meta.objects.size()-1);
         }
@@ -418,7 +512,7 @@ struct RuleFrame {
         let fields = expression(f, childOf(t, id, "object"));
         if (arrayElement(fields.kind) != "") {
             let index = arrayIndex(f, id, fields);
-            return a.meta.objects.getOr(fields.number, makeFolded()).getOr(index, RuleValue("error", "", 0));
+            return arrayItem(f, id, fields, index);
         }
         let index = expression(f, childOf(t, id, "indices"));
         if (fields.kind == "Fields" && index.kind == "Int") {
@@ -508,11 +602,18 @@ struct RuleFrame {
     let block = astNode(t, body);
     for (let i = 0; i < block.count; i++) {
         let member = astAt(t, body, i).child;
-        if (kindOf(t, member) != "VarDecl" || childOf(t, member, "initializer") != 0) {
+        if (kindOf(t, member) != "VarDecl") {
             return invalid(f, member, "Expected a plain generated record field");
         }
         let ty = localFieldType(f, childOf(t, member, "type"));
         if (ty == "") { return invalid(f, member, "Invalid generated field type"); }
+        let init = childOf(t, member, "initializer");
+        if (init != 0) {
+            if (!endsWith(kindOf(t, init), "Literal") || expression(f, init).kind != ty) {
+                return invalid(f, init, "Expected matching literal field default");
+            }
+            f.scope.analysis.types.put(init, ty);
+        }
         fields.push(MetaField(declName(t, member), ty, true));
     }
     return generatedType(f.scope, id, fields, id, f.specialization);
@@ -526,6 +627,11 @@ struct RuleFrame {
         let id = item.child;
         let kind = kindOf(t, id);
         if (kind == "ReturnStmt") { return expression(f, childOf(t, id, "value")); }
+        if (kind == "MatchStmt") {
+            let result = evaluateMatch(f, id, true);
+            if (result.kind != "") { return result; }
+            continue;
+        }
         if (kind == "BreakStmt" || kind == "ContinueStmt") { return RuleValue(kind, "", 0); }
         if (kind == "ExprStmt") {
             let v = expression(f, childOf(t, id, "expression"));
@@ -682,18 +788,26 @@ func resolveAnnotations(s: Scope, root: Int) -> Void {
             let node = astNode(t, id);
             if (node.count != params.size()+1) { continue; }
             let locals = makeRuleLocals();
+            let identity = "";
             for (let j = 0; j < params.size(); j++) {
                 let arg = astGet(t, id, "arguments", j).child;
                 resolveAnnotations(s, arg);
                 let ty = typeSyntax(t, arg);
                 let param = params.getOr(j, 0);
-                if (annotation(t, param, "type") != "Type" || !knownType(s, ty)) {
+                let formal = annotation(t, param, "type");
+                let value = RuleValue("Type", ty, 0);
+                if (formal == "Int" && kindOf(t, arg) == "NamedType") {
+                    let n = parseInt(textOf(t, arg, "name"));
+                    if (!n.ok) { reject(s, arg, "Expected integer argument"); return false; }
+                    value = RuleValue("Int", "", n.value);
+                } else if (formal != "Type" || !knownType(s, ty)) {
                     reject(s, arg, "Expected type argument"); return false;
                 }
-                locals.put(declName(t, param), RuleValue("Type", ty, 0));
+                identity = identity + argumentIdentity(value);
+                locals.put(declName(t, param), value);
             }
-            let frame = RuleFrame(s, locals, (n: Int, ty: String) => false, 0, makeNodeRefs(), "");
-            let result = execute(frame, childOf(t, fn, "body"));
+            let frame = RuleFrame(s, locals, (n: Int, ty: String) => false, 0, makeNodeRefs(), identity);
+            let result = factoryResult(frame, fn);
             if (result.kind != "Type") { reject(s, id, "Expected Type result"); return false; }
             t.resolved.put(id, result.text);
             break;
@@ -730,6 +844,17 @@ func foldBody(s: Scope, body: Int) -> Void {
     }
     if (kind == "Identifier") {
         let decl = a.bindings.getOr(id, 0);
+        if (kindOf(t, decl) == "ConstDecl" && !a.meta.folded.contains(decl) &&
+            (recordFor(s, ty) != 0 || arrayElement(ty) != "" || kindOf(t, childOf(t, decl, "initializer")) == "CallExpr")) {
+            // Local constants may reference runtime storage. Only force
+            // file-level initializers, which must be closed expressions.
+            for (let i = 0; i < a.constants.size(); i++) {
+                if (a.constants.getOr(i, 0) == decl) {
+                    checkConstant(s, id);
+                    break;
+                }
+            }
+        }
         if (a.meta.folded.contains(decl)) { a.meta.folded.put(id, a.meta.folded.getOr(decl, RuleValue("", "", 0))); }
     }
     if (kind == "AssignExpr") {
@@ -738,8 +863,17 @@ func foldBody(s: Scope, body: Int) -> Void {
             reject(s, target, "Not writable: " + textOf(t, target, "name")); return false;
         }
     }
-    if (kind == "VarDecl" && (ty == "Type" || ty == "Field" || ty == "Fields")) {
-        a.meta.folded.put(id, evaluateConstant(s, childOf(t, id, "initializer")));
+    if ((kind == "VarDecl" || kind == "ConstDecl") && metadataType(s, ty, makeAssigned())) {
+        let init = childOf(t, id, "initializer");
+        if (init != 0) { a.meta.folded.put(id, evaluateConstant(s, init)); }
+    }
+    if (kind == "MemberExpr") {
+        // Project runtime data out of a compile-time record before lowering.
+        // Further subscripts may be dynamic and remain in the runtime tree.
+        let base = a.types.getOr(childOf(t, id, "object"), "");
+        if (a.names.metadata.contains(recordFor(s, base))) {
+            a.meta.folded.put(id, evaluateConstant(s, id));
+        }
     }
     if (ty == "Int" || ty == "Bool" || ty == "String") {
         let fold = false;
@@ -755,4 +889,104 @@ func foldBody(s: Scope, body: Int) -> Void {
         if (fold) { a.meta.folded.put(id, evaluateConstant(s, id)); }
     }
     return a.issues.size() == 0;
+}
+
+// Follow runtime calls only. The interpreter already owns all locals of a
+// constant initializer or eval(), including mutation between successive calls.
+@private func liveCalls(a: Analysis, root: Int, calls: Symbols, demands: Symbols, seen: Assigned) -> Void {
+    let t = a.tree;
+    let pending = makeSymbols();
+    pending.push(root);
+    while (pending.size() > 0) {
+        let last = pending.size()-1;
+        let id = pending.getOr(last, 0);
+        pending.removeAt(last);
+        if (seen.contains(id) || a.meta.folded.contains(id)) { continue; }
+        seen.add(id);
+        if (a.names.literalDemands.contains(id)) { demands.push(id); }
+        let node = astNode(t, id);
+        if (node.kind == "CallExpr") {
+            let fn = a.bindings.getOr(childOf(t, id, "callee"), 0);
+            if (kindOf(t, fn) == "FunctionDecl") {
+                calls.push(id);
+                pending.push(childOf(t, fn, "body"));
+            }
+        }
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(t, id, i);
+            if (item.tag == "Child") { pending.push(item.child); }
+        }
+    }
+}
+
+// Closed demands are actually evaluated here. Open ones have to be pure;
+// keep their expressions in the shared body and require constant operands
+// at *every* reachable caller, including callers in another module.
+@private func demandScalar(a: Analysis, id: Int, required: Assigned) -> Bool {
+    let t = a.tree;
+    let kind = kindOf(t, id);
+    if (a.meta.folded.contains(id)) { return true; }
+    if (kind == "Identifier") {
+        let decl = a.bindings.getOr(id, 0);
+        if (kindOf(t, decl) == "Parameter") { required.add(decl); return false; }
+        if (kindOf(t, decl) == "ConstDecl") { return true; }
+    } else if (kind == "BinaryExpr") {
+        let left = demandScalar(a, childOf(t, id, "left"), required);
+        let right = demandScalar(a, childOf(t, id, "right"), required);
+        return left && right;
+    } else if (kind == "UnaryExpr" && (textOf(t, id, "op") == "-" || textOf(t, id, "op") == "!")) {
+        return demandScalar(a, childOf(t, id, "operand"), required);
+    } else if (endsWith(kind, "Literal") || kind == "CallExpr") { return true; }
+    report(a, id, "Compile-time evaluation: cannot access runtime storage");
+    return false;
+}
+
+@private func demandArgument(t: AstTree, id: Int, param: Int, index: Int) -> Int {
+    let node = astNode(t, id);
+    let slot = 0;
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field != "arguments") { continue; }
+        if (kindOf(t, item.child) == "NamedArg") {
+            if (textOf(t, item.child, "name") == declName(t, param)) { return childOf(t, item.child, "value"); }
+        } else if (slot == index) { return item.child; }
+        slot++;
+    }
+    return childOf(t, param, "defaultValue");
+}
+
+func checkLiteralDemands(a: Analysis) -> Void {
+    if (a.names.literalDemands.size() == 0) { return; }
+    let t = a.tree;
+    let calls = makeSymbols();
+    let demands = makeSymbols();
+    let seen = makeAssigned();
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (declName(t, fn) == "main") { liveCalls(a, childOf(t, fn, "body"), calls, demands, seen); }
+    }
+    let required = makeAssigned();
+    let done = makeAssigned();
+    for (let i = 0; i < demands.size() && a.issues.size() == 0; i++) {
+        let site = demands.getOr(i, 0);
+        if (done.contains(site)) { continue; }
+        done.add(site);
+        let count = required.size();
+        if (demandScalar(a, site, required)) {
+            let unit = fileOf(t, site);
+            let s = Scope(a, unit, a.imports.getOr(unit, makeAssigned()), makeSymbols(), makeAssigned(), "",
+                false, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
+            checkConstant(s, site);
+        }
+        if (count == required.size()) { continue; }
+        for (let j = 0; j < calls.size(); j++) {
+            let call = calls.getOr(j, 0);
+            let fn = a.bindings.getOr(childOf(t, call, "callee"), 0);
+            let params = parameters(t, fn);
+            for (let k = 0; k < params.size(); k++) {
+                let param = params.getOr(k, 0);
+                if (required.contains(param)) { demands.push(demandArgument(t, call, param, k)); }
+            }
+        }
+    }
 }

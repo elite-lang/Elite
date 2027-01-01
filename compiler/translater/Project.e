@@ -1,3 +1,6 @@
+import compiler.translater.Macros;
+import compiler.translater.declarations.RuleEval;
+import compiler.translater.Script;
 import compiler.translater.VariantRules;
 import compiler.parser.grammar;
 import std.bitset;
@@ -109,6 +112,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
     let error = loadPackage(entry, files, graph, order, true);
     if (error != "") { eprintln(error); return 1; }
     let roots = makeNodeRefs();
+    let macros = makeSymbols();
     let trusted = makeAssigned();
     let policy = inferencePolicy();
     let empty = PackageUnit("", 0, makeDependencies());
@@ -125,6 +129,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         }
         if (unit.fileId <= 0) { eprintln("Unsupported binary module: " + name); return 1; }
         let file = snapshot(files, unit.fileId);
+        let firstNode = a.tree.nodes.size() + 1;
         // The built-in inference policy uses compile-time Type reflection.
         // Its scalar conversion rules run in the bootstrap type checker.
         if (endsWith(file.path, "/inference/rules.e") && file.path != canonicalPath(entry).path) {
@@ -170,6 +175,14 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         if (result.error != "") { eprintln(result.error); return 1; }
         result = expandSyntax(a, result.id, files);
         if (result.error != "") { eprintln(result.error); return 1; }
+        if (!embedded && file.path == canonicalPath(entry).path) {
+            result = scriptEntry(a.tree, result.id);
+            if (result.error != "") { eprintln(result.error); return 1; }
+        }
+        result = expandMacros(a, result.id, macros);
+        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
+        result = normalizeReturns(a.tree, result.id, firstNode);
+        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
         a.names.files.put(unit.fileId, name);
         registerUnit(a, result.id);
         // Only register declarations for trusted modules containing native intrinsics.
@@ -199,6 +212,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         if (a.issues.size() > 0) { break; }
     }
     if (a.issues.size() == 0) { checkInstances(a); }
+    if (a.issues.size() == 0) { checkLiteralDemands(a); }
     if (a.issues.size() > 0) {
         let issue = a.issues.getOr(0, Issue(0, ""));
         let span = astNode(a.tree, issue.node).span;

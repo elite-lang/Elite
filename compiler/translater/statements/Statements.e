@@ -164,6 +164,7 @@ import std.strings;
             if (yes == 0) { yes = body; }
             if (no == 0) { no = body; }
         } else if (kindOf(t, pattern) == "BoolLiteral") {
+            if (s.checking) { s.analysis.types.put(pattern, "Bool"); }
             let value = astGet(t, pattern, "value");
             if (value.number == Int64(0) && no == 0) { no = body; }
             else if (value.number != Int64(0) && yes == 0) { yes = body; }
@@ -228,14 +229,18 @@ import std.strings;
     if (kind == "DeleteStmt") {
         let target = childOf(t, id, "target");
         let ty = inferExpr(s, target);
-        if (kindOf(t, recordFor(s, pointerBase(ty))) != "UnionDecl") { reject(s, target, "Expected union pointer"); }
+        let decl = s.analysis.bindings.getOr(target, 0);
+        if (kindOf(t, recordFor(s, pointerBase(ty))) != "UnionDecl" &&
+            (pointerBase(ty) == "" || kindOf(t, childOf(t, decl, "initializer")) != "NewExpr")) {
+            reject(s, target, "Expected local allocation");
+        }
         if (kindOf(t, target) == "Identifier") { s.assigned.erase(s.analysis.bindings.getOr(target, 0)); }
         return false;
     }
     if (kind == "ExprStmt") { inferExpr(s, childOf(t, id, "expression")); return false; }
     if (kind == "DeferStmt") {
         let action = childOf(t, id, "action");
-        if (kindOf(t, action) == "DeleteArrayStmt") { return statement(conditionalScope(s), action, start); }
+        if (kindOf(t, action) == "DeleteArrayStmt" || kindOf(t, action) == "DeleteStmt") { return statement(conditionalScope(s), action, start); }
         if (kindOf(t, action) != "ExprStmt") {
             reject(s, action, "defer requires an expression statement");
             return false;
@@ -349,6 +354,15 @@ import std.strings;
     }
 }
 
+// Runtime defaults are literals in the declaring scope. Metadata functions
+// evaluate dependent defaults in the compile-time interpreter instead.
+@private func literalDefault(s: Scope, id: Int, ty: String) -> Bool {
+    let kind = kindOf(s.analysis.tree, id);
+    return kind == "IntLiteral" || kind == "WideIntLiteral" || kind == "FloatLiteral" ||
+        kind == "BoolLiteral" || kind == "StringLiteral" || kind == "NullLiteral" ||
+        (kind == "MemberExpr" && kindOf(s.analysis.tree, recordFor(s, ty)) == "EnumDecl");
+}
+
 @private func visitFunction(s: Scope, fn: Int) -> Void {
     let a = s.analysis;
     let t = a.tree;
@@ -363,7 +377,10 @@ import std.strings;
         let init = childOf(t, param, "defaultValue");
         if (init != 0) {
             optional = true;
-            let actual = inferExpr(s, init);
+            if (!a.names.metadata.contains(fn) && !hasModifier(t, fn, "comptime") && !literalDefault(s, init, ty)) {
+                reject(s, init, "Expected literal default: " + declName(t, param));
+            }
+            let actual = inferExpected(s, init, ty);
             requireType(s, init, actual, ty, "Default value mismatch");
         } else if (optional) { reject(s, param, "Required parameter after default"); }
         declareLocal(s, 0, param, ty, true);
@@ -535,7 +552,7 @@ func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Quali
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, body, i);
         let field = item.child;
-        if (kindOf(t, field) != "VarDecl" || childOf(t, field, "initializer") != 0) {
+        if (kindOf(t, field) != "VarDecl" || (kindOf(t, id) == "UnionDecl" && childOf(t, field, "initializer") != 0)) {
             reject(s, field, "Unsupported record member");
             return;
         }
@@ -552,6 +569,11 @@ func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Quali
         if (!knownPattern(s, ty, placeholders)) {
             reject(s, field, "Unknown type: " + ty);
             return;
+        }
+        let init = childOf(t, field, "initializer");
+        if (init != 0 && knownType(s, ty)) {
+            if (!literalDefault(s, init, ty)) { reject(s, init, "Expected literal default: " + name); }
+            requireType(s, init, inferExpected(s, init, ty), ty, "Field initializer mismatch");
         }
         if (kindOf(t, id) == "UnionDecl") { checkStorage(s, field, ty, makeAssigned()); }
         if (!s.analysis.layouts.contains(id)) { s.analysis.types.put(field, ty); }

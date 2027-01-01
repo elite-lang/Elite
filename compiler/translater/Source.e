@@ -1209,9 +1209,37 @@ struct ArrayPlace {
                 }
             }
         }
+        // Store reordered arguments once, then load in declaration order.
+        let ordered = makeIRIds();
+        if (op == "call" || op == "construct") {
+            for (let i = 0; i < args.size(); i++) {
+                let value = valueAt(p.module, args.getOr(i, 0));
+                if (value.op == "argument") { ordered = args.clone(); break; }
+            }
+        }
+        if (ordered.size() > 0) {
+            for (let i = 0; i < args.size(); i++) {
+                let arg = args.getOr(i, 0);
+                let item = valueAt(p.module, arg);
+                let index = i;
+                if (item.op == "argument") {
+                    index = item.decl;
+                    arg = item.operands.getOr(0, 0);
+                }
+                let actual = typeAt(p.module, item.ty);
+                expression(p, arg);
+                transfer(p, id, fieldSlot(p, id, index), actual.name, "write", 0, item.ty);
+                ordered.set(index, arg);
+            }
+        }
         for (let i = start; i < args.size(); i++) {
             let arg = args.getOr(i, 0);
-            expression(p, arg);
+            if (ordered.size() > 0) {
+                arg = ordered.getOr(i, 0);
+                let item = valueAt(p.module, arg);
+                let actual = typeAt(p.module, item.ty);
+                transfer(p, id, fieldSlot(p, id, i), actual.name, "read", 0, item.ty);
+            } else { expression(p, arg); }
             if (op == "call" || op == "closure" || (op == "indirect" && i > 0)) {
                 let item = valueAt(p.module, arg);
                 let typeInfo = typeAt(p.module, item.ty);

@@ -48,6 +48,26 @@ func resolveType(m: TypedModule, a: Analysis, site: Int, name: String) -> Int {
         return 0;
     }
     if (decl != 0) { return m.symbols.getOr(decl, 0); }
+    // A generic declaration may feed several layouts. Intern the concrete
+    // application, never overwrite the shared field declaration's type.
+    let family = familyName(ty);
+    if (family != "") {
+        let template = genericRecord(scope, family);
+        if (template > 0) {
+            let key = "application:" + toString(template) + ":" + ty;
+            if (m.keys.contains(key)) { return m.keys.getOr(key, 0); }
+            let layout = layoutForType(scope, site, ty);
+            let fields = makeIRFields();
+            let result = intern(m, key, TypeInfo("record", ty, template, 0, 0, fields));
+            let body = astNode(a.tree, layout.body);
+            for (let i = 0; i < body.count; i++) {
+                let item = astAt(a.tree, layout.body, i);
+                let fieldType = resolveType(m, a, site, recordField(a.tree, layout, item.child));
+                if (fieldType == 0 || !fields.push(IRField(item.child, declName(a.tree, item.child), fieldType))) { return 0; }
+            }
+            return result;
+        }
+    }
     report(a, site, "Unsupported Typed IR type: " + ty);
     return 0;
 }

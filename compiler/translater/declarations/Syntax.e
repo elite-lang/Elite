@@ -327,7 +327,15 @@ struct SyntaxEdit {
 @private func generator(s: Expansion, id: Int) -> Bool {
     let t = s.tree;
     if (kindOf(t, id) != "FunctionDecl") { return false; }
-    if (annotation(t, id, "result") == "Type" && hasModifier(t, id, "comptime")) { return true; }
+    if (annotation(t, id, "result") == "Type" && hasModifier(t, id, "comptime")) {
+        // Record-producing type factories belong to the typed evaluator.
+        let body = childOf(t, id, "body");
+        let block = astNode(t, body);
+        for (let i = 0; i < block.count; i++) {
+            if (kindOf(t, astAt(t, body, i).child) == "StructDecl") { return false; }
+        }
+        return true;
+    }
     if (metaRecord(s, annotation(t, id, "result")) != 0 || syntaxType(t, childOf(t, id, "result")) != "") { return true; }
     let params = parameters(t, id);
     for (let i = 0; i < params.size(); i++) {
@@ -646,7 +654,20 @@ struct SyntaxEdit {
         if (fn > 0) { return generatorCall(s, id, fn); }
     }
     if (kind == "SpliceExpr") {
-        let value = expandNode(s, childOf(t, id, "expression"), false);
+        let expr = childOf(t, id, "expression");
+        // A scalar parameter may have a different value at every call site.
+        // Keep the demand on its expression until overloads are resolved.
+        if (!quoted && s.depth == 0 && !s.rules && kindOf(t, expr) == "CallExpr" &&
+            callName(t, childOf(t, expr, "callee")) == "literal" && astNode(t, expr).count == 2 &&
+            lookupGenerator(s, childOf(t, expr, "callee")) == 0) {
+            let arg = expandNode(s, childOf(t, expr, "arguments"), false);
+            if (arg.error != "") { return arg; }
+            if (arg.tag == "" && !endsWith(kindOf(t, arg.id), "Literal")) {
+                s.names.literalDemands.add(arg.id);
+                return plain(arg.id);
+            }
+        }
+        let value = expandNode(s, expr, false);
         if (value.error != "") { return value; }
         if (value.tag != "Syntax") { return invalidSyntax("splice expects Syntax"); }
         if (quoted) { return plain(value.id); }

@@ -121,3 +121,54 @@ func main() -> Int {
 }
 ]=])
 run("${path}" 42)
+
+# The static operand is supplied by the forwarding caller. The other
+# operand stays dynamic and is evaluated exactly once.
+file(WRITE "${path}" [=[
+func scale(x: Int, step: Int) -> Int { return x * $(literal(step)); }
+func forward(x: Int, n: Int) -> Int { return scale(x, n+1); }
+func main() -> Int {
+    let i = 9;
+    let x = forward(i++, 3);
+    return x + scale(i-7, 2);
+}
+]=])
+run("${path}" 42)
+
+# Repeated references to a mutable local cannot satisfy the same demand.
+file(WRITE "${path}" [=[
+func lift(x: Int) -> Int { return $(literal(x)); }
+func outer(n: Int) -> Int { return lift(n + 1); }
+func main() -> Int { let n = 40; n++; return outer(n); }
+]=])
+foreach(tool IN ITEMS ELITE DRIVER)
+    execute_process(COMMAND "${${tool}}" --run "${path}" RESULT_VARIABLE status ERROR_VARIABLE error TIMEOUT 20)
+    if(NOT status STREQUAL "1" OR NOT error MATCHES "cannot access runtime storage")
+        message(FATAL_ERROR "Expected rejected runtime demand from ${tool}: ${status}, ${error}")
+    endif()
+endforeach()
+
+# Nested index writes copy only the selected row in the evaluator.
+file(WRITE "${path}" [=[
+func modify(i: Int) -> Int {
+    let rows: [[Int; 2]; 2] = [[1, 2], [3, 4]];
+    let copy = rows;
+    copy[i][0] = 39;
+    return copy[i][0] + rows[i][0];
+}
+func main() -> Int { return eval(modify(1)); }
+]=])
+run("${path}" 42)
+
+# An alias, a signature and a direct constructor must agree on the same
+# nominal type. Carry the literal field default through synthetic layouts.
+file(WRITE "${path}" [=[
+@comptime func Box(T: Type) -> Type {
+    struct Data { let n: T; let extra: Int = 2; }
+    return Data;
+}
+let I = Box(Int);
+func sum(b: Box(Int)) -> Int { return b.n + b.extra; }
+func main() -> Int { let b: I = Box(Int)(40); return sum(b); }
+]=])
+run("${path}" 42)

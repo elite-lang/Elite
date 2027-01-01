@@ -92,6 +92,10 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         let fn = b.m.functions.getOr(b.signatures.getOr(decl, -1), Function(0, "", 0, makeIRFields(), makeIRIds()));
         params = fn.params;
         op = "call";
+    } else if (kindOf(t, decl) == "GenericStructDecl") {
+        ty = resolveType(b.m, b.a, id, b.a.types.getOr(id, ""));
+        let record = typeAt(b.m, ty);
+        params = record.fields;
     } else if (decl != 0 && (kindOf(t, decl) == "StructDecl" || kindOf(t, decl) == "RecordSpecialization")) {
         let record = typeAt(b.m, ty);
         params = record.fields;
@@ -163,12 +167,33 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         }
         return emit(b, id, "indirect", ty, 0, items);
     }
+    return directCall(b, id, op, ty, decl, params);
+}
+
+// Preserve source order in the operands. Named arguments additionally
+// record the destination index, for permutation after evaluation.
+@private func directCall(b: Builder, id: Int, op: String, ty: Int, decl: Int, params: IRFields) -> Int {
+    let t = b.a.tree;
     let args = makeIRIds();
+    let used = makeAssigned();
     let node = astNode(t, id);
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
         if (item.field != "arguments") { continue; }
-        let param = params.getOr(args.size(), IRField(0, "", 0));
+        let index = args.size();
+        let input = item.child;
+        if (kindOf(t, input) == "NamedArg") {
+            let name = textOf(t, input, "name");
+            input = childOf(t, input, "value");
+            index = 0;
+            while (index < params.size()) {
+                let field = params.getOr(index, IRField(0, "", 0));
+                if (field.name == name) { break; }
+                index++;
+            }
+            if (index == params.size()) { return fail(b, id, "Unknown argument: " + name); }
+        }
+        let param = params.getOr(index, IRField(0, "", 0));
         if (param.ty == 0 && op == "call" && hasModifier(t, decl, "$variadic")) {
             let actual = item.child;
             if (kindOf(t, actual) == "FloatLiteral") {
@@ -179,10 +204,32 @@ specialize ArrayViews = std.Map(Int, ArrayView);
             continue;
         }
         if (param.ty == 0) { return fail(b, id, "Too many arguments"); }
-        let arg = operand(b, item.child, param.ty);
-        if (arg == 0 || !args.push(arg)) { return 0; }
+        if (!used.add(index)) { return fail(b, id, "Duplicate argument: " + param.name); }
+        let arg = operand(b, input, param.ty);
+        if (arg == 0) { return 0; }
+        if (index != args.size()) {
+            let value = makeIRIds();
+            value.push(arg);
+            arg = emit(b, input, "argument", param.ty, index, value);
+        }
+        if (!args.push(arg)) { return 0; }
     }
-    if (args.size() < params.size()) { return fail(b, id, "Typed IR requires all arguments"); }
+    for (let i = 0; i < params.size(); i++) {
+        if (used.contains(i)) { continue; }
+        let param = params.getOr(i, IRField(0, "", 0));
+        let key = "initializer";
+        if (op == "call") { key = "defaultValue"; }
+        let init = childOf(t, param.decl, key);
+        if (init == 0) { return fail(b, id, "Missing argument: " + param.name); }
+        let arg = operand(b, init, param.ty);
+        if (arg == 0) { return 0; }
+        if (i != args.size()) {
+            let value = makeIRIds();
+            value.push(arg);
+            arg = emit(b, init, "argument", param.ty, i, value);
+        }
+        args.push(arg);
+    }
     return emit(b, id, op, ty, decl, args);
 }
 
@@ -395,6 +442,15 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     let a = b.a;
     let t = a.tree;
     let kind = kindOf(t, id);
+    // A projected compile-time aggregate has no runtime root. Materialize
+    // it once as an immutable temporary before evaluating dynamic indices.
+    let folded = a.meta.folded.getOr(id, RuleValue("", "", 0));
+    if (folded.kind != "String" && (folded.text == "record" || folded.text == "array")) {
+        let input = constantValue(b, id, folded);
+        if (input == 0) { return 0; }
+        let constant = valueAt(b.m, input);
+        return addPlace(b, Place("temporary", constant.ty, id, false, 0, 0, input, 0));
+    }
     if (kind == "Identifier") {
         let decl = a.bindings.getOr(id, 0);
         if (b.views.contains(decl)) { return fail(b, id, "Cannot rebind or escape an array slice"); }
@@ -422,7 +478,9 @@ specialize ArrayViews = std.Map(Int, ArrayView);
             return viewIndex(b, id, object);
         }
         let base = 0;
-        if (kind == "MemberExpr" && pointerBase(a.types.getOr(object, "")) != "") {
+        if (kind == "MemberExpr" && promotedAllocation(b, a.bindings.getOr(object, 0))) {
+            base = b.m.roots.getOr(a.bindings.getOr(object, 0), 0);
+        } else if (kind == "MemberExpr" && pointerBase(a.types.getOr(object, "")) != "") {
             let input = expression(b, object);
             if (input == 0) { return 0; }
             let pointer = valueAt(b.m, input);
@@ -476,7 +534,15 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     if (op != "=") {
         args.push(emit(b, target, "load", dest.ty, 0, makeIRIds(), p));
     }
+    let selected = b.a.bindings.getOr(id, 0);
     let rhs = 0;
+    if (kindOf(t, selected) == "FunctionDecl") {
+        args.push(expression(b, childOf(t, id, "value")));
+        let call = emit(b, id, "call", dest.ty, selected, args);
+        args = makeIRIds();
+        args.push(call);
+        return emit(b, id, "store", dest.ty, 0, args, p);
+    }
     if (step) { rhs = emit(b, id, "literal", dest.ty, 0, makeIRIds(), 0, 1); }
     else { rhs = operand(b, childOf(t, id, "value"), dest.ty); }
     if (rhs == 0 || !args.push(rhs)) { return 0; }
@@ -503,6 +569,9 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         return emit(b, id, "string", ty, 0, args, 0, Int64(index));
     }
     let info = typeAt(b.m, ty);
+    if (info.kind == "enum" && value.text == "enum" && kindOf(b.a.tree, value.number) == "EnumCase") {
+        return emit(b, id, "literal", ty, 0, args, 0, b.a.names.numbers.getOr(value.number, Int64(0)));
+    }
     let values = b.a.meta.objects.getOr(value.number, makeFolded());
     if (info.kind == "record") {
         for (let i = 0; i < info.fields.size(); i++) {
@@ -590,6 +659,11 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         return emit(b, id, "closure", resolveType(b.m, a, id, a.types.getOr(id, "")), binding, args);
     }
     if (kind == "CallExpr") { return call(b, id); }
+    if (kind == "Identifier" && promotedAllocation(b, binding)) {
+        let root = b.m.roots.getOr(binding, 0);
+        let ptr = resolveType(b.m, a, id, a.types.getOr(id, ""));
+        return emit(b, id, "addressOf", ptr, 0, args, root);
+    }
     if (kind == "NewExpr" || kind == "NewRows") {
         let node = astNode(t, id);
         for (let i = 0; i < node.count; i++) {
@@ -645,6 +719,10 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     if (kind == "UnaryExpr") {
         let op = textOf(t, id, "op");
         let input = childOf(t, id, "operand");
+        if (kindOf(t, binding) == "FunctionDecl") {
+            args.push(expression(b, input));
+            return emit(b, id, "call", ty, binding, args);
+        }
         if (op == "++" || op == "--") { return update(b, id, false); }
         if (op == "!" || op == "-" || op == "+" || op == "~") {
             let x = expression(b, input);
@@ -781,8 +859,8 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         return emit(b, id, op, resolveType(b.m, b.a, id, "Void"), 0, cleanup);
     }
     if (kind == "MatchStmt") { return matchValue(b, fn, id, true); }
-    if (kind == "DeleteStmt") {
-        let decl = b.a.bindings.getOr(childOf(t, id, "target"), 0);
+    if (kindOf(t, action) == "DeleteStmt") {
+        let decl = b.a.bindings.getOr(childOf(t, action, "target"), 0);
         if (kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") { return fail(b, id, "Expected local union allocation"); }
         return emit(b, id, "block", resolveType(b.m, b.a, id, "Void"), 0, args);
     }
@@ -859,7 +937,12 @@ specialize ArrayViews = std.Map(Int, ArrayView);
                     v = unionValue(b, init, ptr.element);
                 } else {
                     ty = ptr.element;
-                    v = operand(b, childOf(t, init, "arguments"), ty);
+                    let input = childOf(t, init, "arguments");
+                    if (b.a.bindings.getOr(init, 0) == element.decl && element.kind == "record") {
+                        v = directCall(b, init, "construct", ty, element.decl, element.fields);
+                    } else if (input == 0) {
+                        v = emit(b, init, "literal", ty, 0, makeIRIds());
+                    } else { v = operand(b, input, ty); }
                 }
             } else { v = operand(b, init, ty); }
             if (v == 0 || !args.push(v)) { return 0; }

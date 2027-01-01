@@ -110,6 +110,11 @@ func generatedType(s: Scope, id: Int, fields: MetaFields, declaration: Int = 0, 
         let data = makeAstValues();
         data.push(astChild("name", makeNameNode(t, span, "Identifier", field.name)));
         data.push(astChild("type", makeNameNode(t, span, "NamedType", field.ty)));
+        if (declaration != 0) {
+            let source = astAt(t, childOf(t, declaration, "body"), i).child;
+            let init = childOf(t, source, "initializer");
+            if (init != 0) { data.push(astChild("initializer", init)); }
+        }
         let decl = astMake(t, "VarDecl", span, data);
         if (decl.id == 0) { reject(s, id, decl.error); return bad; }
         a.types.put(decl.id, field.ty);
