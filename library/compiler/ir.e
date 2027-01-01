@@ -196,12 +196,25 @@ func resolveIRPlace(p: IRNode, env: IRFrame) -> IRNode {
     }
     if (p.kind == "IndexExpr") {
         let base = resolveIRPlace(p.object, env);
-        let coords = p.newFrame;
-        for (let i = 0; i < p.indexCount; i++) {
-            let index = evalIRValue(p.index(i), env);
-            let added = coords.appendIR(index);
+        let count = p.indexCount;
+        if (count != 1 && count != p.arrayRank) {
+            return syntaxError("Compile-time array index rank mismatch");
         }
-        return p.indexOf(base, coords);
+        // A single subscript addresses flat storage. Check each coordinate
+        // before evaluating the next, even if the final offset would fit.
+        let flat = UInt64(0);
+        for (let i = 0; i < count; i++) {
+            let extent = p.arrayLength;
+            if (count != 1) { extent = p.arrayExtent(i); }
+            let index = evalIRScalar(p.index(i), env);
+            let coord = UInt64(index.value);
+            if (coord >= extent) {
+                return syntaxError("Compile-time evaluation: array index out of bounds");
+            }
+            flat = flat * extent + coord;
+        }
+        if (flat > UInt64(2147483647)) { return syntaxError("IR index exceeds Int32"); }
+        return p.flatIndexOf(base, irConstant(Int(flat)));
     }
     return p;
 }

@@ -849,6 +849,41 @@ foreach(case aggregate partial path matrix)
         message(FATAL_ERROR "Expected folded aggregate result for ${case}: ${log}")
     endif()
 endforeach()
+# Evaluate coordinates once in source order and use the second extent as stride.
+file(WRITE "${work}/client/eval_grid.e" [=[import library.compiler.evaluator;
+func compute() -> Int {
+    let a: [Int; 2, 3] = [[1,2,3],[4,5,6]];
+    let i = 1;
+    a[i++,i++] += 6;
+    return a[5] + i * 10;
+}
+func main() -> Int { return eval(compute()); }
+]=])
+elite(0 --emit-ir client/eval_grid.e)
+if(NOT log MATCHES "IntegerConstant : Int32 42")
+    message(FATAL_ERROR "Expected a single update at offset 5: ${log}")
+endif()
+# An invalid first coordinate must prevent evaluation of 1 / zero.
+file(WRITE "${work}/client/eval_order.e" [=[import library.compiler.evaluator;
+func bad(i: Int, zero: Int) -> Int {
+    let a: [Int; 2, 3] = [[1,2,3],[4,5,6]];
+    return a[i,1 / zero];
+}
+func main() -> Int { return eval(bad(2, 0)); }
+]=])
+file(WRITE "${work}/client/eval_wide_index.e" [=[import library.compiler.evaluator;
+func get(i: UInt64) -> Int {
+    let a = [10,20];
+    return a[i];
+}
+func main() -> Int { return eval(get(UInt64(18446744073709551615))); }
+]=])
+foreach(case order wide_index)
+    elite(1 --check client/eval_${case}.e)
+    if(NOT log MATCHES "ir.elp" OR NOT log MATCHES "array index out of bounds" OR log MATCHES "division by zero")
+        message(FATAL_ERROR "Expected Elite array bounds error for ${case}: ${log}")
+    endif()
+endforeach()
 # [0,2] would flatten to an in-range offset but violates the second dimension.
 string(REPLACE "a[1,0] = x;" "let i = 2; a[0,i] = x;" bad_matrix "${matrix_case}")
 file(WRITE "${work}/client/fold_bad_matrix.e" "${bad_matrix}")

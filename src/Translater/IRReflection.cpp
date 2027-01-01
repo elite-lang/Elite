@@ -220,6 +220,11 @@ Translation::Meta Translation::irProperty(CT::Node handle, const std::string& ke
     if (auto x = dynamic_cast<const I::IndexExpr*>(&n)) {
         if (key == "object") return CT::Node{&x->object};
         if (key == "indexCount") return number(x->indices.size());
+        if (auto array = dynamic_cast<const I::ArrayType*>(&x->object.type)) {
+            if (key == "arrayRank") return number(array->shape.size());
+            if (key == "arrayLength")
+                return &context.create<I::UnsignedConstant>(n.origin, builder.types.integer(64, false), array->length);
+        }
     }
     if (auto x = dynamic_cast<const I::SliceExpr*>(&n)) {
         if (key == "object") return CT::Node{&x->object};
@@ -343,7 +348,8 @@ Translation::Meta Translation::irMethod(CT::Node handle, const std::string& op, 
     auto args = call.arguments();
     bool parameter = op == "replacingParameterLoads";
     bool local = op == "replacingLocalLoads";
-    if (args.size() != (op == "replacing" || parameter || local || op == "withElement" || op == "indexOf" ? 2u : 1u))
+    bool indexPlace = op == "indexOf" || op == "flatIndexOf";
+    if (args.size() != (op == "replacing" || parameter || local || op == "withElement" || indexPlace ? 2u : 1u))
         throw std::invalid_argument("Wrong argument count for IRNode." + op);
     auto argument = [&](size_t i) -> const I::IRNode& {
         auto value = evaluate(args.at(i));
@@ -395,15 +401,29 @@ Translation::Meta Translation::irMethod(CT::Node handle, const std::string& op, 
             throw std::invalid_argument("Invalid materialized IR value");
         return CT::Node{&context.create<I::MaterializeExpr>(n.origin, *value)};
     }
-    if (op == "fieldOf" || op == "indexOf") {
+    if (op == "arrayExtent") {
+        auto item = dynamic_cast<const I::IndexExpr*>(&n);
+        auto array = item ? dynamic_cast<const I::ArrayType*>(&item->object.type) : nullptr;
+        if (!array) throw std::invalid_argument("Expected a fixed array index");
+        auto extent = array->shape[checkedIndex(array->shape.size(), op)];
+        return &context.create<I::UnsignedConstant>(n.origin, builder.types.integer(64, false), extent);
+    }
+    if (op == "fieldOf" || indexPlace) {
         auto base = dynamic_cast<const I::PlaceExpr*>(&argument(0));
         if (auto field = dynamic_cast<const I::FieldRefExpr*>(&n); op == "fieldOf" && field && base &&
             &base->type == &field->object.type)
             return CT::Node{&context.create<I::FieldRefExpr>(n.origin, *base, field->field)};
         auto item = dynamic_cast<const I::IndexExpr*>(&n);
         auto array = base ? dynamic_cast<const I::ArrayType*>(&base->type) : nullptr;
-        if (op != "indexOf" || !item || !array || &base->type != &item->object.type)
+        if (!indexPlace || !item || !array || &base->type != &item->object.type)
             throw std::invalid_argument("Invalid IR aggregate place");
+        if (op == "flatIndexOf") {
+            auto offset = dynamic_cast<const I::IntegerConstant*>(&argument(1));
+            if (!offset || &offset->type != &builder.types.integer(32) || uint64_t(offset->value) >= array->length)
+                throw std::invalid_argument("Invalid flat IR array index");
+            return CT::Node{&context.create<I::IndexExpr>(n.origin, item->type, *base, *offset)};
+        }
+        // Older compiler.ir packages pass a frame of unresolved coordinates.
         auto frame = elements(1);
         auto& indices = frame->elements;
         auto flat = arrayOffset(array, array->length, indices.size(), [&](size_t i) -> uint64_t {

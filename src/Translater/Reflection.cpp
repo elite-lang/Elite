@@ -297,7 +297,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             return CT::Node{value};
         }
         static const std::set<std::string> irMethods{
-            "materialized", "withElements", "withElement", "fieldOf", "indexOf",
+            "materialized", "withElements", "withElement", "fieldOf", "indexOf", "flatIndexOf", "arrayExtent",
             "replacingParameterLoads", "replacingLocalLoads", "argument", "sameBinding", "replacing", "parameterName", "parameterType",
             "caseBody", "casePattern", "isDefaultCase", "statement", "cleanup",
             "index", "dimension", "typeArgument", "element", "operand"
