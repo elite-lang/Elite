@@ -15,6 +15,8 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bindings.constructors["Elite.Expr.EmptyList"] = {"Elite.ListNode", {}, {}, {"items"}};
     bind("Address", "UnaryExpr", "&");
     bind("Deref", "UnaryExpr", "*");
+    bind("PreIncrement", "UnaryExpr", "++");
+    bind("PreDecrement", "UnaryExpr", "--");
     bind("Increment", "PostfixExpr", "++");
     bind("Decrement", "PostfixExpr", "--");
     bind("Negate", "UnaryExpr", "-");
@@ -44,6 +46,11 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bind("SubAssign", "AssignExpr", "-=");
     bind("MulAssign", "AssignExpr", "*=");
     bind("DivAssign", "AssignExpr", "/=");
+    bind("AndAssign", "AssignExpr", "&=");
+    bind("OrAssign", "AssignExpr", "|=");
+    bind("XorAssign", "AssignExpr", "^=");
+    bind("ShiftLeftAssign", "AssignExpr", "<<=");
+    bind("ShiftRightAssign", "AssignExpr", ">>=");
     bind("ModAssign", "AssignExpr", "%=");
     bindings.constructors["Elite.Type.ConstraintList"] = {"Elite.NamedType", {{"name", "Constraint[]"}}};
     bindings.constructors["Elite.UnionFieldBare.VarDecl"] = {"Elite.VarDecl", {}, {}, {"initializer"}};

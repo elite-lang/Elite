@@ -9,6 +9,8 @@ Grammar::Parser eliteParser();
 struct TemplateImports {
     std::map<std::string, std::vector<AST::NodeRef>> declarations;
     std::set<std::string> stablePackages;
+    std::map<std::string, std::string> importedTypes;
+    std::set<std::string> standardProviders;
 };
 AST::NodeRef specializeStandard(const Grammar::Parser&, AST::NodeRef, const TemplateImports&, IR::TypeContext&);
 inline constexpr std::string_view instancePrefix = "$std$";

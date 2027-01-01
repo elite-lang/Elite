@@ -727,7 +727,8 @@ class Generator {
         right = b.GetInsertBlock();
         b.CreateBr(join);
         b.SetInsertPoint(join);
-        if (a->getType() != c->getType() || a->getType()->isVoidTy())
+        if (yes && no && yes->type.kind == TypeKind::Void) return nullptr;
+        if (a->getType() != c->getType())
             fail(cond, "invalid conditional result");
         auto* phi = b.CreatePHI(a->getType(), 2);
         phi->addIncoming(a, left);
@@ -842,7 +843,7 @@ class Generator {
     }
 
     void release(Value* v) {
-        if (!managed(v->getType())) return;
+        if (!v || !managed(v->getType())) return;
         if (v->getType() == fnType()) {
             b.CreateCall(refOperation(false), {b.CreateExtractValue(v, 1)});
             return;
@@ -1118,7 +1119,8 @@ class Generator {
 
     Value* value(const Expr& e) {
         auto* result = emit(e);
-        if (result->getType() != type(e.type)) fail(e, "expression result type mismatch");
+        if (!result && e.type.kind == TypeKind::Void) return nullptr;
+        if (!result || result->getType() != type(e.type)) fail(e, "expression result type mismatch");
         return result;
     }
 
@@ -1247,11 +1249,13 @@ class Generator {
         if (auto* x = dynamic_cast<const AddressOfExpr*>(&e)) return address(x->place);
         if (auto* x = dynamic_cast<const BorrowExpr*>(&e)) return address(x->place);
         if (auto* x = dynamic_cast<const PointerExpr*>(&e)) return pointer(*x);
+        if (dynamic_cast<const VoidExpr*>(&e)) return nullptr;
         if (auto* x = dynamic_cast<const PointerUpdateExpr*>(&e)) {
             auto* slot = address(x->target);
             auto* old = b.CreateLoad(b.getPtrTy(), slot);
             auto* next = advance(x->target.type, old, value(x->offset), signedInt(x->offset.type), x->subtract);
-            return b.CreateStore(next, slot);
+            b.CreateStore(next, slot);
+            return next;
         }
         if (auto* x = dynamic_cast<const PostfixExpr*>(&e)) {
             auto* ptr = address(x->target);
@@ -1273,7 +1277,10 @@ class Generator {
             auto* ptr = address(x->target);
             auto* next = value(x->value);
             manageAt(next->getType(), ptr, false);
-            return b.CreateStore(next, ptr);
+            auto* store = b.CreateStore(next, ptr);
+            if (e.type.kind == TypeKind::Void) return store;
+            manageAt(next->getType(), ptr, true);
+            return next;
         }
         if (auto* x = dynamic_cast<const BinaryExpr*>(&e)) return binary(*x);
         if (auto* x = dynamic_cast<const CompareExpr*>(&e)) return compare(*x);

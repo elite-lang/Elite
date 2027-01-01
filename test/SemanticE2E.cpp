@@ -39,6 +39,15 @@ struct SemanticFile {
     }
 };
 
+TEST_CASE_FIXTURE(SemanticFile, "Value blocks enforce scope, branch types and writable updates") {
+    CHECK(diagnostic("func f() -> Int { return if (1) { 42 } else { 0 }; }").find("conditional") != std::string::npos);
+    CHECK(diagnostic("func f() -> Int { return if (true) { 42 } else { false }; }").find("conditional") != std::string::npos);
+    CHECK(diagnostic("func f() -> Int { let x = { 42; }; return x; }").find("Void") != std::string::npos);
+    CHECK(diagnostic("func f() -> Int { let p = { let x = 42; &x }; return *p; }").find("block-local") != std::string::npos);
+    CHECK(diagnostic("func f() -> Int { let x: const Int = 42; return ++x; }").find("assignment") != std::string::npos);
+    CHECK(diagnostic("func f() -> Int { return { return 1; 42 }; }").find("tail expression") != std::string::npos);
+}
+
 TEST_CASE_FIXTURE(SemanticFile, "Generic records share concrete types through the direct AST API") {
     CHECK(diagnostic(R"(
         struct Cell(T: Type) { let data: T; }

@@ -41,3 +41,46 @@ func main() -> Int { return outer(Int, 0, 42); }
 >>> --run
 exit 42
 #case end
+#case descriptor forwarding and inferred binding without policy import
+<<< inferred
+func id(T: Type, x: T) -> T { return x; }
+func forward(U: Type, x: U) -> U { return id(x); }
+func main() -> Int {
+    let g: Fn(Int, Int) = id;
+    return id(10) + forward(10) + id(Int, 10) + g(12);
+}
+>>> --run
+exit 42
+#case end
+#case explicit specialization and default constraints without implicit widening
+<<< specializations
+func twice(@comptime T: Type, x: T) -> T { return x + x; }
+func add(T: Type(Integer, Operator(Add)), x: T) -> T { return x + x; }
+func choose(T: Type, U: Type, x: T, y: U) -> U { return y; }
+func main() -> Int { return choose("a", twice(10)) + add(Int, 11); }
+>>> --run
+exit 42
+#case end
+#case chained receiver on a nested record
+<<< chain
+func main() -> Int {
+    let values = std.Vector(Int)();
+    values.push(42);
+    let p = std.Pair(std.Vector(Int), String)(values, "a");
+    return p.first.getOr(0, 0);
+}
+>>> --run
+exit 42
+#case end
+#case generated array record crosses the inferred descriptor ABI
+<<< layout
+struct Buffer(T: Type, N: Int) { let data: [T; N]; }
+func get(T: Type, v: T) -> T { return v; }
+func main() -> Int {
+    let x = Buffer(Int, 1+1)([0,42]);
+    let y = get(x);
+    return y.data[1];
+}
+>>> --run
+exit 42
+#case end

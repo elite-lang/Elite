@@ -115,6 +115,14 @@ ELITE_NODE(ExprStmt, Stmt,
 ELITE_NODE(Block, Stmt,
     (statements, Statements, Stmt, Many))
 
+ELITE_NODE(IfExpr, Expr,
+    (condition, Condition, Expr, One),
+    (thenValue, ThenValue, Expr, One),
+    (elseValue, ElseValue, Expr, One))
+
+ELITE_NODE(EffectExpr, Expr,
+    (body, Body, Block, One))
+
 ELITE_NODE(BlockExpr, Expr,
     (body, Body, Block, One),
     (result, Result, Expr, One))

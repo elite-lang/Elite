@@ -177,6 +177,57 @@ Copies of a container or file share its state. The last owner releases it automa
 
 Run [examples/stdlib/sources.e](../examples/stdlib/sources.e) from the checkout root to scan the standard library. StringView operations use byte offsets and borrow immutable input. Bind the view to a local before calling its methods. A StringBuilder is shared on assignment, while `clone()` creates independent storage and `toString()` interns an immutable snapshot. Filesystem results expose `ok` and a host error `code`. `resolveWithin` compares canonical path components but cannot prevent a later symlink swap.
 
+### Expression blocks and updates
+
+A block evaluates its final expression before running deferred actions in
+reverse order. A trailing semicolon discards the value and gives the block
+type `Void`. A value-producing `if` requires a Boolean condition, an `else`
+and two blocks with matching result types. Only the selected block runs.
+A `match` arm may also contain a block expression.
+
+```elite
+let x = if (ready) { let n = read(); n + 1 } else { 0 };
+let twice: Fn(Int, Int) = (n: Int) => { let v = n * 2; v };
+```
+
+A block lambda also accepts a final explicit `return`. Use tail expressions
+for nested value blocks. A block cannot yield the address of its own local
+directly. See the [runnable example](../examples/basics/expressions.e).
+
+Prefix `++x` and `--x` yield the new value. Postfix `x++` and `x--` yield
+the old value. Separate two unary signs with whitespace to apply them
+individually. Assignment associates to the right. For ordinary scalar
+variables, `x = y = 42` stores 42 in both, and `x += 1` yields 43.
+Replacements with lifecycle hooks still transfer ownership to the
+destination and produce `Void`. An assignment can still be deferred.
+
+### Generic functions and constant parameters
+
+A single direct type parameter can use a shared runtime body. Both
+`id(42)` and `id(Int, 42)` pass a descriptor. Use `id(Int)` to bind the
+type and obtain a function value. These forms work without importing
+`inference`. Import that package for numeric conversions and custom policies.
+
+Use `@comptime T: Type` when the body needs a concrete type. Constrained
+functions also specialize. Older code that relied on an inference import to
+compile an unconstrained expression such as `x + x` should use one of these
+forms. Explicit static type arguments require an unambiguous function name.
+
+```elite
+struct Buffer(T: Type, N: Int) { let data: [T; N]; }
+let Four = Buffer(Int, 2 + 2);
+func id(T: Type, x: T) -> T { return x; }
+func twice(@comptime T: Type, x: T) -> T { return x + x; }
+func read(b: Buffer(Int, 4)) -> Int { return b.data[3]; }
+func main() -> Int { return id(twice(read(Four([0, 0, 0, 21])))); }
+```
+
+Supply constant parameters explicitly. Record declarations accept Int, Bool
+and String values in addition to Type. Use a decimal Int literal in a type
+annotation, or bind the result of a type factory to a name first. An ELP
+unit that materializes factory-local records retains its syntax so consumers
+can rebuild the same type identities as the exported signatures.
+
 ### Generic records and compound assignment
 
 Declare type parameters on a struct. Use a type application in annotations
@@ -204,8 +255,8 @@ Repeated bindings must agree. A named specialization has its own identity
 and cannot replace an anonymous record application. Supply explicit type
 arguments when the relevant fields are omitted or only supply null pointers. Recursive links require indirection. See the [record tests](../test/golden/jit/records.golden).
 
-The arithmetic assignments `+=`, `-=`, `*=`, `/=` and `%=` evaluate the target
-once. The corresponding binary operation must produce the target type.
+The arithmetic assignments `+=`, `-=`, `*=`, `/=`, `%=` and integer updates
+`&=`, `|=`, `^=`, `<<=`, `>>=` evaluate the destination once before the right operand. The corresponding binary operation must produce the target type.
 Pointer updates support addition and subtraction of integer offsets.
 
 Import `std.records` to infer a pair with `let pair = ValuePair("name", 42);`.
@@ -243,9 +294,11 @@ a trailing `Self` in a factory name is replaced with the specialization name.
 Use `__Storage` for instance-local declarations and `make__Storage()` to
 call their generated factory. The prefix `shared__` is reserved for internal
 overloads. Anonymous construction calls `makeSelf` if present and otherwise
-uses the record constructor. Anonymous applications reuse the same spelling
-of a type application within one source file. Import a named specialization
-to share a container type across files. A direct file-level import exposes declaration templates from source or ELP.
+uses the record constructor. Anonymous standard containers can share instances across modules
+when their type arguments and dependencies resolve consistently. Hash
+containers require the built-in hash policy and supported keys. Arena requires
+the built-in memory provider. Import a named specialization to share containers
+with custom policies or other file-local dependencies. A direct file-level import exposes declaration templates from source or ELP.
 For example, [stack.e](../examples/stdlib/stack.e) exports `Stack`.
 After `import stack;`, use `specialize Numbers = stack.Stack(Int);` or
 `let values = stack.Stack(Int)();`. Both qualified and unqualified calls to
@@ -1112,8 +1165,8 @@ and indirect calls, numeric conversions, short-circuit logic, branches,
 `while`, `for`, `do … while`, `do … until`, `break` and `continue`.
 Both `do` loops execute the body before testing the condition, including on
 the first iteration. A `continue` jumps to the condition in either form.
-Postfix `++` and `--` evaluate a writable numeric place once and return its
-old value. Exceptions and dynamic dispatch are outside this subset.
+Prefix and postfix updates evaluate a writable numeric or typed pointer
+place once. Prefix returns the new value and postfix returns the old value. Exceptions and dynamic dispatch are outside this subset.
 
 On native Linux with LLVM 23 llc and a C compiler, the CInterop test compiles
 [generated IR](../test/CInterop.cpp) to an object and links and runs a

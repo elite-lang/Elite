@@ -362,3 +362,99 @@ exit 0
 stdout:
 callback=42 float=2.5
 #case end
+#case prefix and postfix return different values
+<<< prefix
+func main() -> Int {
+    let x = 40;
+    if (++x != 41 || x++ != 41 || --x != 41 || x-- != 41) { return 1; }
+    return x + 2;
+}
+>>> --run
+exit 42
+#case end
+#case chain and bit assignments capture one destination before evaluating the rhs
+<<< assignments
+func main() -> Int {
+    let a = [1, 2];
+    let i = 0;
+    let x = 0;
+    let y = 0;
+    x = y = (a[i++] <<= i);
+    if (x != 2 || y != 2 || a[0] != 2 || i != 1) { return 1; }
+    x |= 40;
+    x ^= 1;
+    x &= 42;
+    x >>= 1;
+    return x *= 2;
+}
+>>> --run
+exit 42
+#case end
+#case blocks compute the tail before deferred cleanup and only visit one branch
+<<< conditional
+func main() -> Int {
+    let n = 0;
+    let x = if (true) { defer n += 2; let a = 40; a + n } else { ++n };
+    return { let y = x + n; y };
+}
+>>> --run
+exit 42
+#case end
+#case lambda blocks capture outer locals and match arms yield values
+<<< blocks
+func main() -> Int {
+    let base = 20;
+    let f: Fn(Int, Int) = (x: Int) => { let n = x + base; n * 2 };
+    return match 1 { 1 => { let m = f(1); m }, _ => 0 };
+}
+>>> --run
+exit 42
+#case end
+#case void block lambda
+<<< voidBody
+func main() -> Int {
+    let x = 40;
+    let f: Fn(*Int, Void) = (p: *Int) => { *p += 2; };
+    f(&x);
+    return x;
+}
+>>> --run
+exit 42
+#case end
+#case eval follows conditional and update semantics
+<<< evalBlocks
+func compute(n: Int) -> Int {
+    let x = n;
+    return if (x > 0) { ++x } else { x += 2 };
+}
+func main() -> Int { return eval(compute(41)); }
+>>> --run
+exit 42
+#case end
+#case block lambda accepts a final explicit return and contextual integer width
+<<< lambdaReturn
+func main() -> Int {
+    let f: Fn(Bool, Int64) = (b: Bool) => {
+        let x: Int64 = if (b) { 42 } else { 0 };
+        return x;
+    };
+    return Int(f(true));
+}
+>>> --run
+exit 42
+#case end
+#case prefix updates handle pointer arithmetic, floating point and single evaluation
+<<< prefixPlaces
+func main() -> Int {
+    let a = [1, 41];
+    let p = &a[0];
+    let i = 1;
+    let n = 1.0;
+    if (*(++p) != 41 || ++n != 2.0) { return 1; }
+    let result = ++a[i++];
+    if (i != 2 || *p != result) { return 2; }
+    return result;
+}
+>>> --run
+exit 42
+#case end

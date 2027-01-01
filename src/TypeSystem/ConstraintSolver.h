@@ -31,6 +31,7 @@ public:
     bool argument(TypeTerm, const IR::Type&);
     void result(TypeTerm, const IR::Type&);
     IR::Types inputs(size_t) const;
+    const IR::Type* exact(size_t i) const { return bounds.at(i).exact; }
 
     using Cost = std::function<int(const IR::Type&, const IR::Type&)>;
     using Rank = std::function<int64_t(const IR::Type&, int64_t)>;

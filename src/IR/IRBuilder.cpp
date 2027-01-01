@@ -110,7 +110,7 @@ const BorrowExpr& IRBuilder::borrow(const PlaceExpr& place, bool writable) {
 const AssignExpr& IRBuilder::assign(const PlaceExpr& target, const ValueExpr& value) {
     ctx.check(target);
     ctx.check(value);
-    return ctx.create<AssignExpr>(origin, types.primitive(TypeKind::Void), target, value);
+    return ctx.create<AssignExpr>(origin, target.type, target, value);
 }
 
 static bool numeric(const Type& type) {
