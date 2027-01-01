@@ -26,6 +26,7 @@ specialize CaptureLayouts = std.Map(Int, Symbols);
 // Shared by overload probes and generic instances. A package qualifier
 // is valid only for a direct import in the file containing the use.
 struct Names {
+    let metadata: Assigned;
     let functions: NodeTypes;
     let files: NodeTypes;
     let imports: TypeArgs;
@@ -49,5 +50,5 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(makeCaptureLayouts(), Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
+    return Analysis(makeCaptureLayouts(), Names(makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }

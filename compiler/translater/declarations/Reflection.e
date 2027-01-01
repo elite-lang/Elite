@@ -171,3 +171,51 @@ func bindRequirements(a: Analysis, root: Int, unit: PackageUnit, graph: PackageG
         }
     }
 }
+
+// Stage 0 treats a bare Type parameter as a generic only outside a
+// metadata function. Classify records in the declaring module, before
+// checking calls (including forward references).
+@private func metadataType(s: Scope, ty: String, seen: Assigned) -> Bool {
+    if (ty == "Type" || ty == "Field" || ty == "Fields") { return true; }
+    let element = arrayElement(ty);
+    if (element != "") { return metadataType(s, element, seen); }
+    if (scalarType(ty)) { return false; }
+    let record = recordFor(s, ty);
+    if (record == 0 || seen.contains(record)) { return false; }
+    seen.add(record);
+    let t = s.analysis.tree;
+    let body = childOf(t, record, "body");
+    let node = astNode(t, body);
+    for (let i = 0; i < node.count; i++) {
+        let field = astAt(t, body, i);
+        if (metadataType(s, annotation(t, field.child, "type"), seen)) { return true; }
+    }
+    return false;
+}
+
+func classifyMetadata(s: Scope, fn: Int) -> Void {
+    let a = s.analysis;
+    let t = a.tree;
+    let seen = makeAssigned();
+    if (metadataType(s, annotation(t, fn, "result"), seen)) { a.names.metadata.add(fn); return; }
+    let params = parameters(t, fn);
+    for (let i = 0; i < params.size(); i++) {
+        let ty = annotation(t, params.getOr(i, 0), "type");
+        if (ty == "Type" && !hasModifier(t, fn, "comptime")) { continue; }
+        if (metadataType(s, ty, seen)) { a.names.metadata.add(fn); return; }
+    }
+}
+
+func reflectionResult(name: String) -> String {
+    if (name == "fields") { return "Fields"; }
+    if (name == "typeName") { return "String"; }
+    if (name == "typeOf" || name == "arrayOf" || name == "recordOf" ||
+        name == "typeArgument" || name == "underlyingType") { return "Type"; }
+    if (name == "sizeOf" || name == "alignOf" || name == "bitWidth" ||
+        name == "fieldCount" || name == "typeArgumentCount") { return "Int"; }
+    if (name == "sameType" || name == "hasField" || name == "hasMethod" ||
+        name == "isInteger" || name == "isFloat" || name == "isSigned" ||
+        name == "isStruct" || name == "isUnion" || name == "isEnum" ||
+        name == "isPointer" || name == "isFunction" || name == "isArray") { return "Bool"; }
+    return "";
+}
