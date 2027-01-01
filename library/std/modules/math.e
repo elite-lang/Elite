@@ -51,7 +51,12 @@ func gcd(a: Int, b: Int) -> Int64 {
 }
 
 @private func elite_parse_float(text: String, value: *Float) -> Int;
+@private func elite_float_class(value: Float) -> Int;
 @private func elite_format_float(value: Float) -> String;
+
+func isNaN(value: Float) -> Bool { return elite_float_class(value) == 1; }
+func isInf(value: Float) -> Bool { return elite_float_class(value) == 2; }
+func isFinite(value: Float) -> Bool { return elite_float_class(value) == 0; }
 
 specialize ParsedFloat = ValueResult(Float);
 

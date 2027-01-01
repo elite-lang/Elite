@@ -1,5 +1,6 @@
 import std.process;
 import std.bytes;
+import std.fs;
 import std.io;
 
 func main() -> Int {
@@ -36,6 +37,20 @@ func main() -> Int {
     if (errBytes.get(0) != 101 || errBytes.get(1) != 114 || errBytes.get(2) != 114) { return 23; }
     let missingCapture = capture("/no/such/elite-stdlib-program");
     if (missingCapture.ok || missingCapture.code == 0) { return 24; }
+
+    let directed = command("/bin/sh");
+    if (!addArg(directed, "-c") || !addArg(directed, "printf %s \"$ELITE_CHILD_ENV\"")) { return 25; }
+    if (!setEnv(directed, "ELITE_CHILD_ENV", "from-child") || !unsetEnv(directed, "ELITE_STDLIB_HOST_ENV")) { return 26; }
+    let envOut = capture(directed);
+    let envBytes = envOut.stdout;
+    if (!envOut.ok || envOut.status != 0 || envBytes.size() != 10 || envBytes.get(0) != 102) { return 27; }
+
+    let feeder = command("/bin/cat");
+    let payload = fromString("stdin-ok");
+    if (!setInput(feeder, payload)) { return 28; }
+    let fed = capture(feeder);
+    let fedBytes = fed.stdout;
+    if (!fed.ok || fed.status != 0 || fedBytes.size() != 8 || fedBytes.get(0) != 115) { return 29; }
 
     if (argument(-1).ok || argument(argCount()).ok) { return 1; }
     if (argCount() == 0) { return 42; }

@@ -47,25 +47,36 @@ specialize ParsedInt = ValueResult(Int);
 func parseInt(s: String) -> ParsedInt { return parseInt(view(s)); }
 
 func parseInt(s: StringView) -> ParsedInt {
+    let parsed = parseIntDetail(s);
+    return ParsedInt(parsed.ok, parsed.value);
+}
+
+// error: 0 ok, 1 empty, 2 invalid, 3 overflow. position is a byte offset.
+struct ParsedIntDetail { let ok: Bool; let value: Int; let error: Int; let position: Int; }
+
+func parseIntDetail(s: StringView) -> ParsedIntDetail {
+    if (!s.ok) { return ParsedIntDetail(false, 0, 2, 0); }
     let n = s.length;
-    if (!s.ok || n == 0) { return ParsedInt(false, 0); }
+    if (n == 0) { return ParsedIntDetail(false, 0, 1, 0); }
     let negative = Int(s.data[0]) == 45;
     let i = 0;
     if (negative || Int(s.data[0]) == 43) { i++; }
-    if (i == n) { return ParsedInt(false, 0); }
+    if (i == n) { return ParsedIntDetail(false, 0, 2, i); }
     let value = Int64(0);
     let limit = Int64(2147483647);
     if (negative) { limit += Int64(1); }
     while (i < n) {
         let digit = Int(s.data[i]) - 48;
-        if (digit < 0 || digit > 9) { return ParsedInt(false, 0); }
+        if (digit < 0 || digit > 9) { return ParsedIntDetail(false, 0, 2, i); }
         value = value * Int64(10) + Int64(digit);
-        if (value > limit) { return ParsedInt(false, 0); }
+        if (value > limit) { return ParsedIntDetail(false, 0, 3, i); }
         i++;
     }
     if (negative) { value = Int64(0) - value; }
-    return ParsedInt(true, Int(value));
+    return ParsedIntDetail(true, Int(value), 0, n);
 }
+
+func parseIntDetail(s: String) -> ParsedIntDetail { return parseIntDetail(view(s)); }
 
 // A view borrows immutable bytes. A subview never enters the string pool.
 @private func elite_text_data(text: String) -> *const UInt8;
@@ -393,7 +404,7 @@ func reserve(b: StringBuilder, n: Int) -> Bool {
 
 func appendByte(b: StringBuilder, byte: Int) -> Bool {
     let p = b.state;
-    if (byte <= 0 || byte > 255 || p.used == 2147483647) { return false; }
+    if (byte < 0 || byte > 255 || p.used == 2147483647) { return false; }
     reserve(b, p.used + 1);
     p.bytes[p.used] = UInt8(byte);
     p.used += 1;
@@ -410,8 +421,20 @@ func append(b: StringBuilder, v: StringView) -> Bool {
 }
 
 func append(b: StringBuilder, text: String) -> Bool { return append(b, view(text)); }
+struct BuilderText { let ok: Bool; let text: String; }
+
+func builderText(b: StringBuilder) -> BuilderText {
+    for (let i = 0; i < size(b); i++) {
+        if (Int(b.state.bytes[i]) == 0) { return BuilderText(false, ""); }
+    }
+    if (size(b) == 0) { return BuilderText(true, ""); }
+    return BuilderText(true, elite_text_copy(&b.state.bytes[0], size(b)));
+}
+
 func toString(b: StringBuilder) -> String {
-    return elite_text_copy(&b.state.bytes[0], size(b));
+    let text = builderText(b);
+    if (!text.ok) { return ""; }
+    return text.text;
 }
 
 func clone(b: StringBuilder) -> StringBuilder {
@@ -591,3 +614,33 @@ func parseHex(s: StringView) -> ParsedUInt64 {
 }
 
 func parseHex(s: String) -> ParsedUInt64 { return parseHex(view(s)); }
+
+// Replace each "{}" with the next value. "{{" and "}}" emit a single brace.
+// A mismatched placeholder count returns an empty string.
+func format(pattern: String, values: StringList) -> String {
+    let v = view(pattern);
+    let b = stringBuilder();
+    let used = 0;
+    let i = 0;
+    while (i < v.length) {
+        let c = byteAt(v, i);
+        if (c == 123 && i + 1 < v.length && byteAt(v, i + 1) == 123) {
+            if (!b.appendByte(123)) { return ""; }
+            i += 2;
+        } else if (c == 125 && i + 1 < v.length && byteAt(v, i + 1) == 125) {
+            if (!b.appendByte(125)) { return ""; }
+            i += 2;
+        } else if (c == 123 && i + 1 < v.length && byteAt(v, i + 1) == 125) {
+            if (used >= values.size() || !b.append(values.getOr(used, ""))) { return ""; }
+            used += 1;
+            i += 2;
+        } else if (c == 123 || c == 125) {
+            return "";
+        } else {
+            if (!b.appendByte(c)) { return ""; }
+            i++;
+        }
+    }
+    if (used != values.size()) { return ""; }
+    return b.toString();
+}

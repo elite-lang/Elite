@@ -1,15 +1,21 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "stdlib_api.h"
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #ifdef _WIN32
-#include <process.h>
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
@@ -22,6 +28,10 @@ namespace {
 struct Command {
     std::string program;
     std::vector<std::string> args;
+    std::string cwd;
+    std::map<std::string, std::optional<std::string>> env;
+    std::vector<uint8_t> input;
+    bool hasInput = false;
     std::vector<uint8_t> out;
     std::vector<uint8_t> err;
 };
@@ -29,6 +39,10 @@ struct Command {
 const uint8_t* bytesOf(const std::vector<uint8_t>& data) {
     static const uint8_t empty = 0;
     return data.empty() ? &empty : data.data();
+}
+
+bool validEnvName(const char* name) {
+    return name && *name && !std::strchr(name, '=');
 }
 
 #ifndef _WIN32
@@ -63,7 +77,39 @@ int appendRead(int fd, std::vector<uint8_t>& dest) {
     }
 }
 
-int capturePosix(Command* command, int32_t* status) {
+struct EnvBlock {
+    std::vector<std::string> storage;
+    std::vector<char*> ptrs;
+};
+
+EnvBlock buildEnv(const Command& command) {
+    EnvBlock block;
+    std::map<std::string, std::string> values;
+    for (char** item = environ; item && *item; ++item) {
+        std::string entry = *item;
+        auto eq = entry.find('=');
+        if (eq == std::string::npos) continue;
+        values[entry.substr(0, eq)] = entry.substr(eq + 1);
+    }
+    for (const auto& [name, value] : command.env) {
+        if (value) values[name] = *value;
+        else values.erase(name);
+    }
+    for (auto& [name, value] : values) block.storage.push_back(name + "=" + value);
+    for (auto& entry : block.storage) block.ptrs.push_back(entry.data());
+    block.ptrs.push_back(nullptr);
+    return block;
+}
+
+int setNonblock(int fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) return errno;
+    if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return errno;
+    return 0;
+}
+
+int spawnPosix(Command* command, bool capture, int* inWrite, int* outRead, int* errRead, pid_t* pid) {
+    int inp[2] = {-1, -1};
     int outp[2] = {-1, -1};
     int errp[2] = {-1, -1};
     auto closePipe = [](int* ends) {
@@ -71,8 +117,10 @@ int capturePosix(Command* command, int32_t* status) {
         if (ends[1] >= 0) close(ends[1]);
         ends[0] = ends[1] = -1;
     };
-    if (pipe(outp) || pipe(errp)) {
+    if (command->hasInput && pipe(inp)) return errno;
+    if (capture && (pipe(outp) || pipe(errp))) {
         int error = errno;
+        closePipe(inp);
         closePipe(outp);
         closePipe(errp);
         return error;
@@ -80,18 +128,29 @@ int capturePosix(Command* command, int32_t* status) {
     posix_spawn_file_actions_t actions;
     if (posix_spawn_file_actions_init(&actions)) {
         int error = errno ? errno : EINVAL;
+        closePipe(inp);
         closePipe(outp);
         closePipe(errp);
         return error;
     }
-    int error = posix_spawn_file_actions_adddup2(&actions, outp[1], STDOUT_FILENO);
-    if (!error) error = posix_spawn_file_actions_adddup2(&actions, errp[1], STDERR_FILENO);
-    if (!error) error = posix_spawn_file_actions_addclose(&actions, outp[0]);
-    if (!error) error = posix_spawn_file_actions_addclose(&actions, errp[0]);
-    if (!error) error = posix_spawn_file_actions_addclose(&actions, outp[1]);
-    if (!error) error = posix_spawn_file_actions_addclose(&actions, errp[1]);
+    int error = 0;
+    if (!command->cwd.empty()) error = posix_spawn_file_actions_addchdir_np(&actions, command->cwd.c_str());
+    if (!error && command->hasInput) {
+        error = posix_spawn_file_actions_adddup2(&actions, inp[0], STDIN_FILENO);
+        if (!error) error = posix_spawn_file_actions_addclose(&actions, inp[0]);
+        if (!error) error = posix_spawn_file_actions_addclose(&actions, inp[1]);
+    }
+    if (!error && capture) {
+        error = posix_spawn_file_actions_adddup2(&actions, outp[1], STDOUT_FILENO);
+        if (!error) error = posix_spawn_file_actions_adddup2(&actions, errp[1], STDERR_FILENO);
+        if (!error) error = posix_spawn_file_actions_addclose(&actions, outp[0]);
+        if (!error) error = posix_spawn_file_actions_addclose(&actions, errp[0]);
+        if (!error) error = posix_spawn_file_actions_addclose(&actions, outp[1]);
+        if (!error) error = posix_spawn_file_actions_addclose(&actions, errp[1]);
+    }
     if (error) {
         posix_spawn_file_actions_destroy(&actions);
+        closePipe(inp);
         closePipe(outp);
         closePipe(errp);
         return error;
@@ -100,30 +159,101 @@ int capturePosix(Command* command, int32_t* status) {
     argv.push_back(command->program.data());
     for (auto& arg : command->args) argv.push_back(arg.data());
     argv.push_back(nullptr);
-    pid_t pid = 0;
-    error = posix_spawnp(&pid, command->program.c_str(), &actions, nullptr, argv.data(), environ);
+    auto env = buildEnv(*command);
+    error = posix_spawnp(pid, command->program.c_str(), &actions, nullptr, argv.data(), env.ptrs.data());
     posix_spawn_file_actions_destroy(&actions);
-    close(outp[1]);
-    close(errp[1]);
-    outp[1] = errp[1] = -1;
+    if (inp[0] >= 0) close(inp[0]);
+    if (outp[1] >= 0) close(outp[1]);
+    if (errp[1] >= 0) close(errp[1]);
+    inp[0] = outp[1] = errp[1] = -1;
     if (error) {
+        closePipe(inp);
         closePipe(outp);
         closePipe(errp);
         return error;
     }
+    *inWrite = inp[1];
+    *outRead = outp[0];
+    *errRead = errp[0];
+    inp[1] = outp[0] = errp[0] = -1;
+    return 0;
+}
+
+int writeInput(int fd, const std::vector<uint8_t>& input, size_t& offset) {
+    while (offset < input.size()) {
+        ssize_t n = ::write(fd, input.data() + offset, input.size() - offset);
+        if (n > 0) {
+            offset += static_cast<size_t>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        if (n < 0 && errno == EPIPE) {
+            offset = input.size();
+            return 0;
+        }
+        return errno ? errno : EIO;
+    }
+    return 0;
+}
+
+int runPosix(Command* command, int32_t* status) {
+    int inWrite = -1, outRead = -1, errRead = -1;
+    pid_t pid = 0;
+    int error = spawnPosix(command, false, &inWrite, &outRead, &errRead, &pid);
+    if (error) return error;
+    if (inWrite >= 0) {
+        size_t offset = 0;
+        error = writeInput(inWrite, command->input, offset);
+        close(inWrite);
+        if (error) {
+            kill(pid, SIGKILL);
+            waitStatus(pid, status);
+            return error;
+        }
+    }
+    return waitStatus(pid, status);
+}
+
+int capturePosix(Command* command, int32_t* status) {
+    int inWrite = -1, outRead = -1, errRead = -1;
+    pid_t pid = 0;
+    int error = spawnPosix(command, true, &inWrite, &outRead, &errRead, &pid);
+    if (error) return error;
+    if (inWrite >= 0) {
+        error = setNonblock(inWrite);
+        if (error) {
+            close(inWrite);
+            close(outRead);
+            close(errRead);
+            kill(pid, SIGKILL);
+            waitStatus(pid, status);
+            return error;
+        }
+    }
+    size_t written = 0;
+    bool inOpen = inWrite >= 0;
     bool outOpen = true;
     bool errOpen = true;
-    while (outOpen || errOpen) {
-        pollfd fds[2];
+    if (inOpen && written >= command->input.size()) {
+        close(inWrite);
+        inWrite = -1;
+        inOpen = false;
+    }
+    while (inOpen || outOpen || errOpen) {
+        pollfd fds[3];
         int count = 0;
-        int outIndex = -1;
-        int errIndex = -1;
+        int inIndex = -1, outIndex = -1, errIndex = -1;
+        if (inOpen) {
+            fds[count] = {inWrite, POLLOUT, 0};
+            inIndex = count++;
+        }
         if (outOpen) {
-            fds[count] = {outp[0], POLLIN, 0};
+            fds[count] = {outRead, POLLIN, 0};
             outIndex = count++;
         }
         if (errOpen) {
-            fds[count] = {errp[0], POLLIN, 0};
+            fds[count] = {errRead, POLLIN, 0};
             errIndex = count++;
         }
         int ready = poll(fds, count, -1);
@@ -132,8 +262,20 @@ int capturePosix(Command* command, int32_t* status) {
             error = errno;
             break;
         }
+        if (inOpen && (fds[inIndex].revents & (POLLOUT | POLLERR | POLLHUP))) {
+            int wrote = writeInput(inWrite, command->input, written);
+            if (wrote) {
+                error = wrote;
+                break;
+            }
+            if (written >= command->input.size()) {
+                close(inWrite);
+                inWrite = -1;
+                inOpen = false;
+            }
+        }
         if (outOpen && (fds[outIndex].revents & (POLLIN | POLLHUP | POLLERR))) {
-            int got = appendRead(outp[0], command->out);
+            int got = appendRead(outRead, command->out);
             if (got == 1) outOpen = false;
             else if (got) {
                 error = got;
@@ -141,7 +283,7 @@ int capturePosix(Command* command, int32_t* status) {
             }
         }
         if (errOpen && (fds[errIndex].revents & (POLLIN | POLLHUP | POLLERR))) {
-            int got = appendRead(errp[0], command->err);
+            int got = appendRead(errRead, command->err);
             if (got == 1) errOpen = false;
             else if (got) {
                 error = got;
@@ -149,8 +291,9 @@ int capturePosix(Command* command, int32_t* status) {
             }
         }
     }
-    closePipe(outp);
-    closePipe(errp);
+    if (inWrite >= 0) close(inWrite);
+    if (outRead >= 0) close(outRead);
+    if (errRead >= 0) close(errRead);
     if (error) {
         kill(pid, SIGKILL);
         waitStatus(pid, status);
@@ -178,25 +321,59 @@ std::string quoteArg(const std::string& arg) {
     return quoted;
 }
 
-int captureWindows(Command* command, int32_t* status) {
+std::string windowsEnv(const Command& command) {
+    std::map<std::string, std::string> values;
+    if (char* block = GetEnvironmentStringsA()) {
+        for (char* item = block; *item; item += std::strlen(item) + 1) {
+            std::string entry = item;
+            auto eq = entry.find('=');
+            if (eq == std::string::npos || eq == 0) continue;
+            values[entry.substr(0, eq)] = entry.substr(eq + 1);
+        }
+        FreeEnvironmentStringsA(block);
+    }
+    for (const auto& [name, value] : command.env) {
+        if (value) values[name] = *value;
+        else values.erase(name);
+    }
+    std::string packed;
+    for (const auto& [name, value] : values) {
+        packed += name;
+        packed.push_back('=');
+        packed += value;
+        packed.push_back('\0');
+    }
+    packed.push_back('\0');
+    return packed;
+}
+
+int spawnWindows(Command* command, bool capture, HANDLE* inWrite, HANDLE* outRead, HANDLE* errRead,
+                 PROCESS_INFORMATION* info) {
     SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-    HANDLE outRead = nullptr, outWrite = nullptr, errRead = nullptr, errWrite = nullptr;
+    HANDLE inRead = nullptr, outWrite = nullptr, errWrite = nullptr;
     auto closeHandle = [](HANDLE& handle) {
         if (handle) {
             CloseHandle(handle);
             handle = nullptr;
         }
     };
-    if (!CreatePipe(&outRead, &outWrite, &inherit, 0) || !CreatePipe(&errRead, &errWrite, &inherit, 0)) {
+    if (command->hasInput && !CreatePipe(&inRead, inWrite, &inherit, 0))
+        return GetLastError() ? static_cast<int>(GetLastError()) : EINVAL;
+    if (command->hasInput) SetHandleInformation(*inWrite, HANDLE_FLAG_INHERIT, 0);
+    if (capture && (!CreatePipe(outRead, &outWrite, &inherit, 0) || !CreatePipe(errRead, &errWrite, &inherit, 0))) {
         int error = GetLastError() ? static_cast<int>(GetLastError()) : EINVAL;
-        closeHandle(outRead);
+        closeHandle(inRead);
+        closeHandle(*inWrite);
+        closeHandle(*outRead);
         closeHandle(outWrite);
-        closeHandle(errRead);
+        closeHandle(*errRead);
         closeHandle(errWrite);
         return error;
     }
-    SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0);
+    if (capture) {
+        SetHandleInformation(*outRead, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(*errRead, HANDLE_FLAG_INHERIT, 0);
+    }
     std::string line = quoteArg(command->program);
     for (const auto& arg : command->args) {
         line.push_back(' ');
@@ -205,21 +382,73 @@ int captureWindows(Command* command, int32_t* status) {
     STARTUPINFOA start{};
     start.cb = sizeof(start);
     start.dwFlags = STARTF_USESTDHANDLES;
-    start.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    start.hStdOutput = outWrite;
-    start.hStdError = errWrite;
-    PROCESS_INFORMATION info{};
+    start.hStdInput = command->hasInput ? inRead : GetStdHandle(STD_INPUT_HANDLE);
+    start.hStdOutput = capture ? outWrite : GetStdHandle(STD_OUTPUT_HANDLE);
+    start.hStdError = capture ? errWrite : GetStdHandle(STD_ERROR_HANDLE);
     std::vector<char> mutableLine(line.begin(), line.end());
     mutableLine.push_back(0);
-    BOOL started = CreateProcessA(nullptr, mutableLine.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &info);
+    auto env = windowsEnv(*command);
+    const char* cwd = command->cwd.empty() ? nullptr : command->cwd.c_str();
+    BOOL started = CreateProcessA(nullptr, mutableLine.data(), nullptr, nullptr, TRUE, 0,
+                                  env.data(), cwd, &start, info);
+    closeHandle(inRead);
     closeHandle(outWrite);
     closeHandle(errWrite);
     if (!started) {
         int error = GetLastError() ? static_cast<int>(GetLastError()) : EINVAL;
-        closeHandle(outRead);
-        closeHandle(errRead);
+        closeHandle(*inWrite);
+        closeHandle(*outRead);
+        closeHandle(*errRead);
         return error;
     }
+    return 0;
+}
+
+int writeWindows(HANDLE handle, const std::vector<uint8_t>& input) {
+    size_t offset = 0;
+    while (offset < input.size()) {
+        DWORD n = 0;
+        DWORD want = static_cast<DWORD>(std::min(input.size() - offset, size_t{4096}));
+        if (!WriteFile(handle, input.data() + offset, want, &n, nullptr)) {
+            DWORD error = GetLastError();
+            if (error == ERROR_BROKEN_PIPE || error == ERROR_NO_DATA) return 0;
+            return error ? static_cast<int>(error) : EIO;
+        }
+        if (n == 0) return EIO;
+        offset += n;
+    }
+    return 0;
+}
+
+int runWindows(Command* command, int32_t* status) {
+    HANDLE inWrite = nullptr, outRead = nullptr, errRead = nullptr;
+    PROCESS_INFORMATION info{};
+    int error = spawnWindows(command, false, &inWrite, &outRead, &errRead, &info);
+    if (error) return error;
+    if (inWrite) {
+        error = writeWindows(inWrite, command->input);
+        CloseHandle(inWrite);
+    }
+    WaitForSingleObject(info.hProcess, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(info.hProcess, &code);
+    *status = static_cast<int32_t>(code);
+    CloseHandle(info.hThread);
+    CloseHandle(info.hProcess);
+    return error;
+}
+
+int captureWindows(Command* command, int32_t* status) {
+    HANDLE inWrite = nullptr, outRead = nullptr, errRead = nullptr;
+    PROCESS_INFORMATION info{};
+    int error = spawnWindows(command, true, &inWrite, &outRead, &errRead, &info);
+    if (error) return error;
+    auto closeHandle = [](HANDLE& handle) {
+        if (handle) {
+            CloseHandle(handle);
+            handle = nullptr;
+        }
+    };
     auto drain = [](HANDLE handle, std::vector<uint8_t>& dest) -> int {
         uint8_t buf[4096];
         while (true) {
@@ -234,15 +463,29 @@ int captureWindows(Command* command, int32_t* status) {
             dest.insert(dest.end(), buf, buf + n);
         }
     };
-    int error = 0;
+    size_t written = 0;
+    bool inOpen = inWrite != nullptr;
     HANDLE readers[2] = {outRead, errRead};
     std::vector<uint8_t>* dests[2] = {&command->out, &command->err};
     bool open[2] = {true, true};
-    while (open[0] || open[1]) {
-        DWORD available = 0;
+    while (inOpen || open[0] || open[1]) {
         bool progressed = false;
+        if (inOpen) {
+            DWORD n = 0;
+            DWORD want = static_cast<DWORD>(std::min(command->input.size() - written, size_t{4096}));
+            if (written >= command->input.size() ||
+                !WriteFile(inWrite, command->input.data() + written, want, &n, nullptr) || n == 0) {
+                closeHandle(inWrite);
+                inOpen = false;
+                progressed = true;
+            } else {
+                written += n;
+                progressed = true;
+            }
+        }
         for (int i = 0; i < 2; ++i) {
             if (!open[i]) continue;
+            DWORD available = 0;
             if (!PeekNamedPipe(readers[i], nullptr, 0, nullptr, &available, nullptr)) {
                 DWORD peek = GetLastError();
                 if (peek == ERROR_BROKEN_PIPE) {
@@ -267,9 +510,8 @@ int captureWindows(Command* command, int32_t* status) {
                 error = readError ? static_cast<int>(readError) : EIO;
                 break;
             }
-            if (n == 0) {
-                open[i] = false;
-            } else {
+            if (n == 0) open[i] = false;
+            else {
                 if (dests[i]->size() + n > static_cast<size_t>(INT32_MAX)) {
                     error = EOVERFLOW;
                     break;
@@ -282,7 +524,8 @@ int captureWindows(Command* command, int32_t* status) {
         if (!progressed) {
             DWORD wait = WaitForSingleObject(info.hProcess, 10);
             if (wait == WAIT_OBJECT_0) {
-                // Drain remaining bytes after the child exits.
+                if (inOpen) closeHandle(inWrite);
+                inOpen = false;
                 for (int i = 0; i < 2; ++i) {
                     if (!open[i]) continue;
                     int got = drain(readers[i], *dests[i]);
@@ -300,6 +543,7 @@ int captureWindows(Command* command, int32_t* status) {
     *status = static_cast<int32_t>(code);
     CloseHandle(info.hThread);
     CloseHandle(info.hProcess);
+    closeHandle(inWrite);
     closeHandle(outRead);
     closeHandle(errRead);
     return error;
@@ -337,37 +581,66 @@ extern "C" int32_t elite_command_arg(void* handle, const char* arg) noexcept {
     }
 }
 
-extern "C" int32_t elite_command_run(void* handle, int32_t* status) noexcept {
-    *status = 0;
+extern "C" int32_t elite_command_cwd(void* handle, const char* path) noexcept {
     auto* command = static_cast<Command*>(handle);
-    if (!command || command->program.empty()) return EINVAL;
-#ifdef _WIN32
+    if (!command || !path) return EINVAL;
     try {
-        std::vector<const char*> argv;
-        argv.push_back(command->program.c_str());
-        for (auto& arg : command->args) argv.push_back(arg.c_str());
-        argv.push_back(nullptr);
-        auto code = _spawnvp(_P_WAIT, command->program.c_str(), argv.data());
-        if (code < 0) return errno ? errno : EINVAL;
-        *status = static_cast<int32_t>(code);
+        command->cwd = path;
         return 0;
     } catch (...) {
         return ENOMEM;
     }
-#else
+}
+
+extern "C" int32_t elite_command_env(void* handle, const char* name, const char* value) noexcept {
+    auto* command = static_cast<Command*>(handle);
+    if (!command || !validEnvName(name) || !value) return EINVAL;
     try {
-        std::vector<char*> argv;
-        argv.push_back(command->program.data());
-        for (auto& arg : command->args) argv.push_back(arg.data());
-        argv.push_back(nullptr);
-        pid_t pid = 0;
-        int error = posix_spawnp(&pid, command->program.c_str(), nullptr, nullptr, argv.data(), environ);
-        if (error) return error;
-        return waitStatus(pid, status);
+        command->env[name] = value;
+        return 0;
     } catch (...) {
         return ENOMEM;
     }
+}
+
+extern "C" int32_t elite_command_unset_env(void* handle, const char* name) noexcept {
+    auto* command = static_cast<Command*>(handle);
+    if (!command || !validEnvName(name)) return EINVAL;
+    try {
+        command->env[name] = std::nullopt;
+        return 0;
+    } catch (...) {
+        return ENOMEM;
+    }
+}
+
+extern "C" int32_t elite_command_input(void* handle, const uint8_t* data, int32_t size) noexcept {
+    auto* command = static_cast<Command*>(handle);
+    if (!command || size < 0 || (size > 0 && !data)) return EINVAL;
+    try {
+        command->input.assign(data, data + size);
+        command->hasInput = true;
+        return 0;
+    } catch (...) {
+        return ENOMEM;
+    }
+}
+
+extern "C" int32_t elite_command_run(void* handle, int32_t* status) noexcept {
+    *status = 0;
+    auto* command = static_cast<Command*>(handle);
+    if (!command || command->program.empty()) return EINVAL;
+    try {
+#ifdef _WIN32
+        return runWindows(command, status);
+#else
+        return runPosix(command, status);
 #endif
+    } catch (const std::bad_alloc&) {
+        return ENOMEM;
+    } catch (...) {
+        return EINVAL;
+    }
 }
 
 extern "C" int32_t elite_command_capture(void* handle, int32_t* status) noexcept {

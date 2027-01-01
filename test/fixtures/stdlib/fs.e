@@ -47,5 +47,12 @@ func main() -> Int {
     if (!scratch.ok || !isDirectory(scratch.path)) { return 25; }
     if (!writeFile(joinPath(scratch.path, "m"), "t") || !removeTree(scratch.path).ok || exists(scratch.path)) { return 26; }
     if (createTempDirectory("a/b").ok) { return 27; }
+    let stamp = modifiedTime("pkg");
+    if (!stamp.ok || stamp.seconds <= Int64(0) || modifiedTime("missing-mtime").ok) { return 28; }
+    let origin = currentDir();
+    if (!origin.ok || !createDirectories("cwd-probe").ok || !changeCurrentDir("cwd-probe").ok) { return 29; }
+    if (!currentDir().ok || fileName(currentDir().path) != "cwd-probe") { return 30; }
+    if (!changeCurrentDir(origin.path).ok || fileName(currentDir().path) == "cwd-probe") { return 31; }
+    if (!removeTree("cwd-probe").ok) { return 32; }
     return 42;
 }

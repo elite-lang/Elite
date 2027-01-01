@@ -22,6 +22,12 @@ extern "C" int32_t elite_parse_float(const char* text, double* value) noexcept {
     return 0;
 }
 
+extern "C" int32_t elite_float_class(double value) noexcept {
+    if (std::isnan(value)) return 1;
+    if (std::isinf(value)) return 2;
+    return 0;
+}
+
 extern "C" const char* elite_format_float(double value) noexcept {
     char buffer[64];
     auto result = std::to_chars(buffer, buffer + sizeof buffer, value);

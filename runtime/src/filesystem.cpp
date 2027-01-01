@@ -1,6 +1,7 @@
 #include "stdlib_api.h"
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -103,7 +104,8 @@ extern "C" void* elite_fs_walk(const char* path, int32_t* count, int32_t* code) 
     return checked<void*>(code, nullptr, [&] {
         auto root = fs::path(path);
         auto names = std::make_unique<Directory>();
-        for (const auto& entry : fs::recursive_directory_iterator(root)) {
+        auto options = fs::directory_options::skip_permission_denied;
+        for (const auto& entry : fs::recursive_directory_iterator(root, options)) {
             if (names->size() == INT32_MAX) throw std::system_error(EOVERFLOW, std::generic_category());
             names->push_back(fs::relative(entry.path(), root).generic_string());
         }
@@ -138,11 +140,21 @@ extern "C" int32_t elite_fs_change(int32_t op, const char* a, const char* b) noe
             if (!a || !*a) throw std::system_error(EINVAL, std::generic_category());
             if (fs::remove_all(a) == 0) throw std::system_error(ENOENT, std::generic_category());
             break;
+        case 5: fs::current_path(a); break;
         default: throw std::system_error(EINVAL, std::generic_category());
         }
         return true;
     });
     return code;
+}
+
+extern "C" int64_t elite_fs_mtime(const char* path, int32_t* code) noexcept {
+    return checked(code, int64_t{-1}, [&] {
+        auto stamp = fs::last_write_time(path);
+        auto system = std::chrono::clock_cast<std::chrono::system_clock>(stamp);
+        return static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(system.time_since_epoch()).count());
+    });
 }
 
 extern "C" const char* elite_fs_temp_dir(int32_t* code) noexcept {

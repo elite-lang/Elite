@@ -5,6 +5,10 @@ import std.bytes;
 @private func elite_get_env(name: String, found: *Int) -> String;
 @private func elite_command_create(program: String) -> *Void;
 @private func elite_command_arg(handle: *Void, arg: String) -> Int;
+@private func elite_command_cwd(handle: *Void, path: String) -> Int;
+@private func elite_command_env(handle: *Void, name: String, value: String) -> Int;
+@private func elite_command_unset_env(handle: *Void, name: String) -> Int;
+@private func elite_command_input(handle: *Void, data: *const UInt8, size: Int) -> Int;
 @private func elite_command_run(handle: *Void, status: *Int) -> Int;
 @private func elite_command_capture(handle: *Void, status: *Int) -> Int;
 @private func elite_command_stdout(handle: *Void) -> *const UInt8;
@@ -42,6 +46,24 @@ func command(program: String) -> Command {
 
 func addArg(c: Command, arg: String) -> Bool {
     return elite_command_arg(c.state.handle, arg) == 0;
+}
+
+func setCwd(c: Command, path: String) -> Bool {
+    return elite_command_cwd(c.state.handle, path) == 0;
+}
+
+func setEnv(c: Command, name: String, value: String) -> Bool {
+    return elite_command_env(c.state.handle, name, value) == 0;
+}
+
+func unsetEnv(c: Command, name: String) -> Bool {
+    return elite_command_unset_env(c.state.handle, name) == 0;
+}
+
+func setInput(c: Command, data: Bytes) -> Bool {
+    let n = data.size();
+    if (n == 0) { return elite_command_input(c.state.handle, null, 0) == 0; }
+    return elite_command_input(c.state.handle, &data.state.data[0], n) == 0;
 }
 
 func run(c: Command) -> ProcessStatus {

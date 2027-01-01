@@ -151,9 +151,14 @@ struct Engine::Impl {
         runtime("elite_fs_walk", &elite_fs_walk);
         runtime("elite_fs_temp_dir", &elite_fs_temp_dir);
         runtime("elite_fs_temp_create", &elite_fs_temp_create);
+        runtime("elite_fs_mtime", &elite_fs_mtime);
         runtime("elite_get_env", &elite_get_env);
         runtime("elite_command_create", &elite_command_create);
         runtime("elite_command_arg", &elite_command_arg);
+        runtime("elite_command_cwd", &elite_command_cwd);
+        runtime("elite_command_env", &elite_command_env);
+        runtime("elite_command_unset_env", &elite_command_unset_env);
+        runtime("elite_command_input", &elite_command_input);
         runtime("elite_command_run", &elite_command_run);
         runtime("elite_command_capture", &elite_command_capture);
         runtime("elite_command_stdout", &elite_command_stdout);
@@ -162,6 +167,7 @@ struct Engine::Impl {
         runtime("elite_command_stderr_size", &elite_command_stderr_size);
         runtime("elite_command_release", &elite_command_release);
         runtime("elite_parse_float", &elite_parse_float);
+        runtime("elite_float_class", &elite_float_class);
         runtime("elite_format_float", &elite_format_float);
         runtime("elite_unix_seconds", &elite_unix_seconds);
         runtime("elite_unix_millis", &elite_unix_millis);

@@ -2,13 +2,6 @@ import compiler.parser.grammar.Reader;
 import compiler.source;
 import std.strings;
 
-@private func hexDigit(c: Int) -> Int {
-    if (c >= 48 && c <= 57) { return c - 48; }
-    if (c >= 65 && c <= 70) { return c - 55; }
-    if (c >= 97 && c <= 102) { return c - 87; }
-    return -1;
-}
-
 struct SdfByte { let value: Int; let next: Int; }
 
 func decodeByte(text: StringView, i: Int) -> SdfByte {

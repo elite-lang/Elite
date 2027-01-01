@@ -13,10 +13,7 @@ func wideLiteral(inst: Instruction) -> Int64 {
     return Int64(inst.right) * 4294967296 + Int64(UInt32(inst.left));
 }
 
-func wideText(n: UInt64) -> String {
-    if (n < UInt64(10)) { return toString(Int(n)); }
-    return wideText(n / UInt64(10)) + toString(Int(n % UInt64(10)));
-}
+func wideText(n: UInt64) -> String { return toString(n); }
 
 struct PhiInput {
     let predecessor: Int;
