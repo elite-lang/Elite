@@ -263,7 +263,7 @@ func main() -> Int {
     if (a(1) == 11) { f = b; }
     return apply(f, a(12));
 }
-]=] 42 SSA_ONLY "Closure" "IndirectCall" "phi")
+]=] 42 "Closure" "IndirectCall" "phi")
 
 compare([=[
 func main() -> Int {
@@ -274,7 +274,7 @@ func main() -> Int {
     let twice: Fn(Int, Int) = (n: Int) => inner(n);
     return twice(10);
 }
-]=] 42 SSA_ONLY "lambda" "IndirectCall")
+]=] 42 "lambda" "IndirectCall")
 
 compare([=[
 func main() -> Int {
@@ -302,7 +302,7 @@ func main() -> Int {
     let other = choose(7);
     return add(other(33));
 }
-]=] 42 SSA_ONLY "Closure" "IndirectCall")
+]=] 42 "Closure" "IndirectCall")
 
 # The entry package owns main. Imported functions retain distinct bindings.
 file(WRITE "${work}/lib/other.e" "func main() -> Int { return 99; }")
@@ -321,12 +321,53 @@ file(WRITE "${path}" "func main() -> Int { let x: Int; x = 7; return x; }")
 check_llvm("${path}" 7)
 file(WRITE "${path}" "import lib.other; func main() -> Int { return 42; }")
 check_llvm("${work}/app" 42)
-file(WRITE "${path}" "func main() -> Int { let f: Fn(Int, Int) = (x: Int) => x; return f(42); }")
-reject_llvm("cannot emit LLVM IR")
-# Even an unused function parameter must not silently become i32.
-file(WRITE "${path}" "func ignore(f: Fn(Int, Int)) -> Int { return 1; } func main() -> Int { return 0; }")
-reject_llvm("cannot emit LLVM IR")
+file(READ "${root}/examples/basics/expressions.e" expressions)
+compare("${expressions}" 42 "Closure" "IndirectCall" "Equal")
+compare([=[
+func main() -> Int {
+    let n = 2;
+    let a = match --n { -1 => 0, 1 => 40, _ => 5 };
+    return a + match n == 1 { true => 2, false => 0 };
+}
+]=] 42 "Equal")
+# Stage 0 --build returns 42 for this negative pattern, but its --run
+# returns 7. Compare native and JIT paths without invoking that interpreter.
+file(WRITE "${path}" [=[
+func main() -> Int {
+    let n = 0;
+    let a = match --n { -1 => 40, 1 => 0, _ => 5 };
+    return a + match n == -1 { true => 2, false => 0 };
+}
+]=])
+check_llvm("${path}" 42)
+reject("func main()->Int{return match 1 {1=>1,1=>2,_=>3};}" "Duplicate match pattern")
+reject("func main()->Int{return match 1 {1=>1};}" "Non-exhaustive match")
+reject("func main()->Int{return match 1 {true=>1,_=>2};}" "Match pattern type mismatch")
+# Pass an existing closure into recursion. A returned snapshot may in turn
+# capture another closure from the caller's environment.
+compare([=[
+func wrap(f: Fn(Int, Int), n: Int) -> Fn(Int, Int) {
+    if (n == 0) { return f; }
+    let next: Fn(Int, Int) = (x: Int) => f(x) + 1;
+    return wrap(next, n - 1);
+}
+func main() -> Int {
+    let seed: Fn(Int, Int) = (x: Int) => x;
+    let a = wrap(seed, 10);
+    let b = wrap(a, 20);
+    return a(1) + b(1);
+}
+]=] 42 "Closure" "IndirectCall" "DirectCall")
 
+compare("func ignore(f: Fn(Int, Int)) -> Int { return 1; } func main() -> Int { return 0; }" 0 "Fn.*parameter")
+# An interned string captured by value survives the creating call.
+compare([=[
+func create(s: String) -> Fn(Int, Int) {
+    let prefix = s + "!";
+    return (x: Int) => len(prefix) + x;
+}
+func main() -> Int { let f = create("abc"); return f(38); }
+]=] 42 "Closure" "Concat")
 # A tuple result and an escaping closure have independent snapshot lifetimes.
 compare([=[
 struct Pair { let x: Int; let y: Int; }
@@ -337,7 +378,7 @@ func main() -> Int {
     let p = pair(30);
     return f(p.x) + p.y;
 }
-]=] 42 SSA_ONLY "Tuple:II = Pack" "Extract" "Closure" "IndirectCall")
+]=] 42 "Tuple:II = Pack" "Extract" "Closure" "IndirectCall")
 
 compare([=[
 struct Word { let s: String; }

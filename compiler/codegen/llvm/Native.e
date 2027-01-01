@@ -184,7 +184,7 @@ struct ScalarOptions {
         }
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
-            if (startsWith(inst.kind, "CFn(") || inst.kind == "String" || inst.kind == "Int64" || inst.op == "Strings") { return true; }
+            if (scalarFunctionPointer(inst.kind) || inst.kind == "String" || inst.kind == "Int64" || inst.op == "Strings") { return true; }
         }
     }
     return false;

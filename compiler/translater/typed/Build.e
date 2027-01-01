@@ -7,10 +7,17 @@ import compiler.typesystem.types.Types;
 import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
 
+struct ArrayView { let root: Int; let slot: Int; let setup: Int; let length: Int; }
+specialize ArrayViews = std.Map(Int, ArrayView);
+
 @private struct Builder {
     let a: Analysis;
     let m: TypedModule;
     let signatures: TypeIndex;
+    let views: ArrayViews;
+    let borrowed: TypeIndex;
+    let bodies: TypeIndex;
+    let borrowArgs: TypeIndex;
 }
 
 @private func fail(b: Builder, site: Int, message: String) -> Int {
@@ -117,6 +124,12 @@ import compiler.ast.Tree;
             }
         }
         if (decl == 0 && name == "len") {
+            if (startsWith(b.a.types.getOr(input, ""), "[]")) {
+                let slice = arrayView(b, input);
+                if (slice.root == 0) { return 0; }
+                if (slice.setup != 0) { items.push(slice.setup); }
+                return emit(b, id, "viewLength", ty, slice.slot, items);
+            }
             items.push(expression(b, input));
             let length = "Count";
             if (b.a.types.getOr(input, "") == "String") { length = "Length"; }
@@ -192,12 +205,199 @@ import compiler.ast.Tree;
     return info.kind != "ptr" && info.kind != "array";
 }
 
+// Slice descriptors are local, non-escaping borrows. Keep the storage place
+// and evaluate the bounds exactly once, even if only the length is needed.
+@private func arrayView(b: Builder, id: Int) -> ArrayView {
+    let a = b.a;
+    let t = a.tree;
+    let empty = ArrayView(0, 0, 0, -1);
+    let kind = kindOf(t, id);
+    if (kind == "Identifier") {
+        let decl = a.bindings.getOr(id, 0);
+        if (b.views.contains(decl)) { return b.views.getOr(decl, empty); }
+        let root = b.m.roots.getOr(decl, 0);
+        let place = placeAt(b.m, root);
+        let array = typeAt(b.m, place.ty);
+        let element = typeAt(b.m, array.element);
+        if ((place.kind == "local" || place.kind == "parameter") && array.kind == "array" &&
+            (element.name == "Int" || element.name == "Bool")) {
+            if (heapArray(array.name)) {
+                if (place.kind != "parameter" && kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") {
+                    fail(b, id, "Expected a local heap allocation for slicing");
+                    return empty;
+                }
+                b.borrowed.put(decl, root);
+            }
+            return ArrayView(root, 0, 0, array.extent);
+        }
+    }
+    if (kind != "SliceExpr") {
+        fail(b, id, "Expected a local Int or Bool array slice");
+        return empty;
+    }
+    let source = arrayView(b, childOf(t, id, "object"));
+    if (source.root == 0) { return empty; }
+    let lo = childOf(t, id, "lower");
+    let hi = childOf(t, id, "upper");
+    let start = ParsedInt(true, 0);
+    let end = ParsedInt(source.length >= 0, source.length);
+    if (lo != 0) { start = constantInt(t, lo, a.bindings, a.types); }
+    if (hi != 0) { end = constantInt(t, hi, a.bindings, a.types); }
+    if ((source.length >= 0 && ((start.ok && start.value > source.length) ||
+        (end.ok && end.value > source.length))) || (start.ok && end.ok && end.value < start.value)) {
+        fail(b, id, "Slice bound out of range");
+        return empty;
+    }
+    let length = -1;
+    if (start.ok && end.ok) { length = end.value - start.value; }
+    let args = makeIRIds();
+    let ty = resolveType(b.m, a, id, "Int");
+    if (lo == 0) { args.push(emit(b, id, "literal", ty, 0, makeIRIds())); }
+    else { args.push(sliceCoordinate(b, lo)); }
+    if (hi != 0) { args.push(sliceCoordinate(b, hi)); }
+    let nothing = resolveType(b.m, a, id, "Void");
+    let setup = emit(b, id, "view", nothing, source.slot, args, source.root);
+    if (source.setup != 0) {
+        let steps = makeIRIds();
+        steps.push(source.setup);
+        steps.push(setup);
+        setup = emit(b, id, "block", nothing, 0, steps);
+    }
+    return ArrayView(source.root, id, setup, length);
+}
+
+@private func sliceCoordinate(b: Builder, id: Int) -> Int {
+    if (b.a.types.getOr(id, "") != "Int") { return fail(b, id, "Expected Int slice coordinate"); }
+    return expression(b, id);
+}
+
+@private func viewIndex(b: Builder, id: Int, base: Int) -> Int {
+    let slice = arrayView(b, base);
+    if (slice.root == 0) { return 0; }
+    let pos = childOf(b.a.tree, id, "indices");
+    let index = constantInt(b.a.tree, pos, b.a.bindings, b.a.types);
+    if (index.ok && (index.value < 0 || (slice.length >= 0 && index.value >= slice.length))) {
+        return fail(b, pos, "Slice index out of bounds");
+    }
+    let parent = placeAt(b.m, slice.root);
+    let array = typeAt(b.m, parent.ty);
+    let ty = resolveType(b.m, b.a, id, "Int");
+    let args = makeIRIds();
+    args.push(sliceCoordinate(b, pos));
+    if (slice.setup != 0) { args.push(slice.setup); }
+    let absolute = emit(b, id, "viewIndex", ty, slice.slot, args);
+    let writable = (parent.writable || heapArray(array.name)) && !startsWith(b.a.types.getOr(base, ""), "[]const ");
+    return addPlace(b, Place("index", array.element, id, writable, 0, slice.root, absolute, 0));
+}
+
+// Until general lifetime analysis is available, only borrow a fresh heap
+// allocation that stays in this function. Do not allow a second owning
+// reference, a rebind, or a use after its one top-level release.
+@private func safeUse(b: Builder, id: Int, root: Int, live: Bool, direct: Bool) -> Bool {
+    let a = b.a;
+    let t = a.tree;
+    let node = astNode(t, id);
+    if (node.kind == "Identifier") {
+        let decl = a.bindings.getOr(id, 0);
+        if (b.m.roots.getOr(decl, 0) == root) { return live && (direct || b.borrowArgs.contains(id)); }
+        let view = b.views.getOr(decl, ArrayView(0, 0, 0, -1));
+        return view.root != root || live;
+    }
+    let active = live && node.kind != "LambdaExpr" && node.kind != "DeferStmt";
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.child == 0) { continue; }
+        let access = item.field == "object" && (node.kind == "IndexExpr" || node.kind == "SliceExpr");
+        if (node.kind == "CallExpr" && item.field == "arguments" && a.bindings.getOr(id, 0) == 0 &&
+            textOf(t, childOf(t, id, "callee"), "name") == "len") { access = true; }
+        if (!safeUse(b, item.child, root, active, access)) { return false; }
+    }
+    return true;
+}
+
+@private func checkBorrow(b: Builder, body: Int, owner: Int) -> Bool {
+    let a = b.a;
+    let t = a.tree;
+    let node = astNode(t, body);
+    let root = b.borrowed.getOr(owner, 0);
+    let live = true;
+    let cleanup = false;
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, body, i);
+        let action = item.child;
+        if (kindOf(t, action) == "DeferStmt") { action = childOf(t, action, "action"); }
+        if (kindOf(t, action) == "DeleteArrayStmt" && a.bindings.getOr(childOf(t, action, "target"), 0) == owner) {
+            if (kindOf(t, owner) == "Parameter") { fail(b, action, "Cannot release a borrowed array parameter"); return false; }
+            if (cleanup) { fail(b, action, "Repeated release of borrowed array"); return false; }
+            cleanup = true;
+            live = action != item.child;
+        } else if (!safeUse(b, item.child, root, live, false)) {
+            fail(b, item.child, "Unsafe use of borrowed array");
+            return false;
+        }
+    }
+    return true;
+}
+
+// Heap-backed views borrow an allocation owned by one caller. Propagate the
+// restriction in both directions across direct argument/parameter pairs.
+// Iterate to a fixed point so source order and recursive calls do not matter.
+@private func checkHeapViews(b: Builder) -> Bool {
+    let t = b.a.tree;
+    let m = b.m;
+    if (b.borrowed.size() == 0) { return true; }
+    let previous = -1;
+    while (previous != b.borrowed.size()) {
+        previous = b.borrowed.size();
+        for (let i = 1; i <= m.values.size(); i++) {
+            let v = valueAt(m, i);
+            if (v.op != "call" && v.op != "closure") { continue; }
+            let fn = m.functions.getOr(b.signatures.getOr(v.decl, -1), Function(0, "", 0, makeIRFields(), makeIRIds()));
+            for (let j = 0; j < fn.params.size(); j++) {
+                let param = fn.params.getOr(j, IRField(0, "", 0));
+                let info = typeAt(m, param.ty);
+                if (!heapArray(info.name)) { continue; }
+                if (v.op == "closure") {
+                    if (b.borrowed.contains(param.decl)) {
+                        fail(b, v.source, "Cannot call a borrowing function indirectly");
+                        return false;
+                    }
+                    continue;
+                }
+                let actual = valueAt(m, v.operands.getOr(j, 0));
+                let place = placeAt(m, actual.place);
+                if (!b.borrowed.contains(param.decl) && !b.borrowed.contains(place.decl)) { continue; }
+                if (actual.op != "load" || kindOf(t, actual.source) != "Identifier" ||
+                    (place.kind != "parameter" && (place.kind != "local" ||
+                        kindOf(t, childOf(t, place.decl, "initializer")) != "NewExpr"))) {
+                    fail(b, v.source, "Expected a local heap allocation or borrowed array parameter");
+                    return false;
+                }
+                b.borrowed.put(param.decl, m.roots.getOr(param.decl, 0));
+                b.borrowed.put(place.decl, actual.place);
+                b.borrowArgs.put(actual.source, param.decl);
+            }
+        }
+    }
+    for (let i = 0; i < b.borrowed.size(); i++) {
+        let owner = b.borrowed.keyOr(i, 0);
+        let body = b.bodies.getOr(owner, 0);
+        if (kindOf(t, body) != "Block") {
+            fail(b, owner, "Expected a function body for borrowed storage");
+            return false;
+        }
+        if (!checkBorrow(b, body, owner)) { return false; }
+    }
+    return true;
+}
+
 @private func location(b: Builder, id: Int) -> Int {
     let a = b.a;
     let t = a.tree;
     let kind = kindOf(t, id);
     if (kind == "Identifier") {
         let decl = a.bindings.getOr(id, 0);
+        if (b.views.contains(decl)) { return fail(b, id, "Cannot rebind or escape an array slice"); }
         if (promotedAllocation(b, decl)) {
             return fail(b, id, "Escaping local allocation");
         }
@@ -218,6 +418,9 @@ import compiler.ast.Tree;
     }
     if (kind == "MemberExpr" || kind == "IndexExpr") {
         let object = childOf(t, id, "object");
+        if (kind == "IndexExpr" && startsWith(a.types.getOr(object, ""), "[]")) {
+            return viewIndex(b, id, object);
+        }
         let base = 0;
         if (kind == "MemberExpr" && pointerBase(a.types.getOr(object, "")) != "") {
             let input = expression(b, object);
@@ -262,7 +465,8 @@ import compiler.ast.Tree;
 @private func update(b: Builder, id: Int, post: Bool) -> Int {
     let t = b.a.tree;
     let target = childOf(t, id, "target");
-    if (post) { target = childOf(t, id, "operand"); }
+    let step = post || kindOf(t, id) == "UnaryExpr";
+    if (step) { target = childOf(t, id, "operand"); }
     let p = location(b, target);
     if (p == 0) { return 0; }
     let dest = placeAt(b.m, p);
@@ -273,7 +477,7 @@ import compiler.ast.Tree;
         args.push(emit(b, target, "load", dest.ty, 0, makeIRIds(), p));
     }
     let rhs = 0;
-    if (post) { rhs = emit(b, id, "literal", dest.ty, 0, makeIRIds(), 0, 1); }
+    if (step) { rhs = emit(b, id, "literal", dest.ty, 0, makeIRIds(), 0, 1); }
     else { rhs = operand(b, childOf(t, id, "value"), dest.ty); }
     if (rhs == 0 || !args.push(rhs)) { return 0; }
     if (op != "=") {
@@ -402,6 +606,10 @@ import compiler.ast.Tree;
         let place = placeAt(b.m, p);
         return emit(b, id, "load", place.ty, 0, args, p);
     }
+    // The Slice operation in scalar SSA only implements string slicing.
+    if (kind == "SliceExpr" && a.types.getOr(id, "") != "String") {
+        return fail(b, id, "Array slice lowering is not supported");
+    }
     let ty = resolveType(b.m, a, id, a.types.getOr(id, ""));
     if (kind == "IfExpr") {
         args.push(expression(b, childOf(t, id, "condition")));
@@ -437,6 +645,7 @@ import compiler.ast.Tree;
     if (kind == "UnaryExpr") {
         let op = textOf(t, id, "op");
         let input = childOf(t, id, "operand");
+        if (op == "++" || op == "--") { return update(b, id, false); }
         if (op == "!" || op == "-" || op == "+" || op == "~") {
             let x = expression(b, input);
             if (x == 0 || !args.push(x)) { return 0; }
@@ -530,6 +739,7 @@ import compiler.ast.Tree;
         if (ty == 0 || !fn.params.push(IRField(p, declName(t, p), ty))) { return false; }
         b.m.symbols.put(p, ty);
         if (rootPlace(b, p, ty, "parameter", false) == 0) { return false; }
+        if (heapArray(b.a.types.getOr(p, ""))) { b.bodies.put(p, childOf(t, id, "body")); }
     }
     b.m.symbols.put(id, result);
     b.signatures.put(id, b.m.functions.size());
@@ -624,6 +834,15 @@ import compiler.ast.Tree;
             return emit(b, id, "block", resolveType(b.m, b.a, id, "Void"), 0, args);
         }
 
+        if (startsWith(b.a.types.getOr(id, ""), "[]")) {
+            let slice = arrayView(b, init);
+            if (slice.root == 0) { return 0; }
+            let setup = slice.setup;
+            slice.setup = 0;
+            if (!b.views.put(id, slice)) { return fail(b, id, "Cannot register array slice"); }
+            if (setup != 0) { return setup; }
+            return emit(b, id, "block", resolveType(b.m, b.a, id, "Void"), 0, args);
+        }
         let ty = resolveType(b.m, b.a, id, b.a.types.getOr(id, ""));
         if (ty == 0) { return 0; }
         if (init == 0 && trackedLength(b.a.types.getOr(id, "")) > 0) {
@@ -647,6 +866,7 @@ import compiler.ast.Tree;
         }
         b.m.symbols.put(id, ty);
         let writable = kind == "VarDecl" && kindOf(t, childOf(t, id, "type")) != "ConstType";
+        if (heapArray(b.a.types.getOr(id, ""))) { b.bodies.put(id, childOf(t, fn.decl, "body")); }
         let p = rootPlace(b, id, ty, "local", writable);
         if (p == 0) { return 0; }
         return emit(b, id, "init", ty, id, args, p);
@@ -657,7 +877,7 @@ import compiler.ast.Tree;
 // Collect signatures before bodies so calls can refer forward and recurse.
 func buildTyped(a: Analysis, m: TypedModule) -> Bool {
     if (a.issues.size() != 0 || !declareTypes(m, a)) { return false; }
-    let b = Builder(a, m, makeTypeIndex());
+    let b = Builder(a, m, makeTypeIndex(), makeArrayViews(), makeTypeIndex(), makeTypeIndex(), makeTypeIndex());
     for (let i = 0; i < a.functions.size(); i++) {
         if (a.names.metadata.contains(a.functions.getOr(i, 0))) { continue; }
         if (!signature(b, a.functions.getOr(i, 0))) { return false; }
@@ -699,5 +919,5 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
             if (v == 0 || !fn.body.push(v)) { return false; }
         }
     }
-    return a.issues.size() == 0;
+    return a.issues.size() == 0 && checkHeapViews(b);
 }

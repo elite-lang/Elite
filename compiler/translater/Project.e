@@ -1,3 +1,4 @@
+import compiler.translater.VariantRules;
 import compiler.parser.grammar;
 import std.bitset;
 import compiler.translater.declarations.Syntax;
@@ -26,8 +27,8 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
     return formatLocation(file, locate(file, node.span.begin));
 }
 
-@private func loadAst(a: Analysis, grammar: LR, bindings: Bindings, file: SourceFile, fileId: Int) -> AstResult {
-    let parsed = parseBytes(grammar, file.text, 0);
+@private func loadAst(a: Analysis, grammar: LR, bindings: Bindings, file: SourceFile, fileId: Int, ranges: SyntaxScopes) -> AstResult {
+    let parsed = parseScoped(grammar, file.text, 0, ranges);
     if (parsed.roots.size() == 0) {
         return AstResult(0, formatLocation(file, locate(file, parsed.offset)) + ": unexpected input");
     }
@@ -41,7 +42,7 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
 
 // Directly imported source packages may extend the grammar for this file.
 // Build a fresh table and bindings so sibling files do not inherit extensions.
-@private func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFile, fileId: Int) -> AstResult {
+@private func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFile, fileId: Int, sites: SyntaxSites) -> AstResult {
     let scope = makeScope();
     let core = readSdf(base);
     let error = registerSdf(scope, core);
@@ -54,6 +55,37 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
         error = registerSdf(scope, ext);
         imports = imports + " " + ext.name;
     }
+    // Mask import statements byte for byte. Diagnostics and expansion spans
+    // still refer to the unmodified source in SourceFiles.
+    let masked = stringBuilder();
+    let text = view(file.text);
+    let cursor = 0;
+    let ranges = makeSyntaxScopes();
+    for (let i = 0; i < sites.size(); i++) {
+        let site = sites.getOr(i, SyntaxSite("", 0, 0, 0, 0));
+        if (site.name != "library.variant") {
+            return AstResult(0, formatLocation(file, locate(file, site.start)) + ": unsupported syntax module: " + site.name);
+        }
+        if (!scope.modules.contains(site.name)) {
+            let ext = readSdf(indexSource("library/variant.sdf3", variantGrammar()));
+            error = registerSdf(scope, ext);
+            if (error != "") { return AstResult(0, error); }
+            imports = imports + " " + ext.name;
+        }
+        ranges.push(SyntaxRange(site.name, site.next, site.end));
+        masked.append(text.subview(cursor, site.start));
+        for (let j = site.start; j < site.next; j++) {
+            let c = text.byteAt(j);
+            if (c == 10 || c == 13) { masked.appendByte(c); }
+            else { masked.appendByte(32); }
+        }
+        cursor = site.next;
+    }
+    let input = file;
+    if (sites.size() > 0) {
+        masked.append(text.subview(cursor, text.size()));
+        input = indexSource(file.path, masked.toString());
+    }
     let root = readSdf(indexSource(file.path, "module PackageSyntax\nimports " + imports + "\n"));
     if (error == "") { error = registerSdf(scope, root); }
     let table = makeSdfTable();
@@ -61,7 +93,7 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
     if (error == "") { error = compileSdf(scope, root, core.name + ".Program", table); }
     if (error == "") { error = extensionBindings(bindings, scope, root, table); }
     if (error != "") { return AstResult(0, error); }
-    return loadAst(a, buildLR(table, bitSet(0)), bindings, file, fileId);
+    return loadAst(a, buildLR(table, bitSet(0)), bindings, input, fileId, ranges);
 }
 
 // Signatures are collected before bodies. Imports expose only direct
@@ -113,8 +145,23 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             }
         }
         let result = AstResult(0, "");
-        if (paths.size() == 0) { result = loadAst(a, grammar, bindings, file, unit.fileId); }
-        else { result = loadExtended(a, base, paths, file, unit.fileId); }
+        let sites = makeSyntaxSites();
+        if (!embedded && find(view(file.text), "syntax") >= 0) {
+            let bad = scanImports(view(file.text), makeSourceImports(), sites);
+            if (bad >= 0) { eprintln(formatLocation(file, locate(file, bad)) + ": invalid import"); return 1; }
+        }
+        if (paths.size() == 0 && sites.size() == 0) {
+            result = loadAst(a, grammar, bindings, file, unit.fileId, makeSyntaxScopes());
+        } else { result = loadExtended(a, base, paths, file, unit.fileId, sites); }
+        if (result.error != "") { eprintln(result.error); return 1; }
+        if (sites.size() > 0) {
+            let source = indexSource("@library.variant", variantRules());
+            let rulesId = addSource(files, source);
+            if (rulesId == 0) { eprintln("Cannot register variant rules"); return 1; }
+            let rules = loadAst(a, grammar, bindings, source, rulesId, makeSyntaxScopes());
+            if (rules.error != "") { eprintln(rules.error); return 1; }
+            result = expandRules(a, result.id, rules.id, files);
+        }
         if (result.error != "") { eprintln(result.error); return 1; }
         result = expandSyntax(a, result.id, files);
         if (result.error != "") { eprintln(result.error); return 1; }

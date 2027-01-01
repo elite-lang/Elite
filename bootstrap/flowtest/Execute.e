@@ -23,6 +23,20 @@ specialize PackedResults = std.Vector(FlowQueue);
     return handle;
 }
 
+// Array handles and integer values share a representation. Consult the
+// lifted signature before treating a captured number as a live array.
+@private func heldByClosure(program: ScalarProgram, heap: Environments, handle: Int) -> Bool {
+    for (let i = 0; i < heap.size(); i++) {
+        let env = heap.getOr(i, Environment(-1, makeFlowQueue()));
+        let index = signatureIndex(program.signatures, env.target);
+        let sig = program.signatures.getOr(index, ScalarSignature(-1, "", makeSlotTypes()));
+        for (let j = 0; j < env.captures.size(); j++) {
+            if (sig.parameters.getOr(j, "") == "Array" && env.captures.getOr(j, -1) == handle) { return true; }
+        }
+    }
+    return false;
+}
+
 // Read all phis from the predecessor snapshot before executing a block.
 func execute(f: ScalarFlow, arg: Int) -> Int {
     let args = makeFlowQueue();
@@ -129,7 +143,9 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                 } else {
                     let cells = results.getOr(a, makeFlowQueue());
                     if (cells.size() == 0) { return -1010; }
-                    if (op == "ArrayFree") { cells.clear(); }
+                    if (op == "ArrayFree") {
+                        if (!heldByClosure(program, heap, a)) { cells.clear(); }
+                    }
                     else if (b < 0 || b >= cells.size()) { return -1010; }
                     else if (op == "ArrayStore" || op == "ArrayReplace") {
                         v = values.getOr(inst.arguments.getOr(2, -1), -1);

@@ -7,7 +7,7 @@ func usesArrays(program: ScalarProgram) -> Bool {
         let body = program.bodies.getOr(i, scalarFlow());
         for (let j = 0; j < body.code.size(); j++) {
             let inst = body.code.getOr(j, intValue(-1, 0));
-            if (arraySignature(inst.op) != "") { return true; }
+            if (inst.kind == "Array" || arraySignature(inst.op) != "") { return true; }
         }
     }
     return false;
@@ -15,6 +15,8 @@ func usesArrays(program: ScalarProgram) -> Bool {
 
 // Shared helper definitions for both LLVM emitters. Each allocation holds
 // total length, one extent per axis, then zeroed Int or row-pointer cells.
+// One private word before the public header counts the owner and the
+// closures sharing its cells. Indexing and shape offsets remain unchanged.
 func arrayRuntime() -> String {
     let ir = stringBuilder();
     ir.append("declare ptr @calloc(i64, i64)\n");
@@ -55,19 +57,41 @@ func arrayRuntime() -> String {
     ir.append("  %fits = icmp ule i64 %count, 2147483647\n");
     ir.append("  br i1 %fits, label %allocate, label %bad\n");
     ir.append("allocate:\n");
-    ir.append("  %a = call ptr @calloc(i64 %count, i64 8)\n");
-    ir.append("  %ok = icmp ne ptr %a, null\n");
+    ir.append("  %slots = add i64 %count, 1\n  %base = call ptr @calloc(i64 %slots, i64 8)\n");
+    ir.append("  %ok = icmp ne ptr %base, null\n");
     ir.append("  br i1 %ok, label %valid, label %bad\n");
     ir.append("bad:\n");
     ir.append("  call void @llvm.trap()\n");
     ir.append("  unreachable\n");
     ir.append("valid:\n");
+    ir.append("  store i64 1, ptr %base\n");
+    ir.append("  %a = getelementptr i64, ptr %base, i64 1\n");
     ir.append("  store i32 %n, ptr %a\n");
     ir.append("  ret ptr %a\n");
     ir.append("}\n");
     ir.append("\n");
+    ir.append("define internal void @elite.ArrayRetain(ptr %a) {\n");
+    ir.append("  %base = getelementptr i64, ptr %a, i64 -1\n");
+    ir.append("  %count = load i64, ptr %base\n");
+    ir.append("  %next = add i64 %count, 1\n");
+    ir.append("  store i64 %next, ptr %base\n");
+    ir.append("  ret void\n");
+    ir.append("}\n");
+    ir.append("\n");
     ir.append("define internal i32 @elite.ArrayFree(ptr %a) {\n");
-    ir.append("  call void @free(ptr %a)\n");
+    ir.append("  %null = icmp eq ptr %a, null\n");
+    ir.append("  br i1 %null, label %done, label %release\n");
+    ir.append("release:\n");
+    ir.append("  %base = getelementptr i64, ptr %a, i64 -1\n");
+    ir.append("  %count = load i64, ptr %base\n");
+    ir.append("  %next = sub i64 %count, 1\n");
+    ir.append("  store i64 %next, ptr %base\n");
+    ir.append("  %last = icmp eq i64 %next, 0\n");
+    ir.append("  br i1 %last, label %drop, label %done\n");
+    ir.append("drop:\n");
+    ir.append("  call void @free(ptr %base)\n");
+    ir.append("  br label %done\n");
+    ir.append("done:\n");
     ir.append("  ret i32 0\n");
     ir.append("}\n");
     ir.append("\n");

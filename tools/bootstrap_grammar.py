@@ -27,6 +27,8 @@ def main():
     parser.add_argument("--check", action="store_true")
     options = parser.parse_args()
     embed(GRAMMAR, ROOT / "compiler/parser/grammar/Elite.e", "eliteGrammar", options.check)
+    embed(ROOT / "library/variant.sdf3", ROOT / "compiler/parser/grammar/Variant.e", "variantGrammar", options.check)
+    embed(ROOT / "library/variant/src/rules.e", ROOT / "compiler/translater/VariantRules.e", "variantRules", options.check)
     embed(POLICY, ROOT / "compiler/typesystem/inference/Policy.e", "inferencePolicy", options.check)
 
 

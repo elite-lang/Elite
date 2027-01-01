@@ -177,6 +177,10 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_test(NAME BootstrapPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckPackages.cmake")
+        add_test(NAME BootstrapVariant COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckVariant.cmake")
+        set_tests_properties(BootstrapVariant PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapComptime COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckComptime.cmake")
@@ -216,24 +220,22 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckRecordIR.cmake")
         set_tests_properties(BootstrapRecordIR PROPERTIES LABELS "bootstrap" TIMEOUT 180)
-        add_test(NAME BootstrapSourceSSA COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
-            -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DCC=${ELITE_CC} -DJIT=$<TARGET_FILE:elite-jit>
-            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
-            -DCXX=${CMAKE_CXX_COMPILER} -DRUNTIME=$<TARGET_FILE:runtime>
-            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSourceSSA.cmake")
-        add_test(NAME BootstrapArrays COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
-            -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DCC=${ELITE_CC} -DJIT=$<TARGET_FILE:elite-jit>
-            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
-            -DCXX=${CMAKE_CXX_COMPILER} -DRUNTIME=$<TARGET_FILE:runtime>
-            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckArrays.cmake")
-        set_tests_properties(BootstrapArrays PROPERTIES LABELS "bootstrap" TIMEOUT 180)
-        set_tests_properties(BootstrapSourceSSA PROPERTIES LABELS "bootstrap" TIMEOUT 180)
-        add_test(NAME BootstrapEnumUnion COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
-            -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DCC=${ELITE_CC} -DJIT=$<TARGET_FILE:elite-jit>
-            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
-            -DCXX=${CMAKE_CXX_COMPILER} -DRUNTIME=$<TARGET_FILE:runtime>
-            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckEnumUnion.cmake")
-        set_tests_properties(BootstrapEnumUnion PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        set(ssa_runner "${CMAKE_CURRENT_BINARY_DIR}/bootstrap_ssa_runner")
+        add_test(NAME BootstrapBuildSSA COMMAND $<TARGET_FILE:elite_cli>
+            --build "${PROJECT_SOURCE_DIR}/bootstrap/SourceSSA.e" -o "${ssa_runner}")
+        set_tests_properties(BootstrapBuildSSA PROPERTIES LABELS "bootstrap" TIMEOUT 180
+            FIXTURES_SETUP bootstrap_ssa)
+        foreach(suite IN ITEMS SourceSSA Arrays Slices EnumUnion Captures)
+            add_test(NAME Bootstrap${suite} COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+                -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DCC=${ELITE_CC} -DJIT=$<TARGET_FILE:elite-jit>
+                -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap -DSSA_RUNNER=${ssa_runner}
+                -DCXX=${CMAKE_CXX_COMPILER} -DRUNTIME=$<TARGET_FILE:runtime>
+                -P "${PROJECT_SOURCE_DIR}/bootstrap/Check${suite}.cmake")
+            set_tests_properties(Bootstrap${suite} PROPERTIES LABELS "bootstrap" TIMEOUT 180
+                FIXTURES_REQUIRED bootstrap_ssa)
+        endforeach()
+        # SourceSSA runs the full native and interpreter comparison corpus.
+        set_tests_properties(BootstrapSourceSSA PROPERTIES TIMEOUT 360)
         add_test(NAME BootstrapGoldenAst COMMAND ${CMAKE_COMMAND} -DGOLDEN=$<TARGET_FILE:golden_test>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckGoldenAst.cmake")

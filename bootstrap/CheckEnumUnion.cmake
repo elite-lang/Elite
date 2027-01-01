@@ -46,6 +46,36 @@ func main() -> Int {
 ]=] 42)
 
 
+# Check aligned nested fields, same-word byte aliases, and complete row copies.
+compare([=[
+struct Flags { let left: Bool; let right: Bool; }
+struct Row { let header: Flags; let n: Int; }
+struct Wrapper { let first: Bool; let row: Row; }
+union U { row: Wrapper; words: [Int; 3]; bytes: [UInt8; 12]; }
+func main() -> Int {
+    let x = U(row: Wrapper(true, Row(Flags(false, true), 40)));
+    if (x.words[2] != 40 || Int(x.bytes[4]) != 0 || Int(x.bytes[5]) != 1) { return 1; }
+    let saved = x.row;
+    x.bytes[6] = 7;
+    x.row.row.header.left = true;
+    x.row.row.header.right = false;
+    if (Int(x.bytes[4]) != 1 || Int(x.bytes[5]) != 0 || Int(x.bytes[6]) != 7 || !x.row.first) { return 2; }
+    x.words[2] = 20;
+    if (x.row.row.n != 20 || saved.row.n != 40) { return 3; }
+    x.row = saved;
+    x.row.row.n += 2;
+    if (!x.row.row.header.right || x.row.row.header.left) { return 4; }
+    return x.words[2];
+}
+]=] 42)
+
+# Union payloads cannot turn a borrowed pointer into freely copied raw bytes.
+reject([=[
+struct Pointer { let value: *Int; }
+union U { row: Pointer; raw: Int; }
+func main() -> Int { let n = 42; let x = U(row: Pointer(&n)); return x.raw; }
+]=] "Unsupported union record field")
+
 # Run the same programs as the Stage 0 JIT suite, including layout reflection.
 file(READ "${root}/test/golden/jit/unions.golden" unions)
 foreach(case IN ITEMS overlap storage sparse packet named wide)
@@ -229,5 +259,18 @@ func main()->Int {
     let p=Payload(tags:[Tag.No,Tag.Yes,Tag.No]);
     let i=1;
     return match p.tags[i++] {Tag.No=>0,Tag.Yes=>i+40};
+}
+]=] 42)
+
+# Record fields inside a union alias consecutive words. A copied row is independent.
+compare([=[
+struct Row { let x: Int; let y: Int; }
+union Cell { pair: Row; other: Int; }
+func main() -> Int {
+    let c = Cell(pair: Row(7, 9));
+    let copy = c.pair;
+    c.pair.y += 10;
+    c.other = 14;
+    return copy.y + c.pair.x + c.pair.y;
 }
 ]=] 42)

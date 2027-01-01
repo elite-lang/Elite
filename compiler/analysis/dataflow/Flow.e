@@ -261,7 +261,6 @@ func addressType(ty: String) -> Bool {
         for (let i = 0; i < inst.arguments.size(); i++) {
             let arg = inst.arguments.getOr(i, -1);
             if (!available(blocks, code, arg, inst.block, id)) { return "call argument unavailable"; }
-            if (inst.op == "Closure" && addressType(types.getOr(arg, ""))) { return "pointer capture may escape"; }
             if (types.getOr(arg, "") != expected.getOr(i, "")) { return "call argument type mismatch"; }
         }
         return "";
@@ -395,6 +394,12 @@ func verifySSA(blocks: FlowBlocks, code: Instructions, result: String) -> FlowCh
     return verifyLinkedSSA(blocks, code, result, makeSignatures());
 }
 
+// A returned closure can carry a stack address indirectly through another
+// closure. Track the same origins across parameters, calls and phi nodes.
+func carriesAddress(kind: String) -> Bool {
+    return addressType(kind) || startsWith(kind, "Fn(");
+}
+
 // Parameter instructions form the prefix of each body, so the first N bits
 // also describe which formal parameters can reach the returned address.
 specialize ReturnOrigins = std.Vector(BitSet);
@@ -425,15 +430,19 @@ func traceReturns(code: Instructions, origins: BitSet, signatures: Signatures,
                     if (origins.add(inst.inputs.getOr(j, PhiInput(-1, -1)).value)) { changed = true; }
                 }
             }
-            if (inst.op == "DirectCall") {
-                let target = signatureIndex(signatures, inst.left);
+            if (inst.op == "DirectCall" || inst.op == "Closure" || inst.op == "IndirectCall") {
+                // A closure retains every bound value. An indirect result may
+                // borrow both its target environment and its explicit arguments.
+                if (inst.op == "IndirectCall" && origins.add(inst.left)) { changed = true; }
+                let target = -1;
+                if (inst.op == "DirectCall") { target = signatureIndex(signatures, inst.left); }
                 let known = target >= 0 && target < summaries.size();
                 let callee = summaries.getOr(target, bitSet(0));
                 for (let j = 0; j < inst.arguments.size(); j++) {
                     if (known && !callee.contains(j)) { continue; }
                     let arg = inst.arguments.getOr(j, -1);
                     let actual = code.getOr(arg, intValue(-1, 0));
-                    if (addressType(actual.kind) && origins.add(arg)) { changed = true; }
+                    if (carriesAddress(actual.kind) && origins.add(arg)) { changed = true; }
                 }
             }
         }
@@ -443,7 +452,7 @@ func traceReturns(code: Instructions, origins: BitSet, signatures: Signatures,
 
 func verifyLinkedSSA(blocks: FlowBlocks, code: Instructions, result: String, signatures: Signatures, literalCount: Int = 0) -> FlowCheck {
     let check = verifySSAStructure(blocks, code, result, signatures, literalCount);
-    if (!check.ok || !addressType(result)) { return check; }
+    if (!check.ok || !carriesAddress(result)) { return check; }
     let origins = bitSet(code.size());
     seedReturns(blocks, origins);
     let borrow = traceReturns(code, origins, signatures, makeReturnOrigins());
