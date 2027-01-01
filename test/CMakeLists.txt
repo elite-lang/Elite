@@ -70,6 +70,11 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
     find_program(ELITE_NM NAMES llvm-nm-23 llvm-nm HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
     if(ELITE_LLC)
         if(TARGET elite_bootstrap AND ELITE_CC)
+            add_test(NAME BootstrapCFunction COMMAND ${CMAKE_COMMAND}
+                "-DELITE=$<TARGET_FILE:elite_cli>" "-DDRIVER=$<TARGET_FILE:elite_bootstrap>"
+                "-DCC=${ELITE_CC}" "-DOPT=${ELITE_OPT}"
+                -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckCFunction.cmake")
+            set_tests_properties(BootstrapCFunction PROPERTIES LABELS "bootstrap;integration" TIMEOUT 90)
             function(add_elite_unit_suite suite expected)
                 foreach(driver IN ITEMS elite_cli elite_bootstrap)
                     set(name "LibraryTest.${driver}.${suite}")
@@ -86,6 +91,13 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             add_elite_unit_suite(pass 0)
             add_elite_unit_suite(fail 1)
             if(Python3_Interpreter_FOUND)
+                if(TARGET EliteJIT)
+                    add_test(NAME BootstrapGoldenCFunction COMMAND "${Python3_EXECUTABLE}"
+                        "${PROJECT_SOURCE_DIR}/bootstrap/CheckGoldenJit.py" "$<TARGET_FILE_DIR:golden_test>"
+                        --case "C callback and variadic libc call"
+                        --report "${CMAKE_CURRENT_BINARY_DIR}/bootstrap-callback.jsonl")
+                    set_tests_properties(BootstrapGoldenCFunction PROPERTIES LABELS "bootstrap;golden;jit" TIMEOUT 60)
+                endif()
                 foreach(driver IN ITEMS elite_cli elite_bootstrap)
                     set(name "LibraryTest.${driver}.auto")
                     set(driver_args)

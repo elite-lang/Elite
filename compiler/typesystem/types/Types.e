@@ -1,6 +1,7 @@
 // Runtime counterpart of library/inference/rules.e. Stage 1 has syntax
 // names here, not the Stage 0 compile-time Type handles.
 func canonicalType(name: String) -> String {
+    if (name == "string") { return "String"; }
     if (name == "Int32") { return "Int"; }
     if (name == "Float64") { return "Float"; }
     return name;

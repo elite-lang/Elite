@@ -188,9 +188,13 @@ import std.strings;
         for (let i = 0; i < start; i++) { outer.add(s.locals.getOr(i, 0)); }
         let slots = makeSymbols();
         collectCaptures(s, body, outer, makeAssigned(), slots);
+        if (familyName(expected) == "CFn" && slots.size() != 0) {
+            return reject(s, id, "C function pointer cannot capture local variables");
+        }
         s.analysis.captures.put(id, slots);
     }
     parts.push(result);
+    if (familyName(expected) == "CFn") { return appliedName(parts, "CFn"); }
     return appliedName(parts, "Fn");
 }
 
@@ -292,6 +296,14 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
             defaults++;
         }
     }
+    if (childOf(t, fn, "body") == 0 && hasModifier(t, fn, "$variadic")) {
+        while (targets.size() < args.size()) {
+            let arg = args.getOr(targets.size(), 0);
+            let ty = a.types.getOr(arg, "");
+            if (!cScalar(ty) && !cSignature(ty) && kindOf(t, arg) != "FloatLiteral") { return bad; }
+            targets.push(ty);
+        }
+    }
     if (explicit.size() > bound.size() || targets.size() != args.size()) { return bad; }
 
     // Fix nested and nonliteral occurrences first. An integer literal can
@@ -356,7 +368,8 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     for (let i = 0; i < args.size(); i++) {
         let arg = args.getOr(i, 0);
         let target = applyTypes(bound, targets.getOr(i, ""));
-        if (kindOf(t, arg) == "LambdaExpr") {
+        if (kindOf(t, arg) == "LambdaExpr" ||
+            (cSignature(target) && kindOf(t, arg) == "Identifier" && localId(s, textOf(t, arg, "name"), 0) == 0)) {
             if (tryArgument(s, arg, target) != target) { return bad; }
             continue;
         }
@@ -694,6 +707,26 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (matchesFunction(s, fn, name)) { overloads.push(fn); }
     }
     let found = overloads.size();
+    // typeOf inspects its operand without evaluating it at runtime.
+    if (found == 0 && record == 0 && name == "typeName" && args.size() == 1) {
+        let arg = args.getOr(0, 0);
+        if (kindOf(t, arg) == "Identifier") {
+            let label = textOf(t, arg, "name");
+            if (localId(s, label, 0) != 0) { return reject(s, arg, "Expected a type, use typeOf(" + label + ") for a value"); }
+            let ty = typeOperand(s, arg);
+            if (ty == "") { return reject(s, arg, "Unknown type: " + label); }
+            a.types.put(arg, ty);
+        } else if (kindOf(t, arg) == "CallExpr" && callName(t, childOf(t, arg, "callee")) == "typeOf" &&
+                   astNode(t, arg).count == 2 && localId(s, "typeOf", 0) == 0) {
+            for (let i = 0; i < a.functions.size(); i++) {
+                if (matchesFunction(s, a.functions.getOr(i, 0), "typeOf")) {
+                    return reject(s, arg, "Expected a type");
+                }
+            }
+            inferExpr(s, childOf(t, arg, "arguments"));
+        } else { return reject(s, arg, "Expected a type"); }
+        return "String";
+    }
     if (found == 0 && record == 0 && name != "len" && numericWidth(canonicalType(name)) == 0) {
         return reject(s, callee, "Unknown function: " + name);
     }
@@ -798,7 +831,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         let formal = annotation(t, selectedParams.getOr(i, 0), "type");
         if (formal == "Type") { continue; }
         let arg = selectedArgs.getOr(used, 0);
-        if (kindOf(t, arg) == "LambdaExpr" || pendingCall(a, arg)) { inferExpected(s, arg, applyTypes(instance, formal)); }
+        if (kindOf(t, arg) == "LambdaExpr" || cSignature(formal) || pendingCall(a, arg)) { inferExpected(s, arg, applyTypes(instance, formal)); }
         used++;
     }
     return bindFunction(s, callee, selected, instance, result);
@@ -1106,6 +1139,10 @@ func inferExpected(s: Scope, id: Int, expected: String) -> String {
         }
         parts.push(annotation(t, fn, "result"));
         let signature = appliedName(parts, "Fn");
+        if (familyName(expected) == "CFn") {
+            if (hasModifier(t, fn, "$variadic")) { continue; }
+            signature = appliedName(parts, "CFn");
+        }
         if (expected != "" && !matchShape(bound, signature, expected)) { continue; }
         let valid = true;
         for (let j = 0; j < params.size(); j++) {

@@ -44,6 +44,24 @@ import compiler.ast.Tree;
     return fail(b, site, "Typed operand mismatch: " + from.name + " vs " + target.name);
 }
 
+// Reflection exposes the full numeric widths even when the source uses aliases.
+@private func reflectedName(name: String) -> String {
+    if (name == "Int") { return "Int32"; }
+    if (name == "Float") { return "Float64"; }
+    let element = arrayElement(name);
+    if (element != "") { return "[" + reflectedName(element) + "; " + name[len(element) + 2:]; }
+    let base = pointerBase(name);
+    if (base != "") { return name[:len(name) - len(base)] + reflectedName(base); }
+    let parts = fnParts(name);
+    if (parts.size() == 0) { return name; }
+    let label = familyName(name) + "(";
+    for (let i = 0; i < parts.size(); i++) {
+        if (i > 0) { label = label + ", "; }
+        label = label + reflectedName(parts.getOr(i, ""));
+    }
+    return label + ")";
+}
+
 @private func call(b: Builder, id: Int) -> Int {
     let t = b.a.tree;
     let decl = b.a.bindings.getOr(childOf(t, id, "callee"), 0);
@@ -64,6 +82,24 @@ import compiler.ast.Tree;
         ty = resolveType(b.m, b.a, id, b.a.types.getOr(id, ""));
         if (decl == 0 && name == "Int64") { return operand(b, input, ty); }
         let items = makeIRIds();
+        if (decl == 0 && name == "typeName") {
+            let label = b.a.types.getOr(input, "");
+            if (kindOf(t, input) == "CallExpr") {
+                label = b.a.types.getOr(childOf(t, input, "arguments"), "");
+            }
+            let index = b.m.strings.size();
+            if (label == "" || !b.m.strings.push(reflectedName(label))) { return fail(b, id, "Missing type name"); }
+            return emit(b, id, "string", ty, 0, items, 0, Int64(index));
+        }
+        // Widen an unsigned string byte directly to the scalar backend's Int.
+        if (decl == 0 && canonicalType(name) == "Int" && kindOf(t, input) == "IndexExpr") {
+            let base = childOf(t, input, "object");
+            if (b.a.types.getOr(base, "") == "String") {
+                items.push(expression(b, base));
+                items.push(operand(b, childOf(t, input, "indices"), ty));
+                return emit(b, id, "ByteAt", ty, 0, items);
+            }
+        }
         if (decl == 0 && name == "len") {
             items.push(expression(b, input));
             let length = "Count";
@@ -95,11 +131,20 @@ import compiler.ast.Tree;
         let item = astAt(t, id, i);
         if (item.field != "arguments") { continue; }
         let param = params.getOr(args.size(), IRField(0, "", 0));
+        if (param.ty == 0 && op == "call" && hasModifier(t, decl, "$variadic")) {
+            let actual = item.child;
+            if (kindOf(t, actual) == "FloatLiteral") {
+                let index = b.m.strings.size();
+                if (!b.m.strings.push(textOf(t, actual, "spelling"))) { return fail(b, actual, "Missing float"); }
+                args.push(emit(b, actual, "double", resolveType(b.m, b.a, actual, "Float"), 0, makeIRIds(), 0, Int64(index)));
+            } else { args.push(expression(b, actual)); }
+            continue;
+        }
         if (param.ty == 0) { return fail(b, id, "Too many arguments"); }
         let arg = operand(b, item.child, param.ty);
         if (arg == 0 || !args.push(arg)) { return 0; }
     }
-    if (args.size() != params.size()) { return fail(b, id, "Typed IR requires all arguments"); }
+    if (args.size() < params.size()) { return fail(b, id, "Typed IR requires all arguments"); }
     return emit(b, id, op, ty, decl, args);
 }
 
@@ -421,7 +466,23 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
     for (let i = 0; i < m.functions.size(); i++) {
         let fn = m.functions.getOr(i, Function(0, "", 0, makeIRFields(), makeIRIds()));
         let body = childOf(a.tree, fn.decl, "body");
-        if (body == 0) { report(a, fn.decl, "Expected function body"); return false; }
+        if (body == 0) {
+            let result = typeAt(m, fn.result);
+            if (fn.name == "main" || (!cScalar(result.name) && !cSignature(result.name)) ||
+                (hasModifier(a.tree, fn.decl, "$variadic") && fn.params.size() == 0)) {
+                report(a, fn.decl, "Unsupported C function declaration");
+                return false;
+            }
+            for (let j = 0; j < fn.params.size(); j++) {
+                let param = fn.params.getOr(j, IRField(0, "", 0));
+                let ty = typeAt(m, param.ty);
+                if (!cScalar(ty.name) && !cSignature(ty.name)) {
+                    report(a, param.decl, "Unsupported C parameter type");
+                    return false;
+                }
+            }
+            continue;
+        }
         if (i >= a.functions.size()) {
             let args = makeIRIds();
             let result = operand(b, body, fn.result);

@@ -219,7 +219,7 @@ struct Projection {
         else { emit(p, id, "int", Int(v.literal)); }
         return;
     }
-    if (op == "string") {
+    if (op == "string" || op == "double") {
         let text = p.module.strings.getOr(Int(v.literal), "");
         let index = p.ids.getOr(text, -1);
         if (index < 0) {
@@ -227,7 +227,7 @@ struct Projection {
             if (!p.literals.push(text)) { report(a, id, "Cannot allocate string literal"); return; }
             p.ids.put(text, index);
         }
-        emit(p, id, "string", index);
+        emit(p, id, op, index);
         return;
     }
     if (op == "load" || op == "addressOf") {
@@ -283,6 +283,7 @@ struct Projection {
             if (op == "call" || op == "closure" || (op == "indirect" && i > 0)) {
                 let item = valueAt(p.module, arg);
                 let typeInfo = typeAt(p.module, item.ty);
+                if (item.op == "double") { arity++; continue; }
                 arity += transfer(p, item.source, item.source, typeInfo.name, "width", 0, item.ty);
             }
         }
@@ -310,7 +311,7 @@ struct Projection {
     if (op == "unary!") { code = "Not"; }
     if (op == "unary~") { code = "Complement"; }
     if (ty == "String" && code == "Add") { code = "Concat"; }
-    if (op == "Length" || op == "Count" || op == "Distance" || op == "Advance" ||
+    if (op == "ByteAt" || op == "Length" || op == "Count" || op == "Distance" || op == "Advance" ||
         op == "OffsetFirst" || op == "Retreat") { code = op; }
     if (code == "") { report(a, id, "Unsupported scalar operator " + op); return; }
     emit(p, id, code);
@@ -432,6 +433,12 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
             let ty = typeAt(module, param.ty);
             transfer(p, param.decl, param.decl, ty.name, "param", 0, param.ty);
         }
+        let external = "";
+        if (childOf(a.tree, fn, "body") == 0) {
+            external = item.name;
+            if (hasModifier(a.tree, fn, "$variadic")) { emit(p, fn, "param...", 0); }
+        }
+        program.externals.push(external);
         for (let j = 0; j < item.body.size(); j++) { statement(p, item.body.getOr(j, 0), 0, 0); }
         if (!streams.push(p.events)) { report(a, fn, "Cannot allocate scalar function"); }
     }
