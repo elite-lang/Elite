@@ -326,21 +326,36 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     return result;
 }
 
+@private func assignElement(s: Scope, id: Int, element: String, op: String, value: Int) -> String {
+    let assigned = inferExpected(s, value, element);
+    if (op != "=") { assigned = binaryType(op[0:len(op) - 1], element, assigned, s.inference); }
+    if (assigned == "") { return reject(s, id, "Invalid assignment"); }
+    requireType(s, value, assigned, element, "Invalid assignment");
+    return element;
+}
+
 @private func assignment(s: Scope, id: Int) -> String {
     let a = s.analysis;
     let t = a.tree;
     let target = childOf(t, id, "target");
     let op = textOf(t, id, "op");
     let value = childOf(t, id, "value");
+    if (kindOf(t, target) == "IndexExpr") {
+        let element = inferExpr(s, target);
+        let base = childOf(t, target, "object");
+        while (kindOf(t, base) == "IndexExpr") { base = childOf(t, base, "object"); }
+        let decl = a.bindings.getOr(base, 0);
+        if (kindOf(t, base) != "Identifier" || kindOf(t, decl) != "VarDecl"
+            || arrayElement(a.types.getOr(childOf(t, target, "object"), "")) == "") {
+            return reject(s, target, "Invalid assignment");
+        }
+        return assignElement(s, id, element, op, value);
+    }
     if (kindOf(t, target) == "UnaryExpr" && textOf(t, target, "op") == "*") {
         let ptr = inferExpr(s, childOf(t, target, "operand"));
         let element = pointerBase(ptr);
         if (element == "" || startsWith(ptr, "*const ")) { return reject(s, target, "Invalid assignment"); }
-        let assigned = inferExpected(s, value, element);
-        if (op != "=") { assigned = binaryType(op[0:len(op) - 1], element, assigned, s.inference); }
-        if (assigned == "") { return reject(s, id, "Invalid assignment"); }
-        requireType(s, value, assigned, element, "Invalid assignment");
-        return element;
+        return assignElement(s, id, element, op, value);
     }
     if (kindOf(t, target) != "Identifier") { return reject(s, target, "Unsupported assignment target"); }
     let expected = identifier(s, target, op != "=");
@@ -363,6 +378,17 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     s.assigned.add(decl);
     a.types.put(target, expected);
     return expected;
+}
+
+// A negative length denotes a string whose byte length is unknown.
+@private func outsideBounds(t: AstTree, index: Int, length: Int) -> Bool {
+    let negative = kindOf(t, index) == "UnaryExpr" && textOf(t, index, "op") == "-";
+    let pos = index;
+    if (negative) { pos = childOf(t, index, "operand"); }
+    if (kindOf(t, pos) == "WideIntLiteral") { return length >= 0 || negative; }
+    if (kindOf(t, pos) != "IntLiteral") { return false; }
+    let number = astGet(t, pos, "value").number;
+    return (negative && number > Int64(0)) || (length >= 0 && number >= Int64(length));
 }
 
 @private func expressionType(s: Scope, id: Int, expected: String) -> String {
@@ -398,12 +424,23 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     }
     if (kind == "IndexExpr") {
         let obj = inferExpr(s, childOf(t, id, "object"));
-        let index = inferExpr(s, childOf(t, id, "indices"));
+        let pos = childOf(t, id, "indices");
+        let index = inferExpr(s, pos);
         let node = astNode(t, id);
-        if (node.count != 2 || index != "Int") { return reject(s, id, "Expected one Int index"); }
-        if (obj == "String") { return "UInt8"; }
+        if (node.count != 2 || numericWidth(index) == 0 || floating(index)) { return reject(s, id, "Expected integer index"); }
+        let base = childOf(t, id, "object");
+        if (obj == "String") {
+            let size = -1;
+            if (kindOf(t, base) == "StringLiteral") { size = len(textOf(t, base, "value")); }
+            if (outsideBounds(t, pos, size)) { return reject(s, id, "String index out of bounds"); }
+            return "UInt8";
+        }
         let element = arrayElement(obj);
         if (element == "") { return reject(s, id, "Expected array"); }
+        let length = parseInt(obj[len(element) + 2:len(obj) - 1]);
+        if (length.ok && outsideBounds(t, pos, length.value)) {
+            return reject(s, id, "Array index out of bounds");
+        }
         return element;
     }
     if (kind == "IfExpr") {

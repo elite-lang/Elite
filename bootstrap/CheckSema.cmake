@@ -184,3 +184,16 @@ compare("${use} func mix(T: Type, U: Type, a: T, b: U)->T{return a+b;}
     "Expected equal numeric types" "Invalid operands")
 compare_type("${use} func second(T: Type, U: Type, a: T, b: U)->U{return b;}
     func f()->Bool{let selected=second(1,true);return selected;}" selected Bool Bool)
+
+# Reads and writes use the same index rules. Parameters are immutable.
+set(array "let a: [Int; 2] = [1,2];")
+compare("func f(i: UInt64) -> Void { ${array} a[i]=2; a[0]+=1; }" ok)
+compare("func f() -> Void { ${array} a[0]=true; }" "Invalid assignment")
+compare("func f(p: [Int; 2]) -> Void { p[0]=2; }" "Invalid assignment")
+compare("func f() -> Void { let s: String=\"a\"; s[0]=2; }" "Invalid assignment")
+compare("func f() -> Void { ${array} a[true]=2; }" "Expected integer index")
+compare("func f() -> Void { ${array} a[-1]=2; }" "Array index out of bounds")
+compare("func f() -> Int { ${array} return a[2]; }" "Array index out of bounds")
+compare("func f() -> UInt8 { return \"é\"[1]; }" ok)
+compare("func f() -> UInt8 { return \"é\"[2]; }" "String index out of bounds")
+compare("func f(s: String) -> UInt8 { return s[-1]; }" "String index out of bounds")
