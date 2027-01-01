@@ -1,5 +1,4 @@
-// Textual LLVM IR for verified B8 programs. The standalone driver has no
-// LLVM library dependency. Numeric binding IDs keep overloads and files distinct.
+// Textual LLVM IR for verified B8 programs. Numeric binding IDs keep overloads and files distinct.
 import compiler.analysis;
 import compiler.ir.flow;
 import compiler.ir.lowering;
