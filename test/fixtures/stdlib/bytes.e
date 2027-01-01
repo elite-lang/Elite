@@ -1,5 +1,6 @@
 import std.bytes;
 import std.errors;
+import std.fs;
 import std.io;
 
 func main() -> Int {
@@ -48,6 +49,7 @@ func main() -> Int {
     let end = input.readBytes(1);
     if (!end.eof || !input.close()) { return 21; }
 
+    removePath("empty-bytes");
     let empty = readFileBytes("empty-bytes");
     if (empty.ok) { return 22; }
     let vacantWrite = bytes();
