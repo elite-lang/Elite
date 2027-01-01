@@ -10,9 +10,14 @@ from unittest.mock import patch
 
 import push
 
+TOOLS = Path(__file__).resolve().parent
+
 
 class PushTest(unittest.TestCase):
     def setUp(self):
+        env = patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        env.start()
+        self.addCleanup(env.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, os.getcwd())
@@ -90,6 +95,39 @@ class PushTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "unavailable"):
             push.submit(False, None)
         self.assertFalse(self.remote())
+
+    def test_auto_register_once_and_guard_raw_push(self):
+        push.git("config", "--unset", "core.hooksPath")
+        Path("tools/hooks").mkdir(parents=True)
+        for name in ("hooks/pre-push", "push.py"):
+            target = Path("tools") / name
+            target.write_bytes((TOOLS / name).read_bytes())
+            target.chmod(0o755)
+        push.git("add", "tools")
+        push.git("commit", "-qm", "install tool")
+        push.submit(True, None)
+        self.assertEqual(push.git("config", "--local", "--get", "core.hooksPath"), "tools/hooks")
+        before = Path(".git/config").stat().st_mtime_ns
+        push.submit(True, None)
+        self.assertEqual(Path(".git/config").stat().st_mtime_ns, before)
+        # The actual hook must reject this local origin before contacting GitHub.
+        result = subprocess.run(["git", "push", "origin", "feature"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Expected one elite-lang/Elite origin", result.stderr)
+        self.assertFalse(self.remote())
+
+    def test_preserve_hooks_path(self):
+        push.submit(True, None)
+        self.assertEqual(push.git("config", "--get", "core.hooksPath"), "/dev/null")
+
+    def test_preserve_default_hooks(self):
+        push.git("config", "--unset", "core.hooksPath")
+        hook = Path(".git/hooks/pre-commit")
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("# existing hook")
+        push.submit(True, None)
+        self.assertEqual(hook.read_text(), "# existing hook")
+        self.assertEqual(subprocess.run(["git", "config", "--get", "core.hooksPath"]).returncode, 1)
 
     def test_hook_rejects_wrong_destination(self):
         update = f"refs/heads/feature {self.head} refs/heads/master {self.master}"

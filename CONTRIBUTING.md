@@ -47,10 +47,16 @@ It runs in a temporary detached worktree, which is removed afterwards.
 This is not a sandbox. Review queued code before running it. Default checks
 only simulate merges. Run the tool tests locally with `python3 -B tools/test_push.py`.
 
-For a local guard against accidental raw pushes, opt in with
-`git config --local core.hooksPath tools/hooks` only if there are no existing
-hooks or hooksPath settings to preserve. This affects the whole clone and
-runs the checked-out hook on branches that contain it. The hook only allows
-a single matching feature branch on origin and repeats preflight. Other
-clones need their own setup. Local hooks are bypassable, so keep branch
-protection and queue CI enabled.
+On the first run (including `--check`), the tool sets the clone-local
+`core.hooksPath` to `tools/hooks`. Existing hooksPath settings at any scope
+and non-sample hooks in the default directory are preserved. In those
+cases the tool still checks pushes made through it, but raw pushes may
+not be covered. Each clone needs one run on a clean feature branch.
+
+This setting applies to all worktrees in the clone. Git runs hooks from
+the checked-out branch, so only use trusted branches. Branches without the
+hook are not covered. The pre-push hook checks direct pushes as well as
+tool pushes. To undo automatic registration, run
+`git config --local --unset core.hooksPath '^tools/hooks$'`. The next run
+will register again if no other hooks are configured. Keep branch protection
+and queue CI enabled because local hooks are bypassable.

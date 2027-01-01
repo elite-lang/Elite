@@ -1,5 +1,5 @@
 #!/bin/sh
-# Opt-in guard for agents that invoke git push directly.
+# Guard for agents that invoke git push directly.
 if [ "$1" != origin ] || [ "$2" != "$(git remote get-url --push origin)" ]; then
     echo "Push only to the verified origin" >&2
     exit 1

@@ -1,6 +1,7 @@
 """Preflight Elite's merge queue and push one verified feature branch."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -47,6 +48,30 @@ def verify_origin():
     if subprocess.run(["git", "config", "--bool", "--get", "remote.origin.mirror"],
                       capture_output=True, text=True).stdout.strip() == "true":
         raise RuntimeError("Refusing a mirror remote")
+
+
+def register_hook():
+    """Enable the tracked hook only when no hook policy is already in use."""
+    configured = subprocess.run(["git", "config", "--get", "core.hooksPath"],
+                                stdout=subprocess.PIPE, text=True)
+    if configured.returncode == 0:
+        if configured.stdout.rstrip("\n") != "tools/hooks":
+            print("Keeping existing core.hooksPath; automatic setup skipped", file=sys.stderr)
+        return
+    if configured.returncode != 1:
+        configured.check_returncode()
+
+    hooks = Path(git("rev-parse", "--git-path", "hooks"))
+    if hooks.is_symlink() or (hooks.exists() and any(
+            not item.name.endswith(".sample") for item in hooks.iterdir())):
+        print("Keeping existing Git hooks; automatic setup skipped", file=sys.stderr)
+        return
+
+    hook = Path(git("rev-parse", "--show-toplevel")) / "tools/hooks/pre-push"
+    if not hook.is_file() or not os.access(hook, os.X_OK):
+        raise RuntimeError("Missing or non-executable tools/hooks/pre-push")
+    git("config", "--local", "core.hooksPath", "tools/hooks")
+    print("Enabled tools/hooks/pre-push for this clone", flush=True)
 
 
 def snapshot():
@@ -135,6 +160,8 @@ def pull_request(branch, head, title, body):
 def submit(check, command, pr=False, title=None, body=None, hook=False):
     verify_origin()
     branch, head = source()
+    if not hook:
+        register_hook()
     if hook:
         updates = sys.stdin.read().splitlines()
         if not updates:
