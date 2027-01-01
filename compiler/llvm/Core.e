@@ -63,3 +63,6 @@ func LLVMBuildRetVoid(b: *Void) -> *Void;
 func LLVMCreateTypeAttribute(ctx: *Void, kind: Int, ty: *Void) -> *Void;
 func LLVMBuildIntCast2(b: *Void, value: *Void, ty: *Void, signedValue: Int, name: String) -> *Void;
 func LLVMBuildPtrDiff2(b: *Void, element: *Void, left: *Void, right: *Void, name: String) -> *Void;
+func LLVMCreateMemoryBufferWithMemoryRangeCopy(data: String, size: Int64, name: String) -> *Void;
+func LLVMDisposeMemoryBuffer(buffer: *Void) -> Void;
+func LLVMParseIRInContext2(ctx: *Void, buffer: *Void, module: **Void, message: **Int8) -> Int;

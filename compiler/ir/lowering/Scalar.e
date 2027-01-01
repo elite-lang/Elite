@@ -70,7 +70,7 @@ struct State { let locals: Registers; let stack: FlowQueue; }
 }
 
 @private func emitEvent(f: ScalarFlow, s: State, block: Int, e: Event) -> Bool {
-    if (e.op == "read" || e.op == "write" || e.op == "paramInt" || e.op == "paramBool") {
+    if (e.op == "read" || e.op == "write" || e.op == "paramInt" || e.op == "paramBool" || e.op == "paramArray") {
         if (e.arg < 0) { return false; }
         let index = lookup(s, e.arg);
         let prior = s.locals.getOr(index, Register(-1, -1));
@@ -87,10 +87,24 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         }
         if (index >= 0 || block != 0 || s.locals.size() != f.code.size()) { return false; }
         let ty = "Int";
+        if (e.op == "paramArray") { ty = "Array"; }
         if (e.op == "paramBool") { ty = "Bool"; }
         let param = Instruction(0, "parameter", ty, s.locals.size(), -1, makePhiInputs(), makeCallArguments());
         let id = emitValue(f, param, e.at);
         return id >= 0 && s.locals.push(Register(e.arg, id));
+    }
+    let spec = arraySignature(e.op);
+    if (spec != "") {
+        let args = makeCallArguments();
+        let start = s.stack.size() - len(spec) + 1;
+        if (start < 0) { return false; }
+        for (let i = start; i < s.stack.size(); i++) {
+            if (!args.push(s.stack.getOr(i, -1))) { return false; }
+        }
+        while (s.stack.size() > start) { popValue(s); }
+        let op = Instruction(block, e.op, arrayKind(spec, 0), -1, -1, makePhiInputs(), args);
+        let result = emitValue(f, op, e.at);
+        return result >= 0 && s.stack.push(result);
     }
     if (e.op == "discard") { return popValue(s) >= 0; }
     let inst = intValue(block, e.arg);
@@ -325,7 +339,7 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
             if (!startsWith(call.op, "call")) { return failure(); }
             let kind = call.op[4:len(call.op)];
             let width = tupleWidth(kind);
-            if (kind != "Int" && kind != "Bool" && width == 0) { return failure(); }
+            if (kind != "Int" && kind != "Bool" && kind != "Array" && width == 0) { return failure(); }
             if (e.arg < 0 || e.arg > s.stack.size() || call.arg < 0) { return failure(); }
             // Nested calls consume only the top arity values, in source order.
             let args = makeCallArguments();
@@ -387,6 +401,7 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
     for (let i = 1; i < events.size(); i++) {
         let op = events.getOr(i, missing()).op;
         if (op == "paramInt") { params.push("Int"); }
+        else if (op == "paramArray") { params.push("Array"); }
         else if (op == "paramBool") { params.push("Bool"); }
         else { break; }
     }

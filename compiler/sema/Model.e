@@ -28,7 +28,9 @@ struct Names {
     let imports: TypeArgs;
 }
 
+specialize ElementIds = std.Map(String, Int);
 struct Analysis {
+    let cells: ElementIds;
     let names: Names;
     let rules: ReflectedRules;
     let instances: Instances;
@@ -44,7 +46,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
+    return Analysis(makeElementIds(), Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {
@@ -75,6 +77,93 @@ func annotation(t: AstTree, id: Int, field: String) -> String {
     return typeSyntax(t, childOf(t, id, field));
 }
 
+func signatureType(a: Analysis, id: Int, field: String) -> String {
+    let syntax = childOf(a.tree, id, field);
+    if (a.types.contains(syntax)) { return a.types.getOr(syntax, ""); }
+    return typeSyntax(a.tree, syntax);
+}
+
+// Keep intermediates in Int64 and narrow only after checking the Int range.
+// Bindings are populated by expression checking for local array annotations.
+func constantInt(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes) -> ParsedInt {
+    return foldInt(t, id, refs, types, makeNodeRefs(), 0);
+}
+
+@private func foldInt(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes, cache: NodeRefs, depth: Int) -> ParsedInt {
+    let unknown = ParsedInt(false, 0);
+    if (depth > 64) { return unknown; }
+    let kind = kindOf(t, id);
+    if (kind == "IntLiteral") {
+        let lit = astGet(t, id, "value");
+        if (fitsLiteral(lit.number, "Int")) { return ParsedInt(true, Int(lit.number)); }
+    }
+    if (kind == "Identifier") {
+        let decl = refs.getOr(id, 0);
+        if (kindOf(t, decl) == "ConstDecl") {
+            if (cache.contains(decl)) { return ParsedInt(true, cache.getOr(decl, 0)); }
+            let result = foldInt(t, childOf(t, decl, "initializer"), refs, types, cache, depth + 1);
+            if (result.ok) { cache.put(decl, result.value); }
+            return result;
+        }
+    }
+    if (kind == "CallExpr" && textOf(t, childOf(t, id, "callee"), "name") == "len") {
+        let arg = childOf(t, id, "arguments");
+        if (kindOf(t, arg) != "ListNode" && kindOf(t, refs.getOr(arg, 0)) != "ConstDecl") { return unknown; }
+        let ty = types.getOr(arg, "");
+        if (arrayElement(ty) != "" && !heapArray(ty)) {
+            return ParsedInt(true, fixedLength(arrayShape(ty)));
+        }
+    }
+    if (kind == "UnaryExpr" && textOf(t, id, "op") == "-") {
+        let x = foldInt(t, childOf(t, id, "operand"), refs, types, cache, depth + 1);
+        if (x.ok && x.value >= -2147483647) { return ParsedInt(true, -x.value); }
+    }
+    if (kind != "BinaryExpr") { return unknown; }
+    let lhs = foldInt(t, childOf(t, id, "left"), refs, types, cache, depth + 1);
+    if (!lhs.ok) { return unknown; }
+    let rhs = foldInt(t, childOf(t, id, "right"), refs, types, cache, depth + 1);
+    if (!rhs.ok) { return unknown; }
+    let a = Int64(lhs.value);
+    let b = Int64(rhs.value);
+    let op = textOf(t, id, "op");
+    let value = Int64(0);
+    if (op == "+") { value = a + b; }
+    else if (op == "-") { value = a - b; }
+    else if (op == "*") { value = a * b; }
+    else if (op == "&") { value = a & b; }
+    else if (op == "|") { value = a | b; }
+    else if (op == "^") { value = a ^ b; }
+    else if (op == "<<" && rhs.value >= 0 && rhs.value < 32) { value = a << b; }
+    else if (op == ">>" && rhs.value >= 0 && rhs.value < 32) { value = a >> b; }
+    else if (op == "/" && b != Int64(0)) { value = a / b; }
+    else if (op == "%" && b != Int64(0)) { value = a % b; }
+    else { return unknown; }
+    let limit = Int64(2147483647);
+    if (value > limit || value < -limit - Int64(1)) { return unknown; }
+    return ParsedInt(true, Int(value));
+}
+
+func arraySyntax(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes) -> String {
+    let element = childOf(t, id, "element");
+    let base = "";
+    if (kindOf(t, element) == "ArrayType" || kindOf(t, element) == "RectArrayType") {
+        base = arraySyntax(t, element, refs, types);
+    } else { base = typeSyntax(t, element); }
+    let node = astNode(t, id);
+    let shape = "";
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field == "element") { continue; }
+        if (node.kind == "RectArrayType" && kindOf(t, item.child) != "IntLiteral") { return "<invalid array length>"; }
+        let n = constantInt(t, item.child, refs, types);
+        if (!n.ok || n.value < 0) { return "<invalid array length>"; }
+        if (shape != "") { shape = shape + ","; }
+        shape = shape + toString(n.value);
+    }
+    if (shape != "" && fixedLength(shape) < 0) { return "<invalid array length>"; }
+    return "[" + base + ";" + shape + "]";
+}
+
 func typeSyntax(t: AstTree, typeId: Int) -> String {
     if (typeId == 0) { return ""; }
     let kind = kindOf(t, typeId);
@@ -94,13 +183,8 @@ func typeSyntax(t: AstTree, typeId: Int) -> String {
         }
         return appliedName(parts, family);
     }
-    if (kindOf(t, typeId) == "ArrayType") {
-        let element = childOf(t, typeId, "element");
-        let size = childOf(t, typeId, "size");
-        if (kindOf(t, size) != "IntLiteral") { return "<unsupported array type>"; }
-        let length = astGet(t, size, "value");
-        if (!fitsLiteral(length.number, "Int")) { return "<invalid array length>"; }
-        return "[" + typeSyntax(t, element) + ";" + toString(Int(length.number)) + "]";
+    if (kind == "ArrayType" || kind == "RectArrayType") {
+        return arraySyntax(t, typeId, makeNodeRefs(), makeNodeTypes());
     }
     if (kindOf(t, typeId) != "NamedType") { return "<unsupported type>"; }
     return canonicalType(textOf(t, typeId, "name"));
@@ -223,8 +307,35 @@ struct Scope {
     let hints: NodeTypes;
 }
 
-// Conditional expressions may introduce constraints without guaranteeing
-// their writes. Keep the same declaration IDs and isolate assignment state.
+// Negative assignment IDs represent individual cells. Rectangular and
+// linear subscripts meet at the same row-major offset.
+func elementId(a: Analysis, decl: Int, offset: Int) -> Int {
+    let key = toString(decl) + ":" + toString(offset);
+    let old = a.cells.getOr(key, 0);
+    if (old != 0) { return old; }
+    let value = -1 - a.cells.size();
+    a.cells.put(key, value);
+    return value;
+}
+
+func trackedLength(ty: String) -> Int {
+    if (arrayElement(ty) == "" || heapArray(ty) || arrayElement(arrayElement(ty)) != "") { return 0; }
+    let n = fixedLength(arrayShape(ty));
+    if (n > 1024) { return 0; }
+    return n;
+}
+
+func joinAssigned(s: Scope, decl: Int, yes: Assigned, no: Assigned, thenStops: Bool, elseStops: Bool) -> Void {
+    let left = thenStops || yes.contains(decl);
+    let right = elseStops || no.contains(decl);
+    if (left && right) { s.assigned.add(decl); return; }
+    let n = trackedLength(s.analysis.types.getOr(decl, ""));
+    for (let i = 0; i < n; i++) {
+        let cell = elementId(s.analysis, decl, i);
+        if ((left || yes.contains(cell)) && (right || no.contains(cell))) { s.assigned.add(cell); }
+    }
+}
+
 func conditionalScope(s: Scope) -> Scope {
     return Scope(s.analysis, s.unit, s.visible, s.locals, s.assigned.clone(), s.result, s.inference,
                  s.checking, s.loops, s.arguments, s.hints);

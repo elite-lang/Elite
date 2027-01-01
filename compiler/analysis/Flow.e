@@ -1,5 +1,6 @@
 import compiler.ir.flow;
 import std.bitset;
+import std.strings;
 
 struct FlowCheck {
     let ok: Bool;
@@ -14,7 +15,7 @@ struct FlowCheck {
 }
 
 @private func scalar(kind: String) -> Bool {
-    return kind == "Int" || kind == "Bool";
+    return kind == "Array" || kind == "Int" || kind == "Bool";
 }
 
 @private func checkBlock(b: Block, slots: SlotTypes, result: String, count: Int) -> String {
@@ -153,6 +154,18 @@ func signatureIndex(signatures: Signatures, binding: Int) -> Int {
         if (inst.inputs.size() != 0 || inst.arguments.size() != 0 ||
             !available(blocks, code, inst.left, inst.block, id)) { return "invalid tuple source"; }
         if (tupleElement(types.getOr(inst.left, ""), inst.right) != inst.kind) { return "invalid tuple projection"; }
+        return "";
+    }
+    let spec = arraySignature(inst.op);
+    if (spec != "") {
+        if (inst.inputs.size() != 0 || inst.left != -1 || inst.right != -1 ||
+            inst.arguments.size() + 1 != len(spec) || inst.kind != arrayKind(spec, 0)) { return "invalid array instruction"; }
+        for (let j = 0; j < inst.arguments.size(); j++) {
+            let value = inst.arguments.getOr(j, -1);
+            if (!available(blocks, code, value, inst.block, id) || types.getOr(value, "") != arrayKind(spec, j + 1)) {
+                return "invalid array operand";
+            }
+        }
         return "";
     }
     if (inst.op == "DirectCall") {

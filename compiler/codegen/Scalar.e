@@ -1,10 +1,12 @@
 // Textual LLVM IR for verified B8 programs. Numeric binding IDs keep overloads and files distinct.
 import compiler.analysis;
+import compiler.codegen.Arrays;
 import compiler.ir.flow;
 import compiler.ir.lowering;
 import std.strings;
 
 @private func llvmType(kind: String) -> String {
+    if (kind == "Array") { return "ptr"; }
     if (kind == "Bool") { return "i1"; }
     let width = tupleWidth(kind);
     if (width == 0) { return "i32"; }
@@ -12,7 +14,8 @@ import std.strings;
     text.append("{ ");
     for (let i = 0; i < width; i++) {
         if (i > 0) { text.append(", "); }
-        if (tupleElement(kind, i) == "Bool") { text.append("i1"); }
+        if (tupleElement(kind, i) == "Array") { text.append("ptr"); }
+        else if (tupleElement(kind, i) == "Bool") { text.append("i1"); }
         else { text.append("i32"); }
     }
     text.append(" }");
@@ -77,8 +80,10 @@ import std.strings;
         }
         return out.append("\n");
     }
-    if (inst.op == "DirectCall") {
-        if (!out.append("call " + llvmType(inst.kind) + " " + symbol(inst.left, entry) + "(")) { return false; }
+    if (inst.op == "DirectCall" || arraySignature(inst.op) != "") {
+        let target = symbol(inst.left, entry);
+        if (inst.op != "DirectCall") { target = "@elite." + inst.op; }
+        if (!out.append("call " + llvmType(inst.kind) + " " + target + "(")) { return false; }
         for (let i = 0; i < inst.arguments.size(); i++) {
             if (i > 0 && !out.append(", ")) { return false; }
             if (!out.append(typed(f, inst.arguments.getOr(i, -1)))) { return false; }
@@ -133,6 +138,7 @@ specialize BlockValues = std.Vector(FlowQueue);
 // Call only after lowerSource succeeds. Publish the module as a single string.
 func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
     let out = stringBuilder();
+    if (usesArrays(program)) { out.append(arrayRuntime()); }
     let empty = ScalarSignature(-1, "", makeSlotTypes());
     for (let i = 0; i < program.bodies.size(); i++) {
         let sig = program.signatures.getOr(i, empty);

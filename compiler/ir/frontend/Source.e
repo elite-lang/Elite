@@ -1,3 +1,4 @@
+import compiler.sema.Shapes;
 import compiler.ast.Tree;
 import compiler.sema.Model;
 import compiler.source;
@@ -67,6 +68,24 @@ struct Projection {
 @private func transfer(p: Projection, id: Int, slot: Int, ty: String, op: String, depth: Int = 0) -> Int {
     let a = p.model;
     if (a.issues.size() != 0) { return 0; }
+    if (heapArray(ty)) {
+        if (op == "param") { emit(p, id, "paramArray", slot); }
+        else if (op == "layout") { p.layout.append("P"); }
+        else if (op != "width") { emit(p, id, op, slot); }
+        return 1;
+    }
+    if (arrayElement(ty) != "") {
+        let n = fixedLength(arrayShape(ty));
+        let width = 0;
+        if (n < 0 || n > 1024 || depth >= 64) { report(a, id, "Unsupported fixed array size"); return 0; }
+        for (let i = 0; i < n && a.issues.size() == 0; i++) {
+            let index = i;
+            if (op == "write") { index = n - i - 1; }
+            width += transfer(p, id, fieldSlot(p, slot, -index - 1), arrayElement(ty), op, depth + 1);
+            if (width > 1024) { report(a, id, "Array exceeds 1024 scalar fields"); }
+        }
+        return width;
+    }
     if (ty == "Int" || ty == "Bool") {
         if (op == "param") { emit(p, id, "param" + ty, slot); }
         else if (op == "layout") {
@@ -79,7 +98,7 @@ struct Projection {
     }
     let body = recordBody(a, id, ty);
     if (a.issues.size() != 0) { return 0; }
-    if (depth >= a.records.size() || depth >= 64) {
+    if (depth >= 64) {
         report(a, id, "Recursive or unsupported record layout: " + ty);
         return 0;
     }
@@ -99,6 +118,7 @@ struct Projection {
 
 @private func resultKind(p: Projection, id: Int, ty: String) -> String {
     if (ty == "Int" || ty == "Bool") { return ty; }
+    if (heapArray(ty)) { return "Array"; }
     p.layout.clear();
     transfer(p, id, 0, ty, "layout");
     return "Tuple:" + toString(p.layout);
@@ -121,6 +141,185 @@ struct Projection {
     return id;
 }
 
+@private func allocateArray(p: Projection, id: Int) -> Void {
+    let t = p.model.tree;
+    let node = astNode(t, id);
+    let ty = p.model.types.getOr(id, "");
+    if (node.kind != "NewRows" && arrayElement(ty) != "Int" && arrayElement(ty) != "Bool") {
+        report(p.model, id, "Heap lowering requires Int or Bool elements"); return;
+    }
+    if (node.kind == "NewRows") {
+        if (ty != "[[Int;];]" && ty != "[[Bool;];]") { report(p.model, id, "Expected Int or Bool rows"); return; }
+        expression(p, childOf(t, id, "rows"));
+        expression(p, childOf(t, id, "columns"));
+        emit(p, id, "ArrayRows");
+        return;
+    }
+    let rank = 0;
+    emit(p, id, "int", 1);
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field != "dimensions") { continue; }
+        expression(p, item.child);
+        rank++;
+        let slot = fieldSlot(p, id, -rank);
+        emit(p, id, "write", slot);
+        emit(p, id, "read", slot);
+        emit(p, id, "ArrayProduct");
+    }
+    emit(p, id, "int", rank);
+    emit(p, id, "ArrayAlloc");
+    emit(p, id, "write", id);
+    for (let i = 1; i <= rank; i++) {
+        emit(p, id, "read", id);
+        emit(p, id, "int", i);
+        emit(p, id, "read", fieldSlot(p, id, -i));
+        emit(p, id, "ArrayStore");
+        emit(p, id, "discard");
+    }
+    emit(p, id, "read", id);
+}
+
+// Evaluate each coordinate once, before the RHS. Each fixed subscript
+// saves a selector for the corresponding level of the nested value.
+struct ArrayPlace {
+    let root: Int;
+    let heap: Bool;
+    let selectors: Symbols;
+    let sizes: Symbols;
+    let constants: Symbols;
+}
+
+@private func arrayPlace(p: Projection, id: Int) -> ArrayPlace {
+    let a = p.model;
+    let t = a.tree;
+    let obj = childOf(t, id, "object");
+    let ty = a.types.getOr(obj, "");
+    let node = astNode(t, id);
+    let count = node.count - 1;
+    let result = ArrayPlace(0, heapArray(ty), makeSymbols(), makeSymbols(), makeSymbols());
+    if (result.heap) {
+        expression(p, obj);
+        result.root = fieldSlot(p, id, 0);
+        emit(p, id, "write", result.root);
+    } else if (kindOf(t, obj) == "IndexExpr") {
+        result = arrayPlace(p, obj);
+    } else { result.root = place(p, obj); }
+    let dims = axes(arrayShape(ty));
+    let nested = count > 1 && dims.size() == 1;
+    let axis = 0;
+    let offset = 0;
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field != "indices") { continue; }
+        let extentSize = fixedLength(arrayShape(ty));
+        if (!nested && count > 1) { extentSize = fixedLength(dims.getOr(axis, "")); }
+        if (!result.heap && offset >= 0) {
+            let index = constantInt(t, item.child, a.bindings, a.types);
+            if (index.ok) { offset = offset * extentSize + index.value; }
+            else { offset = -1; }
+        }
+        let bound = fieldSlot(p, id, -10000 - axis);
+        if (result.heap) {
+            emit(p, id, "read", result.root);
+            let extent = 0;
+            if (count > 1 && !nested) { extent = axis + 1; }
+            emit(p, id, "int", extent);
+            emit(p, id, "ArrayLoad");
+        } else { emit(p, id, "int", extentSize); }
+        emit(p, id, "write", bound);
+        if (axis > 0 && !nested) {
+            emit(p, id, "read", bound);
+            emit(p, id, "Multiply");
+        }
+        expression(p, item.child);
+        emit(p, id, "read", bound);
+        emit(p, id, "ArrayCheck");
+        if (axis > 0 && !nested) { emit(p, id, "Add"); }
+        axis++;
+        if (nested || axis == count) {
+            let selector = fieldSlot(p, id, -axis);
+            if (result.heap) {
+                emit(p, id, "int", dims.size() + 1);
+                emit(p, id, "Add");
+            }
+            emit(p, id, "write", selector);
+            if (result.heap && axis < count) {
+                emit(p, id, "read", result.root);
+                emit(p, id, "read", selector);
+                emit(p, id, "ArrayRow");
+                emit(p, id, "write", result.root);
+            } else {
+                result.constants.push(offset);
+                offset = 0;
+                result.selectors.push(selector);
+                result.sizes.push(fixedLength(arrayShape(ty)));
+            }
+            ty = arrayElement(ty);
+        }
+    }
+    return result;
+}
+
+// A balanced choice keeps the CFG nesting logarithmic. At a leaf, update
+// only the selected slot in the current state, preserving RHS side effects.
+@private func fixedChoice(p: Projection, id: Int, path: ArrayPlace, root: Int, level: Int,
+                          lo: Int, hi: Int, store: Bool) -> Void {
+    if (hi <= lo || hi > 1024) { report(p.model, id, "Unsupported fixed array size"); return; }
+    let known = path.constants.getOr(level, -1);
+    if (known >= 0 || hi - lo == 1) {
+        let index = lo;
+        if (known >= 0) { index = known; }
+        let slot = fieldSlot(p, root, -index - 1);
+        if (level + 1 < path.sizes.size()) {
+            fixedChoice(p, id, path, slot, level + 1, 0, path.sizes.getOr(level + 1, 0), store);
+        } else {
+            let ty = p.model.types.getOr(id, "");
+            if (store) { transfer(p, id, slot, ty, "write"); }
+            transfer(p, id, slot, ty, "read");
+        }
+        return;
+    }
+    let mid = (lo + hi) / 2;
+    emit(p, id, "read", path.selectors.getOr(level, 0));
+    emit(p, id, "int", mid);
+    emit(p, id, "Less");
+    emit(p, id, "if");
+    fixedChoice(p, id, path, root, level, lo, mid, store);
+    emit(p, id, "else");
+    fixedChoice(p, id, path, root, level, mid, hi, store);
+    emit(p, id, "end");
+}
+
+@private func accessArray(p: Projection, id: Int, path: ArrayPlace, store: Bool) -> Void {
+    if (!path.heap) {
+        fixedChoice(p, id, path, path.root, 0, 0, path.sizes.getOr(0, 0), store);
+        return;
+    }
+    let ty = p.model.types.getOr(id, "");
+    if (ty != "Int" && ty != "Bool" && ty != "[Int;]" && ty != "[Bool;]") { report(p.model, id, "Unsupported heap element"); return; }
+    if (store) { emit(p, id, "write", id); }
+    emit(p, id, "read", path.root);
+    emit(p, id, "read", path.selectors.getOr(0, 0));
+    if (store) {
+        emit(p, id, "read", id);
+        if (ty == "Bool") {
+            emit(p, id, "if");
+            emit(p, id, "int", 1);
+            emit(p, id, "else");
+            emit(p, id, "int", 0);
+            emit(p, id, "end");
+        }
+        if (heapArray(ty)) { emit(p, id, "ArrayReplace"); }
+        else { emit(p, id, "ArrayStore"); }
+    } else if (heapArray(ty)) { emit(p, id, "ArrayRow"); }
+    else { emit(p, id, "ArrayLoad"); }
+    if (ty == "Bool") {
+        emit(p, id, "int", 0);
+        emit(p, id, "NotEqual");
+    }
+}
+
 @private func expression(p: Projection, id: Int) -> Void {
     let a = p.model;
     if (a.issues.size() != 0) { return; }
@@ -128,7 +327,37 @@ struct Projection {
     let node = astNode(t, id);
     let kind = node.kind;
     let ty = a.types.getOr(id, "");
-    if (ty != "Int" && ty != "Bool") {
+    if (ty == "Int" && kind == "Identifier") {
+        let folded = constantInt(t, id, a.bindings, a.types);
+        if (folded.ok) {
+            emit(p, id, "int", folded.value);
+            return;
+        }
+    }
+    if (kind == "ListNode") {
+        for (let i = 0; i < node.count; i++) { expression(p, astAt(t, id, i).child); }
+        return;
+    }
+    if (kind == "IndexExpr") {
+        let path = arrayPlace(p, id);
+        accessArray(p, id, path, false);
+        return;
+    }
+    if (kind == "NewExpr" || kind == "NewRows") { allocateArray(p, id); return; }
+    if (kind == "CallExpr" && callName(t, childOf(t, id, "callee")) == "len") {
+        let arg = childOf(t, id, "arguments");
+        let argType = a.types.getOr(arg, "");
+        expression(p, arg);
+        if (heapArray(argType)) {
+            emit(p, id, "int", 0);
+            emit(p, id, "ArrayLoad");
+        } else {
+            transfer(p, id, arg, argType, "discard");
+            emit(p, id, "int", fixedLength(arrayShape(argType)));
+        }
+        return;
+    }
+    if (ty != "Int" && ty != "Bool" && arrayElement(ty) == "") {
         if (recordBody(a, id, ty) == 0) { return; }
     }
     if (kind == "IntLiteral" || kind == "BoolLiteral") {
@@ -198,6 +427,23 @@ struct Projection {
     if (kind == "AssignExpr" || kind == "PostfixExpr") {
         let target = childOf(t, id, "target");
         if (kind == "PostfixExpr") { target = childOf(t, id, "operand"); }
+        if (kindOf(t, target) == "IndexExpr") {
+            let path = arrayPlace(p, target);
+            if (op != "=" && code == "") { report(a, id, "Unsupported array update"); return; }
+            if (op != "=") { accessArray(p, target, path, false); }
+            if (kind == "PostfixExpr") {
+                emit(p, id, "write", id);
+                emit(p, id, "read", id);
+                emit(p, id, "int", 1);
+            } else { expression(p, childOf(t, id, "value")); }
+            if (op != "=") { emit(p, id, code); }
+            accessArray(p, target, path, true);
+            if (kind == "PostfixExpr") {
+                emit(p, id, "discard");
+                emit(p, id, "read", id);
+            }
+            return;
+        }
         let slot = place(p, target);
         if (slot == 0 || (op != "=" && code == "")) { report(a, id, "Unsupported scalar update"); return; }
         // A postfix expression leaves the old value underneath the update.
@@ -229,9 +475,28 @@ struct Projection {
         emit(p, id, "return");
     } else if (kind == "VarDecl" || kind == "ConstDecl") {
         let init = childOf(t, id, "initializer");
-        if (init == 0) { report(a, id, "Scalar locals require an initializer"); return; }
-        expression(p, init);
+        if (init == 0) {
+            // Unwritten slots are never observed after definite assignment checking.
+            let ty = a.types.getOr(id, "");
+            let n = trackedLength(ty);
+            let element = arrayElement(ty);
+            if (n <= 0 || (element != "Int" && element != "Bool")) {
+                report(a, id, "Scalar locals require an initializer"); return;
+            }
+            for (let i = 0; i < n; i++) {
+                if (element == "Bool") { emit(p, id, "bool", 0); }
+                else { emit(p, id, "int", 0); }
+            }
+        } else if (kind == "ConstDecl" && a.types.getOr(id, "") == "Int") {
+            let folded = constantInt(t, init, a.bindings, a.types);
+            if (folded.ok) { emit(p, id, "int", folded.value); }
+            else { expression(p, init); }
+        } else { expression(p, init); }
         transfer(p, id, id, a.types.getOr(id, ""), "write");
+    } else if (kind == "DeleteArrayStmt") {
+        expression(p, childOf(t, id, "target"));
+        emit(p, id, "ArrayFree");
+        emit(p, id, "discard");
     } else if (kind == "ExprStmt") {
         let expr = childOf(t, id, "expression");
         expression(p, expr);
@@ -269,7 +534,7 @@ func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> Flo
         let fn = a.functions.getOr(i, 0);
         let file = files.getOr(fileOf(t, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
         let p = Projection(a, file, makeEvents(), makeFieldSlots(), stringBuilder());
-        let result = annotation(t, fn, "result");
+        let result = signatureType(a, fn, "result");
         let body = childOf(t, fn, "body");
         if (body == 0) {
             report(a, fn, "Expected a function definition");

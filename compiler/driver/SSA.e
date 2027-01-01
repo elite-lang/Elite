@@ -23,7 +23,7 @@ import std.strings;
         return text;
     }
     if (inst.op == "Extract") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
-    if (inst.op == "DirectCall" || inst.op == "Pack") {
+    if (inst.op == "DirectCall" || inst.op == "Pack" || arraySignature(inst.op) != "") {
         if (inst.op == "DirectCall") { text = " @" + toString(inst.left); }
         for (let i = 0; i < inst.arguments.size(); i++) {
             text = text + " %" + toString(inst.arguments.getOr(i, -1));
@@ -43,7 +43,7 @@ import std.strings;
         if (declName(a.tree, fn) != "main") { continue; }
         let file = files.getOr(fileOf(a.tree, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
         if (file.path != root && !(directory && parentPath(file.path) == root)) { continue; }
-        if (entry != 0 || parameters(a.tree, fn).size() != 0 || annotation(a.tree, fn, "result") != "Int") {
+        if (entry != 0 || parameters(a.tree, fn).size() != 0 || signatureType(a, fn, "result") != "Int") {
             eprintln(locationOf(a, files, fn) + ": expected one func main() -> Int");
             return 1;
         }

@@ -1,4 +1,5 @@
 import compiler.analysis;
+import compiler.codegen.Arrays;
 import compiler.ir.flow;
 import compiler.ir.lowering;
 import compiler.llvm;
@@ -9,6 +10,7 @@ func elite_build_executable(ir: *Int8, path: String) -> Int;
 
 struct Ref { let value: *Void; }
 struct Backend {
+    let module: *Void;
     let ctx: *Void;
     let builder: *Void;
     let functions: [Ref;];
@@ -16,6 +18,7 @@ struct Backend {
 }
 
 @private func scalarType(ctx: *Void, kind: String) -> *Void {
+    if (kind == "Array") { return LLVMPointerTypeInContext(ctx, 0); }
     if (kind == "Bool") { return LLVMInt1TypeInContext(ctx); }
     let width = tupleWidth(kind);
     if (width == 0) { return LLVMInt32TypeInContext(ctx); }
@@ -57,10 +60,14 @@ struct Backend {
     if (op == "Extract") {
         return LLVMBuildExtractValue(b, values[inst.left].value, inst.right, "");
     }
-    if (op == "DirectCall") {
-        let index = signatureIndex(e.signatures, inst.left);
-        if (index < 0) { return null; }
-        let target = e.functions[index].value;
+    if (op == "DirectCall" || arraySignature(op) != "") {
+        let target: *Void = null;
+        if (op == "DirectCall") {
+            let index = signatureIndex(e.signatures, inst.left);
+            if (index < 0) { return null; }
+            target = e.functions[index].value;
+        } else { target = LLVMGetNamedFunction(e.module, "elite." + op); }
+        if (target == null) { return null; }
         let count = inst.arguments.size();
         let args = new Ref[count + 1];
         defer delete[] args;
@@ -121,13 +128,24 @@ struct Backend {
 func compileScalar(program: ScalarProgram, entry: Int, output: String) -> Int {
     let ctx = LLVMContextCreate();
     defer LLVMContextDispose(ctx);
-    let m = LLVMModuleCreateWithNameInContext("scalar", ctx);
+    let m: *Void = null;
+    if (usesArrays(program)) {
+        let ir = arrayRuntime();
+        let buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(ir, Int64(len(ir)), "arrays");
+        defer LLVMDisposeMemoryBuffer(buffer);
+        let error: *Int8 = null;
+        if (LLVMParseIRInContext2(ctx, buffer, &m, &error) != 0) {
+            if (error != null) { LLVMDisposeMessage(error); }
+            eprintln("Cannot parse array runtime");
+            return 1;
+        }
+    } else { m = LLVMModuleCreateWithNameInContext("scalar", ctx); }
     defer LLVMDisposeModule(m);
     let b = LLVMCreateBuilderInContext(ctx);
     defer LLVMDisposeBuilder(b);
     let functions = new Ref[program.signatures.size()];
     defer delete[] functions;
-    let e = Backend(ctx, b, functions, program.signatures);
+    let e = Backend(m, ctx, b, functions, program.signatures);
     for (let i = 0; i < program.signatures.size(); i++) {
         let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
         let name = "elite.fn." + toString(sig.binding);
