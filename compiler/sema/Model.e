@@ -76,14 +76,16 @@ func typeSyntax(t: AstTree, typeId: Int) -> String {
         if (kindOf(t, base) == "ConstType") { return "*const " + annotation(t, base, "base"); }
         return "*" + typeSyntax(t, base);
     }
-    if (kind == "ApplyType" && textOf(t, typeId, "name") == "Fn") {
+    if (kind == "ApplyType") {
+        let family = textOf(t, typeId, "name");
+        if (family == "Type") { return "Type"; }
         let parts = makeTypeParts();
         let node = astNode(t, typeId);
         for (let i = 0; i < node.count; i++) {
             let arg = astAt(t, typeId, i);
             if (arg.field == "arguments") { parts.push(typeSyntax(t, arg.child)); }
         }
-        return fnName(parts);
+        return application(family, parts);
     }
     if (kindOf(t, typeId) == "ArrayType") {
         let element = childOf(t, typeId, "element");
@@ -93,7 +95,6 @@ func typeSyntax(t: AstTree, typeId: Int) -> String {
         if (!fitsLiteral(length.number, "Int")) { return "<invalid array length>"; }
         return "[" + typeSyntax(t, element) + ";" + toString(Int(length.number)) + "]";
     }
-    if (kindOf(t, typeId) == "ApplyType" && textOf(t, typeId, "name") == "Type") { return "Type"; }
     if (kindOf(t, typeId) != "NamedType") { return "<unsupported type>"; }
     return canonicalType(textOf(t, typeId, "name"));
 }
@@ -221,16 +222,43 @@ func recordFor(s: Scope, name: String) -> Int {
     return 0;
 }
 
+// An unqualified local family shadows imports. Never pick an arbitrary
+// declaration if two directly imported modules provide the same name.
+func genericRecord(s: Scope, name: String) -> Int {
+    return resolveFamily(s, name, s.visible, true);
+}
+
+func resolveFamily(s: Scope, name: String, visible: Assigned, local: Bool) -> Int {
+    let a = s.analysis;
+    let found = 0;
+    for (let i = 0; i < a.records.size(); i++) {
+        let id = a.records.getOr(i, 0);
+        if (kindOf(a.tree, id) != "GenericStructDecl" || declName(a.tree, id) != name) { continue; }
+        let unit = fileOf(a.tree, id);
+        if (local && unit == s.unit) { return id; }
+        if (!visible.contains(unit)) { continue; }
+        if (found == 0) { found = id; } else { found = -1; }
+    }
+    return found;
+}
+
 func knownType(s: Scope, name: String) -> Bool {
     let element = arrayElement(name);
     if (element != "") { return element != "Void" && knownType(s, element); }
     let base = pointerBase(name);
     if (base != "") { return knownType(s, base); }
-    let parts = fnParts(name);
+    let parts = applicationParts(name);
     if (parts.size() > 0) {
+        let family = applicationName(name);
+        if (family != "Fn") {
+            let id = genericRecord(s, family);
+            if (id <= 0) { return false; }
+            let params = parameters(s.analysis.tree, id);
+            if (params.size() != parts.size()) { return false; }
+        }
         for (let i = 0; i < parts.size(); i++) {
             let part = parts.getOr(i, "");
-            if (!knownType(s, part) || (part == "Void" && i + 1 < parts.size())) { return false; }
+            if (!knownType(s, part) || (part == "Void" && (family != "Fn" || i + 1 < parts.size()))) { return false; }
         }
         return true;
     }

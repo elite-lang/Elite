@@ -208,18 +208,8 @@ import std.strings;
     let name = path[split + 1:len(path)];
     let visible = s.visible;
     if (split >= 0) { visible = qualifiers.getOr(path[0:split], makeAssigned()); }
-    let found = 0;
-    let ambiguous = false;
-    for (let i = 0; i < a.records.size(); i++) {
-        let family = a.records.getOr(i, 0);
-        if (kindOf(t, family) != "GenericStructDecl" || declName(t, family) != name) { continue; }
-        let unit = fileOf(t, family);
-        if (split < 0 && unit == s.unit) { return family; }
-        if (!visible.contains(unit)) { continue; }
-        if (found != 0) { ambiguous = true; }
-        found = family;
-    }
-    if (ambiguous) { report(a, id, "Ambiguous record template: " + name); return 0; }
+    let found = resolveFamily(s, name, visible, split < 0);
+    if (found < 0) { report(a, id, "Ambiguous record template: " + name); return 0; }
     if (found == 0) { report(a, id, "Unknown record template: " + path); }
     return found;
 }

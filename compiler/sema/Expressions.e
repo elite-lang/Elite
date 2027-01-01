@@ -36,6 +36,19 @@ import std.strings;
     let t = a.tree;
     let record = recordFor(s, owner);
     let layout = recordLayout(a, record);
+    let family = applicationName(owner);
+    if (family != "" && family != "Fn") {
+        let template = genericRecord(s, family);
+        if (template <= 0) { return reject(s, id, "Unknown record template: " + family); }
+        let params = parameters(t, template);
+        let parts = applicationParts(owner);
+        if (params.size() != parts.size()) { return reject(s, id, "Wrong type argument count: " + family); }
+        let bound = makeTypeArgs();
+        for (let i = 0; i < params.size(); i++) {
+            bound.put(textOf(t, params.getOr(i, 0), "name"), parts.getOr(i, ""));
+        }
+        layout = RecordLayout(childOf(t, template, "body"), bound);
+    }
     let body = layout.body;
     let node = astNode(t, body);
     for (let i = 0; i < node.count; i++) {
@@ -200,6 +213,99 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     return Candidate((cost + defaults) * 3 + penalty, applyTypes(bound, result), bound);
 }
 
+// Match only bare type variables and nested record applications. Pointer
+// and array fields are checked after inference, as in recordConstructor.
+@private func bindField(s: Scope, id: Int, family: String, bound: TypeArgs, pattern: String, actual: String) -> Bool {
+    if (bound.contains(pattern)) {
+        let previous = bound.getOr(pattern, "");
+        if (previous != "" && previous != actual) {
+            reject(s, id, "Conflicting types for " + family + "." + pattern);
+            return false;
+        }
+        bound.put(pattern, actual);
+        return true;
+    }
+    let nested = applicationName(pattern);
+    if (nested == "" || nested == "Fn") { return true; }
+    let left = applicationParts(pattern);
+    let right = applicationParts(actual);
+    if (nested != applicationName(actual) || left.size() != right.size()) {
+        reject(s, id, "Expected record application: " + nested);
+        return false;
+    }
+    for (let i = 0; i < left.size(); i++) {
+        if (!bindField(s, id, family, bound, left.getOr(i, ""), right.getOr(i, ""))) { return false; }
+    }
+    return true;
+}
+
+@private func constructGeneric(s: Scope, id: Int, family: Int, args: Symbols) -> String {
+    let a = s.analysis;
+    let t = a.tree;
+    let name = declName(t, family);
+    let params = parameters(t, family);
+    let bound = makeTypeArgs();
+    for (let i = 0; i < params.size(); i++) {
+        bound.put(textOf(t, params.getOr(i, 0), "name"), "");
+    }
+    let body = childOf(t, family, "body");
+    let fields = astNode(t, body);
+    let values = makeNodeRefs();
+    let named = false;
+    // Evaluate in source order even when named arguments reorder fields.
+    for (let i = 0; i < args.size(); i++) {
+        let arg = args.getOr(i, 0);
+        let index = i;
+        if (kindOf(t, arg) == "NamedArg") {
+            named = true;
+            let key = textOf(t, arg, "name");
+            index = 0;
+            while (index < fields.count) {
+                let item = astAt(t, body, index);
+                if (declName(t, item.child) == key) { break; }
+                index++;
+            }
+            if (index == fields.count) { return reject(s, arg, "Unknown field: " + key); }
+            arg = childOf(t, arg, "value");
+        } else if (named) { return reject(s, arg, "Positional argument after named argument"); }
+        if (index >= fields.count) { return reject(s, arg, "Too many arguments: " + name); }
+        let item = astAt(t, body, index);
+        let field = item.child;
+        if (values.contains(field)) { return reject(s, arg, "Duplicate argument: " + declName(t, field)); }
+        values.put(field, arg);
+        if (kindOf(t, arg) == "NullLiteral") { continue; }
+        let actual = inferExpr(s, arg);
+        if (!bindField(s, arg, name, bound, annotation(t, field, "type"), actual)) { return ""; }
+    }
+    let parts = makeTypeParts();
+    for (let i = 0; i < params.size(); i++) {
+        let key = textOf(t, params.getOr(i, 0), "name");
+        let ty = bound.getOr(key, "");
+        if (ty == "") { return reject(s, id, "Cannot infer type argument: " + name + "." + key); }
+        parts.push(ty);
+    }
+    let layout = RecordLayout(body, bound);
+    let seen = makeTypeArgs();
+    for (let i = 0; i < fields.count; i++) {
+        let item = astAt(t, body, i);
+        let key = declName(t, item.child);
+        if (seen.contains(key)) { return reject(s, id, "Duplicate field: " + name + "." + key); }
+        seen.put(key, key);
+        let arg = values.getOr(item.child, 0);
+        if (arg == 0) { return reject(s, id, "Missing argument: " + key); }
+        let target = recordField(t, layout, item.child);
+        if (target == "Void") { return reject(s, id, "Void field: " + key); }
+        if (!knownType(s, target)) { return reject(s, item.child, "Unknown type: " + target); }
+        if (kindOf(t, arg) == "NullLiteral") {
+            if (pointerBase(target) == "") { return reject(s, arg, "Argument type mismatch: " + key); }
+            a.types.put(arg, target);
+        }
+        requireType(s, arg, a.types.getOr(arg, ""), target, "Argument type mismatch: " + key);
+    }
+    a.bindings.put(childOf(t, id, "callee"), family);
+    return application(name, parts);
+}
+
 @private func callType(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
     let t = a.tree;
@@ -232,6 +338,9 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         return reject(s, id, "Invalid cast");
     }
     // Resolve visibility before inspecting arguments of an inaccessible function.
+    let family = genericRecord(s, name);
+    if (family < 0) { return reject(s, id, "Ambiguous record template: " + name); }
+    if (family > 0) { return constructGeneric(s, id, family, args); }
     let record = recordFor(s, name);
     let overloads = makeSymbols();
     for (let i = 0; i < a.functions.size(); i++) {
