@@ -275,9 +275,73 @@ int main(void) {
     execute_process(COMMAND "${CC}" -std=c11 -Werror record_caller.c -L. -lrecord "-Wl,-rpath,$ORIGIN" -o record_caller
         WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND "${work}/record_caller" COMMAND_ERROR_IS_FATAL ANY)
-    reject(large_c_record "Unsupported function signature" [=[
+
+    # The last free GP register must remain available for tail when a
+    # two-eightbyte argument spills. hidden also consumes a register for sret.
+    check_program(wide_abi 42 [=[
 struct Triple { let a: Int; let b: Int; let c: Int; }
-@c func pass(p: Triple) -> Triple { return p; }
-func main() -> Int { return 0; }
+struct Quad { let a: Int; let b: Int; let c: Int; let d: Int; }
+struct Large { let left: Triple; let right: Triple; }
+
+@c func rotate(p: Triple, yes: Bool) -> Triple {
+    return if (yes) { Triple(p.c, p.a, p.b) } else { p };
+}
+@c func reverse(q: Quad) -> Quad { return Quad(q.d, q.c, q.b, q.a); }
+@c func big(p: Large, add: Int) -> Large {
+    let copy = p;
+    copy.left.a = copy.left.a + add;
+    copy.right = rotate(p.right, true);
+    return copy;
+}
+@c func spill(a: Int, b: Int, c: Int, d: Int, e: Int, p: Triple, tail: Int) -> Int {
+    return a + b + c + d + e + p.a + p.b + p.c + tail;
+}
+@c func hidden(a: Int, b: Int, c: Int, d: Int, p: Triple, tail: Int) -> Large {
+    return Large(p, Triple(a + b, c + d, tail));
+}
+func main() -> Int {
+    let t = Triple(2, 3, 4);
+    let r = rotate(t, true);
+    let x = hidden(1, 2, 3, 4, t, 7);
+    let y = big(x, 9);
+    let q = reverse(Quad(1, 2, 3, 4));
+    if (r.a != 4 || r.b != 2 || r.c != 3 || q.a != 4 || q.d != 1) { return 1; }
+    if (y.left.a != 11 || x.left.a != 2 || y.right.a != 7 || y.right.b != 3) { return 2; }
+    return spill(1, 2, 3, 4, 5, t, 18);
+}
 ]=])
+    file(WRITE "${work}/wide_caller.c" [=[
+#include <stdbool.h>
+#include <stdint.h>
+typedef struct { int32_t a, b, c; } Triple;
+typedef struct { int32_t a, b, c, d; } Quad;
+typedef struct { Triple left, right; } Large;
+extern Triple rotate(Triple, bool);
+extern Quad reverse(Quad);
+extern Large big(Large, int32_t);
+extern int32_t spill(int32_t, int32_t, int32_t, int32_t, int32_t, Triple, int32_t);
+extern Large hidden(int32_t, int32_t, int32_t, int32_t, Triple, int32_t);
+
+static bool same(Triple t, int a, int b, int c) {
+    return t.a == a && t.b == b && t.c == c;
+}
+
+int main(void) {
+    Triple t = {-8, 17, 101};
+    if (!same(rotate(t, true), 101, -8, 17)) return 1;
+    if (!same(rotate(t, false), -8, 17, 101)) return 2;
+    Quad q = reverse((Quad){1, 2, 3, 4});
+    if (q.a != 4 || q.b != 3 || q.c != 2 || q.d != 1) return 3;
+    Large x = hidden(1, 2, 3, 4, t, -9);
+    if (!same(x.left, -8, 17, 101) || !same(x.right, 3, 7, -9)) return 4;
+    Large y = big(x, 50);
+    if (!same(y.left, 42, 17, 101) || !same(y.right, -9, 3, 7) || x.left.a != -8) return 5;
+    return spill(1, 2, 3, 4, 5, t, 7) != 132;
+}
+]=])
+    execute_process(COMMAND "${CC}" -shared wide_abi.o -o libwide.so
+        WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CC}" -std=c11 -Wall -Werror wide_caller.c -L. -lwide "-Wl,-rpath,$ORIGIN" -o wide_caller
+        WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${work}/wide_caller" COMMAND_ERROR_IS_FATAL ANY)
 endif()
