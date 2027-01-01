@@ -17,7 +17,14 @@ struct Backend {
 
 @private func scalarType(ctx: *Void, kind: String) -> *Void {
     if (kind == "Bool") { return LLVMInt1TypeInContext(ctx); }
-    return LLVMInt32TypeInContext(ctx);
+    let width = tupleWidth(kind);
+    if (width == 0) { return LLVMInt32TypeInContext(ctx); }
+    let fields = new Ref[width];
+    defer delete[] fields;
+    for (let i = 0; i < width; i++) {
+        fields[i].value = scalarType(ctx, tupleElement(kind, i));
+    }
+    return LLVMStructTypeInContext(ctx, &fields[0].value, width, 0);
 }
 
 @private func declareScalar(ctx: *Void, m: *Void, sig: ScalarSignature, name: String) -> *Void {
@@ -39,6 +46,17 @@ struct Backend {
         return LLVMConstInt(scalarType(e.ctx, inst.kind), Int64(inst.left), 0);
     }
     if (op == "phi") { return LLVMBuildPhi(b, scalarType(e.ctx, inst.kind), ""); }
+    if (op == "Pack") {
+        let record = LLVMGetUndef(scalarType(e.ctx, inst.kind));
+        for (let i = 0; i < inst.arguments.size(); i++) {
+            let field = values[inst.arguments.getOr(i, -1)].value;
+            record = LLVMBuildInsertValue(b, record, field, i, "");
+        }
+        return record;
+    }
+    if (op == "Extract") {
+        return LLVMBuildExtractValue(b, values[inst.left].value, inst.right, "");
+    }
     if (op == "DirectCall") {
         let index = signatureIndex(e.signatures, inst.left);
         if (index < 0) { return null; }

@@ -1,8 +1,9 @@
 import compiler.backend;
+import compiler.parser;
+import compiler.implode;
 import compiler.codegen.Scalar;
 import std.fs;
 import compiler.ast.Tree;
-import compiler.grammar;
 import compiler.sema.Model;
 import compiler.sema.Project;
 import compiler.source;
@@ -21,8 +22,9 @@ import std.strings;
         }
         return text;
     }
-    if (inst.op == "DirectCall") {
-        text = " @" + toString(inst.left);
+    if (inst.op == "Extract") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
+    if (inst.op == "DirectCall" || inst.op == "Pack") {
+        if (inst.op == "DirectCall") { text = " @" + toString(inst.left); }
         for (let i = 0; i < inst.arguments.size(); i++) {
             text = text + " %" + toString(inst.arguments.getOr(i, -1));
         }
@@ -54,10 +56,10 @@ import std.strings;
     return 0;
 }
 
-func processSSA(grammar: Grammar, grammarPath: String, path: String, cmd: String, output: String) -> Int {
+func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, output: String) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
-    if (analyzeProject(grammar, grammarPath, path, a, files) != 0) { return 1; }
+    if (analyzeProject(grammar, bindings, path, a, files) != 0) { return 1; }
     let program = scalarProgram();
     let check = lowerSource(a, files, program);
     if (!check.ok) {

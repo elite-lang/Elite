@@ -14,7 +14,14 @@ struct SdfLine {
 }
 specialize SdfLines = std.Vector(SdfLine);
 
+specialize ImportLocations = std.Map(String, Int);
 struct SdfModule {
+    let file: SourceFile;
+    let header: Int;
+    let headerEnd: Int;
+    let startAt: Int;
+    let startEnd: Int;
+    let importAt: ImportLocations;
     let name: String;
     let imports: SdfNames;
     let starts: SdfWords;
@@ -68,6 +75,11 @@ struct SdfModule {
 }
 
 func readSdf(file: SourceFile) -> SdfModule {
+    let importAt = makeImportLocations();
+    let header = 0;
+    let headerEnd = 0;
+    let startEnd = 0;
+    let startAt = 0;
     let imports = makeSdfNames();
     let sorts = makeSdfNames();
     let starts = makeSdfWords();
@@ -91,6 +103,8 @@ func readSdf(file: SourceFile) -> SdfModule {
         let head = words.getOr(i, "");
         if (name == "") {
             if (head != "module" || i + 2 != line.limit) { error = "expected module name"; break; }
+            header = at;
+            headerEnd = line.end;
             name = words.getOr(i + 1, "");
             continue;
         }
@@ -105,10 +119,12 @@ func readSdf(file: SourceFile) -> SdfModule {
         }
         if (i == line.limit) { continue; }
         if (section == "imports" || section == "sorts" || section == "start-symbols") {
+            if (section == "start-symbols") { startAt = at; startEnd = line.end; }
             for (let k = i; k < line.limit; k++) {
                 let item = words.getOr(k, "");
-                if (section == "imports") { imports.add(item); }
-                else if (section == "sorts") { sorts.add(item); }
+                if (section == "imports") {
+                    if (imports.add(item)) { importAt.put(item, at); }
+                } else if (section == "sorts") { sorts.add(item); }
                 else if (!starts.push(item)) { error = "too many starts"; break; }
             }
             if (error != "") { break; }
@@ -130,5 +146,5 @@ func readSdf(file: SourceFile) -> SdfModule {
         if (owner == "") { owner = "<module>"; }
         error = formatLocation(file, locate(file, at)) + " (" + owner + "): " + error;
     }
-    return SdfModule(name, imports, starts, sorts, lines, words, error);
+    return SdfModule(file, header, headerEnd, startAt, startEnd, importAt, name, imports, starts, sorts, lines, words, error);
 }
