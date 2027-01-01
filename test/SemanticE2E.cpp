@@ -722,6 +722,25 @@ TEST_CASE_FIXTURE(SemanticFile, "Eval.ScalarSemantics") {
     CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(returned(mod)).value, 13);
 }
 
+TEST_CASE_FIXTURE(SemanticFile, "Eval.IntegerPower") {
+    auto parser = fixtures::compile(true);
+    auto power = [&](std::string_view source) -> const IR::Module& {
+        return pass.translate(ctx, AST::Program(parser.parse(source)), "power");
+    };
+    auto& mod = power(R"(
+        func f() -> Int {
+            return eval(2 ** 3 ** 2 + 0 ** 0 + Int(Byte(3) ** Byte(6)));
+        }
+    )");
+    CHECK_EQ(dynamic_cast<const IR::IntegerConstant&>(returned(mod)).value, 512 + 1 + 217);
+    try {
+        power("func f() -> Int { return eval(2 ** (-1)); }");
+        CHECK(false);
+    } catch (const std::invalid_argument& error) {
+        CHECK(std::string(error.what()).find("negative integer exponent") != std::string::npos);
+    }
+}
+
 TEST_CASE_FIXTURE(SemanticFile, "Eval.Diagnostics") {
     auto rejects = [&](std::string_view code, std::string_view reason) {
         CHECK(diagnostic(code).find(reason) != std::string::npos);
