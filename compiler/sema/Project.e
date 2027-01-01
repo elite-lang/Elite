@@ -40,16 +40,24 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
 func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis, files: SourceFiles) -> Int {
     let graph = makePackageGraph();
     let order = makeSourceNames();
-    let error = loadPackage(entry, files, graph, order);
+    let error = loadPackage(entry, files, graph, order, true);
     if (error != "") { eprintln(error); return 1; }
     let roots = makeNodeRefs();
+    let trusted = makeAssigned();
     let policy = inferencePolicy();
     let empty = PackageUnit("", 0, makeDependencies());
     for (let i = 0; i < order.size(); i++) {
         let name = order.getOr(i, "");
         let unit = graph.getOr(unitIndex(graph, name), empty);
-        if (unit.fileId < 0) { eprintln("Unsupported binary module: " + name); return 1; }
-        if (unit.fileId == 0) { eprintln("Unsupported embedded module: " + name); return 1; }
+        let embedded = unit.fileId == 0 && startsWith(name, "@std.");
+        if (embedded) {
+            let source = standardSource(name);
+            if (source == "") { eprintln("Missing standard module: " + name); return 1; }
+            let id = addSource(files, indexSource(name, source));
+            unit = PackageUnit(name, id, unit.imports);
+            if (id == 0 || !graph.set(unitIndex(graph, name), unit)) { return 1; }
+        }
+        if (unit.fileId <= 0) { eprintln("Unsupported binary module: " + name); return 1; }
         let file = snapshot(files, unit.fileId);
         // The built-in inference policy uses compile-time Type reflection.
         // Its scalar conversion rules run in the bootstrap type checker.
@@ -64,7 +72,9 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         if (result.error != "") { eprintln(result.error); return 1; }
         a.names.files.put(unit.fileId, name);
         registerUnit(a, result.id);
+        // Only register declarations for trusted modules containing native intrinsics.
         roots.put(unit.fileId, result.id);
+        if (embedded) { trusted.add(unit.fileId); }
     }
     for (let i = 0; i < order.size(); i++) {
         let name = order.getOr(i, "");
@@ -72,16 +82,22 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         let root = roots.getOr(unit.fileId, 0);
         if (root == 0) { continue; }
         let visible = makeAssigned();
+        let qualifiers = makeQualifiers();
         for (let j = 0; j < unit.imports.size(); j++) {
             let dep = unit.imports.getOr(j, Dependency("", "", ""));
             let imported = graph.getOr(unitIndex(graph, dep.unit), empty);
             visible.add(imported.fileId);
+            let members = qualifiers.getOr(dep.qualifier, makeAssigned());
+            members.add(imported.fileId);
+            qualifiers.put(dep.qualifier, members);
             let key = toString(unit.fileId) + ":" + toString(imported.fileId);
             a.names.imports.put(key, dep.qualifier);
         }
         bindRequirements(a, root, unit, graph);
         if (a.issues.size() > 0) { break; }
-        checkUnit(a, root, visible);
+        prepareRecords(a, root, visible, qualifiers);
+        if (a.issues.size() > 0) { break; }
+        if (!trusted.contains(unit.fileId)) { checkUnit(a, root, visible); }
         if (a.issues.size() > 0) { break; }
     }
     if (a.issues.size() == 0) { checkInstances(a); }

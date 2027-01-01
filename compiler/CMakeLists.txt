@@ -13,7 +13,7 @@ file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.e")
 add_custom_command(OUTPUT driver.o BYPRODUCTS driver.ll
     COMMAND "${seed}" --emit-llvm "${CMAKE_CURRENT_SOURCE_DIR}" > driver.ll
     COMMAND "${ELITE_LLC}" -filetype=obj -relocation-model=pic driver.ll -o driver.o
-    DEPENDS ${seed_dependency} ${sources} "${PROJECT_SOURCE_DIR}/library/inference/rules.e"
+    DEPENDS ${seed_dependency} ${sources} "${PROJECT_SOURCE_DIR}/library/compiler/loader.e" "${PROJECT_SOURCE_DIR}/library/inference/rules.e"
     COMMENT "Building the Elite bootstrap driver"
     VERBATIM)
 add_executable(elite_bootstrap driver.o)

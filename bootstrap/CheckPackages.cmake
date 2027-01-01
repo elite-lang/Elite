@@ -45,6 +45,20 @@ compare("${CMAKE_CURRENT_LIST_DIR}/../compiler")
 set(root "${CMAKE_CURRENT_BINARY_DIR}/package graph")
 file(MAKE_DIRECTORY "${root}/app" "${root}/pkg" "${root}/library" "${root}/helper")
 file(WRITE "${root}/.elite-root" "")
+# Stmt.ImportBare permits a missing semicolon only for an unquoted PATH.
+foreach(bare IN ITEMS "import std.io" "import std.io // trailing comment\n" "import std.io // continued\n ;")
+    file(WRITE "${root}/app/main.e" "${bare}")
+    compare("${root}/app")
+endforeach()
+foreach(bad IN ITEMS "import \"std.io\"" "import \"std.io\" extra;")
+    file(WRITE "${root}/app/main.e" "${bad}")
+    execute_process(COMMAND "${DRIVER}" --deps "${root}/app" RESULT_VARIABLE status
+        OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT status STREQUAL "1" OR NOT out STREQUAL "" OR NOT err STREQUAL "app/main.e:1:1: invalid import\n")
+        message(FATAL_ERROR "Expected invalid import for [${bad}], got ${status} [${out}] [${err}]")
+    endif()
+endforeach()
+
 file(WRITE "${root}/app/main.e" "// import ignored;\r\nimport \"pkg\";\nimport std.io;\nfunc main() -> Int { let s = \"import ignored;\"; return 0; }")
 file(WRITE "${root}/pkg/z.e" "import helper;")
 file(WRITE "${root}/pkg/a.e" "import helper; import util;")
@@ -80,3 +94,27 @@ file(WRITE "${root}/src/helper.e" "func chosen() -> Int { return 42; }")
 file(WRITE "${root}/src/helper/wrong.e" "import wrong;")
 file(WRITE "${root}/src/std/io.e" "func custom() -> Int { return 7; }")
 compare("${root}/src/bin" "src/helper.e\nsrc/std/io.e\nsrc/bin/main.e\n")
+
+# Archive-local imports take precedence over equally named source files.
+file(MAKE_DIRECTORY "${root}/publish")
+file(WRITE "${root}/publish/a.e" "import std.math; func twice(x: Int) -> Int { return x+x; }")
+file(WRITE "${root}/publish/b.e" "import a; func f(x: Int) -> Int { return twice(x); }")
+file(WRITE "${root}/a.e" "import wrong;")
+execute_process(COMMAND "${ELITE}" --lib "${root}/publish" -o "${root}/tools.elp"
+    COMMAND_ERROR_IS_FATAL ANY)
+file(WRITE "${root}/app/main.e" "import tools;")
+compare("${root}/app" "@std.math\ntools.elp/a.e\ntools.elp/b.e\napp/main.e\n")
+
+# A corrupted directory must not leak partially decoded units.
+file(APPEND "${root}/tools.elp" "trailing")
+execute_process(COMMAND "${DRIVER}" --deps "${root}/app" RESULT_VARIABLE status
+    OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT status STREQUAL "1" OR NOT out STREQUAL "" OR NOT err MATCHES "invalid binary package")
+    message(FATAL_ERROR "Invalid archive accepted: ${status} [${out}] [${err}]")
+endif()
+
+# A module with both residual syntax and typed IR must appear only once.
+execute_process(COMMAND "${ELITE}" --lib "${CMAKE_CURRENT_LIST_DIR}/../test/fixtures/packages/tools"
+    -o "${root}/macros.elp" COMMAND_ERROR_IS_FATAL ANY)
+file(WRITE "${root}/app/main.e" "import macros;")
+compare("${root}/app" "@std.math\nmacros.elp/macros.e\napp/main.e\n")
