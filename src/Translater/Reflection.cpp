@@ -148,13 +148,15 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             "child", "children", "withChild", "appendChild", "withoutChild", "instantiate", "rewrite",
             "symbolCount", "symbol", "sameTree", "sortedByName"
         };
-        if (op == "readIR" || op == "writeIR" || op == "bindIR" || op == "declareIR" || op == "appendIR") {
+        if (op == "readIR" || op == "writeIR" || op == "bindIR" || op == "declareIR" ||
+            op == "appendIR" || op == "peekIR" || op == "initPartIR") {
             auto base = object(member.object());
             auto frame = base ? std::get_if<CT::FrameRef>(&*base) : nullptr;
             if (!frame) return {};
             chargeIR();
             auto args = call.arguments();
-            if (args.size() != (op == "readIR" || op == "declareIR" || op == "appendIR" ? 1u : 2u))
+            bool unary = op == "readIR" || op == "peekIR" || op == "declareIR" || op == "appendIR";
+            if (args.size() != (unary ? 1u : 2u))
                 throw std::invalid_argument("Wrong argument count for IRFrame." + op);
             auto nodeAt = [&](size_t i) {
                 auto value = evaluate(args.at(i));
@@ -175,6 +177,82 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                 return CT::Node{value};
             }
             auto& slots = (*frame)->slots;
+            if (op == "peekIR" || op == "initPartIR") {
+                auto place = dynamic_cast<const I::PlaceExpr*>(nodeAt(0));
+                if (!place) throw std::invalid_argument("Expected an IR place");
+                auto value = op == "initPartIR" ? valueAt(1) : nullptr;
+                // Computed indices have already been evaluated and flattened by resolveIRPlace.
+                CT::IRFrame::Path path;
+                auto root = place;
+                const I::PlaceExpr* parent = nullptr;
+                uint64_t count = 0;
+                while (true) {
+                    chargeIR();
+                    uint64_t extent;
+                    if (auto item = dynamic_cast<const I::IndexExpr*>(root)) {
+                        auto array = dynamic_cast<const I::ArrayType*>(&item->object.type);
+                        auto index = item->indices.size() == 1 ?
+                            dynamic_cast<const I::IntegerConstant*>(item->indices.front()) : nullptr;
+                        if (!array || !index || uint64_t(index->value) >= array->length)
+                            throw std::invalid_argument("Expected a resolved fixed array index");
+                        extent = array->length;
+                        path.push_back(index->value);
+                        root = &item->object;
+                    } else if (auto field = dynamic_cast<const I::FieldRefExpr*>(root)) {
+                        auto type = dynamic_cast<const I::StructType*>(&field->object.type);
+                        if (!type) throw std::invalid_argument("Expected an IR record");
+                        auto index = irProperty(CT::Node{field}, "fieldIndex");
+                        path.push_back(dynamic_cast<const I::IntegerConstant&>(
+                            *std::get<const I::ValueExpr*>(index)).value);
+                        extent = context.definition(type->symbol).fields.size();
+                        root = &field->object;
+                    } else break;
+                    if (!parent) {
+                        parent = root;
+                        count = extent;
+                    }
+                }
+                auto local = dynamic_cast<const I::LocalRefExpr*>(root);
+                if (!local || !slots.contains(&local->variable))
+                    throw std::invalid_argument("Expected a declared IR local");
+                auto key = &local->variable;
+                if (!parent) {
+                    if (op != "peekIR") throw std::invalid_argument("Expected an aggregate element");
+                    if (auto value = slots.at(key)) return CT::Node{value};
+                    return CT::Node{place};
+                }
+                if (slots.at(key)) throw std::invalid_argument("Expected a partially initialized local");
+                auto index = path.front();
+                std::reverse(path.begin(), path.end());
+                path.pop_back();
+                if (op == "peekIR") {
+                    auto entry = (*frame)->partial.find(key);
+                    if (entry == (*frame)->partial.end()) return CT::Node{place};
+                    const auto& groups = entry->second;
+                    auto group = groups.find(path);
+                    if (group != groups.end()) {
+                        auto part = group->second.find(index);
+                        if (part != group->second.end()) return CT::Node{part->second};
+                    }
+                    return CT::Node{place};
+                }
+                if (!place->writable || &value->type != &place->type)
+                    throw std::invalid_argument("Invalid IR element initialization");
+                auto& groups = (*frame)->partial[key];
+                auto& parts = groups[path];
+                parts[index] = value;
+                if (parts.size() != count) return CT::Node{parent};
+                // Publish a fully populated node only. The caller propagates it one level up.
+                I::Values items;
+                for (auto& [offset, element] : parts) {
+                    chargeIR();
+                    items.push_back(element);
+                }
+                groups.erase(path);
+                if (parent->type.kind == I::TypeKind::Array)
+                    return CT::Node{&context.create<I::ArrayExpr>(origin, parent->type, std::move(items))};
+                return CT::Node{&context.create<I::ConstructExpr>(origin, parent->type, std::move(items))};
+            }
             const I::VariableSymbol* key = nullptr;
             if (op == "bindIR") {
                 auto index = indexOf(args.front());
@@ -189,6 +267,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                     if (!decl || decl->initializer)
                         throw std::invalid_argument("Expected an uninitialized IR declaration");
                     // Re-entering a loop body starts a fresh lifetime for this slot.
+                    (*frame)->partial.erase(&decl->variable);
                     slots[&decl->variable] = nullptr;
                     return CT::Node{decl};
                 }
@@ -213,6 +292,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             // The Elite evaluator selects supported scalar families. Slots enforce exact IR types.
             if (!value || &value->type != &key->type)
                 throw std::invalid_argument("Expected a value matching the IR variable type");
+            (*frame)->partial.erase(key);
             slots[key] = value;
             return CT::Node{value};
         }

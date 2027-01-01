@@ -206,24 +206,38 @@ func resolveIRPlace(p: IRNode, env: IRFrame) -> IRNode {
     return p;
 }
 
-func loadIRPlace(p: IRNode, env: IRFrame) -> IRNode {
+// A place returned by peekIR denotes a hole, never a value. Only the
+// requested subobject has to be initialized when traversing a partial root.
+func peekIRPlace(p: IRNode, env: IRFrame) -> IRNode {
     if (p.kind == "MaterializeExpr") { return p.storedValue; }
-    if (p.kind == "FieldRefExpr") {
-        let record = loadIRPlace(p.object, env);
-        return record.element(p.fieldIndex);
-    }
-    if (p.kind == "IndexExpr") {
-        let array = loadIRPlace(p.object, env);
-        return array.element(p.index(0).value);
+    if (p.kind == "LocalRefExpr") { return env.peekIR(p); }
+    if (p.kind == "FieldRefExpr" || p.kind == "IndexExpr") {
+        let parent = peekIRPlace(p.object, env);
+        if (parent.isPlace) { return env.peekIR(p); }
+        if (p.kind == "FieldRefExpr") { return parent.element(p.fieldIndex); }
+        return parent.element(p.index(0).value);
     }
     return env.readIR(p);
+}
+
+func loadIRPlace(p: IRNode, env: IRFrame) -> IRNode {
+    let value = peekIRPlace(p, env);
+    if (value.isPlace) { return syntaxError("Uninitialized IR read"); }
+    return value;
 }
 
 // Rebuild only the ancestors of the updated element, using the current root.
 func storeIRPlace(p: IRNode, value: IRNode, env: IRFrame) -> IRNode {
     if (!p.writable) { return syntaxError("Cannot write a read-only IR place"); }
     if (p.kind == "FieldRefExpr" || p.kind == "IndexExpr") {
-        let parent = loadIRPlace(p.object, env);
+        let parent = peekIRPlace(p.object, env);
+        if (parent.isPlace) {
+            let updated = env.initPartIR(p, value);
+            if (!updated.isPlace) {
+                let stored = storeIRPlace(p.object, updated, env);
+            }
+            return value;
+        }
         let index = 0;
         if (p.kind == "FieldRefExpr") { index = p.fieldIndex; }
         else { index = p.index(0).value; }

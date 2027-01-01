@@ -684,7 +684,30 @@ func main() -> Int {
 }
 ]=])
 file(WRITE "${work}/client/fold_matrix.e" "${matrix_case}")
-foreach(case aggregate path matrix)
+configure_file("${root}/examples/compiler/fold_partial.e" "${work}/client/fold_partial.e" COPYONLY)
+# Replay the declaration to simulate loop re-entry. Only slot 1 is initialized this time.
+file(WRITE "${work}/client/fold_missing.e" [=[import compiler.ir;
+func sample() -> Int {
+    let a: [Int; 2];
+    a[0] = 1;
+    a[1] = 2;
+    return a[0];
+}
+func main() -> Int {
+    let body = irBody(irFunction(irOf(sample)));
+    let env = body.newFrame;
+    let decl = execIRStmt(body[0], env);
+    let first = execIRStmt(body[1], env);
+    let reset = execIRStmt(body[0], env);
+    let second = execIRStmt(body[2], env);
+    return evalIRValue(irReturnValue(body[3]), env).value;
+}
+]=])
+elite(1 --check client/fold_missing.e)
+if(NOT log MATCHES "Uninitialized IR read")
+    message(FATAL_ERROR "Expected a fresh partial array after redeclaration: ${log}")
+endif()
+foreach(case aggregate partial path matrix)
     elite(0 --emit-ir client/fold_${case}.e)
     if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRValue#")
         message(FATAL_ERROR "Expected folded aggregate result for ${case}: ${log}")

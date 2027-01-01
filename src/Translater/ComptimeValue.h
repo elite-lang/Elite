@@ -24,6 +24,11 @@ struct IRFrame {
     const IR::FunctionDecl* function;
     // Values are immutable arena nodes. Copies share nodes until a path is rebuilt.
     std::map<const IR::VariableSymbol*, const IR::ValueExpr*> slots;
+    // Incomplete aggregates never become IR expressions. Each entry holds
+    // only initialized children of one parent, keyed by its resolved path.
+    using Path = std::vector<size_t>;
+    using Parts = std::map<size_t, const IR::ValueExpr*>;
+    std::map<const IR::VariableSymbol*, std::map<Path, Parts>> partial;
     IR::Values elements; // Temporary frame for left-to-right aggregate construction.
 };
 using FrameRef = std::shared_ptr<IRFrame>;
