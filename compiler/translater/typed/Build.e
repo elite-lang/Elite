@@ -249,7 +249,7 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         if (arg == 0) {
             let param = params.getOr(i, IRField(0, "", 0));
             let key = "defaultValue";
-            if (op == "construct") { key = "initializer"; }
+            if (op == "construct" || op == "NewExpr") { key = "initializer"; }
             let fallback = childOf(t, param.decl, key);
             if (fallback == 0) { return fail(b, id, "Typed IR requires all arguments"); }
             arg = callOperand(b, fallback, param.ty);
@@ -709,12 +709,20 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         return emit(b, id, "addressOf", ptr, 0, args, root);
     }
     if (kind == "NewExpr" || kind == "NewRows") {
+        let ty = resolveType(b.m, a, id, a.types.getOr(id, ""));
+        let pointer = typeAt(b.m, ty);
+        if (kind == "NewExpr" && pointer.kind == "ptr") {
+            let element = typeAt(b.m, pointer.element);
+            if (element.kind == "record") {
+                return directCall(b, id, "NewExpr", ty, element.decl, element.fields);
+            }
+        }
         let node = astNode(t, id);
         for (let i = 0; i < node.count; i++) {
             let item = astAt(t, id, i);
             if (item.field != "type") { args.push(expression(b, item.child)); }
         }
-        return emit(b, id, kind, resolveType(b.m, a, id, a.types.getOr(id, "")), 0, args);
+        return emit(b, id, kind, ty, 0, args);
     }
     if (kind == "AssignExpr" || kind == "PostfixExpr") { return update(b, id, kind == "PostfixExpr"); }
     if (kind == "MemberExpr" || kind == "IndexExpr" || kind == "Identifier" ||
@@ -914,7 +922,19 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     }
     if (kind == "MatchStmt") { return matchValue(b, fn, id, true); }
     if (kindOf(t, action) == "DeleteStmt") {
-        let decl = b.a.bindings.getOr(childOf(t, action, "target"), 0);
+        let target = childOf(t, action, "target");
+        let pointer = typeAt(b.m, resolveType(b.m, b.a, target, b.a.types.getOr(target, "")));
+        let element = typeAt(b.m, pointer.element);
+        if (pointer.kind == "ptr" && element.kind != "union") {
+            args.push(expression(b, target));
+            let freed = emit(b, action, "free", resolveType(b.m, b.a, action, "Void"), 0, args);
+            let cleanup = makeIRIds();
+            cleanup.push(freed);
+            let op = "discard";
+            if (kind == "DeferStmt") { op = "defer"; }
+            return emit(b, id, op, resolveType(b.m, b.a, id, "Void"), 0, cleanup);
+        }
+        let decl = b.a.bindings.getOr(target, 0);
         if (kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") { return fail(b, id, "Expected local union allocation"); }
         return emit(b, id, "block", resolveType(b.m, b.a, id, "Void"), 0, args);
     }
@@ -1028,7 +1048,7 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
         let body = childOf(a.tree, fn.decl, "body");
         if (body == 0) {
             let result = typeAt(m, fn.result);
-            if (fn.name == "main" || (!cScalar(result.name) && !cSignature(result.name)) ||
+            if (fn.name == "main" || (result.name != "Void" && !cAbi(result.name) && !cSignature(result.name)) ||
                 (hasModifier(a.tree, fn.decl, "$variadic") && fn.params.size() == 0)) {
                 report(a, fn.decl, "Unsupported C function declaration");
                 return false;
@@ -1036,10 +1056,14 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
             for (let j = 0; j < fn.params.size(); j++) {
                 let param = fn.params.getOr(j, IRField(0, "", 0));
                 let ty = typeAt(m, param.ty);
-                if (!cScalar(ty.name) && !cSignature(ty.name)) {
+                if (!cAbi(ty.name) && !cSignature(ty.name)) {
                     report(a, param.decl, "Unsupported C parameter type");
                     return false;
                 }
+            }
+            if (result.name != "Void" && !cAbi(result.name) && !cSignature(result.name)) {
+                report(a, fn.decl, "Unsupported C function declaration");
+                return false;
             }
             continue;
         }

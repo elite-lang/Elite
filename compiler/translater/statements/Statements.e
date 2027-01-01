@@ -1,3 +1,4 @@
+import compiler.translater.declarations.Lifecycle;
 import compiler.translater.declarations.Objects;
 import compiler.translater.declarations.Layout;
 import compiler.translater.declarations.Reflection;
@@ -240,8 +241,10 @@ import std.strings;
         let target = childOf(t, id, "target");
         let ty = inferExpr(s, target);
         let decl = s.analysis.bindings.getOr(target, 0);
-        if (kindOf(t, recordFor(s, pointerBase(ty))) != "UnionDecl" &&
-            (pointerBase(ty) == "" || kindOf(t, childOf(t, decl, "initializer")) != "NewExpr")) {
+        if (pointerBase(ty) == "") {
+            reject(s, target, "Expected local allocation");
+        } else if (kindOf(t, recordFor(s, pointerBase(ty))) == "UnionDecl" &&
+            kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") {
             reject(s, target, "Expected local allocation");
         }
         if (kindOf(t, target) == "Identifier") { s.assigned.erase(s.analysis.bindings.getOr(target, 0)); }
@@ -635,6 +638,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
             let script = Scope(a, s.unit, visible, globals, ready, "Int", inference, true, loopPaths(false), s.arguments, s.hints);
             statement(script, id, 0);
         }
+        if (kind == "LifecycleDecl") { declareLifecycle(a, id); }
         if (kind == "EnumDecl") { checkEnum(s, id); }
         if (kind == "UnionDecl") {
             checkRecord(s, id);
@@ -660,6 +664,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
             resolveAnnotations(moduleScope, item.child);
             a.types.put(item.child, annotation(t, item.child, "result"));
             resolveSignature(signatureScope, item.child);
+            bindLifecycle(a, item.child);
         }
         if (a.issues.size() > 0) { return; }
     }
@@ -688,7 +693,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
             }
         }
         else if (kind == "NamespaceDecl") { checkUnit(a, childOf(t, id, "body"), visible, inference); }
-        else if (kind != "EnumDecl" && kind != "UnionDecl" && kind != "StructDecl" && kind != "GenericStructDecl" && kind != "RecordSpecialization" && kind != "ConstDecl" && kind != "VarDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
+        else if (kind != "EnumDecl" && kind != "UnionDecl" && kind != "StructDecl" && kind != "GenericStructDecl" && kind != "RecordSpecialization" && kind != "ConstDecl" && kind != "VarDecl" && kind != "LifecycleDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
         if (a.issues.size() > 0) { return; }
     }
 }

@@ -31,6 +31,8 @@ def main():
     embed(ROOT / "library/variant/src/rules.e", ROOT / "compiler/translater/VariantRules.e", "variantRules", options.check)
     embed(ROOT / "library/oo.sdf3", ROOT / "compiler/parser/grammar/Objects.e", "objectGrammar", options.check)
     embed(ROOT / "library/oo/views.e", ROOT / "compiler/translater/ObjectViews.e", "objectViewPolicy", options.check)
+    embed(ROOT / "library/result.sdf3", ROOT / "compiler/parser/grammar/Result.e", "resultGrammar", options.check)
+    embed(ROOT / "library/result/src/rules.e", ROOT / "compiler/translater/ResultRules.e", "resultRules", options.check)
     embed(POLICY, ROOT / "compiler/typesystem/inference/Policy.e", "inferencePolicy", options.check)
 
 

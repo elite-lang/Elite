@@ -256,7 +256,7 @@ func addressType(ty: String) -> Bool {
                 if (param == "..." && inst.op == "DirectCall" && i + 1 == sig.parameters.size()) {
                     for (let j = i; j < inst.arguments.size(); j++) {
                         let ty = types.getOr(inst.arguments.getOr(j, -1), "");
-                        if (!cScalar(ty) && !cSignature(ty) && ty != "Float") { return "invalid C variadic argument"; }
+                        if (!cAbi(ty) && !cSignature(ty) && ty != "Float") { return "invalid C variadic argument"; }
                         expected.push(ty);
                     }
                 } else { expected.push(param); }
@@ -309,6 +309,16 @@ func addressType(ty: String) -> Bool {
     }
     if (inst.op == "Alloca") {
         if (!addressType(inst.kind) || inst.left != -1 || inst.right != 0) { return "invalid allocation"; }
+        return "";
+    }
+    if (inst.op == "HeapAlloc") {
+        if (!addressType(inst.kind) || inst.right != -1 || types.getOr(inst.left, "") != "Int" ||
+            !available(blocks, code, inst.left, inst.block, id)) { return "invalid heap allocation"; }
+        return "";
+    }
+    if (inst.op == "HeapFree") {
+        if (inst.kind != "Void" || inst.right != -1 || !addressType(types.getOr(inst.left, "")) ||
+            !available(blocks, code, inst.left, inst.block, id)) { return "invalid heap free"; }
         return "";
     }
     if (inst.op == "FieldGEP" || inst.op == "Load" || inst.op == "Store" ||
@@ -523,7 +533,8 @@ func verifySSAStructure(blocks: FlowBlocks, code: Instructions, result: String, 
         } else { started.add(inst.block); }
         let aggregate = (inst.op == "Pack" || inst.op == "DirectCall") && tupleWidth(inst.kind) > 0;
         let array = (inst.op == "Strings" || inst.op == "phi") && stringCount(inst.kind) > 0;
-        let voidCall = (inst.op == "DirectCall" || inst.op == "IndirectCall") && inst.kind == "Void";
+        let voidCall = ((inst.op == "DirectCall" || inst.op == "IndirectCall") && inst.kind == "Void") ||
+            (inst.op == "HeapFree" && inst.kind == "Void");
         if ((!flowValueType(inst.kind) && !(inst.kind == "Float" && (inst.op == "double" || startsWith(inst.op, "Float"))) && !aggregate && !array && !voidCall && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
             !types.push(inst.kind)) {
             return invalidFlow(inst.block, i, "invalid value type");

@@ -84,25 +84,54 @@ func callValue(block: Int, kind: String, target: Int, args: CallArguments) -> In
     return Instruction(block, "DirectCall", kind, target, -1, makePhiInputs(), args);
 }
 
+@private func tupleLeafEnd(kind: String, start: Int) -> Int {
+    if (start >= len(kind)) { return start; }
+    if (kind[start:start + 1] != "{") { return start + 1; }
+    let i = start + 1;
+    while (i < len(kind) && kind[i:i + 1] != "}") { i++; }
+    if (i >= len(kind)) { return start; }
+    return i + 1;
+}
+
 // Only call results cross SSA boundaries as tuples. B6 checks nominal
 // identity. The internal ABI records flattened Int/Int64/Bool/String leaves in order.
+// Pointer leaves use braces so a record address keeps its full layout.
 func tupleElement(kind: String, index: Int) -> String {
-    if (index < 0 || index >= len(kind) - 6 || kind[0:6] != "Tuple:") { return ""; }
-    let tag = kind[index + 6:index + 7];
-    if (tag == "I") { return "Int"; }
-    if (tag == "P") { return "Array"; }
-    if (tag == "B") { return "Bool"; }
-    if (tag == "L") { return "Int64"; }
-    if (tag == "S") { return "String"; }
+    if (index < 0 || len(kind) < 6 || kind[0:6] != "Tuple:") { return ""; }
+    let pos = 6;
+    let i = 0;
+    while (pos < len(kind)) {
+        let end = tupleLeafEnd(kind, pos);
+        if (end <= pos) { return ""; }
+        if (i == index) {
+            if (kind[pos:pos + 1] == "{") { return kind[pos + 1:end - 1]; }
+            let tag = kind[pos:end];
+            if (tag == "I") { return "Int"; }
+            if (tag == "P") { return "Array"; }
+            if (tag == "B") { return "Bool"; }
+            if (tag == "L") { return "Int64"; }
+            if (tag == "S") { return "String"; }
+            return "";
+        }
+        i++;
+        pos = end;
+    }
     return "";
 }
 
 func tupleWidth(kind: String) -> Int {
-    let width = len(kind) - 6;
-    if (width <= 0 || width > 1024) { return 0; }
-    for (let i = 0; i < width; i++) {
-        if (tupleElement(kind, i) == "") { return 0; }
+    if (len(kind) < 6 || kind[0:6] != "Tuple:") { return 0; }
+    let width = 0;
+    let pos = 6;
+    while (pos < len(kind)) {
+        if (tupleElement(kind, width) == "") { return 0; }
+        let end = tupleLeafEnd(kind, pos);
+        if (end <= pos) { return 0; }
+        width++;
+        pos = end;
+        if (width > 1024) { return 0; }
     }
+    if (width <= 0) { return 0; }
     return width;
 }
 

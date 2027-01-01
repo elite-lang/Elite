@@ -367,7 +367,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         while (targets.size() < args.size()) {
             let arg = args.getOr(targets.size(), 0);
             let ty = a.types.getOr(arg, "");
-            if (!cScalar(ty) && !cSignature(ty) && kindOf(t, arg) != "FloatLiteral") { return bad; }
+            if (!cAbi(ty) && !cSignature(ty) && kindOf(t, arg) != "FloatLiteral") { return bad; }
             targets.push(ty);
         }
     }
@@ -1490,21 +1490,26 @@ func typeOperand(s: Scope, id: Int) -> String {
             return reject(s, target, "Managed reassignment requires owned local storage");
         }
         let base = projection;
+        let throughPointer = false;
         while (kindOf(t, base) == "MemberExpr") {
             let member = childOf(t, base, "member");
             let field = a.bindings.getOr(member, 0);
-            if (field == 0 || kindOf(t, childOf(t, field, "type")) == "ConstType") {
+            if (field == 0) { return reject(s, member, "Invalid field assignment"); }
+            if (kindOf(t, childOf(t, field, "type")) == "ConstType" && base == projection) {
                 return reject(s, member, "Invalid field assignment");
             }
-            base = childOf(t, base, "object");
+            let object = childOf(t, base, "object");
+            if (pointerBase(a.types.getOr(object, "")) != "") { throughPointer = true; }
+            base = object;
         }
         let owner = a.bindings.getOr(base, 0);
         let baseType = a.types.getOr(base, "");
+        if (pointerBase(baseType) != "") { throughPointer = true; }
         if (pointerBase(baseType) == "" && kindOf(t, owner) == "VarDecl" &&
             kindOf(t, childOf(t, owner, "type")) == "ConstType") {
             return reject(s, base, "Invalid assignment");
         }
-        if (startsWith(baseType, "*const ") || (pointerBase(baseType) == "" &&
+        if (startsWith(baseType, "*const ") || (!throughPointer && pointerBase(baseType) == "" &&
             (kindOf(t, base) != "Identifier" || (kindOf(t, owner) != "VarDecl" && kindOf(t, owner) != "OOClassDecl")))) {
             return reject(s, base, "Field assignment requires a mutable local");
         }
@@ -1610,7 +1615,7 @@ func typeOperand(s: Scope, id: Int) -> String {
             let init = childOf(t, id, "arguments");
             let extra = astGet(t, id, "arguments", 1);
             let record = recordFor(s, ty);
-            if (record != 0 && (kindOf(t, init) == "NamedArg" || init == 0 || extra.child != 0)) {
+            if (record != 0) {
                 let args = makeSymbols();
                 let node = astNode(t, id);
                 for (let i = 0; i < node.count; i++) {

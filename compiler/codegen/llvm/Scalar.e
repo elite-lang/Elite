@@ -172,6 +172,12 @@ func scalarFunctionPointer(kind: String) -> Bool {
     if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool" || inst.op == "string" || inst.op == "int64" || inst.op == "null") { return true; }
     let result = "%v" + toString(id);
     if (inst.op == "Alloca") { return true; }
+    if (inst.op == "HeapAlloc") {
+        return out.append("  " + result + " = call ptr @elite.HeapAlloc(i32 " + value(f, inst.left) + ")\n");
+    }
+    if (inst.op == "HeapFree") {
+        return out.append("  call void @elite.HeapFree(ptr " + value(f, inst.left) + ")\n");
+    }
     if (inst.op == "ArrayAddress") {
         return out.append("  " + result + " = getelementptr i32, " + typed(f, inst.left) + ", " + typed(f, inst.right) + "\n");
     }
@@ -473,6 +479,7 @@ func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
     let environments = false;
     let sliceUsed = false;
     let indexUsed = false;
+    let heapUsed = false;
     let empty = ScalarSignature(-1, "", makeSlotTypes());
     for (let i = 0; i < program.bodies.size(); i++) {
         let sig = program.signatures.getOr(i, empty);
@@ -489,6 +496,7 @@ func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
             }
             if (item.op == "Slice") { sliceUsed = true; }
             if (item.op == "Index" || item.op == "ByteAt") { indexUsed = true; }
+            if (item.op == "HeapAlloc" || item.op == "HeapFree") { heapUsed = true; }
         }
         let external = program.externals.getOr(i, "");
         if (external != "") {
@@ -499,7 +507,15 @@ func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
             if (!out.append("declare " + llvmType(sig.result) + " @" + external + cParameters(sig) + "\n")) { return ""; }
         } else if (!functionIR(out, f, sig, entry, program)) { return ""; }
     }
-    if ((environments || trapUsed || sliceUsed || indexUsed) && !usesArrays(program) && !out.append("declare void @llvm.trap()\n")) { return ""; }
+    if (heapUsed) {
+        if (!usesArrays(program) && !out.append("declare ptr @calloc(i64, i64)\ndeclare void @free(ptr)\ndeclare void @llvm.trap()\n")) { return ""; }
+        if (!out.append("define internal ptr @elite.HeapAlloc(i32 %n) {\n" +
+            "  %bytes = zext i32 %n to i64\n  %p = call ptr @calloc(i64 1, i64 %bytes)\n" +
+            "  %ok = icmp ne ptr %p, null\n  br i1 %ok, label %ready, label %bad\n" +
+            "bad:\n  call void @llvm.trap()\n  unreachable\nready:\n  ret ptr %p\n}\n" +
+            "define internal void @elite.HeapFree(ptr %p) {\n  call void @free(ptr %p)\n  ret void\n}\n")) { return ""; }
+    }
+    if ((environments || trapUsed || sliceUsed || indexUsed) && !usesArrays(program) && !heapUsed && !out.append("declare void @llvm.trap()\n")) { return ""; }
     if (indexUsed && !out.append("define internal void @elite.bounds(i32 %i, i32 %n) {\n" +
         "  %ok = icmp ult i32 %i, %n\n  br i1 %ok, label %valid, label %bad\n" +
         "bad:\n  call void @llvm.trap()\n  unreachable\nvalid:\n  ret void\n}\n")) { return ""; }

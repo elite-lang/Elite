@@ -71,6 +71,18 @@ struct State { let locals: Registers; let stack: FlowQueue; }
 }
 
 @private func emitEvent(f: ScalarFlow, s: State, block: Int, e: Event) -> Bool {
+    if (startsWith(e.op, "heap*")) {
+        let bytes = popValue(s);
+        if (bytes < 0) { return false; }
+        let ty = e.op[4:len(e.op)];
+        let ref = emitValue(f, binaryValue(block, "HeapAlloc", ty, bytes, -1), e.at);
+        return ref >= 0 && s.stack.push(ref);
+    }
+    if (e.op == "HeapFree") {
+        let ptr = popValue(s);
+        if (ptr < 0) { return false; }
+        return emitValue(f, binaryValue(block, "HeapFree", "Void", ptr, -1), e.at) >= 0;
+    }
     if (startsWith(e.op, "alloc*") || startsWith(e.op, "field*")) {
         let op = "Alloca";
         let base = -1;

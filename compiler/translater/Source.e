@@ -1,3 +1,4 @@
+import compiler.translater.declarations.Lifecycle;
 import compiler.translater.declarations.Layout;
 import compiler.typesystem.types.Types;
 import compiler.translater.typed.Build;
@@ -36,6 +37,8 @@ struct Projection {
     let literals: SlotTypes;
     let ids: FieldSlots;
     let payloads: Payloads;
+    let owners: Symbols;
+    let moved: Assigned;
 }
 
 @private func emit(p: Projection, id: Int, op: String, arg: Int = 0, high: Int = 0) -> Void {
@@ -202,17 +205,20 @@ struct Projection {
 
 @private func storage(p: Projection, id: Int, ty: String, known: Int = 0) -> String {
     let a = p.model;
-    if (startsWith(ty, "Fn(")) {
+    if (startsWith(ty, "Fn(") || startsWith(ty, "CFn(")) {
         let parts = fnParts(ty);
         let lowered = makeTypeParts();
+        let family = "Fn";
+        if (startsWith(ty, "CFn(")) { family = "CFn"; }
         for (let i = 0; i < parts.size(); i++) {
             let part = parts.getOr(i, "");
-            if (i + 1 < parts.size() && pointerBase(part) != "") {
-                part = "*" + layout(p, id, pointerBase(part));
+            if (pointerBase(part) != "") {
+                if (pointerBase(part) == "Void") { part = "*P"; }
+                else { part = "*" + layout(p, id, pointerBase(part)); }
             }
             lowered.push(part);
         }
-        return appliedName(lowered, "Fn");
+        return appliedName(lowered, family);
     }
     if (ty == "Int" || ty == "Bool" || startsWith(ty, "#")) { return ty; }
     if (numericWidth(ty) > 0 && numericWidth(ty) <= 32) { return "Int"; }
@@ -360,8 +366,15 @@ union DoubleBits { real: Float; raw: Int64; }
         return memoryTransfer(p, id, slot, ty, op);
     }
     if (pointerBase(ty) != "") {
-        if (depth != 0 && (op == "param" || op == "layout")) { report(a, id, "Pointer fields cannot escape into records"); return 0; }
-        if (op == "param") { emit(p, id, "param*" + layout(p, id, pointerBase(ty)), slot); }
+        if (op == "param") {
+            let tag = "P";
+            if (pointerBase(ty) != "Void") { tag = layout(p, id, pointerBase(ty)); }
+            emit(p, id, "param*" + tag, slot);
+        } else if (op == "layout") {
+            let leaf = "*P";
+            if (pointerBase(ty) != "Void") { leaf = "*" + layout(p, id, pointerBase(ty)); }
+            if (!p.layout.append("{" + leaf + "}")) { report(a, id, "Cannot allocate result layout"); }
+        }
         else if (op != "width") { emit(p, id, op, slot); }
         return 1;
     }
@@ -436,7 +449,10 @@ union DoubleBits { real: Float; raw: Int64; }
 @private func resultKind(p: Projection, id: Int, sourceType: String) -> String {
     if (sourceType == "Void") { return "Void"; }
     let ty = storage(p, id, sourceType);
-    if (pointerBase(ty) != "") { return "*" + layout(p, id, pointerBase(ty)); }
+    if (pointerBase(ty) != "") {
+        if (pointerBase(ty) == "Void") { return "*P"; }
+        return "*" + layout(p, id, pointerBase(ty));
+    }
     if (heapArray(ty)) { return "Array"; }
     if (flowValueType(ty)) { return ty; }
     p.layout.clear();
@@ -815,6 +831,32 @@ struct ArrayAccess {
     for (let i = used; i < width; i++) { emit(p, id, "int", 0); }
 }
 
+@private func allocateObject(p: Projection, v: Value) -> Void {
+    let id = v.source;
+    let ty = typeAt(p.module, v.ty);
+    let element = typeAt(p.module, ty.element);
+    let shape = resultKind(p, id, ty.name);
+    if (shape == "" || p.model.issues.size() != 0) { return; }
+    let bytes = 4 * (len(shape) - 1);
+    if (shape == "*P") { bytes = 8; }
+    emit(p, id, "int", bytes);
+    emit(p, id, "heap" + shape);
+    emit(p, id, "write", id);
+    p.memory.put(toString(id), 1);
+    if (element.kind == "record") {
+        for (let i = 0; i < v.operands.size(); i++) { expression(p, v.operands.getOr(i, 0)); }
+        transfer(p, id, id, element.name, "write", 0, ty.element);
+    } else {
+        if (v.operands.size() == 0) {
+            if (element.name == "Bool") { emit(p, id, "bool", 0); }
+            else if (element.name == "Int64") { emit(p, id, "int64", 0); }
+            else { emit(p, id, "int", 0); }
+        } else { expression(p, v.operands.getOr(0, 0)); }
+        memoryTransfer(p, id, id, element.name, "write");
+    }
+    emit(p, id, "read", id);
+}
+
 @private func allocateArray(p: Projection, v: Value) -> Void {
     let id = v.source;
     let ty = p.model.types.getOr(id, "");
@@ -1108,8 +1150,10 @@ struct ArrayPlace {
     let args = v.operands;
     let first = args.getOr(0, 0);
     let second = args.getOr(1, 0);
-    if (op == "NewExpr" || op == "NewRows") { allocateArray(p, v); return; }
+    if (op == "NewRows" || (op == "NewExpr" && heapArray(ty))) { allocateArray(p, v); return; }
+    if (op == "NewExpr") { allocateObject(p, v); return; }
     if (op == "freeArray") { expression(p, first); emit(p, id, "ArrayFree"); return; }
+    if (op == "free") { expression(p, first); emit(p, id, "HeapFree"); return; }
     if (op == "emptyArray") {
         for (let i = 0; i < info.extent; i++) {
             if (arrayElement(ty) == "Bool") { emit(p, id, "bool", 0); }
@@ -1258,6 +1302,12 @@ struct ArrayPlace {
         }
         if (op == "postStore") { transfer(p, id, dest, ty, "read", 0, v.ty); }
         expression(p, first, v.place, dest);
+        if (op == "store" && managedDeep(p, ty) && loc.kind == "local") {
+            let incoming = valueAt(p.module, first);
+            if (incoming.op == "load") { retainLocal(p, id, dest, ty); }
+            transfer(p, id, dest, ty, "read");
+            dropValue(p, id, ty);
+        }
         transfer(p, id, dest, ty, "write", 0, v.ty);
         if (op == "store") { transfer(p, id, dest, ty, "read", 0, v.ty); }
         return;
@@ -1325,6 +1375,10 @@ struct ArrayPlace {
                     let item = valueAt(p.module, arg);
                     let typeInfo = typeAt(p.module, item.ty);
                     if (item.op == "double") { arity++; continue; }
+                    if (item.op == "load" && managedType(a, typeInfo.name)) {
+                        let loc = placeAt(p.module, item.place);
+                        if (loc.kind == "local") { retainLocal(p, id, loc.decl, typeInfo.name); }
+                    }
                     arity += transfer(p, item.source, item.source, typeInfo.name, "width", 0, item.ty);
                 }
             }
@@ -1471,7 +1525,130 @@ struct ArrayPlace {
     let ty = typeAt(p.module, v.ty);
     expression(p, key);
     if (ty.name == "Void") { return; }
+    if (managedDeep(p, ty.name) && v.op != "load") {
+        dropValue(p, v.source, ty.name);
+        return;
+    }
     transfer(p, v.source, v.source, ty.name, "discard", 0, v.ty);
+}
+
+@private func lifeHandlerParam(a: Analysis, fn: Int) -> Bool {
+    let t = a.tree;
+    let node = astNode(t, fn);
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, fn, i);
+        if (item.field == "modifiers" && lifeEvent(a, textOf(t, item.child, "name")) != "") { return true; }
+    }
+    return false;
+}
+
+@private func lifeSerial(p: Projection) -> Int {
+    let n = p.ids.getOr("#life", 0) + 1;
+    p.ids.put("#life", n);
+    return n;
+}
+
+@private func notifyLife(p: Projection, id: Int, ty: String, event: String) -> Void {
+    let a = p.model;
+    let list = lifePriorities(a, ty, event);
+    let parts = splitPriorities(list);
+    let arity = transfer(p, id, id, ty, "width");
+    let handlers = 0;
+    for (let i = 0; i < parts.size(); i++) {
+        let parsed = parseInt(parts.getOr(i, "0"));
+        if (!parsed.ok) { continue; }
+        if (lifeHandler(a, ty, event, parsed.value) != 0) { handlers++; }
+    }
+    if (handlers == 0) {
+        for (let i = 0; i < arity; i++) { emit(p, id, "discard"); }
+        return;
+    }
+    let serial = lifeSerial(p);
+    for (let i = 0; i < arity; i++) {
+        emit(p, id, "write", fieldSlot(p, serial, -40000 - (arity - 1 - i)));
+    }
+    for (let i = 0; i < parts.size(); i++) {
+        let parsed = parseInt(parts.getOr(i, "0"));
+        if (!parsed.ok) { continue; }
+        let handler = lifeHandler(a, ty, event, parsed.value);
+        if (handler == 0) { continue; }
+        for (let j = 0; j < arity; j++) { emit(p, id, "read", fieldSlot(p, serial, -40000 - j)); }
+        emit(p, id, "arity", arity);
+        emit(p, id, "callVoid", handler);
+    }
+}
+
+@private func dropValue(p: Projection, id: Int, ty: String) -> Void {
+    let a = p.model;
+    if (!managedDeep(p, ty)) { return; }
+    let arity = transfer(p, id, id, ty, "width");
+    let serial = lifeSerial(p);
+    for (let i = 0; i < arity; i++) {
+        emit(p, id, "write", fieldSlot(p, serial, -41000 - (arity - 1 - i)));
+    }
+    for (let i = 0; i < arity; i++) { emit(p, id, "read", fieldSlot(p, serial, -41000 - i)); }
+    notifyLife(p, id, ty, "onScopeExit");
+    let record = recordInfo(p, id, ty, 0);
+    if (a.issues.size() != 0) { return; }
+    for (let i = record.fields.size(); i > 0; i--) {
+        let member = record.fields.getOr(i - 1, IRField(0, "", 0));
+        let fieldType = typeAt(p.module, member.ty);
+        let fieldName = fieldType.name;
+        if (!managedDeep(p, fieldName)) { continue; }
+        // Nested records are dropped after the outer handler, last field first.
+        for (let j = 0; j < arity; j++) { emit(p, id, "read", fieldSlot(p, serial, -41000 - j)); }
+        let slot = fieldSlot(p, serial, member.decl);
+        transfer(p, id, slot, ty, "write", 0, 0);
+        transfer(p, id, fieldSlot(p, slot, member.decl), fieldName, "read", 0, member.ty);
+        dropValue(p, id, fieldName);
+    }
+}
+
+@private func managedDeep(p: Projection, ty: String) -> Bool {
+    if (managedType(p.model, ty)) { return true; }
+    if (flowValueType(ty) || pointerBase(ty) != "" || ty == "Int" || ty == "Bool" || ty == "String") { return false; }
+    let info = TypeInfo("", "", 0, 0, 0, makeIRFields());
+    for (let i = 1; i <= p.module.types.size(); i++) {
+        let item = typeAt(p.module, i);
+        if (item.name == ty) { info = item; break; }
+    }
+    if (info.kind != "record") { return false; }
+    for (let i = 0; i < info.fields.size(); i++) {
+        let member = info.fields.getOr(i, IRField(0, "", 0));
+        let fieldType = typeAt(p.module, member.ty);
+        if (managedDeep(p, fieldType.name)) { return true; }
+    }
+    return false;
+}
+
+@private func retainLocal(p: Projection, id: Int, slot: Int, ty: String) -> Void {
+    if (managedType(p.model, ty)) {
+        requireCopyHandler(p.model, id, ty);
+        transfer(p, id, slot, ty, "read");
+        notifyLife(p, id, ty, "onBindingCopied");
+        return;
+    }
+    if (!managedDeep(p, ty)) { return; }
+    let record = recordInfo(p, id, ty, 0);
+    if (p.model.issues.size() != 0) { return; }
+    for (let i = 0; i < record.fields.size(); i++) {
+        let member = record.fields.getOr(i, IRField(0, "", 0));
+        let fieldType = typeAt(p.module, member.ty);
+        if (!managedDeep(p, fieldType.name)) { continue; }
+        retainLocal(p, id, fieldSlot(p, slot, member.decl), fieldType.name);
+    }
+}
+
+@private func dropOwners(p: Projection, id: Int, base: Int) -> Void {
+    for (let i = p.owners.size(); i > base; i--) {
+        let slot = p.owners.getOr(i - 1, 0);
+        if (p.moved.contains(slot)) { continue; }
+        let ty = p.model.types.getOr(slot, "");
+        if (!managedDeep(p, ty)) { continue; }
+        transfer(p, id, slot, ty, "read");
+        dropValue(p, id, ty);
+    }
+    while (p.owners.size() > base) { p.owners.removeAt(p.owners.size() - 1); }
 }
 
 @private func cleanups(p: Projection, base: Int) -> Void {
@@ -1490,18 +1667,39 @@ struct ArrayPlace {
     if (kind == "match") { lowerMatch(p, v, true, loop, loopBase); return; }
     if (kind == "block") {
         let base = p.actions.size();
+        let owned = p.owners.size();
         for (let i = 0; i < args.size(); i++) { statement(p, args.getOr(i, 0), loop, loopBase); }
-        if (p.actions.size() > base) {
+        if (p.actions.size() > base || p.owners.size() > owned) {
             emit(p, id, "fallthrough");
             cleanups(p, base);
+            dropOwners(p, id, owned);
             emit(p, id, "finish");
             while (p.actions.size() > base) { p.actions.removeAt(p.actions.size() - 1); }
         }
     } else if (kind == "defer") {
         if (!p.actions.push(first)) { report(a, id, "Cannot register cleanup"); }
     } else if (kind == "return") {
-        if (first != 0) { expression(p, first); }
+        if (first != 0) {
+            let value = valueAt(p.module, first);
+            if (value.op == "load") {
+                let loc = placeAt(p.module, value.place);
+                if (loc.kind == "local") { p.moved.add(loc.decl); }
+            }
+            expression(p, first);
+        }
         cleanups(p, 0);
+        let saved = makeSymbols();
+        for (let i = 0; i < p.owners.size(); i++) { saved.push(p.owners.getOr(i, 0)); }
+        dropOwners(p, id, 0);
+        while (p.owners.size() > 0) { p.owners.removeAt(p.owners.size() - 1); }
+        for (let i = 0; i < saved.size(); i++) { p.owners.push(saved.getOr(i, 0)); }
+        if (first != 0) {
+            let value = valueAt(p.module, first);
+            if (value.op == "load") {
+                let loc = placeAt(p.module, value.place);
+                if (loc.kind == "local") { p.moved.erase(loc.decl); }
+            }
+        }
         emit(p, id, "return");
     } else if (kind == "init") {
         let ty = typeAt(p.module, v.ty);
@@ -1539,6 +1737,20 @@ struct ArrayPlace {
             let fieldInfo = typeAt(p.module, ty.element);
             transfer(p, id, id, fieldInfo.name, "write", 0, ty.element);
         } else { transfer(p, id, id, ty.name, "write", 0, v.ty); }
+        if (managedDeep(p, ty.name)) {
+            if (!p.owners.push(id)) { report(a, id, "Cannot register managed local"); return; }
+            if (first != 0) {
+                let initializer = valueAt(p.module, first);
+                if (initializer.op == "load") { retainLocal(p, id, id, ty.name); }
+                else { 
+                    transfer(p, id, id, ty.name, "read");
+                    notifyLife(p, id, ty.name, "onBindingCreated");
+                }
+            }
+        }
+    } else if (kind == "free") {
+        expression(p, first);
+        emit(p, id, "HeapFree");
     } else if (kind == "discard") { discard(p, first); }
     else if (kind == "IfStmt") {
         expression(p, first);
@@ -1568,6 +1780,11 @@ struct ArrayPlace {
         emit(p, id, "back", id);
     } else if (kind == "BreakStmt" || kind == "ContinueStmt") {
         cleanups(p, loopBase);
+        let saved = makeSymbols();
+        for (let i = 0; i < p.owners.size(); i++) { saved.push(p.owners.getOr(i, 0)); }
+        dropOwners(p, id, loopBase);
+        while (p.owners.size() > 0) { p.owners.removeAt(p.owners.size() - 1); }
+        for (let i = 0; i < saved.size(); i++) { p.owners.push(saved.getOr(i, 0)); }
         emit(p, id, kind, loop);
     } else { report(a, id, "Unsupported scalar statement " + kind); }
 }
@@ -1611,7 +1828,7 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
         let ret = typeAt(module, item.result);
         let result = ret.name;
         let p = Projection(a, module, file, makeEvents(), makeSymbols(), makeFieldSlots(), memory, stringBuilder(), program.literals, ids,
-                           Payloads(makePayloadViews(), makePayloadLayouts(), makeTypeIndex()));
+                           Payloads(makePayloadViews(), makePayloadLayouts(), makeTypeIndex()), makeSymbols(), makeAssigned());
         if (kindOf(a.tree, fn) == "LambdaExpr" && pointerBase(result) != "") {
             report(a, fn, "Pointer results may escape local storage");
             break;
@@ -1628,6 +1845,7 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
             let param = item.params.getOr(j, IRField(0, "", 0));
             let ty = typeAt(module, param.ty);
             transfer(p, param.decl, param.decl, ty.name, "param", 0, param.ty);
+            // Parameters are borrowed. The caller keeps ownership until scope exit.
         }
         let external = "";
         if (childOf(a.tree, fn, "body") == 0) {
@@ -1636,9 +1854,10 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
         }
         program.externals.push(external);
         for (let j = 0; j < item.body.size(); j++) { statement(p, item.body.getOr(j, 0), 0, 0); }
-        if (result == "Void" && p.actions.size() > 0) {
+        if (p.actions.size() > 0 || p.owners.size() > 0) {
             emit(p, fn, "fallthrough");
             cleanups(p, 0);
+            dropOwners(p, fn, 0);
             emit(p, fn, "finish");
         }
         if (!streams.push(p.events)) { report(a, fn, "Cannot allocate scalar function"); }
