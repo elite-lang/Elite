@@ -13,7 +13,7 @@
 
 | 里程碑 | 交付物 | 通过条件 |
 |---|---|---|
-| B0 | `compiler/main.e` 与构建入口 | Stage 0 能构建独立可执行文件，在仓库外启动并报告参数错误 |
+| B0 已实现 | [入口](../../compiler/main.e)与[构建说明](../../compiler/README.md) | Stage 0 能构建独立可执行文件，在仓库外启动并报告参数错误 |
 | B1 | `source/` 源文件、位置和诊断 | 同一字节区间可还原文件、行列和源码片段，覆盖空文件、换行、UTF-8 和文件末尾 |
 | B2 | `package/` 包加载与导入解析 | 复用[源码扫描示例](../../examples/stdlib/sources.e)，按 P0b 与 [C++ 加载器](../../src/Translater/SourcePackages.cpp)对照文件顺序、依赖和失败位置 |
 | B3 | `grammar/` SDF 读取器 | 读取 [Elite.sdf3](../../src/Parser/Elite.sdf3) 和库文法，与 [Sdf.cpp](../../src/Parser/Sdf.cpp) 对照产生式、优先级、限制及无效输入诊断 |
@@ -75,7 +75,7 @@ ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 ctest --test-dir build -LE bootstrap --parallel 2 --output-on-failure --no-tests=error
 ```
 
-B0 交付后，增加独立驱动构建和仓库外启动测试。
+[BootstrapDriver](../../bootstrap/CheckDriver.cmake) 从仓库外启动 `elite-bootstrap`，验证参数错误、目录枚举和源码位置。默认用当前 Stage 0 构建，允许通过 `ELITE_BOOTSTRAP_SEED` 指定外部编译器。CI 目前未固定历史种子版本。B1 的文件编号和区间诊断、B2 的导入解析仍待完成。
 
 B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 比较。
 
