@@ -52,6 +52,7 @@ reject("specialize M = std.Vector(Void);" "Void field")
 reject("specialize V = std.Vector(Int); func bad() -> Void { let v = makeV(); v.push(true); }" "type mismatch")
 
 run("${SOURCE}/test/fixtures/stdlib/text.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/convert.e" 42 "")
 file(MAKE_DIRECTORY "${root}/pkg" "${root}/pkg2")
 run("${SOURCE}/test/fixtures/stdlib/fs.e" 42 "")
 if(UNIX)
