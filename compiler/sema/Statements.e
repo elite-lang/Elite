@@ -8,7 +8,7 @@ import std.strings;
 // Locals are keyed by declaration ID. Branches share type constraints,
 // but copy the set of variables definitely written on entry.
 @private func nested(s: Scope, assigned: Assigned, inference: Bool, loops: Int) -> Scope {
-    return Scope(s.analysis, s.unit, s.visible, s.locals, assigned, s.result, inference, s.checking, loops, s.arguments);
+    return Scope(s.analysis, s.unit, s.visible, s.locals, assigned, s.result, inference, s.checking, loops, s.arguments, s.hints);
 }
 
 @private func local(s: Scope, id: Int, start: Int) -> Void {
@@ -17,7 +17,11 @@ import std.strings;
     let init = childOf(t, id, "initializer");
     let declared = substitute(s, annotation(t, id, "type"));
     let actual = "";
-    if (init != 0) { actual = inferExpected(s, init, declared); }
+    let hint = declared;
+    if (s.inference && (declared == "" || mentions(declared, "_"))) {
+        hint = s.hints.getOr(id, declared);
+    }
+    if (init != 0) { actual = inferExpected(s, init, hint); }
     let ty = declared;
     if (declared == "") { ty = actual; }
     else if (declared == "_" && s.inference) {
@@ -55,12 +59,47 @@ import std.strings;
     let t = s.analysis.tree;
     let test = childOf(t, id, "condition");
     condition(s, test);
+    return alternatives(s, test, childOf(t, id, "thenBranch"), childOf(t, id, "elseBranch"));
+}
+
+@private func booleanMatch(s: Scope, id: Int) -> Bool {
+    let t = s.analysis.tree;
+    let test = childOf(t, id, "subject");
+    condition(s, test);
+    let yes = 0;
+    let no = 0;
+    let wildcard = false;
+    let node = astNode(t, id);
+    for (let i = 0; i < node.count; i++) {
+        let arm = astAt(t, id, i);
+        if (arm.field != "arms") { continue; }
+        let pattern = childOf(t, arm.child, "pattern");
+        let body = childOf(t, arm.child, "body");
+        if (wildcard) { reject(s, pattern, "Unreachable match arm"); return false; }
+        if (kindOf(t, pattern) == "Identifier" && textOf(t, pattern, "name") == "_") {
+            wildcard = true;
+            if (yes == 0) { yes = body; }
+            if (no == 0) { no = body; }
+        } else if (kindOf(t, pattern) == "BoolLiteral") {
+            let value = astGet(t, pattern, "value");
+            if (value.number == Int64(0) && no == 0) { no = body; }
+            else if (value.number != Int64(0) && yes == 0) { yes = body; }
+            else { reject(s, pattern, "Duplicate match pattern"); return false; }
+        } else { reject(s, pattern, "Expected Bool pattern"); return false; }
+    }
+    if (yes == 0 || no == 0) { reject(s, id, "Non-exhaustive match, add a wildcard"); return false; }
+    if (yes == no) { return statement(s, yes, s.locals.size()); }
+    return alternatives(s, test, yes, no);
+}
+
+// Only paths reaching the join contribute to definite assignment.
+@private func alternatives(s: Scope, test: Int, first: Int, other: Int) -> Bool {
+    let t = s.analysis.tree;
     let yes = s.assigned.clone();
     let no = s.assigned.clone();
     let left = nested(s, yes, s.inference, s.loops);
     let right = nested(s, no, s.inference, s.loops);
-    let thenStops = statement(left, childOf(t, id, "thenBranch"), s.locals.size());
-    let other = childOf(t, id, "elseBranch");
+    let thenStops = statement(left, first, s.locals.size());
     let elseStops = false;
     if (other != 0) { elseStops = statement(right, other, s.locals.size()); }
     if (kindOf(t, test) == "BoolLiteral") {
@@ -90,6 +129,7 @@ import std.strings;
         }
         return true;
     }
+    if (kind == "MatchStmt") { return booleanMatch(s, id); }
     if (kind == "IfStmt") { return branch(s, id); }
     if (kind == "WhileStmt" || kind == "ForStmt") {
         let base = s.locals.size();
@@ -184,13 +224,20 @@ import std.strings;
     }
     result = applyTypes(actual, result);
     let unit = fileOf(t, fn);
+    // Evidence belongs to one specialization, even when AST IDs are shared.
+    let hints = makeNodeTypes();
     let checking = false;
     for (let pass = 0; pass <= t.nodes.size() + 1; pass++) {
         let prior = a.types.clone();
-        let s = Scope(a, unit, visible, makeSymbols(), makeAssigned(), result, inference, checking, 0, actual);
+        let oldHints = hints.clone();
+        let s = Scope(a, unit, visible, makeSymbols(), makeAssigned(), result, inference, checking, 0, actual, hints);
         visitFunction(s, fn);
         if (checking || a.issues.size() > 0) { return; }
-        checking = prior.size() == a.types.size();
+        checking = prior.size() == a.types.size() && oldHints.size() == hints.size();
+        for (let i = 0; checking && i < hints.size(); i++) {
+            let key = hints.keyOr(i, 0);
+            if (oldHints.getOr(key, "") != hints.getOr(key, "")) { checking = false; }
+        }
         for (let i = 0; checking && i < prior.size(); i++) {
             let key = prior.keyOr(i, 0);
             if (prior.getOr(key, "") != a.types.getOr(key, "")) { checking = false; }
@@ -216,7 +263,7 @@ import std.strings;
 
 func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Qualifiers) -> Void {
     let t = a.tree;
-    let s = Scope(a, fileOf(t, root), visible, makeSymbols(), makeAssigned(), "", false, true, 0, makeTypeArgs());
+    let s = Scope(a, fileOf(t, root), visible, makeSymbols(), makeAssigned(), "", false, true, 0, makeTypeArgs(), makeNodeTypes());
     for (let i = 0; i < a.records.size(); i++) {
         let id = a.records.getOr(i, 0);
         if (fileOf(t, id) != s.unit) { continue; }
@@ -320,7 +367,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned) -> Void {
         let item = astAt(t, root, i);
         let id = item.child;
         let kind = kindOf(t, id);
-        let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs());
+        let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
         if (kind == "ImportDecl" && textOf(t, id, "path") == "inference") { inference = true; }
         if (kind == "ConstDecl") { local(s, id, 0); }
         if (kind == "StructDecl" || kind == "RecordSpecialization") {

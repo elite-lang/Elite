@@ -25,7 +25,9 @@ ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 
 ## B9 代码生成实验
 
-在启用测试和 LLVM 23 的 Linux 本机构建中，[Elite 翻译器](codegen/Lower.e)通过[只读适配器](../bootstrap/TypedIR.cpp)读取 Stage 0 的类型化 IR，使用 [LLVM C API](llvm/Core.e) 生成代码。独立入口接受一个源文件，入口函数为 `func main() -> Int`。其他公开函数支持多个 Int 和 Bool 参数，返回 Int 或 Bool。支持这两种类型的局部变量、赋值、整数后缀自增自减、加减乘、整数比较、布尔取反和短路求值、直接调用、递归及条件表达式。语句支持 if、for、while、do-while、do-until、break、continue、return 和 defer。清理动作只能使用已支持的语句和表达式。失败时向标准错误报告原因，不输出部分 IR。
+在启用测试和 LLVM 23 的 Linux 本机构建中，[Elite 翻译器](codegen/Lower.e)通过[只读适配器](../bootstrap/TypedIR.cpp)读取 Stage 0 的类型化 IR，使用 [LLVM C API](llvm/Core.e) 生成代码。独立入口接受一个源文件，入口函数为 `func main() -> Int`。其他公开函数的参数和返回值支持 Int、Bool 以及由它们组成的非空嵌套结构体。支持结构体构造、按值复制、字段读写、局部变量、赋值、整数后缀自增自减、加减乘、整数比较、布尔取反和短路求值、直接调用、递归及条件表达式。语句支持 if、for、while、do-while、do-until、break、continue、return 和 defer。清理动作只能使用已支持的语句和表达式。失败时向标准错误报告原因，不输出部分 IR。
+
+普通 Elite 函数直接按值传递结构体。在 x86-64 Linux 上，`@c` 函数按 SysV ABI 传递上述结构体。大小不超过 16 字节时最多使用两个整数寄存器，寄存器不足时整体转入栈上。更大的参数使用 `byval`，更大的返回值使用 `sret`。联合体和浮点字段暂不支持。
 
 ```sh
 cmake --build build --target bootstrap_codegen elite-jit
@@ -71,9 +73,9 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 
 - [Project.e](sema/Project.e) 复用源码包图与文件快照。多个文件共用 AST 节点池，节点保存各自的文件编号。函数查找允许同文件声明和直接导入的公开声明。
 - [Model.e](sema/Model.e) 保存声明编号、使用处绑定和推导类型。[Types.e](sema/Types.e) 定义标量转换和公共数值类型。严格模式默认要求同类型，整数字面量按目标范围检查。`import inference;` 在所在作用域开启数值拓宽和局部 `_` 推导。当前按标准策略执行，要求导入的 `inference/rules.e` 与文法所在仓库的 `library/inference/rules.e` 内容一致。
-- [Expressions.e](sema/Expressions.e) 检查运算符、调用、结构体字段和一维定长数组。重载按转换、默认参数和泛型约束排序。支持函数值调用、部分标注的函数引用和表达式 Lambda。
+- [Expressions.e](sema/Expressions.e) 检查运算符、调用、结构体字段和一维定长数组。重载按转换、默认参数和泛型约束排序。支持函数值调用、部分标注的函数引用和表达式 Lambda。嵌套调用可以从外层返回类型和其他实参获得类型信息。具名实参按候选函数的参数名匹配，暂不支持跳过中间的默认参数。
 - [Shapes.e](sema/Shapes.e) 在定长数组、指针和 `Fn` 签名中推导多个类型参数，按整组实参区分泛型实例。[Constraints.e](sema/Constraints.e) 检查内建数值约束及其 `AllOf`、`AnyOf` 和 `Not` 组合。
-- [Statements.e](sema/Statements.e) 反复传播局部类型直到稳定。分支共享类型约束，各自记录确定赋值的变量。合流只保留每条可继续执行路径都已写入的变量。循环体可能执行零次。
+- [Statements.e](sema/Statements.e) 从返回类型、带标注的别名和调用实参反推局部变量与 Lambda 参数类型，并反复传播直到稳定。`if` 和布尔 `match` 分支共享类型约束，各自记录确定赋值的变量。合流只保留每条可继续执行路径都已写入的变量。循环体可能执行零次。
 - [BootstrapSema](../bootstrap/CheckSema.cmake) 用相同输入对照 Stage 0 的接受与拒绝、错误类别、部分位置以及类型化 IR 中的局部引用类型。
 
 标准库模块注册嵌入的声明，供调用方检查参数和返回类型，不检查标准库内部函数体及原生实现。当前语义检查范围不含用户自定义推导策略和自定义类型谓词。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
@@ -196,6 +198,17 @@ let check = buildSSA(blocks, slots, "Int", output, code);
 
 `dominatorTree(blocks, parent)` 要求已验证、全部可达的图和空的 `makeFlowQueue()`。成功后按块编号读取直接支配者，入口对应 -1。`inFrontier(blocks, parent, d, target)` 判断 target 是否位于 d 的支配边界。仅在槽值仍活跃时插入 phi，汇合后立即覆盖的槽无需合并。转换保留块编号，允许三个及以上前驱汇合。
 
+### 从源码生成 SSA
+
+```sh
+printf 'func main() -> Int { let n = 0; while (n < 6) { n++; } return n * 7; }\n' > answer.e
+build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
+```
+
+[源码转换器](ir/frontend/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
+
+当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、聚合类型、闭包和清理动作。此命令只输出 SSA，尚未连接 LLVM。[对照测试](../bootstrap/CheckSourceSSA.cmake)用独立的测试解释器执行 SSA，并与 Stage 0 运行源码的结果比较。
+
 ### 从已绑定的函数生成 SSA
 
 [TypedFlow.e](../bootstrap/TypedFlow.e) 演示如何在 Stage 0 反射函数体，再交给 Elite 实现的 CFG 和 SSA 构造器。
@@ -206,10 +219,38 @@ let f = scalarFlow();
 let check = lowerScalar(projected.text, f);
 ```
 
-[projectFlow](ir/bridge/Project.e) 只在编译期运行。每个函数独立投影为一串事件，每行包含操作、整数参数、行、列。第一行声明返回类型，随后按顺序声明形参。符号编号仅在当前投影中有效，不可写入包接口或跨函数比较。这是临时的编译期到运行时传递格式，避免将宿主节点和指针带入自举程序。
+[projectFlow](ir/bridge/Project.e) 只在编译期运行。每个函数独立投影为一串事件，每行包含操作、整数参数、行、列。第一行声明返回类型和函数绑定编号，随后按顺序声明形参。绑定编号仅在同一编译上下文内有效，不能持久化或用于跨编译比较。这是临时的编译期到运行时传递格式，避免将宿主节点和指针带入自举程序。
 
-[lowerScalar](ir/lowering/Scalar.e) 接收空的输出容器。每个基本块可有多条指令。按值编号读取 `f.code` 和 `f.locations`，按块编号读取 `f.blocks`。分支合并仍可达的定义，循环先保留头部 phi，再填回边。只有通过 `verifySSA` 的输出才能使用。失败时丢弃该容器。
+[lowerScalar](ir/lowering/Scalar.e) 接收空的输出容器。每个基本块可有多条指令。按值编号读取 `f.code` 和 `f.locations`，按块编号读取 `f.blocks`。分支合并仍可达的定义，循环先保留头部 phi，再填回边。只有通过 SSA 验证的输出才能使用。失败时丢弃该容器。
 
-当前支持已初始化的 Int、Bool 局部和参数、整数加减乘、整数比较、短路逻辑、条件表达式、分支、`for`、`while`、`do while`、`do until`、标量赋值清理和返回。循环通过绑定编号核对 `break` 和 `continue` 的目标。清理完成后，继续路径在步进或后测之前合并，退出路径在循环之后合并。当所有路径都退出时，循环头的 phi 只有入口操作数。调用、指针和资源析构尚未接入这个转换器。该路径独立于原生驱动，仍由 Stage 0 负责绑定和类型检查。
+当前支持已初始化的 Int、Bool 局部和参数、整数加减乘、整数比较、短路逻辑、条件表达式、分支、`for`、`while`、`do while`、`do until`、标量赋值清理和返回。循环通过绑定编号核对 `break` 和 `continue` 的目标。清理完成后，继续路径在步进或后测之前合并，退出路径在循环之后合并。当所有路径都退出时，循环头的 phi 只有入口操作数。间接调用、指针和资源析构尚未接入这个转换器。该路径独立于原生驱动，仍由 Stage 0 负责绑定和类型检查。
 
 `TypedFlowCheck` 验证投影与类型检查。启用 LLVM 后，`BootstrapTypedFlow`、`BootstrapLoopJumps`、`BootstrapLoopPost` 和 `BootstrapLoopNested` 分别用 JIT 和原生构建运行差分测试，对照 SSA 解释结果和原函数。
+
+### 直接调用和递归
+
+[FlowClosure.e](../bootstrap/FlowClosure.e) 从一个入口自动收集直接调用的函数，包含嵌套实参、跨模块调用和私有依赖。入口始终位于下标 0。每个绑定只投影一次，递归和相互递归无需指定依赖顺序。
+
+```elite
+let projected = projectProgram(irOf(entry));
+let program = scalarProgram();
+let check = lowerProjected(projected.text, program);
+```
+
+`projected.count` 包含入口本身。编译期按结构遍历所有分支，即使某个调用在运行时未执行，也必须能解析到受支持的函数体。单个函数仍使用原有的逐行事件格式，函数之间以空行分隔。只有在 `check.ok` 为真时才能使用结果。
+
+如需显式控制输入，[FlowCalls.e](../bootstrap/FlowCalls.e) 将入口和所有被调函数的投影显式放入同一组。函数可以按任意顺序提供。缺少目标或重复定义会导致验证失败。
+
+```elite
+let entry = projectFlow(irOf(caller));
+let helper = projectFlow(irOf(increment));
+let sources = makeProjections();
+sources.push(entry.text);
+sources.push(helper.text);
+let program = scalarProgram();
+let check = lowerProgram(sources, program);
+```
+
+`lowerProgram` 先收集签名，再生成并验证各函数体。`program.bodies` 和 `program.signatures` 的下标与输入顺序一致。仅在 `check.ok` 时使用结果。调用目标按函数绑定编号解析，允许前向引用、自递归和相互递归。单函数的 `lowerScalar` 也可以解析自身。
+
+`DirectCall` 指令的 `left` 保存目标绑定编号，`arguments` 按从左到右的求值顺序保存实参值编号。参数和返回值限于 Int 和 Bool。验证器检查每个实参在调用点是否可用、参数数量与类型以及结果类型。[FlowRecursion.e](../bootstrap/FlowRecursion.e) 和调用测试分别通过 JIT 和原生执行，对照源函数和独立 SSA 解释器的结果。

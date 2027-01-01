@@ -194,13 +194,14 @@ struct Scope {
     let checking: Bool;
     let loops: Int;
     let arguments: TypeArgs;
+    let hints: NodeTypes;
 }
 
 // Conditional expressions may introduce constraints without guaranteeing
 // their writes. Keep the same declaration IDs and isolate assignment state.
 func conditionalScope(s: Scope) -> Scope {
     return Scope(s.analysis, s.unit, s.visible, s.locals, s.assigned.clone(), s.result, s.inference,
-                 s.checking, s.loops, s.arguments);
+                 s.checking, s.loops, s.arguments, s.hints);
 }
 
 func substitute(s: Scope, name: String) -> String {

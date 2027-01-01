@@ -2,8 +2,8 @@ import compiler.ir.flow;
 import compiler.analysis;
 import std.strings;
 
-// One projection describes one function. Binding IDs are local to that
-// projection. Value IDs index both code and locations.
+// One projection describes one function. Binding IDs are shared within a
+// compilation. Value IDs index both code and locations.
 struct FlowLocation { let line: Int; let column: Int; }
 specialize FlowLocations = std.Vector(FlowLocation);
 struct ScalarFlow {
@@ -88,10 +88,11 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         if (index >= 0 || block != 0 || s.locals.size() != f.code.size()) { return false; }
         let ty = "Int";
         if (e.op == "paramBool") { ty = "Bool"; }
-        let param = Instruction(0, "parameter", ty, s.locals.size(), -1, makePhiInputs());
+        let param = Instruction(0, "parameter", ty, s.locals.size(), -1, makePhiInputs(), makeCallArguments());
         let id = emitValue(f, param, e.at);
         return id >= 0 && s.locals.push(Register(e.arg, id));
     }
+    if (e.op == "discard") { return popValue(s) >= 0; }
     let inst = intValue(block, e.arg);
     if (e.op == "bool") {
         if (e.arg != 0 && e.arg != 1) { return false; }
@@ -319,6 +320,24 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
             i = merged.next;
             continue;
         }
+        if (e.op == "arity") {
+            let call = events.getOr(i + 1, missing());
+            if (call.op != "callInt" && call.op != "callBool") { return failure(); }
+            if (e.arg < 0 || e.arg > s.stack.size() || call.arg < 0) { return failure(); }
+            // Nested calls consume only the top arity values, in source order.
+            let args = makeCallArguments();
+            let first = s.stack.size() - e.arg;
+            for (let j = first; j < s.stack.size(); j++) {
+                if (!args.push(s.stack.getOr(j, -1))) { return failure(); }
+            }
+            while (s.stack.size() > first) { popValue(s); }
+            let kind = "Int";
+            if (call.op == "callBool") { kind = "Bool"; }
+            let value = emitValue(f, callValue(block, kind, call.arg, args), call.at);
+            if (value < 0 || !s.stack.push(value)) { return failure(); }
+            i += 2;
+            continue;
+        }
         if (e.op == "BreakStmt" || e.op == "ContinueStmt") {
             if (paths.label < 0 || e.arg != paths.label) { return failure(); }
             if (e.op == "BreakStmt") {
@@ -335,15 +354,102 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
     return Exit(block, i);
 }
 
-func lowerScalar(text: String, f: ScalarFlow) -> FlowCheck {
-    let events = makeEvents();
-    if (f.blocks.size() != 0 || f.code.size() != 0 || f.locations.size() != 0 || !decode(text, events)) {
-        return FlowCheck(false, -1, -1, "invalid scalar input", 0);
-    }
+@private func lowerBody(events: Events, f: ScalarFlow, signatures: Signatures) -> FlowCheck {
     let state = State(makeRegisters(), makeFlowQueue());
     let exit = region(f, events, 1, newBlock(f), state, 0, targets(-1));
     if (exit.block != -1 || exit.next != events.size()) {
         return FlowCheck(false, exit.block, -1, "invalid scalar control flow", 0);
     }
-    return verifySSA(f.blocks, f.code, events.getOr(0, missing()).op);
+    return verifyLinkedSSA(f.blocks, f.code, events.getOr(0, missing()).op, signatures);
+}
+
+@private func signatureOf(events: Events) -> ScalarSignature {
+    let header = events.getOr(0, missing());
+    let params = makeSlotTypes();
+    for (let i = 1; i < events.size(); i++) {
+        let op = events.getOr(i, missing()).op;
+        if (op == "paramInt") { params.push("Int"); }
+        else if (op == "paramBool") { params.push("Bool"); }
+        else { break; }
+    }
+    return ScalarSignature(header.arg, header.op, params);
+}
+
+func lowerScalar(text: String, f: ScalarFlow) -> FlowCheck {
+    let events = makeEvents();
+    if (f.blocks.size() != 0 || f.code.size() != 0 || f.locations.size() != 0 || !decode(text, events)) {
+        return FlowCheck(false, -1, -1, "invalid scalar input", 0);
+    }
+    let signatures = makeSignatures();
+    let sig = signatureOf(events);
+    if (sig.binding < 0 || !signatures.push(sig)) {
+        return FlowCheck(false, -1, -1, "invalid scalar signature", 0);
+    }
+    return lowerBody(events, f, signatures);
+}
+
+specialize Projections = std.Vector(String);
+specialize EventStreams = std.Vector(Events);
+specialize ScalarBodies = std.Vector(ScalarFlow);
+struct ScalarProgram { let signatures: Signatures; let bodies: ScalarBodies; }
+func scalarProgram() -> ScalarProgram { return ScalarProgram(makeSignatures(), makeScalarBodies()); }
+
+// Each source is one projectFlow(...).text from the same compilation.
+// Collect all signatures before resolving any calls, including recursive edges.
+func lowerProgram(sources: Projections, program: ScalarProgram) -> FlowCheck {
+    if (sources.size() == 0 || program.signatures.size() != 0 || program.bodies.size() != 0) {
+        return FlowCheck(false, -1, -1, "expected projections and empty program", 0);
+    }
+    let streams = makeEventStreams();
+    for (let i = 0; i < sources.size(); i++) {
+        let events = makeEvents();
+        if (!decode(sources.getOr(i, ""), events)) {
+            return FlowCheck(false, -1, i, "invalid scalar input", 0);
+        }
+        if (!streams.push(events)) { return FlowCheck(false, -1, i, "stream allocation failed", 0); }
+    }
+    return lowerEvents(streams, program);
+}
+
+// Source analysis already has typed events and does not need the text bridge.
+func lowerEvents(streams: EventStreams, program: ScalarProgram) -> FlowCheck {
+    if (streams.size() == 0 || program.signatures.size() != 0 || program.bodies.size() != 0) {
+        return FlowCheck(false, -1, -1, "expected events and empty program", 0);
+    }
+    for (let i = 0; i < streams.size(); i++) {
+        let events = streams.getOr(i, makeEvents());
+        let sig = signatureOf(events);
+        if (sig.binding < 0 || signatureIndex(program.signatures, sig.binding) >= 0) {
+            return FlowCheck(false, -1, i, "invalid or duplicate function binding", 0);
+        }
+        if (!program.signatures.push(sig)) { return FlowCheck(false, -1, i, "signature allocation failed", 0); }
+    }
+    let reachable = 0;
+    for (let i = 0; i < streams.size(); i++) {
+        let events = streams.getOr(i, makeEvents());
+        let f = scalarFlow();
+        let check = lowerBody(events, f, program.signatures);
+        if (!check.ok) { return check; }
+        if (!program.bodies.push(f)) { return FlowCheck(false, -1, i, "body allocation failed", 0); }
+        reachable = reachable + check.reachable;
+    }
+    return FlowCheck(true, -1, -1, "", reachable);
+}
+
+// Split at function boundaries, then use the same linker and verifier as
+// explicitly supplied projections. The entry is always at index zero.
+func lowerProjected(text: String, program: ScalarProgram) -> FlowCheck {
+    let bytes = view(text);
+    let sources = makeProjections();
+    let start = 0;
+    while (start < bytes.size()) {
+        let end = bytes.find("\n\n", start);
+        if (end < 0) { end = bytes.size() - 1; }
+        if (end <= start || end + 2 == bytes.size() ||
+            !sources.push(toString(bytes.subview(start, end + 1)))) {
+            return FlowCheck(false, -1, -1, "invalid program projection", 0);
+        }
+        start = end + 2;
+    }
+    return lowerProgram(sources, program);
 }

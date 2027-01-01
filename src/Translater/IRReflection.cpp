@@ -1,6 +1,7 @@
 #include "IR/OperationName.h"
 #include "IRTranslate.h"
 #include "IR/Schema.h"
+#include <unordered_set>
 
 namespace Elite::Translater {
 namespace I = IR;
@@ -71,6 +72,31 @@ Translation::Meta Translation::irProperty(CT::Node handle, const std::string& ke
     auto flag = [&](bool value) -> Meta {
         return &context.create<I::BoolConstant>(n.origin, builder.types.primitive(I::TypeKind::Bool), value);
     };
+    if (key == "directCallClosure") {
+        auto root = dynamic_cast<const I::FunctionDecl*>(&n);
+        if (!root || !handle.resolve)
+            throw std::invalid_argument("Expected a bound IR function for directCallClosure");
+        // Use the output as a FIFO. Keep a rewritten root even if a recursive
+        // call would resolve its symbol back to the original declaration.
+        auto functions = std::make_shared<CT::Aggregate>();
+        std::unordered_set<const I::FunctionSymbol*> seen{&root->function};
+        functions->items.emplace_back(handle);
+        for (size_t i = 0; i < functions->items.size(); ++i) {
+            auto decl = std::get<CT::Node>(functions->items[i]).value;
+            auto& fn = static_cast<const I::FunctionDecl&>(*decl);
+            if (!fn.body)
+                throw std::invalid_argument("Missing body in direct call closure: " + fn.function.name);
+            I::walk(*fn.body, [&](const I::IRNode& child) {
+                chargeIR();
+                auto call = dynamic_cast<const I::DirectCallExpr*>(&child);
+                if (!call || dynamic_cast<const I::IntrinsicCallExpr*>(call)) return;
+                if (!seen.insert(&call->function).second) return;
+                auto& target = handle.resolve(call->function);
+                functions->items.emplace_back(CT::Node{&target, handle.resolve});
+            });
+        }
+        return functions;
+    }
     if (key == "newFrame") {
         auto frame = std::make_shared<CT::IRFrame>();
         frame->function = dynamic_cast<const I::FunctionDecl*>(&n);

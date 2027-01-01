@@ -20,6 +20,20 @@ import library.compiler.ir;
         if (n.value) { return event(n, "bool", 1); }
         return event(n, "bool", 0);
     }
+    if (n.kind == "DirectCallExpr") {
+        let call = irCall(n);
+        let text = "";
+        for (let i = 0; i < call.argumentCount; i++) {
+            text = text + projectValue(irArgument(call, i));
+        }
+        return text + event(n, "arity", call.argumentCount) + event(n, "call" + ty, n.bindingId);
+    }
+    if (n.kind == "PostfixExpr") {
+        return event(n, "read", n.target.bindingId) + projectUpdate(n);
+    }
+    if (n.kind == "AssignExpr") {
+        return projectUpdate(n) + event(n, "read", n.target.bindingId);
+    }
     if (n.kind == "LoadExpr") {
         if (n.place.kind != "LocalRefExpr" && n.place.kind != "ParameterRefExpr") {
             return syntaxError("Flow requires a local or parameter load");
@@ -87,7 +101,12 @@ import library.compiler.ir;
         if (!n.hasInitializer) { return syntaxError("Flow requires initialized locals"); }
         return projectValue(n.initializer) + event(n, "write", n.bindingId);
     }
-    if (n.kind == "ExprStmt") { return projectUpdate(n.expression); }
+    if (n.kind == "ExprStmt") {
+        if (n.expression.kind == "DirectCallExpr") {
+            return projectValue(n.expression) + event(n, "discard", 0);
+        }
+        return projectUpdate(n.expression);
+    }
     if (n.kind == "BreakStmt" || n.kind == "ContinueStmt") {
         return projectCleanups(n) + event(n, n.kind, n.bindingId);
     }
@@ -116,10 +135,29 @@ import library.compiler.ir;
 struct FlowProjection { let text: String; let node: IRNode; }
 func projectFlow(n: IRNode) -> FlowProjection {
     let fn = irFunction(n);
-    let text = event(n, scalarName(fn.result), 0);
+    let text = event(n, scalarName(fn.result), n.bindingId);
     for (let i = 0; i < fn.parameterCount; i++) {
         let kind = scalarName(n.parameterType(i));
         text = text + event(n, "param" + kind, n.parameterId(i));
     }
     return FlowProjection(text + projectStatement(irBody(fn)), n);
+}
+
+// Entry first, then each statically bound direct dependency once. A blank
+// line separates complete projections; individual events always occupy a line.
+struct ProgramProjection {
+    let entry: IRNode;
+    let text: String;
+    let count: Int;
+}
+
+func projectProgram(entry: IRNode) -> ProgramProjection {
+    let functions = entry.directCallClosure;
+    let text = "";
+    for (let i = 0; i < functions.length; i++) {
+        let part = projectFlow(functions[i]);
+        if (i != 0) { text = text + "\n"; }
+        text = text + part.text;
+    }
+    return ProgramProjection(entry, text, functions.length);
 }
