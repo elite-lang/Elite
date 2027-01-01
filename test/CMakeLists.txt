@@ -94,10 +94,24 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/GenericABI.cmake")
     endif()
     if(ELITE_LLC AND ELITE_CC)
+        set(lower "${PROJECT_SOURCE_DIR}/compiler/codegen/Lower.e")
+        add_custom_command(OUTPUT lower.o BYPRODUCTS lower.ll
+            COMMAND elite_cli --emit-llvm "${lower}" > lower.ll
+            COMMAND "${ELITE_LLC}" -filetype=obj -relocation-model=pic lower.ll -o lower.o
+            DEPENDS elite_cli "${lower}" "${PROJECT_SOURCE_DIR}/compiler/llvm/Core.e" VERBATIM)
+        add_executable(bootstrap_codegen ../bootstrap/TypedIR.cpp lower.o)
+        target_include_directories(bootstrap_codegen SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+        target_link_libraries(bootstrap_codegen PRIVATE Elite ${llvm_libs})
+        add_test(NAME BootstrapTypedIR COMMAND ${CMAKE_COMMAND}
+            -DGEN=$<TARGET_FILE:bootstrap_codegen> -DELITE=$<TARGET_FILE:elite_cli>
+            -DJIT=$<TARGET_FILE:elite-jit> -DLLC=${ELITE_LLC} -DCC=${ELITE_CC}
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckTypedIR.cmake")
+        set_tests_properties(BootstrapTypedIR PROPERTIES LABELS "bootstrap" TIMEOUT 60)
         if(TARGET LLVM)
             add_test(NAME BootstrapLLVM COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
                 -DLLC=${ELITE_LLC} -DCC=${ELITE_CC} -DLLVM_LIB=$<TARGET_FILE:LLVM> -DJIT=$<TARGET_FILE:elite-jit>
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/BootstrapLLVM.cmake")
+            set_tests_properties(BootstrapLLVM PROPERTIES LABELS "bootstrap" TIMEOUT 60)
         endif()
         add_executable(emit_interop CInterop.cpp)
         target_link_libraries(emit_interop PRIVATE EliteCodeGen)

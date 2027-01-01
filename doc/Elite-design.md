@@ -1173,7 +1173,7 @@ export compiler pass SqlOptimizer {
 
 [讨论 02.3 · 逐层扩展](design/dynamic.md#growth)选取小型类 C 核心作为探索起点。先实现用于描述语言的能力，再用这些能力定义下一层扩展。同一版本内部的构建顺序可以承担一部分原先依赖历史版本完成的引导工作。
 
-[自举与标准库覆盖](design/bootstrap.md)按当前编译器的实际依赖拆分验收。源码扫描示例已支持命令行目录和标准错误输出。哈希集合可用于去重，稳定输出仍需显式排序。[工作队列示例](../examples/stdlib/worklist.e)组合位集、双端队列和向量排序。[Arena 节点池](design/resources.md#arena-节点的生命周期)已支持按页分配和运行时代次校验。Elite 生成器已通过 LLVM C API 生成并运行带分支和函数调用的程序。现有编译器通过 C API 构建指令并装载普通 JIT 模块。下一步优先让 Elite 读取真实的类型化 IR，迁移仍由 C++ 实现的翻译逻辑。
+[自举与标准库覆盖](design/bootstrap.md)按当前编译器的实际依赖拆分验收。源码扫描示例已支持命令行目录和标准错误输出。哈希集合可用于去重，稳定输出仍需显式排序。[工作队列示例](../examples/stdlib/worklist.e)组合位集、双端队列和向量排序。[Arena 节点池](design/resources.md#arena-节点的生命周期)已支持按页分配和运行时代次校验。Elite 生成器已通过 LLVM C API 生成并运行带分支和函数调用的程序。现有编译器通过 C API 构建指令并装载普通 JIT 模块。B9 实验已通过只读接口读取 Stage 0 的类型化 IR，由 Elite 翻译整数表达式、调用与条件分支。局部变量、语句和清理逻辑仍待迁移。
 
 [分阶段自举计划](design/bootstrap.md#roadmap)以现有 C++ 编译器作为 Stage 0。先交付独立工程、源码管理与诊断、包加载器和 SDF 读取器，再迁移前端和后端。最终在移除 C++ 前端的环境中重编自身，比较 Stage 2 和 Stage 3。引导版本与开发主线的关系见[分支管理](design/bootstrap.md#branches)。[Ubuntu 自举检查](design/bootstrap.md#bootstrap-ci)先用当前 Stage 0 验证源码发现，固定种子编译编译器本身仍是后续目标。
 
@@ -1681,7 +1681,7 @@ entry func main() { print("math") }
 | D16 | 主表示采用文本还是结构化程序，哪些视图可逆 | T7 同一生成节点有多个来源时如何回写 |
 | D17 | 可选 GC 的根管理与跨包托管契约如何划分，哪些接口需要后端提供 | 在嵌套分配、跨包收集和仅剩弱引用时检查存活集合，验证无 GC 构建能完全裁剪 |
 
-**D01 代码生成自举**　第 9.3 节记录 LLVM C API 的原生和 JIT 对照验证。自举专题记录句柄所有权、目标布局和 JIT 边界。
+**D01 代码生成自举**　第 9.3 节记录 LLVM C API 的原生和 JIT 对照验证。自举专题记录句柄所有权、目标布局、JIT 边界和类型化 IR 对照测试。
 
 **D02、D16 已绑定代码**　第 2.1 节补充 [Typed IR 视图](design/stages.md#bound-ir)。节点由当前编译上下文持有，描述和访问逻辑由 Elite 库定义。
 
