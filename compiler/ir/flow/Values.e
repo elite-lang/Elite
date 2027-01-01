@@ -3,6 +3,7 @@ struct PhiInput {
     let value: Int;
 }
 specialize PhiInputs = std.Vector(PhiInput);
+specialize CallArguments = std.Vector(Int);
 
 // Each instruction defines one value. Its index is the value ID.
 // Within a block the vector order is execution order, before the terminator.
@@ -13,15 +14,17 @@ struct Instruction {
     let left: Int;
     let right: Int;
     let inputs: PhiInputs;
+    // For DirectCall, left is the function binding and arguments are SSA IDs.
+    let arguments: CallArguments;
 }
 
 specialize Instructions = std.Vector(Instruction);
 
 func intValue(block: Int, literal: Int) -> Instruction {
-    return Instruction(block, "int", "Int", literal, -1, makePhiInputs());
+    return Instruction(block, "int", "Int", literal, -1, makePhiInputs(), makeCallArguments());
 }
 func binaryValue(block: Int, op: String, kind: String, a: Int, b: Int) -> Instruction {
-    return Instruction(block, op, kind, a, b, makePhiInputs());
+    return Instruction(block, op, kind, a, b, makePhiInputs(), makeCallArguments());
 }
 func addValue(block: Int, a: Int, b: Int) -> Instruction {
     return binaryValue(block, "Add", "Int", a, b);
@@ -30,7 +33,7 @@ func lessValue(block: Int, a: Int, b: Int) -> Instruction {
     return binaryValue(block, "Less", "Bool", a, b);
 }
 func phiInputsValue(block: Int, kind: String, inputs: PhiInputs) -> Instruction {
-    return Instruction(block, "phi", kind, -1, -1, inputs);
+    return Instruction(block, "phi", kind, -1, -1, inputs, makeCallArguments());
 }
 func phiValue(block: Int, kind: String, fromA: Int, a: Int, fromB: Int, b: Int) -> Instruction {
     let inputs = makePhiInputs();
@@ -40,6 +43,10 @@ func phiValue(block: Int, kind: String, fromA: Int, a: Int, fromB: Int, b: Int) 
 }
 
 func boolValue(block: Int, literal: Bool) -> Instruction {
-    if (literal) { return Instruction(block, "bool", "Bool", 1, -1, makePhiInputs()); }
-    return Instruction(block, "bool", "Bool", 0, -1, makePhiInputs());
+    if (literal) { return Instruction(block, "bool", "Bool", 1, -1, makePhiInputs(), makeCallArguments()); }
+    return Instruction(block, "bool", "Bool", 0, -1, makePhiInputs(), makeCallArguments());
+}
+
+func callValue(block: Int, kind: String, target: Int, args: CallArguments) -> Instruction {
+    return Instruction(block, "DirectCall", kind, target, -1, makePhiInputs(), args);
 }
