@@ -1,3 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+set(suite "bootstrap arrays")
+include("${CMAKE_CURRENT_LIST_DIR}/SourceSSAChecks.cmake")
+
 # Compare with Stage 0, the SSA interpreter, LLVM JIT and native execution.
 compare("func main() -> Int {let a = new Int[2]; defer delete[] a; a[1] = 42; return a[1];}" 42 "ArrayFree")
 compare([=[func main() -> Int {let a: [Int;2,3] = [[1,2,3],[4,5,6]]; let i = 1; a[i,2] = a[0,1]+40; return a[5];}]=] 42 "ArrayCheck")

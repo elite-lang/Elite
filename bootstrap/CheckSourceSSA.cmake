@@ -1,79 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
-set(root "${CMAKE_CURRENT_LIST_DIR}/..")
-set(grammar "${root}/src/Parser/Elite.sdf3")
-set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap source SSA")
-if(ARRAYS)
-    set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap arrays")
-endif()
-file(MAKE_DIRECTORY "${work}/app" "${work}/lib")
-set(path "${work}/app/main.e")
-set(runner "${work}/runner")
-execute_process(COMMAND "${ELITE}" --build "${root}/bootstrap/SourceSSA.e" -o "${runner}"
-                COMMAND_ERROR_IS_FATAL ANY)
-
-# Feed only the standalone driver's output to LLVM. Never pass the source
-# or the Stage 0 reference module to the backend under test.
-function(check_llvm entry expected)
-    execute_process(COMMAND "${DRIVER}" --run "${entry}" WORKING_DIRECTORY "/" RESULT_VARIABLE result)
-    if(NOT result STREQUAL expected)
-        message(FATAL_ERROR "Bootstrap --run returned ${result}, expected ${expected}")
-    endif()
-    set(out "${work}/program")
-    execute_process(COMMAND "${DRIVER}" --emit-llvm "${grammar}" "${entry}"
-        WORKING_DIRECTORY "/" OUTPUT_FILE "${out}.ll" COMMAND_ERROR_IS_FATAL ANY)
-    if(OPT)
-        execute_process(COMMAND "${OPT}" -passes=verify -disable-output "${out}.ll" COMMAND_ERROR_IS_FATAL ANY)
-    endif()
-    execute_process(COMMAND "${JIT}" "${out}.ll" RESULT_VARIABLE jit)
-    if(NOT jit STREQUAL expected)
-        message(FATAL_ERROR "LLVM JIT returned ${jit}, expected ${expected}")
-    endif()
-    # Exercise the LLVM C API backend independently of the textual emitter.
-    execute_process(COMMAND "${DRIVER}" --build "${grammar}" "${entry}" -o "${out}.native"
-        WORKING_DIRECTORY "/" COMMAND_ERROR_IS_FATAL ANY)
-    execute_process(COMMAND "${out}.native" RESULT_VARIABLE built TIMEOUT 5)
-    if(NOT built STREQUAL expected)
-        message(FATAL_ERROR "Bootstrap --build returned ${built}, expected ${expected}")
-    endif()
-    if(CC)
-        execute_process(COMMAND "${LLC}" -filetype=obj -relocation-model=pic "${out}.ll" -o "${out}.o"
-            COMMAND_ERROR_IS_FATAL ANY)
-        execute_process(COMMAND "${CXX}" "${out}.o" "${RUNTIME}" -o "${out}" COMMAND_ERROR_IS_FATAL ANY)
-        execute_process(COMMAND "${out}" RESULT_VARIABLE native)
-        if(NOT native STREQUAL expected)
-            message(FATAL_ERROR "Native program returned ${native}, expected ${expected}")
-        endif()
-    endif()
-endfunction()
-
-function(compare source expected)
-    file(WRITE "${path}" "${source}\n")
-    execute_process(COMMAND "${DRIVER}" --ssa "${grammar}" "${path}"
-        RESULT_VARIABLE status OUTPUT_VARIABLE ir ERROR_VARIABLE error)
-    if(NOT status STREQUAL "0" OR NOT ir MATCHES "main -> Int")
-        message(FATAL_ERROR "Cannot lower ${source}: ${error} ${ir}")
-    endif()
-    set(patterns ${ARGN})
-    list(REMOVE_ITEM patterns SSA_ONLY)
-    foreach(pattern IN LISTS patterns)
-        if(NOT ir MATCHES "${pattern}")
-            message(FATAL_ERROR "Missing ${pattern} in ${ir}")
-        endif()
-    endforeach()
-    if(NOT "SSA_ONLY" IN_LIST ARGN)
-        check_llvm("${path}" "${expected}")
-    endif()
-    execute_process(COMMAND "${ELITE}" --run "${path}" RESULT_VARIABLE reference)
-    execute_process(COMMAND "${runner}" "${grammar}" "${path}" RESULT_VARIABLE actual)
-    if(NOT reference STREQUAL expected OR NOT actual STREQUAL expected)
-        message(FATAL_ERROR "${source}: expected ${expected}, Stage 0 ${reference}, SSA ${actual}")
-    endif()
-endfunction()
-
-if(ARRAYS)
-    include("${CMAKE_CURRENT_LIST_DIR}/CheckArrays.cmake")
-    return()
-endif()
+set(suite "bootstrap source SSA")
+include("${CMAKE_CURRENT_LIST_DIR}/SourceSSAChecks.cmake")
 
 compare([=[
 struct Pair { let x: Int; let y: Int; }
@@ -308,19 +235,11 @@ func main() -> Int {
 }
 ]=] 42 "phi" "DirectCall" "LessEqual")
 
-function(reject source expected)
-    file(WRITE "${path}" "${source}\n")
-    execute_process(COMMAND "${DRIVER}" --ssa "${grammar}" "${path}"
-        RESULT_VARIABLE status OUTPUT_VARIABLE ir ERROR_VARIABLE error)
-    if(NOT status STREQUAL "1" OR NOT ir STREQUAL "" OR NOT error MATCHES "main.e:[0-9]+:[0-9]+: ${expected}")
-        message(FATAL_ERROR "Expected ${expected} with no partial output, got ${status} ${ir} ${error}")
-    endif()
-endfunction()
 reject("func escape() -> *Int { let x = 1; return &x; }" "Pointer results may escape local storage")
 reject("struct P { let x: Int; } func f(p: *const P) -> Int { p.x = 1; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }" "Field assignment requires a mutable local")
 reject("struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; return p.x; }" "Field assignment type mismatch")
-reject("struct P { let x: Float; } func main() -> Int { let p = P(1.0); return 1; }" "Unsupported Typed IR expression: FloatLiteral")
+compare("struct P { let x: Float; } func main() -> Int { let p = P(1.0); return 1; }" 1)
 compare("func main() -> Int { if (2147483648 > Int64(2147483647)) { return 17; } return 0; }" 17 "Int64 = int64" "Extend")
 reject("func main() -> Int { return true; }" "Return type mismatch")
 compare([=[
@@ -331,7 +250,7 @@ func main() -> Int {
     return mix + (n / 3) - (n % 3);
 }
 ]=] 22 "Complement %" "BitAnd" "BitOr" "BitXor" "ShiftLeft" "ShiftRight" "Divide" "Remainder")
-reject("func main() -> Int { let x: Int; x = 7; return x; }" "Scalar locals require")
+compare("func main() -> Int { let x: Int; x = 7; return x; }" 7)
 
 compare([=[
 func makeAdder(x: Int) -> Fn(Int, Int) { return (n: Int) => x + n; }
@@ -399,7 +318,7 @@ reject_llvm("missing func main")
 file(WRITE "${path}" "func main(x: Int) -> Int { return x; }")
 reject_llvm("expected one func main")
 file(WRITE "${path}" "func main() -> Int { let x: Int; x = 7; return x; }")
-reject_llvm("Scalar locals require")
+check_llvm("${path}" 7)
 file(WRITE "${path}" "import lib.other; func main() -> Int { return 42; }")
 check_llvm("${work}/app" 42)
 file(WRITE "${path}" "func main() -> Int { let f: Fn(Int, Int) = (x: Int) => x; return f(42); }")
@@ -469,6 +388,28 @@ func main() -> Int {
     return 0;
 }
 ]=] 5 "Tuple:SI" "Extract")
+compare([=[
+func byte(s: string, i: Int) -> Int { return Int(s[i]); }
+func main() -> Int {
+    let text: string = "a猫!";
+    if (typeName(typeOf(text)) == typeName(String) && typeName(string) == "String") {
+        return byte(text[1:], 0);
+    }
+    return 0;
+}
+]=] 231 "ByteAt" "Slice")
+compare([=[
+func main() -> Int {
+    let n = 0;
+    if (typeName(typeOf(n++)) == "Int32" && typeName(Float) == "Float64" && n == 0) {
+        return 42;
+    }
+    return 0;
+}
+]=] 42 "String = string")
+reject([=[func main() -> Int { return Int("a"[1]); }]=] "String index out of bounds")
+reject([=[func main() -> Int { let string = 4; return len(typeName(string)); }]=] "Expected a type")
+reject([=[func main() -> Int { return len(typeName(NoSuchType)); }]=] "Unknown type: NoSuchType")
 reject([=[func main() -> Int { return len("x"[true:]); }]=] "Expected Int slice bounds")
 reject([=[func main() -> Int { let a = ["a", "b"]; a[0] = "c"; return 0; }]=] "Unsupported array element update")
 

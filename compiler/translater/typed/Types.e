@@ -71,7 +71,10 @@ func declareTypes(m: TypedModule, a: Analysis) -> Bool {
     for (let i = 0; i < a.records.size(); i++) {
         let decl = a.records.getOr(i, 0);
         if (kindOf(t, decl) == "GenericStructDecl") { continue; }
-        let info = TypeInfo("record", declName(t, decl), decl, 0, 0, makeIRFields());
+        let kind = "record";
+        if (kindOf(t, decl) == "UnionDecl") { kind = "union"; }
+        if (kindOf(t, decl) == "EnumDecl") { kind = "enum"; }
+        let info = TypeInfo(kind, declName(t, decl), decl, 0, 0, makeIRFields());
         let id = intern(m, "@" + toString(decl), info);
         if (id == 0) { report(a, decl, "Cannot allocate record"); return false; }
         m.symbols.put(decl, id);

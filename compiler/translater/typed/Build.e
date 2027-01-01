@@ -27,6 +27,17 @@ import compiler.ast.Tree;
     return b.m.values.size();
 }
 
+// The selected field and payload travel together through Typed IR.
+@private func unionValue(b: Builder, id: Int, ty: Int) -> Int {
+    let t = b.a.tree;
+    let arg = childOf(t, id, "arguments");
+    let field = b.a.bindings.getOr(arg, 0);
+    let input = operand(b, childOf(t, arg, "value"), b.m.symbols.getOr(field, 0));
+    let args = makeIRIds();
+    if (input == 0 || !args.push(input)) { return fail(b, id, "Invalid union payload"); }
+    return emit(b, id, "unionValue", ty, field, args);
+}
+
 @private func operand(b: Builder, site: Int, expected: Int) -> Int {
     let id = expression(b, site);
     if (id == 0) { return 0; }
@@ -45,11 +56,30 @@ import compiler.ast.Tree;
     return fail(b, site, "Typed operand mismatch: " + from.name + " vs " + target.name);
 }
 
+// Reflection exposes the full numeric widths even when the source uses aliases.
+@private func reflectedName(name: String) -> String {
+    if (name == "Int") { return "Int32"; }
+    if (name == "Float") { return "Float64"; }
+    let element = arrayElement(name);
+    if (element != "") { return "[" + reflectedName(element) + "; " + name[len(element) + 2:]; }
+    let base = pointerBase(name);
+    if (base != "") { return name[:len(name) - len(base)] + reflectedName(base); }
+    let parts = fnParts(name);
+    if (parts.size() == 0) { return name; }
+    let label = familyName(name) + "(";
+    for (let i = 0; i < parts.size(); i++) {
+        if (i > 0) { label = label + ", "; }
+        label = label + reflectedName(parts.getOr(i, ""));
+    }
+    return label + ")";
+}
+
 @private func call(b: Builder, id: Int) -> Int {
     let t = b.a.tree;
     let decl = b.a.bindings.getOr(childOf(t, id, "callee"), 0);
     let ty = b.m.symbols.getOr(decl, 0);
     let params = makeIRFields();
+    if (kindOf(t, decl) == "UnionDecl") { return unionValue(b, id, ty); }
     let op = "construct";
     if (b.signatures.contains(decl)) {
         let fn = b.m.functions.getOr(b.signatures.getOr(decl, -1), Function(0, "", 0, makeIRFields(), makeIRIds()));
@@ -65,6 +95,27 @@ import compiler.ast.Tree;
         ty = resolveType(b.m, b.a, id, b.a.types.getOr(id, ""));
         if (decl == 0 && name == "Int64") { return operand(b, input, ty); }
         let items = makeIRIds();
+        if (decl == 0 && name == "typeName") {
+            let label = b.a.types.getOr(input, "");
+            if (kindOf(t, input) == "CallExpr" && callName(t, childOf(t, input, "callee")) == "typeOf" &&
+                b.a.bindings.getOr(childOf(t, input, "callee"), 0) == 0) {
+                label = b.a.types.getOr(childOf(t, input, "arguments"), "");
+            } else if (label == "Type") {
+                return fail(b, input, "Cannot lower computed type name");
+            }
+            let index = b.m.strings.size();
+            if (label == "" || !b.m.strings.push(reflectedName(label))) { return fail(b, id, "Missing type name"); }
+            return emit(b, id, "string", ty, 0, items, 0, Int64(index));
+        }
+        // Widen an unsigned string byte directly to the scalar backend's Int.
+        if (decl == 0 && canonicalType(name) == "Int" && kindOf(t, input) == "IndexExpr") {
+            let base = childOf(t, input, "object");
+            if (b.a.types.getOr(base, "") == "String") {
+                items.push(expression(b, base));
+                items.push(operand(b, childOf(t, input, "indices"), ty));
+                return emit(b, id, "ByteAt", ty, 0, items);
+            }
+        }
         if (decl == 0 && name == "len") {
             items.push(expression(b, input));
             let length = "Count";
@@ -77,6 +128,15 @@ import compiler.ast.Tree;
                 items.push(expression(b, left));
                 items.push(expression(b, childOf(t, input, "right")));
                 return emit(b, id, "Distance", ty, 0, items);
+            }
+        }
+        if (decl == 0 && name == "Int" && numericWidth(b.a.types.getOr(input, "")) > 0) { return operand(b, input, ty); }
+        if (decl == 0 && name == "Int") {
+            let inputType = typeAt(b.m, resolveType(b.m, b.a, input, b.a.types.getOr(input, "")));
+            if (inputType.kind == "enum") {
+                let actual = makeIRIds();
+                actual.push(expression(b, input));
+                return emit(b, id, "tagInt", ty, 0, actual);
             }
         }
         items.push(expression(b, callee));
@@ -96,11 +156,20 @@ import compiler.ast.Tree;
         let item = astAt(t, id, i);
         if (item.field != "arguments") { continue; }
         let param = params.getOr(args.size(), IRField(0, "", 0));
+        if (param.ty == 0 && op == "call" && hasModifier(t, decl, "$variadic")) {
+            let actual = item.child;
+            if (kindOf(t, actual) == "FloatLiteral") {
+                let index = b.m.strings.size();
+                if (!b.m.strings.push(textOf(t, actual, "spelling"))) { return fail(b, actual, "Missing float"); }
+                args.push(emit(b, actual, "double", resolveType(b.m, b.a, actual, "Float"), 0, makeIRIds(), 0, Int64(index)));
+            } else { args.push(expression(b, actual)); }
+            continue;
+        }
         if (param.ty == 0) { return fail(b, id, "Too many arguments"); }
         let arg = operand(b, item.child, param.ty);
         if (arg == 0 || !args.push(arg)) { return 0; }
     }
-    if (args.size() != params.size()) { return fail(b, id, "Typed IR requires all arguments"); }
+    if (args.size() < params.size()) { return fail(b, id, "Typed IR requires all arguments"); }
     return emit(b, id, op, ty, decl, args);
 }
 
@@ -116,13 +185,20 @@ import compiler.ast.Tree;
     return p;
 }
 
+@private func promotedAllocation(b: Builder, decl: Int) -> Bool {
+    let t = b.a.tree;
+    if (kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") { return false; }
+    let info = typeAt(b.m, b.m.symbols.getOr(decl, 0));
+    return info.kind != "ptr" && info.kind != "array";
+}
+
 @private func location(b: Builder, id: Int) -> Int {
     let a = b.a;
     let t = a.tree;
     let kind = kindOf(t, id);
     if (kind == "Identifier") {
         let decl = a.bindings.getOr(id, 0);
-        if (kindOf(t, childOf(t, decl, "initializer")) == "NewExpr" && !heapArray(a.types.getOr(decl, ""))) {
+        if (promotedAllocation(b, decl)) {
             return fail(b, id, "Escaping local allocation");
         }
         let root = b.m.roots.getOr(decl, 0);
@@ -132,7 +208,7 @@ import compiler.ast.Tree;
     if (kind == "UnaryExpr" && textOf(t, id, "op") == "*") {
         let target = childOf(t, id, "operand");
         let decl = a.bindings.getOr(target, 0);
-        if (kindOf(t, childOf(t, decl, "initializer")) == "NewExpr" && !heapArray(a.types.getOr(decl, ""))) { return b.m.roots.getOr(decl, 0); }
+        if (promotedAllocation(b, decl)) { return b.m.roots.getOr(decl, 0); }
         let input = expression(b, target);
         if (input == 0) { return 0; }
         let pointer = valueAt(b.m, input);
@@ -240,6 +316,25 @@ import compiler.ast.Tree;
         return emit(b, id, "valueBlock", last.ty, 0, args);
     }
     let binding = a.bindings.getOr(id, 0);
+    if (a.names.numbers.contains(id) || kindOf(t, binding) == "EnumCase") {
+        let source = id;
+        if (kindOf(t, binding) == "EnumCase") { source = binding; }
+        return emit(b, id, "literal", resolveType(b.m, a, id, a.types.getOr(id, "")), 0, args, 0, a.names.numbers.getOr(source, Int64(0)));
+    }
+    if (kind == "Identifier" && kindOf(t, binding) == "ConstDecl" && !b.m.roots.contains(binding)) {
+        let init = childOf(t, binding, "initializer");
+        let k = kindOf(t, init);
+        if (kindOf(t, a.bindings.getOr(init, 0)) == "EnumCase" || k == "IntLiteral" || k == "BoolLiteral") { return expression(b, init); }
+        return fail(b, id, "Unsupported global constant initializer");
+    }
+    if (kind == "MatchExpr") {
+        return matchValue(b, Function(0, "", 0, makeIRFields(), makeIRIds()), id, false);
+    }
+    if (kind == "FloatLiteral") {
+        let index = b.m.strings.size();
+        if (!b.m.strings.push(textOf(t, id, "spelling"))) { return fail(b, id, "Cannot allocate float literal"); }
+        return emit(b, id, "float", resolveType(b.m, a, id, a.types.getOr(id, "")), 0, args, 0, Int64(index));
+    }
     if (kind == "LambdaExpr" || (kind == "Identifier" && kindOf(t, binding) == "FunctionDecl")) {
         if (kind == "LambdaExpr") { binding = id; }
         let slots = a.captures.getOr(id, makeSymbols());
@@ -358,7 +453,9 @@ import compiler.ast.Tree;
             if (x == 0 || y == 0) { return 0; }
             let lhs = valueAt(b.m, x);
             let rhs = valueAt(b.m, y);
-            if (lhs.ty != rhs.ty) { return fail(b, id, "Mixed comparison types in Typed IR"); }
+            if (lhs.ty != rhs.ty && kindOf(t, right) == "IntLiteral" && numericWidth(a.types.getOr(left, "")) > 0) { y = operand(b, right, lhs.ty); }
+            else if (lhs.ty != rhs.ty && kindOf(t, left) == "IntLiteral" && numericWidth(a.types.getOr(right, "")) > 0) { x = operand(b, left, rhs.ty); }
+            else if (lhs.ty != rhs.ty) { return fail(b, id, "Mixed comparison types in Typed IR"); }
             args.push(x);
             args.push(y);
             return emit(b, id, op, ty, 0, args);
@@ -400,6 +497,25 @@ import compiler.ast.Tree;
     return b.m.functions.push(fn);
 }
 
+// Exhaustiveness is checked by B6. The last arm needs no comparison.
+@private func matchValue(b: Builder, fn: Function, id: Int, blocks: Bool) -> Int {
+    let t = b.a.tree;
+    let args = makeIRIds();
+    let name = b.a.types.getOr(id, "Void");
+    if (blocks) { name = "Void"; }
+    let ty = resolveType(b.m, b.a, id, name);
+    args.push(expression(b, childOf(t, id, "subject")));
+    let node = astNode(t, id);
+    for (let i = 0; i < node.count; i++) {
+        let arm = astAt(t, id, i);
+        if (arm.field != "arms") { continue; }
+        if (i + 1 < node.count) { args.push(expression(b, childOf(t, arm.child, "pattern"))); }
+        if (blocks) { args.push(statement(b, fn, childOf(t, arm.child, "body"))); }
+        else { args.push(operand(b, childOf(t, arm.child, "result"), ty)); }
+    }
+    return emit(b, id, "match", ty, 0, args);
+}
+
 @private func statement(b: Builder, fn: Function, id: Int) -> Int {
     let t = b.a.tree;
     let kind = kindOf(t, id);
@@ -414,6 +530,12 @@ import compiler.ast.Tree;
         let op = "discard";
         if (kind == "DeferStmt") { op = "defer"; }
         return emit(b, id, op, resolveType(b.m, b.a, id, "Void"), 0, cleanup);
+    }
+    if (kind == "MatchStmt") { return matchValue(b, fn, id, true); }
+    if (kind == "DeleteStmt") {
+        let decl = b.a.bindings.getOr(childOf(t, id, "target"), 0);
+        if (kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") { return fail(b, id, "Expected local union allocation"); }
+        return emit(b, id, "block", resolveType(b.m, b.a, id, "Void"), 0, args);
     }
     if (kind == "DeferStmt") {
         args.push(expression(b, childOf(t, childOf(t, id, "action"), "expression")));
@@ -459,24 +581,28 @@ import compiler.ast.Tree;
     }
     if (kind == "VarDecl" || kind == "ConstDecl") {
         let init = childOf(t, id, "initializer");
-        let name = b.a.types.getOr(id, "");
-        // Only direct dereferences are permitted for promoted scalar allocations.
-        if (kindOf(t, init) == "NewExpr" && !heapArray(name)) {
-            name = annotation(t, init, "type");
-            init = childOf(t, init, "arguments");
-        }
-        let ty = resolveType(b.m, b.a, id, name);
+
+        let ty = resolveType(b.m, b.a, id, b.a.types.getOr(id, ""));
         if (ty == 0) { return 0; }
-        let v = 0;
-        if (init == 0) {
+        if (init == 0 && trackedLength(b.a.types.getOr(id, "")) > 0) {
             let info = typeAt(b.m, ty);
             let element = arrayElement(info.name);
-            if (trackedLength(info.name) <= 0 || (element != "Int" && element != "Bool")) {
-                return fail(b, id, "Scalar locals require an initializer");
-            }
-            v = emit(b, id, "emptyArray", ty, 0, makeIRIds());
-        } else { v = operand(b, init, ty); }
-        if (v == 0 || !args.push(v)) { return 0; }
+            if (element != "Int" && element != "Bool") { return fail(b, id, "Unsupported uninitialized array"); }
+            args.push(emit(b, id, "emptyArray", ty, 0, makeIRIds()));
+        } else if (init != 0) {
+            let v = 0;
+            if (kindOf(t, init) == "NewExpr" && childOf(t, init, "dimensions") == 0) {
+                let ptr = typeAt(b.m, ty);
+                let element = typeAt(b.m, ptr.element);
+                if (element.kind == "union") {
+                    v = unionValue(b, init, ptr.element);
+                } else {
+                    ty = ptr.element;
+                    v = operand(b, childOf(t, init, "arguments"), ty);
+                }
+            } else { v = operand(b, init, ty); }
+            if (v == 0 || !args.push(v)) { return 0; }
+        }
         b.m.symbols.put(id, ty);
         let writable = kind == "VarDecl" && kindOf(t, childOf(t, id, "type")) != "ConstType";
         let p = rootPlace(b, id, ty, "local", writable);
@@ -499,7 +625,23 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
     for (let i = 0; i < m.functions.size(); i++) {
         let fn = m.functions.getOr(i, Function(0, "", 0, makeIRFields(), makeIRIds()));
         let body = childOf(a.tree, fn.decl, "body");
-        if (body == 0) { report(a, fn.decl, "Expected function body"); return false; }
+        if (body == 0) {
+            let result = typeAt(m, fn.result);
+            if (fn.name == "main" || (!cScalar(result.name) && !cSignature(result.name)) ||
+                (hasModifier(a.tree, fn.decl, "$variadic") && fn.params.size() == 0)) {
+                report(a, fn.decl, "Unsupported C function declaration");
+                return false;
+            }
+            for (let j = 0; j < fn.params.size(); j++) {
+                let param = fn.params.getOr(j, IRField(0, "", 0));
+                let ty = typeAt(m, param.ty);
+                if (!cScalar(ty.name) && !cSignature(ty.name)) {
+                    report(a, param.decl, "Unsupported C parameter type");
+                    return false;
+                }
+            }
+            continue;
+        }
         if (i >= a.functions.size()) {
             let args = makeIRIds();
             let result = operand(b, body, fn.result);

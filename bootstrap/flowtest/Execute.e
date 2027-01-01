@@ -36,7 +36,7 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
     let fuel = makeFlowQueue();
     fuel.push(10000);
     let entry = program.bodies.getOr(index, scalarFlow());
-    let session = ScalarProgram(program.signatures, program.bodies, program.literals.clone());
+    let session = ScalarProgram(program.signatures, program.bodies, program.literals.clone(), program.externals);
     return runBody(session, entry, args, fuel, 0, makeEnvironments(), makePackedResults(), makeFlowQueue(), makeWideValues());
 }
 
@@ -164,7 +164,11 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
             } else if (op == "parameter") { v = args.getOr(inst.left, -1007); }
             else if (op == "int" || op == "bool" || op == "string") { v = inst.left; }
             else if (op == "Length") { v = len(program.literals.getOr(x, "")); }
-            else if (op == "Concat") {
+            else if (op == "ByteAt") {
+                let text = program.literals.getOr(x, "");
+                if (y < 0 || y >= len(text)) { return -1010; }
+                v = Int(text[y]);
+            } else if (op == "Concat") {
                 v = program.literals.size();
                 program.literals.push(program.literals.getOr(x, "") + program.literals.getOr(y, ""));
             } else if (op == "Slice") {

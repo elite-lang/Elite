@@ -6,6 +6,8 @@ import compiler.ir.ssa.Scalar;
 import std.strings;
 
 @private func llvmType(kind: String) -> String {
+    if (kind == "Float") { return "double"; }
+    if (startsWith(kind, "CFn(")) { return "ptr"; }
     if (startsWith(kind, "*")) { return "ptr"; }
     if (kind == "Int64") { return "i64"; }
     let count = stringCount(kind);
@@ -62,7 +64,18 @@ import std.strings;
     return "";
 }
 
-@private func instruction(out: StringBuilder, f: ScalarFlow, id: Int, entry: Int) -> Bool {
+@private func cParameters(sig: ScalarSignature) -> String {
+    let text = "(";
+    for (let i = 0; i < sig.parameters.size(); i++) {
+        if (i > 0) { text = text + ", "; }
+        let kind = sig.parameters.getOr(i, "");
+        if (kind == "...") { text = text + kind; }
+        else { text = text + llvmType(kind); }
+    }
+    return text + ")";
+}
+
+@private func instruction(out: StringBuilder, f: ScalarFlow, id: Int, entry: Int, program: ScalarProgram) -> Bool {
     let inst = f.code.getOr(id, intValue(-1, 0));
     if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool" || inst.op == "string" || inst.op == "int64") { return true; }
     let result = "%v" + toString(id);
@@ -94,6 +107,17 @@ import std.strings;
     }
     let dest = "  %v" + toString(id) + " = ";
     let tmp = "%tmp" + toString(id);
+    if (inst.op == "double") {
+        let decimal = program.literals.getOr(inst.left, "");
+        // Only the decimal token from a FloatLiteral may enter LLVM text.
+        let point = false;
+        for (let i = 0; i < len(decimal); i++) {
+            let c = Int(decimal[i]);
+            if (c == 46 && !point && i > 0 && i + 1 < len(decimal)) { point = true; }
+            else if (c < 48 || c > 57) { return false; }
+        }
+        return point && out.append(dest + "fadd double -0.0, " + decimal + "\n");
+    }
     if (inst.op == "Extend") { return out.append(dest + "sext " + typed(f, inst.left) + " to i64\n"); }
     if (inst.op == "Length") {
         return out.append("  " + tmp + " = call i64 @strlen(" + typed(f, inst.left) + ")\n") &&
@@ -101,6 +125,16 @@ import std.strings;
     }
     let lhs = f.code.getOr(inst.left, intValue(-1, 0));
     if (inst.op == "Count") { return out.append(dest + "add i32 0, " + toString(stringCount(lhs.kind)) + "\n"); }
+    if (inst.op == "ByteAt") {
+        let str = typed(f, inst.left);
+        let pos = typed(f, inst.right);
+        return out.append("  " + tmp + ".size = call i64 @strlen(" + str + ")\n" +
+            "  " + tmp + ".len = trunc i64 " + tmp + ".size to i32\n" +
+            "  call void @elite.bounds(" + pos + ", i32 " + tmp + ".len)\n" +
+            "  " + tmp + ".ptr = getelementptr i8, " + str + ", " + pos + "\n" +
+            "  " + tmp + " = load i8, ptr " + tmp + ".ptr\n" +
+            dest + "zext i8 " + tmp + " to i32\n");
+    }
     if (inst.op == "Index") {
         return out.append("  call void @elite.bounds(" + typed(f, inst.right) + ", i32 " + toString(stringCount(lhs.kind)) + ")\n") &&
             out.append(dest + "extractelement " + typed(f, inst.left) + ", " + typed(f, inst.right) + "\n");
@@ -155,8 +189,30 @@ import std.strings;
         }
         return out.append("\n");
     }
-    if (inst.op == "DirectCall") {
-        if (!out.append("call " + llvmType(inst.kind) + " " + symbol(inst.left, entry) + "(")) { return false; }
+    if (inst.op == "Closure" || inst.op == "DirectCall" || inst.op == "IndirectCall") {
+        let target = "";
+        let signature = "";
+        if (inst.op == "IndirectCall") {
+            let callee = f.code.getOr(inst.left, intValue(-1, 0));
+            if (!startsWith(callee.kind, "CFn(")) { return false; }
+            target = value(f, inst.left);
+        } else {
+            let index = signatureIndex(program.signatures, inst.left);
+            let external = program.externals.getOr(index, "");
+            target = symbol(inst.left, entry);
+            if (external != "") {
+                target = "@" + external;
+                let sig = program.signatures.getOr(index, ScalarSignature(-1, "", makeSlotTypes()));
+                if (sig.parameters.getOr(sig.parameters.size() - 1, "") == "...") {
+                    signature = cParameters(sig) + " ";
+                }
+            }
+            if (inst.op == "Closure") {
+                if (!startsWith(inst.kind, "CFn(") || inst.arguments.size() != 0) { return false; }
+                return out.append("select i1 true, ptr " + target + ", ptr null\n");
+            }
+        }
+        if (!out.append("call " + llvmType(inst.kind) + " " + signature + target + "(")) { return false; }
         for (let i = 0; i < inst.arguments.size(); i++) {
             if (i > 0 && !out.append(", ")) { return false; }
             if (!out.append(typed(f, inst.arguments.getOr(i, -1)))) { return false; }
@@ -181,7 +237,7 @@ import std.strings;
 
 specialize BlockValues = std.Vector(FlowQueue);
 
-@private func functionIR(out: StringBuilder, f: ScalarFlow, sig: ScalarSignature, entry: Int) -> Bool {
+@private func functionIR(out: StringBuilder, f: ScalarFlow, sig: ScalarSignature, entry: Int, program: ScalarProgram) -> Bool {
     if (startsWith(sig.result, "Fn(")) { return false; }
     let linkage = "internal ";
     if (sig.binding == entry) { linkage = ""; }
@@ -217,7 +273,7 @@ specialize BlockValues = std.Vector(FlowQueue);
         }
         let group = groups.getOr(i, makeFlowQueue());
         for (let j = 0; j < group.size(); j++) {
-            if (!instruction(out, f, group.getOr(j, -1), entry)) { return false; }
+            if (!instruction(out, f, group.getOr(j, -1), entry, program)) { return false; }
         }
         if (!terminator(out, f, f.blocks.getOr(i, jump(noStore(), -1)))) { return false; }
     }
@@ -271,9 +327,12 @@ func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
         for (let j = 0; j < f.code.size(); j++) {
             let item = f.code.getOr(j, intValue(-1, 0));
             if (item.op == "Slice") { sliceUsed = true; }
-            if (item.op == "Index") { indexUsed = true; }
+            if (item.op == "Index" || item.op == "ByteAt") { indexUsed = true; }
         }
-        if (!functionIR(out, f, sig, entry)) { return ""; }
+        let external = program.externals.getOr(i, "");
+        if (external != "") {
+            if (!out.append("declare " + llvmType(sig.result) + " @" + external + cParameters(sig) + "\n")) { return ""; }
+        } else if (!functionIR(out, f, sig, entry, program)) { return ""; }
     }
     if ((trapUsed || sliceUsed || indexUsed) && !usesArrays(program) && !out.append("declare void @llvm.trap()\n")) { return ""; }
     if (indexUsed && !out.append("define internal void @elite.bounds(i32 %i, i32 %n) {\n" +

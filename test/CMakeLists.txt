@@ -69,6 +69,51 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
     find_program(ELITE_OPT NAMES opt-23 opt HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
     find_program(ELITE_NM NAMES llvm-nm-23 llvm-nm HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
     if(ELITE_LLC)
+        if(TARGET elite_bootstrap AND ELITE_CC)
+            add_test(NAME BootstrapCFunction COMMAND ${CMAKE_COMMAND}
+                "-DELITE=$<TARGET_FILE:elite_cli>" "-DDRIVER=$<TARGET_FILE:elite_bootstrap>"
+                "-DCC=${ELITE_CC}" "-DOPT=${ELITE_OPT}"
+                -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckCFunction.cmake")
+            set_tests_properties(BootstrapCFunction PROPERTIES LABELS "bootstrap;integration" TIMEOUT 90)
+            function(add_elite_unit_suite suite expected)
+                foreach(driver IN ITEMS elite_cli elite_bootstrap)
+                    set(name "LibraryTest.${driver}.${suite}")
+                    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND}
+                        "-DCOMPILER=$<TARGET_FILE:${driver}>"
+                        "-DDRIVER=${driver}"
+                        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/unit/${suite}/main.e"
+                        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${name}"
+                        "-DEXPECTED=${expected}"
+                        -P "${CMAKE_CURRENT_SOURCE_DIR}/unit/Run.cmake")
+                    set_tests_properties(${name} PROPERTIES LABELS "unit;bootstrap" TIMEOUT 60)
+                endforeach()
+            endfunction()
+            add_elite_unit_suite(pass 0)
+            add_elite_unit_suite(fail 1)
+            if(Python3_Interpreter_FOUND)
+                if(TARGET EliteJIT)
+                    add_test(NAME BootstrapGoldenCFunction COMMAND "${Python3_EXECUTABLE}"
+                        "${PROJECT_SOURCE_DIR}/bootstrap/CheckGoldenJit.py" "$<TARGET_FILE_DIR:golden_test>"
+                        --case "C callback and variadic libc call"
+                        --report "${CMAKE_CURRENT_BINARY_DIR}/bootstrap-callback.jsonl")
+                    set_tests_properties(BootstrapGoldenCFunction PROPERTIES LABELS "bootstrap;golden;jit" TIMEOUT 60)
+                endif()
+                foreach(driver IN ITEMS elite_cli elite_bootstrap)
+                    set(name "LibraryTest.${driver}.auto")
+                    set(driver_args)
+                    if(driver STREQUAL "elite_bootstrap")
+                        set(driver_args --bootstrap)
+                    endif()
+                    add_test(NAME ${name} COMMAND "${Python3_EXECUTABLE}"
+                        "${PROJECT_SOURCE_DIR}/library/test/run.py"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/unit/auto"
+                        --compiler "$<TARGET_FILE:${driver}>"
+                        ${driver_args}
+                        --golden "${CMAKE_CURRENT_SOURCE_DIR}/unit/auto.golden")
+                    set_tests_properties(${name} PROPERTIES LABELS "unit;bootstrap;golden" TIMEOUT 90)
+                endforeach()
+            endif()
+        endif()
         foreach(example diamond macros)
             add_test(NAME ELP.link.${example} COMMAND ${CMAKE_COMMAND}
                 -DELITE=$<TARGET_FILE:elite_cli> -DEXAMPLE=${example} -DNM=${ELITE_NM}
@@ -172,12 +217,19 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -DCXX=${CMAKE_CXX_COMPILER} -DRUNTIME=$<TARGET_FILE:runtime>
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSourceSSA.cmake")
-        add_test(NAME BootstrapArrays COMMAND ${CMAKE_COMMAND} -DARRAYS=ON -DELITE=$<TARGET_FILE:elite_cli>
+        add_test(NAME BootstrapArrays COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DCC=${ELITE_CC} -DJIT=$<TARGET_FILE:elite-jit>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -DCXX=${CMAKE_CXX_COMPILER} -DRUNTIME=$<TARGET_FILE:runtime>
-            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSourceSSA.cmake")
-        set_tests_properties(BootstrapSourceSSA BootstrapArrays PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckArrays.cmake")
+        set_tests_properties(BootstrapArrays PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        set_tests_properties(BootstrapSourceSSA PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        add_test(NAME BootstrapEnumUnion COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DCC=${ELITE_CC} -DJIT=$<TARGET_FILE:elite-jit>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -DCXX=${CMAKE_CXX_COMPILER} -DRUNTIME=$<TARGET_FILE:runtime>
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckEnumUnion.cmake")
+        set_tests_properties(BootstrapEnumUnion PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapGoldenAst COMMAND ${CMAKE_COMMAND} -DGOLDEN=$<TARGET_FILE:golden_test>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckGoldenAst.cmake")

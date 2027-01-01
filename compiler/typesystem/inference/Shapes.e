@@ -25,8 +25,21 @@ func familyName(name: String) -> String {
     return name[0:pos];
 }
 
+func cScalar(name: String) -> Bool {
+    return name == "Int" || name == "Int64" || name == "String";
+}
+
+func cSignature(name: String) -> Bool {
+    if (!startsWith(name, "CFn(")) { return false; }
+    let parts = typeParts(name);
+    for (let i = 0; i < parts.size(); i++) {
+        if (!cScalar(parts.getOr(i, ""))) { return false; }
+    }
+    return parts.size() > 0 && appliedName(parts, "CFn") == name;
+}
+
 func fnParts(name: String) -> TypeParts {
-    if (!startsWith(name, "Fn(")) { return makeTypeParts(); }
+    if (!startsWith(name, "Fn(") && !startsWith(name, "CFn(")) { return makeTypeParts(); }
     return typeParts(name);
 }
 

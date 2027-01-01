@@ -144,6 +144,7 @@ func signatureIndex(signatures: Signatures, binding: Int) -> Int {
 
 func flowValueType(kind: String) -> Bool {
     if (scalar(kind) || kind == "Int64" || kind == "String") { return true; }
+    if (cSignature(kind)) { return true; }
     let parts = fnParts(kind);
     if (parts.size() == 0 || appliedName(parts, "Fn") != kind) { return false; }
     for (let i = 0; i < parts.size(); i++) {
@@ -237,11 +238,23 @@ func addressType(ty: String) -> Bool {
                     remaining.push(sig.parameters.getOr(i, ""));
                 }
                 remaining.push(sig.result);
-                if (appliedName(remaining, "Fn") != inst.kind) { return "closure signature mismatch"; }
+                let family = "Fn";
+                if (cSignature(inst.kind)) {
+                    if (inst.arguments.size() != 0) { return "C callback cannot capture"; }
+                    family = "CFn";
+                }
+                if (appliedName(remaining, family) != inst.kind) { return "closure signature mismatch"; }
             } else if (inst.kind != sig.result) { return "call result type mismatch"; }
             for (let i = 0; i < sig.parameters.size(); i++) {
                 if (inst.op == "Closure" && i == inst.arguments.size()) { break; }
-                expected.push(sig.parameters.getOr(i, ""));
+                let param = sig.parameters.getOr(i, "");
+                if (param == "..." && inst.op == "DirectCall" && i + 1 == sig.parameters.size()) {
+                    for (let j = i; j < inst.arguments.size(); j++) {
+                        let ty = types.getOr(inst.arguments.getOr(j, -1), "");
+                        if (!cScalar(ty) && !cSignature(ty) && ty != "Float") { return "invalid C variadic argument"; }
+                        expected.push(ty);
+                    }
+                } else { expected.push(param); }
             }
         }
         if (inst.arguments.size() != expected.size()) { return "call arity mismatch"; }
@@ -315,10 +328,22 @@ func addressType(ty: String) -> Bool {
         }
         return "invalid conversion or array operand";
     }
+    if (inst.op == "double") {
+        if (inst.kind != "Float" || inst.right != -1 || inst.left < 0 || inst.left >= literalCount) {
+            return "invalid floating literal";
+        }
+        return "";
+    }
     if (inst.op == "string") {
         if (inst.kind != "String" || inst.right != -1 || inst.left < 0 || inst.left >= literalCount) {
             return "invalid string literal";
         }
+        return "";
+    }
+    if (inst.op == "ByteAt") {
+        if (inst.kind != "Int" || types.getOr(inst.left, "") != "String" || types.getOr(inst.right, "") != "Int" ||
+            !available(blocks, code, inst.left, inst.block, id) ||
+            !available(blocks, code, inst.right, inst.block, id)) { return "invalid string byte index"; }
         return "";
     }
     if (inst.op == "Length") {
@@ -445,7 +470,7 @@ func verifySSAStructure(blocks: FlowBlocks, code: Instructions, result: String, 
         } else { started.add(inst.block); }
         let aggregate = (inst.op == "Pack" || inst.op == "DirectCall") && tupleWidth(inst.kind) > 0;
         let array = (inst.op == "Strings" || inst.op == "phi") && stringCount(inst.kind) > 0;
-        if ((!flowValueType(inst.kind) && !aggregate && !array && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
+        if ((!flowValueType(inst.kind) && inst.op != "double" && !aggregate && !array && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
             !types.push(inst.kind)) {
             return invalidFlow(inst.block, i, "invalid value type");
         }
