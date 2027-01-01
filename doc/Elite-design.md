@@ -1177,6 +1177,8 @@ export compiler pass SqlOptimizer {
 
 [分阶段自举计划](design/bootstrap.md#roadmap)以现有 C++ 编译器作为 Stage 0。先交付独立工程、源码管理与诊断、包加载器和 SDF 读取器，再迁移前端和后端。最终在移除 C++ 前端的环境中重编自身，比较 Stage 2 和 Stage 3。引导版本与开发主线的关系见[分支管理](design/bootstrap.md#branches)。[Ubuntu 自举检查](design/bootstrap.md#bootstrap-ci)先用当前 Stage 0 验证源码发现，固定种子编译编译器本身仍是后续目标。
 
+[B5 AST 模块](design/bootstrap.md#bootstrap-ast)已能在 Elite 中独立校验和改写手工构造的树。与解析器的连接及扩展节点注册仍待实现。
+
 更小种子的长期自举候选从最小读取器、验证器和可执行的生成器表示启动，先构建基础语言包，再构建用 Elite 实现的编译器。下一代编译器重编自身，比较规范化接口、行为测试和可复现产物。首次引导工具和预编译包属于需记录来源的依赖。
 
 ### 9.4　从旧实现迁移的研究路径
@@ -1698,6 +1700,8 @@ entry func main() { print("math") }
 **D01、D05 泛型记录复用**　[标准库记录](standard-library.md#跨模块泛型记录)保留同布局结果的具名类型，容器共享存储定义。[释放路径](design/resources.md#泛型容器的释放路径)记录按根跟踪删除的限制。
 
 **D01、D05 解析器容器**　第 9.3 节补充字符位集、待处理队列和排序查找算法。堆排序允许同键项换位，确定性输出需要完整排序键。
+
+**D01 自举 AST**　第 9.3 节记录内建 Schema、按出现位置改写及与 C++ 黄金用例的对照。
 
 **D01、D05 哈希索引**　第 9.3 节和自举计划记录 HashMap 与 HashSet。解析器状态编号的确定性仍需用不同插入顺序验证。
 
