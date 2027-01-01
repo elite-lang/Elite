@@ -44,7 +44,7 @@ import std.strings;
     return " %" + toString(inst.left) + " %" + toString(inst.right);
 }
 
-@private func emitModule(a: Analysis, files: SourceFiles, program: ScalarProgram, path: String, output: String) -> Int {
+@private func emitModule(a: Analysis, files: SourceFiles, program: ScalarProgram, path: String, options: ScalarOptions) -> Int {
     let root = canonicalPath(path).path;
     let directory = isDirectory(root);
     let entry = 0;
@@ -60,17 +60,17 @@ import std.strings;
         entry = fn;
     }
     if (entry == 0) { eprintln(path + ": missing func main() -> Int"); return 1; }
-    if (output != "") { return compileScalar(program, entry, output); }
+    if (options.command != "--emit-llvm") { return compileScalar(program, entry, options); }
     let ir = scalarLLVM(program, entry);
     if (ir == "" || !print(ir)) { eprintln(path + ": cannot emit LLVM IR"); return 1; }
     return 0;
 }
 
-func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, output: String) -> Int {
+func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOptions) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
     if (analyzeProject(grammar, bindings, path, a, files) != 0) { return 1; }
-    if (cmd == "--typed-ir") { return dumpTypedIR(a, files, path); }
+    if (options.command == "--typed-ir") { return dumpTypedIR(a, files, path); }
     let program = scalarProgram();
     let check = lowerSource(a, files, program);
     if (!check.ok) {
@@ -79,7 +79,7 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, outp
         else { eprintln(path + ": " + check.message); }
         return 1;
     }
-    if (cmd != "--ssa") { return emitModule(a, files, program, path, output); }
+    if (options.command != "--ssa") { return emitModule(a, files, program, path, options); }
     for (let i = 0; i < program.bodies.size(); i++) {
         let id = sourceFunction(a, i);
         let f = program.bodies.getOr(i, scalarFlow());

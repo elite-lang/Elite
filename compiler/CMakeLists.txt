@@ -16,9 +16,18 @@ add_custom_command(OUTPUT driver.o BYPRODUCTS driver.ll
     DEPENDS ${seed_dependency} ${sources} "${PROJECT_SOURCE_DIR}/library/compiler/loader.e" "${PROJECT_SOURCE_DIR}/library/inference/rules.e"
     COMMENT "Building the Elite bootstrap driver"
     VERBATIM)
-add_executable(elite_bootstrap driver.o)
+add_executable(elite_bootstrap driver.o Run.cpp)
+target_include_directories(elite_bootstrap PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src")
+target_include_directories(elite_bootstrap SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+if(NOT TARGET LLVM)
+    llvm_map_components_to_libnames(bootstrap_jit_libs OrcJIT native)
+    target_link_libraries(elite_bootstrap PRIVATE ${bootstrap_jit_libs})
+endif()
 # The native linker passes the compiler library path even with an external seed.
 add_dependencies(elite_bootstrap EliteCompiler)
 set_target_properties(elite_bootstrap PROPERTIES OUTPUT_NAME elite-bootstrap LINKER_LANGUAGE CXX)
-target_link_options(elite_bootstrap PRIVATE "LINKER:--wrap=main")
+# Let ORC resolve the runtime calls emitted by the textual string lowering.
+target_link_options(elite_bootstrap PRIVATE "LINKER:--wrap=main"
+    "LINKER:--export-dynamic-symbol=elite_string_concat"
+    "LINKER:--export-dynamic-symbol=elite_string_slice")
 target_link_libraries(elite_bootstrap PRIVATE runtime ${llvm_libs})

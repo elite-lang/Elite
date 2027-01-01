@@ -83,6 +83,7 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_test(NAME BootstrapSources COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSources.cmake")
         add_test(NAME BootstrapDriver COMMAND ${CMAKE_COMMAND}
+            -DLIBRARY=$<TARGET_FILE:EliteCompiler>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckDriver.cmake")
         add_test(NAME BootstrapSourceSpans COMMAND $<TARGET_FILE:elite_cli> --run

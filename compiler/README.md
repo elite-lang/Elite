@@ -49,6 +49,9 @@ CMake 用种子编译器的 `--emit-llvm` 生成驱动 IR，再用 llc 编译并
 
 ```sh
 printf '%s\n' 'func main() -> Int { let n = 0; while (n < 6) { n++; } return n * 7; }' > answer.e
+build/bin/elite-bootstrap --run answer.e
+echo "$?"  # 42
+
 build/bin/elite-bootstrap --build src/Parser/Elite.sdf3 answer.e -o answer-native
 ./answer-native
 echo "$?"  # 42
@@ -61,9 +64,11 @@ cc answer.o -o answer
 echo "$?"  # 42
 ```
 
-`--build`、`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。`--emit-llvm` 使用[文本后端](codegen/llvm/Scalar.e)输出 IR。`--build` 使用[LLVM C API 后端](codegen/llvm/Native.e)构建并验证模块，再通过运行库调用 llc 和链接器。两条路径都无需 Stage 0 分析输入程序。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int、Int64 和 Bool 分别使用 i32、i64 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
+`--run [--load library] <input> [-- args...]` 使用内置文法，和 C++ 驱动一样通过 LLVM ORC 在当前进程执行程序，返回 main 的退出码。只运行可信输入。可选的动态库和程序参数按 C++ 驱动的方式传入，当前标量子集尚不支持源码调用外部函数或读取参数。
 
-含 String、Int64 或字符串数组的程序通过 LLVM C API 解析文本后端生成的 IR，再验证和链接。
+`--run`、`--build`、`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。`--emit-llvm` 使用[文本后端](codegen/llvm/Scalar.e)输出 IR。`--build` 使用[LLVM C API 后端](codegen/llvm/Native.e)构建并验证模块，再通过运行库调用 llc 和链接器。两条路径都无需 Stage 0 分析输入程序。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int、Int64 和 Bool 分别使用 i32、i64 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
+
+含 String、Int64 或字符串数组的程序通过 LLVM C API 解析文本后端生成的 IR，验证后交给 JIT 执行或构建原生程序。
 
 String 使用以零结尾的字节串。模块按内容复用字面量，`==` 和 `!=` 按内容比较，`len` 和切片按字节计数。切片采用左闭右开区间，越界时触发陷阱。使用拼接（`+`、`+=`）或切片时需要链接运行库，例如 `c++ answer.o build/lib/libruntime.a -o answer`。
 

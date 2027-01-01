@@ -1,3 +1,4 @@
+import compiler.codegen.llvm.Run;
 import compiler.codegen.llvm.Scalar;
 import compiler.analysis.dataflow;
 import compiler.ir.flow;
@@ -162,6 +163,13 @@ struct Backend {
     return true;
 }
 
+struct ScalarOptions {
+    let command: String;
+    let output: String;
+    let library: String;
+    let firstArg: Int;
+}
+
 // Keep the direct builder for scalar modules. Import the verified textual
 // lowering when globals, runtime helpers or wide values are needed.
 @private func needsText(program: ScalarProgram) -> Bool {
@@ -175,7 +183,7 @@ struct Backend {
     return false;
 }
 
-@private func importModule(ctx: *Void, ir: String, output: String) -> Int {
+@private func importModule(ctx: *Void, shared: *Void, ir: String, options: ScalarOptions) -> Int {
     if (ir == "") { eprintln("Cannot emit scalar IR"); return 1; }
     let buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(ir, Int64(len(ir)), "scalar");
     defer LLVMDisposeMemoryBuffer(buffer);
@@ -185,13 +193,14 @@ struct Backend {
     if (message != null) { LLVMDisposeMessage(message); }
     if (invalid) { eprintln("Cannot parse scalar IR"); return 1; }
     defer LLVMDisposeModule(m);
-    return finishModule(m, output);
+    return finishModule(m, shared, options);
 }
 
-func compileScalar(program: ScalarProgram, entry: Int, output: String) -> Int {
+func compileScalar(program: ScalarProgram, entry: Int, options: ScalarOptions) -> Int {
     let ctx = LLVMContextCreate();
-    defer LLVMContextDispose(ctx);
-    if (needsText(program)) { return importModule(ctx, scalarLLVM(program, entry), output); }
+    let shared = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(ctx);
+    defer LLVMOrcDisposeThreadSafeContext(shared);
+    if (needsText(program)) { return importModule(ctx, shared, scalarLLVM(program, entry), options); }
     let m = LLVMModuleCreateWithNameInContext("scalar", ctx);
     defer LLVMDisposeModule(m);
     let b = LLVMCreateBuilderInContext(ctx);
@@ -211,15 +220,16 @@ func compileScalar(program: ScalarProgram, entry: Int, output: String) -> Int {
             return 1;
         }
     }
-    return finishModule(m, output);
+    return finishModule(m, shared, options);
 }
 
-@private func finishModule(m: *Void, output: String) -> Int {
+@private func finishModule(m: *Void, shared: *Void, options: ScalarOptions) -> Int {
     let message: *Int8 = null;
     let invalid = LLVMVerifyModule(m, 2, &message) != 0;
     if (message != null) { LLVMDisposeMessage(message); }
     if (invalid) { eprintln("LLVM module verification failed"); return 1; }
+    if (options.command == "--run") { return runScalar(m, shared, options.library, options.firstArg); }
     let text = LLVMPrintModuleToString(m);
     defer LLVMDisposeMessage(text);
-    return elite_build_executable(text, output);
+    return elite_build_executable(text, options.output);
 }
