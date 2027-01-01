@@ -407,7 +407,6 @@ struct ArrayPlace {
     }
 }
 
-// A compound update shares its destination with the left load only.
 @private func expression(p: Projection, key: Int, shared: Int = 0, slot: Int = 0) -> Void {
     let a = p.model;
     if (a.issues.size() != 0) { return; }
@@ -442,6 +441,11 @@ struct ArrayPlace {
             }
             return;
         }
+    }
+    if (op == "valueBlock") {
+        for (let i = 0; i < args.size() - 1; i++) { statement(p, args.getOr(i, 0), 0, p.actions.size()); }
+        expression(p, args.getOr(args.size() - 1, 0));
+        return;
     }
     if (op == "literal") {
         if (ty == "Int64") { emit(p, id, "int64", Int(v.literal), Int(v.literal / 4294967296)); }
@@ -524,7 +528,25 @@ struct ArrayPlace {
     }
     if (op == "array" || op == "Slice" || op == "construct" || op == "call" || op == "indirect" || op == "closure") {
         let arity = 0;
-        for (let i = 0; i < args.size(); i++) {
+        let start = 0;
+        let target = v.decl;
+        if (op == "indirect") {
+            let callee = valueAt(p.module, first);
+            let local = placeAt(p.module, callee.place);
+            let direct = p.fields.getOr("lambda:" + toString(local.decl), 0);
+            if (direct != 0 && callee.op == "load") {
+                target = direct;
+                start = 1;
+                let captures = a.captures.getOr(target, makeSymbols());
+                for (let i = 0; i < captures.size(); i++) {
+                    let slot = captures.getOr(i, 0);
+                    let typeId = p.module.symbols.getOr(slot, 0);
+                    let capture = typeAt(p.module, typeId);
+                    arity += transfer(p, id, fieldSlot(p, local.decl, slot), capture.name, "read", 0, typeId);
+                }
+            }
+        }
+        for (let i = start; i < args.size(); i++) {
             let arg = args.getOr(i, 0);
             expression(p, arg);
             if (op == "call" || op == "closure" || (op == "indirect" && i > 0)) {
@@ -542,7 +564,7 @@ struct ArrayPlace {
             return;
         }
         emit(p, id, "arity", arity);
-        if (op == "call") { emit(p, id, "call" + resultKind(p, id, ty), v.decl); }
+        if (op == "call" || start == 1) { emit(p, id, "call" + resultKind(p, id, ty), target); }
         else { emit(p, id, op + ty, v.decl); }
         return;
     }
@@ -600,6 +622,22 @@ struct ArrayPlace {
         emit(p, id, "return");
     } else if (kind == "init") {
         let ty = typeAt(p.module, v.ty);
+        // Expanded lambdas can capture records. Snapshot each capture at the
+        // declaration, then pass those slots to the generated direct call.
+        let init = valueAt(p.module, first);
+        let origin = astNode(a.tree, init.decl);
+        if (init.op == "closure" && origin.kind == "LambdaExpr" && origin.previous != 0) {
+            let captures = a.captures.getOr(init.decl, makeSymbols());
+            p.fields.put("lambda:" + toString(id), init.decl);
+            for (let i = 0; i < captures.size(); i++) {
+                let slot = captures.getOr(i, 0);
+                let typeId = p.module.symbols.getOr(slot, 0);
+                let capture = typeAt(p.module, typeId);
+                expression(p, init.operands.getOr(i, 0));
+                transfer(p, id, fieldSlot(p, id, slot), capture.name, "write", 0, typeId);
+            }
+            return;
+        }
         if (p.memory.contains(toString(id))) {
             emit(p, id, "alloc*" + layout(p, id, ty.name, 0, v.ty));
             emit(p, id, "write", id);
@@ -672,8 +710,7 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
             let slot = slots.getOr(j, 0);
             let capture = typeAt(module, module.symbols.getOr(slot, 0));
             let ty = capture.name;
-            if (!flowValueType(ty)) { report(a, fn, "Unsupported capture type: " + ty); break; }
-            emit(p, fn, "param" + ty, slot);
+            transfer(p, fn, slot, ty, "param", 0, module.symbols.getOr(slot, 0));
         }
         for (let j = 0; j < item.params.size(); j++) {
             let param = item.params.getOr(j, IRField(0, "", 0));

@@ -199,6 +199,33 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 
 包含未支持节点、残留 AST、编译期函数、捕获、借用参数或默认参数的包会整体报错。`--deps` 仍只读取依赖。运行 `ctest --test-dir build -R BootstrapArchiveSema --output-on-failure` 可用 Stage 0 生成双文件包并对照调用结果。
 
+### Syntax 编译期操作
+
+[展开器](translater/declarations/Syntax.e)在收集当前文件的运行时声明前处理 `quote`、`$(...)` 和本文件或直接导入的 Syntax 生成器。引用的片段可以含有未解析的名称，只有插入运行时代码的部分才进入后续检查。每次插入使用独立的节点编号，引用局部变量时保留原声明的绑定。
+
+```elite
+func last(parts: [Syntax; 2]) -> Syntax {
+    return parts[parts.length - 1];
+}
+
+func main() -> Int {
+    let parts: [Syntax; 2] = [quote { unused() }, quote { 40 + 2 }];
+    return $(last(parts));
+}
+```
+
+- `kind`、`line`、`column`、`childCount`、`fieldCount` 和下标访问可用于检查片段。`fieldName`、`fieldSize`、`fieldType` 和 `hasField` 按节点模式查询字段，包括空列表和缺省字段。
+- `text`、`integer`、`child` 和 `children` 读取字段。`children` 返回 Sequence 片段，和使用 `length` 的定长语法数组分开处理。`symbolCount` 和 `symbol` 只查找直接子节点。`sameTree` 比较不含位置的树结构。
+- `withChild`、`appendChild`、`withoutChild` 和 `sortedByName` 返回新树。`instantiate` 同时替换多个占位符。`rewrite` 自底向上访问匹配的节点，回调可读取 `parentKind` 和 `parentField`。回调产生的新片段不会再次进入本轮访问。
+
+生成器可以使用默认参数、局部绑定、赋值、条件返回、`for` 和 `while`。定长语法数组可以和类型、整数一起保存在记录中。写入嵌套字段或数组元素时，展开器沿路径生成新值，保留先前的快照。递归深度上限为 64，每个循环最多检查 10000 次条件。当前解释器只计算所支持的常量表达式，不能运行任意 Elite 函数。
+
+导入带有 SDF3 文法的源码包时，编译器为使用扩展的文件单独构建解析表。`@ir` 的 `macro` 绑定传递未求值参数，`declarations` 先生成声明，再由 `module` 读取展开后的单元。引用的私有辅助函数在生成器定义文件中解析。
+
+标量后端可直接调用局部 Lambda、消除不逃逸的单值分配，并对局部定长数组进行有界下标读写。它仍不支持通用闭包逃逸和任意指针运算。
+
+运行 `ctest --test-dir build -R BootstrapSyntax --output-on-failure` 检查操作和错误位置。安装 Python 3 时，`BootstrapSyntaxGoldens` 还会读取 Stage 0 的全部 `syntax_values` 及其余五组中的 Syntax 用例，分别运行 Stage 0、由自举驱动生成的 LLVM IR 和原生程序，并与 Golden 中的预期退出码比较。
+
 ## SDF3 文法读取
 
 `--sdf FILE` 读取单个模块，先输出模块名、去重排序的导入、按声明顺序排列的起始符号和按名称排序的非重复文法符号（sort），再按原文顺序输出声明。例如 `lex` 表示词法产生式，`syntax` 表示上下文无关产生式，`restrictions` 和 `priorities` 分别表示后继限制和优先级。每条声明以半开字节区间开头，随后是节名和逐个带字节长度的词元，保留引号、字符类和转义。
@@ -384,7 +411,7 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](translater/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int、Int64、Bool、String、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、动态数组和通用对象析构。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0 和 SSA 测试解释器的执行结果。无函数值的程序还对照 LLVM JIT 和原生程序。当前 `--emit-llvm` 不支持函数值和闭包。
+当前支持 Int、Int64、Bool、String、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化和通用对象析构。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0 和 SSA 测试解释器的执行结果。无函数值的程序还对照 LLVM JIT 和原生程序。当前 `--emit-llvm` 不支持函数值和闭包。
 
 #### 函数值、捕获与作用域退出
 
@@ -392,9 +419,11 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [测试解释器](../bootstrap/flowtest/Execute.e)让一次执行拥有所有环境。返回、赋值、传参和 phi 复制环境编号，环境不借用调用帧。调用返回标量时回收该帧新建的环境。返回闭包时保留到该快照为止的前缀，包含它引用的所有较早环境。长循环中的旧环境可能保留到所在帧返回。该策略只适用于入口返回标量的测试。
 
-`defer` 的表达式在注册位置绑定，不能让后续语句提前读到尚未初始化的变量。源码 SSA 支持延迟赋值。块正常结束和跳转时逆序执行离开作用域的动作，循环跳转保留外层动作，返回先保存结果。语义检查也允许 Void 调用，源码 SSA 尚不支持 Void 函数。
+`defer` 的表达式在注册位置绑定，不能让后续语句提前读到尚未初始化的变量。源码 SSA 支持延迟赋值和 `defer delete[]`。块正常结束和跳转时逆序执行离开作用域的动作，循环跳转保留外层动作，返回先保存结果。语义检查也允许 Void 调用，源码 SSA 尚不支持 Void 函数。
 
-定长数组沿用记录的值传递方式，展开后至多包含 1024 个标量。常量下标直接选择对应位置，运行期下标用分支选择。矩形数组按行优先计算偏移，每个坐标单独检查。动态 Int 和 Bool 数组通过指针传递，复制后共享存储。`new Int[n,m]` 分配一块内存，`new Int[n][m]` 分别分配每一行，调用方应先逐行执行 `delete[]`，再释放外层数组。两种 LLVM 输出路径共用[数组运行时](codegen/Arrays.e)，负长度、长度乘积溢出和越界访问触发 `llvm.trap`。
+#### 数组与下标
+
+定长数组沿用记录的值传递方式，展开后至多包含 1024 个标量。常量下标直接选择对应位置，运行期下标用分支选择。矩形数组按行优先计算偏移，每个坐标单独检查。动态 Int 和 Bool 数组通过指针传递，复制后共享存储。`new Int[n,m]` 分配一块内存，`new Int[n][m]` 分别分配每一行，调用方应先逐行执行 `delete[]`，再释放外层数组。涉及堆分配或下标检查时，原生构建和 JIT 使用同一份文本 IR 和[数组运行时](codegen/Arrays.e)，负长度、长度乘积溢出和越界访问触发 `llvm.trap`。
 
 ### 从已绑定的函数生成 SSA
 

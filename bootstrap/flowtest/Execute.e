@@ -136,10 +136,6 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                         cells.set(b, v);
                     } else { v = cells.getOr(b, -1); }
                 }
-            } else if (op == "DirectCall") {
-                let index = signatureIndex(program.signatures, inst.left);
-                if (index < 0) { return -1005; }
-                let callee = program.bodies.getOr(index, scalarFlow());
             } else if (op == "DirectCall" || op == "Closure" || op == "IndirectCall") {
                 let target = inst.left;
                 let actuals = makeFlowQueue();
@@ -230,6 +226,7 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
         }
         let term = f.blocks.getOr(block, jump(noStore(), -1));
         let result = values.getOr(term.operand, -1002);
+        if (term.op == "trap") { return -1008; }
         if (term.op == "return") {
             while (memory.size() > frame) { memory.removeAt(memory.size() - 1); }
             return result;

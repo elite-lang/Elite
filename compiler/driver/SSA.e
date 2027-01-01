@@ -66,10 +66,10 @@ import std.strings;
     return 0;
 }
 
-func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOptions) -> Int {
+func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOptions, base: SourceFile) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
-    if (analyzeProject(grammar, bindings, path, a, files) != 0) { return 1; }
+    if (analyzeProject(grammar, bindings, path, a, files, base) != 0) { return 1; }
     if (options.command == "--typed-ir") { return dumpTypedIR(a, files, path); }
     let program = scalarProgram();
     let check = lowerSource(a, files, program);
