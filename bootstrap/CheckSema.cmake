@@ -126,3 +126,61 @@ compare("func f(a: Int)->Int {return f(true);}" "Argument type mismatch")
 compare("func f()->Int {return 1;} func g()->Int{let f=1;return f();}" "Not callable")
 compare("func g(b:Bool)->Bool {let x: Bool; let z = b && (x=true); return x;}" "uninitialized")
 compare("func g(b:Bool)->Bool {let x: Bool; let z = b || (x=false); return x;}" "uninitialized")
+
+# Structural inference preserves array length and pointer access.
+compare("${use} func f() -> Int { let a: [_; 2] = [1,2]; return a[0]; }" ok)
+compare("${use} func f(p: *Int) -> Int { let q: *_ = p; return *q; }" ok)
+compare("${use} func f() -> Int { let a: [_; 3] = [1,2]; return a[0]; }" "Partial type mismatch")
+compare("${use} func f(p: *const Int) -> Int { let q: *_ = p; return *q; }" "Partial type mismatch")
+compare("${use} func read(T: Type, p: *T) -> T { return *p; }
+    func test(p: *const Int) -> Int { return read(p); }" "No matching overload")
+compare("${use} func head(T: Type, a: [T; 2]) -> T { return a[0]; }
+    func test(a: [Int; 3]) -> Int { return head(a); }" "No matching overload")
+
+# Function values and contextual lambda inference.
+compare("${use} func f() -> Int64 {
+    let g: Fn(_, Int64) = (n: Int) => n; return g(42); }" ok)
+compare("${use} func f() -> Int {
+    let g: Fn(Int, Fn(Int, _)) = (x: _) => (y: _) => x + y;
+    let h = g(40); return h(2); }" ok)
+compare("${use} func f() -> Bool {
+    let g: Fn(Int, _) = (n: _) => n == 42; return g(42); }" ok)
+compare("${use} func f() -> Int {
+    let g: Fn(_, Int) = (n: _) => n + 1; return 0; }" "Cannot infer lambda parameter")
+compare("${use}
+    func chain(T: Type, U: Type, V: Type, g: Fn(U, V), f: Fn(T, U), x: T) -> V { return g(f(x)); }
+    func test() -> Bool { return chain((y: _) => !y, (x: _) => x == 0, 1); }" ok)
+compare("${use}
+    func apply(T: Type, U: Type, f: Fn(T, U), x: T) -> U { return f(x); }
+    func apply(f: Fn(Bool, Bool), x: Bool) -> Bool { return f(x); }
+    func test() -> Int { let a = apply((x: _) => x + 1, 41); return a; }" ok)
+compare("${use} func id(T: Type, x: T) -> T { return x; } func f() -> Int { let g: Fn(Int, Int) = id; return g(1); }" ok)
+compare("${use} func id(T: Type, x: T) -> T { return x; }
+    func f() -> Int { let g: Fn(_, Int) = id; return g(42); }" ok)
+compare("${use} func id(T: Type, x: T) -> T { return x; }
+    func f() -> Bool { let g: Fn(Bool, _) = id; return g(true); }" ok)
+compare("${use} func pick(n: Int) -> Bool { return true; } func pick(n: Bool) -> Int { return 42; }
+    func f() -> Int { let g: Fn(_, Int) = pick; return g(true); }" ok)
+compare("${use} func id(T: Type, x: T) -> T { return x; }
+    func f() -> Int { let g: Fn(_, _) = id; return g(42); }" "No overload matches Fn type")
+compare("${use} func pick(n: Int) -> Bool { return true; } func pick(n: Bool) -> Int { return 42; }
+    func f() -> Int { let g: Fn(_, _) = pick; return 42; }" "Ambiguous function reference")
+
+# Validate constraints even on uncalled declarations.
+compare("${use} func g(T: Type(Not(Integer, Signed)), v: T) -> T { return v; }" "Not expects exactly one constraint")
+compare("${use} func g(T: Type(Integer, AllOf(Signed, Integer)), v: T) -> T { return v; }" "Duplicate generic constraint")
+compare("${use} func g(T: Type(AnyOf()), v: T) -> T { return v; }" "AnyOf expects at least one constraint")
+compare("${use}
+    func g(T: Type(Integer, Signed), v: T) -> T { return v; }
+    func g(T: Type(AllOf(Integer, Signed)), v: T) -> T { return v; }" "Duplicate generic signature")
+compare("${use} func pick(T: Type(AnyOf(AllOf(Integer, Signed), Floating)), x:T)->T{return x;}
+    func f()->Int{let result=pick(42);return result;}" ok "result: Int\n")
+compare("${use} func pick(T: Type(AllOf(Integer, Not(Unsigned))), x:T)->T{return x;}
+    func f(x:UInt32)->UInt32{return pick(x);}" "No matching overload")
+
+# Changing only U must trigger another check of the generic body.
+compare("${use} func mix(T: Type, U: Type, a: T, b: U)->T{return a+b;}
+    func test()->Int{let n=mix(1,2);return mix(n,true);}"
+    "Expected equal numeric types" "Invalid operands")
+compare_type("${use} func second(T: Type, U: Type, a: T, b: U)->U{return b;}
+    func f()->Bool{let selected=second(1,true);return selected;}" selected Bool Bool)

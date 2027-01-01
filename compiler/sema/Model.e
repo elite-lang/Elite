@@ -1,3 +1,5 @@
+import compiler.sema.Constraints;
+import compiler.sema.Shapes;
 import compiler.ast.Tree;
 import compiler.sema.Types;
 import std.strings;
@@ -11,7 +13,7 @@ specialize Issues = std.Vector(Issue);
 
 // IDs refer to one shared AST arena. Bindings map each use to a declaration,
 // including the selected overload, without modifying the source tree.
-struct Instance { let fn: Int; let actual: String; }
+struct Instance { let fn: Int; let actual: TypeArgs; }
 specialize Instances = std.Vector(Instance);
 specialize ImportsByFile = std.Map(Int, Assigned);
 
@@ -56,23 +58,34 @@ func declName(t: AstTree, id: Int) -> String {
     return textOf(t, childOf(t, id, "name"), "name");
 }
 
-func arrayElement(name: String) -> String {
-    if (!startsWith(name, "[")) { return ""; }
-    let end = view(name).find(";");
-    if (end < 2) { return ""; }
-    return name[1:end];
+func annotation(t: AstTree, id: Int, field: String) -> String {
+    return typeSyntax(t, childOf(t, id, field));
 }
 
-func annotation(t: AstTree, id: Int, field: String) -> String {
-    let typeId = childOf(t, id, field);
+func typeSyntax(t: AstTree, typeId: Int) -> String {
     if (typeId == 0) { return ""; }
+    let kind = kindOf(t, typeId);
+    if (kind == "PointerType") {
+        let base = childOf(t, typeId, "base");
+        if (kindOf(t, base) == "ConstType") { return "*const " + annotation(t, base, "base"); }
+        return "*" + typeSyntax(t, base);
+    }
+    if (kind == "ApplyType" && textOf(t, typeId, "name") == "Fn") {
+        let parts = makeTypeParts();
+        let node = astNode(t, typeId);
+        for (let i = 0; i < node.count; i++) {
+            let arg = astAt(t, typeId, i);
+            if (arg.field == "arguments") { parts.push(typeSyntax(t, arg.child)); }
+        }
+        return fnName(parts);
+    }
     if (kindOf(t, typeId) == "ArrayType") {
         let element = childOf(t, typeId, "element");
         let size = childOf(t, typeId, "size");
-        if (kindOf(t, element) != "NamedType" || kindOf(t, size) != "IntLiteral") { return "<unsupported array type>"; }
+        if (kindOf(t, size) != "IntLiteral") { return "<unsupported array type>"; }
         let length = astGet(t, size, "value");
         if (!fitsLiteral(length.number, "Int")) { return "<invalid array length>"; }
-        return "[" + canonicalType(textOf(t, element, "name")) + ";" + toString(Int(length.number)) + "]";
+        return "[" + typeSyntax(t, element) + ";" + toString(Int(length.number)) + "]";
     }
     if (kindOf(t, typeId) == "ApplyType" && textOf(t, typeId, "name") == "Type") { return "Type"; }
     if (kindOf(t, typeId) != "NamedType") { return "<unsupported type>"; }
@@ -80,11 +93,9 @@ func annotation(t: AstTree, id: Int, field: String) -> String {
 }
 
 func constraintName(t: AstTree, param: Int) -> String {
-    let ty = childOf(t, param, "type");
-    if (kindOf(t, ty) == "NamedType") { return ""; }
-    let node = astNode(t, ty);
-    if (node.count != 2) { return "<unsupported constraint>"; }
-    return textOf(t, childOf(t, ty, "arguments"), "name");
+    if (annotation(t, param, "type") != "Type") { return ""; }
+    let info = checkPredicate(t, param, "");
+    return info.key;
 }
 
 func parameters(t: AstTree, id: Int) -> Symbols {
@@ -130,6 +141,13 @@ func registerUnit(a: Analysis, root: Int) -> Void {
         if (kind == "ConstDecl") { a.constants.push(id); }
         if (kind != "FunctionDecl") { continue; }
         let params = parameters(t, id);
+        for (let k = 0; k < params.size(); k++) {
+            let param = params.getOr(k, 0);
+            if (annotation(t, param, "type") == "Type") {
+                let info = checkPredicate(t, param, "");
+                if (info.error != "") { report(a, id, info.error); }
+            }
+        }
         let name = declName(t, id);
         for (let j = 0; j < a.functions.size(); j++) {
             let other = a.functions.getOr(j, 0);
@@ -137,12 +155,20 @@ func registerUnit(a: Analysis, root: Int) -> Void {
             let prev = parameters(t, other);
             if (prev.size() != params.size()) { continue; }
             let same = true;
+            let rename = makeTypeArgs();
+            for (let k = 0; k < prev.size(); k++) {
+                let x = prev.getOr(k, 0);
+                if (annotation(t, x, "type") == "Type") {
+                    rename.put(declName(t, x), declName(t, params.getOr(k, 0)));
+                }
+            }
             for (let k = 0; k < prev.size(); k++) {
                 let x = prev.getOr(k, 0);
                 let y = params.getOr(k, 0);
-                if (annotation(t, x, "type") != annotation(t, y, "type") ||
+                if (applyTypes(rename, annotation(t, x, "type")) != annotation(t, y, "type") ||
                     constraintName(t, x) != constraintName(t, y)) { same = false; }
             }
+            if (same && rename.size() > 0) { report(a, id, "Duplicate generic signature: " + name); }
             if (same) { report(a, childOf(t, id, "name"), "Duplicate overload: " + name); }
         }
         a.functions.push(id);
@@ -160,20 +186,18 @@ struct Scope {
     let inference: Bool;
     let checking: Bool;
     let loops: Int;
-    let generic: String;
-    let actual: String;
+    let arguments: TypeArgs;
 }
 
 // Conditional expressions may introduce constraints without guaranteeing
 // their writes. Keep the same declaration IDs and isolate assignment state.
 func conditionalScope(s: Scope) -> Scope {
     return Scope(s.analysis, s.unit, s.visible, s.locals, s.assigned.clone(), s.result, s.inference,
-                 s.checking, s.loops, s.generic, s.actual);
+                 s.checking, s.loops, s.arguments);
 }
 
 func substitute(s: Scope, name: String) -> String {
-    if (s.generic != "" && name == s.generic) { return s.actual; }
-    return name;
+    return applyTypes(s.arguments, name);
 }
 
 func visibleDecl(s: Scope, id: Int) -> Bool {
@@ -192,8 +216,18 @@ func recordFor(s: Scope, name: String) -> Int {
 
 func knownType(s: Scope, name: String) -> Bool {
     let element = arrayElement(name);
-    if (element != "") { return element != "Void" && (scalarType(element) || recordFor(s, element) != 0); }
-    return name != "" && (scalarType(name) || name == s.generic || recordFor(s, name) != 0);
+    if (element != "") { return element != "Void" && knownType(s, element); }
+    let base = pointerBase(name);
+    if (base != "") { return knownType(s, base); }
+    let parts = fnParts(name);
+    if (parts.size() > 0) {
+        for (let i = 0; i < parts.size(); i++) {
+            let part = parts.getOr(i, "");
+            if (!knownType(s, part) || (part == "Void" && i + 1 < parts.size())) { return false; }
+        }
+        return true;
+    }
+    return name != "" && (scalarType(name) || recordFor(s, name) != 0);
 }
 
 func reject(s: Scope, id: Int, message: String) -> String {
@@ -220,6 +254,7 @@ func declareLocal(s: Scope, start: Int, id: Int, typeName: String, ready: Bool) 
 
 func argumentCost(s: Scope, id: Int, src: String, dst: String) -> Int {
     if (src == dst) { return 0; }
+    if (startsWith(dst, "*const ") && src == "*" + pointerBase(dst)) { return 1; }
     let t = s.analysis.tree;
     if (kindOf(t, id) == "IntLiteral") {
         let v = astGet(t, id, "value");

@@ -1,3 +1,4 @@
+import compiler.sema.Shapes;
 import compiler.ast.Tree;
 import compiler.sema.Expressions;
 import compiler.sema.Model;
@@ -7,7 +8,7 @@ import std.strings;
 // Locals are keyed by declaration ID. Branches share type constraints,
 // but copy the set of variables definitely written on entry.
 @private func nested(s: Scope, assigned: Assigned, inference: Bool, loops: Int) -> Scope {
-    return Scope(s.analysis, s.unit, s.visible, s.locals, assigned, s.result, inference, s.checking, loops, s.generic, s.actual);
+    return Scope(s.analysis, s.unit, s.visible, s.locals, assigned, s.result, inference, s.checking, loops, s.arguments);
 }
 
 @private func local(s: Scope, id: Int, start: Int) -> Void {
@@ -26,6 +27,10 @@ import std.strings;
             if (joined == "" && actual != "") { report(a, id, "Cannot infer type: " + declName(t, id)); }
             ty = joined;
         }
+    } else if (s.inference && mentions(ty, "_")) {
+        if (init == 0) { reject(s, id, "Cannot infer type: " + declName(t, id)); }
+        else if (!matchShape(makeTypeArgs(), ty, actual)) { reject(s, id, "Partial type mismatch"); }
+        ty = actual;
     } else if (!knownType(s, ty)) {
         reject(s, childOf(t, id, "type"), "Unknown type: " + ty);
     }
@@ -152,33 +157,37 @@ import std.strings;
 
 // Widen holes until all assignment constraints stabilize. Only the final
 // walk emits use-before-write and conversion errors, in source order.
-@private func checkFunction(a: Analysis, fn: Int, visible: Assigned, inference: Bool, actual: String) -> Void {
+@private func checkFunction(a: Analysis, fn: Int, visible: Assigned, inference: Bool, actual: TypeArgs) -> Void {
     let t = a.tree;
-    let generic = "";
     let params = parameters(t, fn);
-    for (let i = 0; i < params.size(); i++) {
-        let param = params.getOr(i, 0);
-        if (annotation(t, param, "type") == "Type") {
-            if (generic != "") { report(a, param, "Unsupported multiple type parameters"); return; }
-            generic = declName(t, param);
-        }
-    }
-    if (generic != "" && actual == "") {
-        if (inference) { a.policies.add(fn); }
-        let used = false;
-        for (let i = 0; i < params.size(); i++) {
-            if (annotation(t, params.getOr(i, 0), "type") == generic) { used = true; }
-        }
-        if (!used && annotation(t, fn, "result") != generic) { report(a, fn, "Cannot infer unused type parameter: " + generic); }
-        return;
-    }
+    let generic = false;
     let result = annotation(t, fn, "result");
-    if (generic != "" && result == generic) { result = actual; }
+    if (actual.size() == 0) {
+        let seen = makeTypeArgs();
+        for (let i = 0; i < params.size(); i++) {
+            let param = params.getOr(i, 0);
+            if (annotation(t, param, "type") != "Type") { continue; }
+            generic = true;
+            let key = declName(t, param);
+            if (seen.contains(key)) { report(a, param, "Duplicate type parameter: " + key); return; }
+            seen.put(key, key);
+            let used = mentions(result, key);
+            for (let j = 0; j < params.size(); j++) {
+                if (mentions(annotation(t, params.getOr(j, 0), "type"), key)) { used = true; }
+            }
+            if (!used) { report(a, fn, "Cannot infer unused type parameter: " + key); return; }
+        }
+        if (generic) {
+            if (inference) { a.policies.add(fn); }
+            return;
+        }
+    }
+    result = applyTypes(actual, result);
     let unit = fileOf(t, fn);
     let checking = false;
     for (let pass = 0; pass <= t.nodes.size() + 1; pass++) {
         let prior = a.types.clone();
-        let s = Scope(a, unit, visible, makeSymbols(), makeAssigned(), result, inference, checking, 0, generic, actual);
+        let s = Scope(a, unit, visible, makeSymbols(), makeAssigned(), result, inference, checking, 0, actual);
         visitFunction(s, fn);
         if (checking || a.issues.size() > 0) { return; }
         checking = prior.size() == a.types.size();
@@ -230,7 +239,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned) -> Void {
         let item = astAt(t, root, i);
         let id = item.child;
         let kind = kindOf(t, id);
-        let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, "", "");
+        let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs());
         if (kind == "ImportDecl" && textOf(t, id, "path") == "inference") { inference = true; }
         if (kind == "ConstDecl") { local(s, id, 0); }
         if (kind == "StructDecl") { checkRecord(s, id); }
@@ -243,7 +252,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned) -> Void {
         let kind = kindOf(t, id);
         if (kind == "ImportDecl") {
             if (textOf(t, id, "path") == "inference") { inference = true; }
-        } else if (kind == "FunctionDecl") { checkFunction(a, id, visible, inference, ""); }
+        } else if (kind == "FunctionDecl") { checkFunction(a, id, visible, inference, makeTypeArgs()); }
         else if (kind != "StructDecl" && kind != "ConstDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
         if (a.issues.size() > 0) { return; }
     }
@@ -253,7 +262,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned) -> Void {
 // Nested generic calls may append work, including recursive references.
 func checkInstances(a: Analysis) -> Void {
     for (let i = 0; i < a.instances.size(); i++) {
-        let instance = a.instances.getOr(i, Instance(0, ""));
+        let instance = a.instances.getOr(i, Instance(0, makeTypeArgs()));
         let unit = fileOf(a.tree, instance.fn);
         let visible = a.imports.getOr(unit, makeAssigned());
         let local = analysis(a.tree);
