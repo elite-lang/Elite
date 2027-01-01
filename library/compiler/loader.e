@@ -62,11 +62,27 @@ func packageFiles(path: String, suffix: String, context: *Void, emit: CFn(*Void,
     return path.toString();
 }
 
+@private func hasSources(path: String) -> Bool {
+    let files = listDirectory(path);
+    if (!files.ok) { return false; }
+    for (let i = 0; i < files.size(); i++) {
+        let name = files.entryName(i);
+        if (extension(name) != ".e") { continue; }
+        let info = fileInfo(joinPath(path, name), false);
+        if (info.ok && info.regular) { return true; }
+    }
+    return false;
+}
+
 // Successful paths are absolute. A rejected link must stop the search.
+// Nested-only directories are namespaces, so lookup continues to library/.
 @private func candidate(root: String, base: String, relative: String) -> String {
     let path = joinPath(base, relative);
     if (isFile(path + ".e")) { path = path + ".e"; }
-    else if (!isDirectory(path)) {
+    else if (isDirectory(path)) {
+        if (!hasSources(path)) { return ""; }
+    }
+    else {
         if (!isFile(path + ".elp")) { return ""; }
         path = path + ".elp";
     }
