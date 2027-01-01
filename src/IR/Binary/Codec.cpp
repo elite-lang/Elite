@@ -204,7 +204,9 @@ struct Reader : Input {
         return value;
     }
 
-    template<class T> decltype(auto) get() {
+    // Recursive reads need a known return type before the body is instantiated.
+    template<class T>
+    std::conditional_t<std::is_base_of_v<IRNode, T>, const T&, T> get() {
         if constexpr (std::is_base_of_v<IRNode, T>) {
             auto p = link<T>();
             if (!p) invalid("missing node");

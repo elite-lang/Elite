@@ -1,0 +1,4 @@
+# Grammar inputs and diagnostic fixtures use byte offsets and LF line endings.
+*.e text eol=lf
+*.sdf3 text eol=lf
+*.golden text eol=lf
