@@ -140,7 +140,7 @@ func signatureIndex(signatures: Signatures, binding: Int) -> Int {
 func flowValueType(kind: String) -> Bool {
     if (scalar(kind)) { return true; }
     let parts = fnParts(kind);
-    if (parts.size() == 0 || fnName(parts) != kind) { return false; }
+    if (parts.size() == 0 || appliedName(parts, "Fn") != kind) { return false; }
     for (let i = 0; i < parts.size(); i++) {
         if (!flowValueType(parts.getOr(i, ""))) { return false; }
     }
@@ -170,7 +170,7 @@ func flowValueType(kind: String) -> Bool {
                     remaining.push(sig.parameters.getOr(i, ""));
                 }
                 remaining.push(sig.result);
-                if (fnName(remaining) != inst.kind) { return "closure signature mismatch"; }
+                if (appliedName(remaining, "Fn") != inst.kind) { return "closure signature mismatch"; }
             } else if (inst.kind != sig.result) { return "call result type mismatch"; }
             for (let i = 0; i < sig.parameters.size(); i++) {
                 if (inst.op == "Closure" && i == inst.arguments.size()) { break; }
