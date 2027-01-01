@@ -25,7 +25,10 @@ specialize CaptureLayouts = std.Map(Int, Symbols);
 
 // Shared by overload probes and generic instances. A package qualifier
 // is valid only for a direct import in the file containing the use.
+specialize IntegerValues = std.Map(Int, Int64);
 struct Names {
+    let numbers: IntegerValues;
+    let sizes: NodeRefs;
     let captures: NodeRefs;
     let generators: Symbols;
     let metadata: Assigned;
@@ -52,5 +55,5 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(makeCaptureLayouts(), Names(makeNodeRefs(), makeSymbols(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
+    return Analysis(makeCaptureLayouts(), Names(makeIntegerValues(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues());
 }

@@ -119,7 +119,7 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
             registerUnit(a, childOf(t, id, "body"), prefix + space);
             continue;
         }
-        if (kind == "StructDecl" || kind == "GenericStructDecl" || kind == "RecordSpecialization") {
+        if (kind == "EnumDecl" || kind == "UnionDecl" || kind == "StructDecl" || kind == "GenericStructDecl" || kind == "RecordSpecialization") {
             for (let j = 0; j < a.records.size(); j++) {
                 let other = a.records.getOr(j, 0);
                 if (fileOf(t, id) == fileOf(t, other) && declName(t, id) == declName(t, other)) {

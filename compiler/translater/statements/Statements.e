@@ -1,3 +1,4 @@
+import compiler.translater.declarations.Layout;
 import compiler.translater.declarations.Reflection;
 import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
@@ -76,10 +77,32 @@ import std.strings;
     return alternatives(s, test, childOf(t, id, "thenBranch"), childOf(t, id, "elseBranch"));
 }
 
-@private func booleanMatch(s: Scope, id: Int) -> Bool {
+@private func checkMatch(s: Scope, id: Int) -> Bool {
     let t = s.analysis.tree;
     let test = childOf(t, id, "subject");
-    condition(s, test);
+    let subject = inferExpr(s, test);
+    if (subject != "Bool") {
+        if (!enumPatterns(s, id, subject)) { return false; }
+        let missing = makeAssigned();
+        let stops = true;
+        let arms = astNode(t, id);
+        for (let i = 0; i < arms.count; i++) {
+            let arm = astAt(t, id, i);
+            if (arm.field != "arms") { continue; }
+            let branchScope = nested(s, s.assigned.clone(), s.inference, s.loops);
+            if (statement(branchScope, childOf(t, arm.child, "body"), s.locals.size())) { continue; }
+            stops = false;
+            for (let j = 0; j < s.locals.size(); j++) {
+                let decl = s.locals.getOr(j, 0);
+                if (!branchScope.assigned.contains(decl)) { missing.add(decl); }
+            }
+        }
+        for (let i = 0; i < s.locals.size(); i++) {
+            let decl = s.locals.getOr(i, 0);
+            if (!missing.contains(decl)) { s.assigned.add(decl); }
+        }
+        return stops;
+    }
     let yes = 0;
     let no = 0;
     let wildcard = false;
@@ -132,6 +155,13 @@ import std.strings;
     let kind = kindOf(t, id);
     if (kind == "Block") { return block(s, id, s.locals.size()); }
     if (kind == "VarDecl" || kind == "ConstDecl") { local(s, id, start); return false; }
+    if (kind == "DeleteStmt") {
+        let target = childOf(t, id, "target");
+        let ty = inferExpr(s, target);
+        if (kindOf(t, recordFor(s, pointerBase(ty))) != "UnionDecl") { reject(s, target, "Expected union pointer"); }
+        if (kindOf(t, target) == "Identifier") { s.assigned.erase(s.analysis.bindings.getOr(target, 0)); }
+        return false;
+    }
     if (kind == "ExprStmt") { inferExpr(s, childOf(t, id, "expression")); return false; }
     if (kind == "DeferStmt") {
         let action = childOf(t, id, "action");
@@ -157,7 +187,7 @@ import std.strings;
         }
         return true;
     }
-    if (kind == "MatchStmt") { return booleanMatch(s, id); }
+    if (kind == "MatchStmt") { return checkMatch(s, id); }
     if (kind == "IfStmt") { return branch(s, id); }
     if (kind == "WhileStmt" || kind == "ForStmt") {
         let base = s.locals.size();
@@ -389,6 +419,7 @@ func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Quali
             reject(s, field, "Unknown type: " + ty);
             return;
         }
+        if (kindOf(t, id) == "UnionDecl") { checkStorage(s, field, ty, makeAssigned()); }
         if (!s.analysis.layouts.contains(id)) { s.analysis.types.put(field, ty); }
     }
 }
@@ -414,6 +445,11 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
         let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
         if (kind == "ImportDecl" && textOf(t, id, "path") == "inference") { inference = true; }
         if (kind == "ConstDecl") { local(s, id, 0); }
+        if (kind == "EnumDecl") { checkEnum(s, id); }
+        if (kind == "UnionDecl") {
+            checkRecord(s, id);
+            if (a.issues.size() == 0) { a.names.sizes.put(id, nativeLayout(s, declName(t, id)).bytes); }
+        }
         if (kind == "GenericStructDecl") { checkRecord(s, id); }
         if (kind == "StructDecl" || kind == "RecordSpecialization") {
             checkRecord(s, id);
@@ -430,7 +466,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
             if (textOf(t, id, "path") == "inference") { inference = true; }
         } else if (kind == "FunctionDecl") { checkFunction(a, id, visible, inference, makeTypeArgs()); }
         else if (kind == "NamespaceDecl") { checkUnit(a, childOf(t, id, "body"), visible, inference); }
-        else if (kind != "StructDecl" && kind != "GenericStructDecl" && kind != "RecordSpecialization" && kind != "ConstDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
+        else if (kind != "EnumDecl" && kind != "UnionDecl" && kind != "StructDecl" && kind != "GenericStructDecl" && kind != "RecordSpecialization" && kind != "ConstDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
         if (a.issues.size() > 0) { return; }
     }
 }
@@ -452,4 +488,81 @@ func checkInstances(a: Analysis) -> Void {
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }
     }
+}
+
+// Keep the raw 64 bits for unsigned tags as well as signed discriminants.
+@private func checkEnum(s: Scope, id: Int) -> Void {
+    let a = s.analysis;
+    let t = a.tree;
+    let base = annotation(t, id, "underlying");
+    if (base == "") { base = "Int"; }
+    let bits = numericWidth(base);
+    if (bits == 0 || floating(base)) { reject(s, id, "Enum underlying type must be an integer"); return; }
+    let unsigned = unsignedInteger(base);
+    if (!unsigned) { bits--; }
+    let maximum = Int64(0);
+    for (let i = 0; i < bits && i < 63; i++) { maximum = maximum * Int64(2) + Int64(1); }
+    if (bits == 64) { maximum = Int64(-1); }
+    let minimum = Int64(0);
+    if (!unsigned) { minimum = -maximum - Int64(1); }
+    let node = astNode(t, id);
+    let previous = Int64(0);
+    let first = true;
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field != "variants") { continue; }
+        let variant = item.child;
+        let name = declName(t, variant);
+        let init = childOf(t, variant, "initializer");
+        let value = Int64(0);
+        let overflow = "Enum value out of range: " + name;
+        if (init == 0) {
+            if (!first && previous == maximum) { reject(s, variant, overflow); return; }
+            if (!first) { value = Int64(UInt64(previous) + UInt64(1)); }
+        } else {
+            let negative = kindOf(t, init) == "UnaryExpr" && textOf(t, init, "op") == "-";
+            if (negative) { init = childOf(t, init, "operand"); }
+            if (kindOf(t, init) == "WideIntLiteral") {
+                let digits = view(textOf(t, init, "spelling"));
+                let wide = UInt64(0);
+                for (let j = 0; j < digits.size(); j++) {
+                    wide = wide * UInt64(10) + UInt64(digits.byteAt(j) - 48);
+                }
+                value = Int64(wide);
+                if ((base != "UInt64" || negative) && !(base == "Int64" && negative && value == minimum)) {
+                    reject(s, variant, overflow); return;
+                }
+            } else if (kindOf(t, init) == "IntLiteral") {
+                value = astGet(t, init, "value").number;
+                if (negative) { value = -value; }
+                if (value < minimum || (bits != 64 && value > maximum)) { reject(s, variant, overflow); return; }
+            } else { reject(s, variant, "Expected integer literal for enum variant: " + name); return; }
+        }
+        for (let j = 0; j < i; j++) {
+            let prior = astAt(t, id, j);
+            if (prior.field != "variants") { continue; }
+            if (declName(t, prior.child) == name) { reject(s, variant, "Duplicate enum variant: " + name); return; }
+            if (a.names.numbers.getOr(prior.child, Int64(0)) == value) { reject(s, variant, "Duplicate enum value: " + name); return; }
+        }
+        a.names.numbers.put(variant, value);
+        previous = value;
+        first = false;
+    }
+}
+
+@private func checkStorage(s: Scope, field: Int, ty: String, path: Assigned) -> Void {
+    let element = arrayElement(ty);
+    if (element != "") { checkStorage(s, field, element, path); return; }
+    if (familyName(ty) == "Fn") { reject(s, field, "Union fields must be trivial"); return; }
+    let record = recordFor(s, ty);
+    if (record == 0) { return; }
+    if (path.contains(record)) { reject(s, field, "Recursive value type: " + ty); return; }
+    path.add(record);
+    let t = s.analysis.tree;
+    let body = childOf(t, record, "body");
+    let node = astNode(t, body);
+    for (let i = 0; i < node.count; i++) {
+        checkStorage(s, field, annotation(t, astAt(t, body, i).child, "type"), path);
+    }
+    path.erase(record);
 }
