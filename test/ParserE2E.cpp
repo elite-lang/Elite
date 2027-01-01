@@ -21,6 +21,12 @@ std::string source(const char* name)
 
 using fixtures::compile;
 
+TEST_CASE("Line comments accept CRLF and LF in the same source")
+{
+    AST::Program program(compile().parse("// policy\r\n// rule\nreturn 42; // end\r\n"));
+    CHECK_EQ(program.statements().size(), 1u);
+}
+
 TEST_CASE("Ownership: mutable argument addresses the caller's local")
 {
     IR::IRContext ctx;
