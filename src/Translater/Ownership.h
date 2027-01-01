@@ -6,6 +6,7 @@
 namespace Elite::Translater {
 struct OwnershipError : std::invalid_argument {
     IR::Origin at;
+    IR::Origin borrow;
     OwnershipError(const IR::Origin& origin, const std::string& reason)
         : std::invalid_argument("ownership: " + reason), at(origin) {}
 };

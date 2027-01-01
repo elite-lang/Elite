@@ -30,7 +30,7 @@ bool identifier(std::string_view name) {
 }
 
 // Mask only the directive. Keep byte offsets and line numbers for the full parse.
-std::vector<Import> scan(std::string& text, std::vector<std::string>* packages = nullptr) {
+std::vector<Import> scan(std::string& text, std::vector<PackageImport>* packages = nullptr) {
     std::vector<Import> imports;
     std::vector<std::vector<size_t>> blocks(1);
     const std::string_view input(text);
@@ -92,7 +92,7 @@ std::vector<Import> scan(std::string& text, std::vector<std::string>* packages =
                 const auto first = pos;
                 while (pos < text.size() && (word(text[pos]) || text[pos] == '.')) ++pos;
                 if (pos > first && (!quoted || (pos < text.size() && text[pos] == '"')))
-                    packages->push_back(text.substr(first, pos - first));
+                    packages->push_back({text.substr(first, pos - first), first});
             }
             boundary = false;
         } else {
@@ -177,6 +177,12 @@ void bindRules(const fs::path& file, const std::string& module, const std::strin
 
 std::vector<std::string> packageImports(std::string text) {
     std::vector<std::string> result;
+    for (auto& site : packageImportSites(std::move(text))) result.push_back(std::move(site.name));
+    return result;
+}
+
+std::vector<PackageImport> packageImportSites(std::string text) {
+    std::vector<PackageImport> result;
     if (text.find("import") != std::string::npos) scan(text, &result);
     return result;
 }

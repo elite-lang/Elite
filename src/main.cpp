@@ -6,11 +6,17 @@
 #include "Elite/JIT/JIT.h"
 #include "stdlib_api.h"
 #endif
+#include "Translater/Diagnostic.h"
+#include <algorithm>
+#include <fstream>
 #include <iostream>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 #ifdef ELITE_LLC
 #include <cstdlib>
-#include <unistd.h>
-#include <fstream>
 #include <llvm/Support/Program.h>
 #endif
 
@@ -67,7 +73,58 @@ static void buildExecutable(const std::string& ir, const fs::path& output) {
 }
 #endif
 
+static bool terminalDiagnostics() {
+#ifdef _WIN32
+    return _isatty(_fileno(stderr));
+#else
+    return isatty(STDERR_FILENO);
+#endif
+}
+
+static void printLocation(const fs::path& file, AST::SourceRange at, const char* level,
+                          const std::string& message, bool embedded) {
+    std::cerr << file.string() << ':' << at.line << ':' << at.column
+              << ": " << level << ": " << message << '\n';
+    // ELP and built-in units need not have source text on disk.
+    if (embedded || !at.line || !at.column) return;
+    std::ifstream source(file, std::ios::binary);
+    std::string line;
+    for (unsigned i = 0; i < at.line; ++i) {
+        line.clear();
+        if (!std::getline(source, line) && !(source.eof() && i + 1 == at.line)) return;
+    }
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    size_t start = at.column - 1;
+    if (start > line.size()) return;
+    auto width = at.end > at.begin ? at.end - at.begin : 1;
+    auto end = start + std::min(width, line.size() - start);
+    // Columns are byte-based. Keep tabs aligned with the source gutter and
+    // avoid printing terminal control sequences from the input.
+    for (char& c : line)
+        if ((static_cast<unsigned char>(c) < 32 && c != '\t') || c == 127) c = ' ';
+    auto number = std::to_string(at.line);
+    std::cerr << number << " | " << line << '\n' << std::string(number.size(), ' ') << " | ";
+    for (size_t i = 0; i < start; ++i) {
+        if ((line[i] & 0xc0) != 0x80) std::cerr << (line[i] == '\t' ? '\t' : ' ');
+    }
+    std::cerr << '^';
+    for (size_t i = start + 1; i < end; ++i)
+        if ((line[i] & 0xc0) != 0x80) std::cerr << (line[i] == '\t' ? '\t' : '~');
+    std::cerr << '\n';
+}
+
 int main(int argc, char* argv[]) {
+    bool pretty = terminalDiagnostics();
+    if (argc > 1 && std::string_view(argv[1]).starts_with("--diagnostics=")) {
+        auto option = std::string_view(argv[1]);
+        if (option != "--diagnostics=pretty" && option != "--diagnostics=plain") {
+            std::cerr << "Expected --diagnostics=pretty or --diagnostics=plain\n";
+            return 1;
+        }
+        pretty = option == "--diagnostics=pretty";
+        ++argv;
+        --argc;
+    }
     if (argc >= 4 && std::string_view(argv[1]) == "--run") {
         int separator = std::string_view(argv[2]) == "--load" ? 5 : 3;
         if (argc > separator && std::string_view(argv[separator]) == "--") {
@@ -98,7 +155,7 @@ int main(int argc, char* argv[]) {
     }
     if (!valid || ((build || lib) && !*output) || (!build && !lib && mode != "--inspect" && mode != "--run" && mode != "--check" &&
                    mode != "--emit-ir" && mode != "--emit-llvm" && mode != "--emit-c-header")) {
-        std::cerr << "Usage: elite [--check|--run [--load library]|--emit-ir|--emit-llvm|--emit-c-header] <input>\n"
+        std::cerr << "Usage: elite [--diagnostics=pretty|plain] [--check|--run [--load library]|--emit-ir|--emit-llvm|--emit-c-header] <input>\n"
                      "       elite --run [--load library] <input> -- [args...]\n"
                      "       elite --build <package-directory|file.e> [-o executable]\n"
                      "       elite --lib <package-directory|file.e> [-o package.elp]\n"
@@ -201,6 +258,14 @@ int main(int argc, char* argv[]) {
         JIT::Engine engine(*root, dependencies, library);
         return engine.run();
 #endif
+    } catch (const Translater::LocatedError& e) {
+        if (pretty && !e.unit.empty() && e.range.line) {
+            bool embedded = e.unit.starts_with('@');
+            auto file = embedded ? fs::path(e.unit) : Translater::importRoot(fs::canonical(path)) / e.unit;
+            printLocation(file, e.range, "error", e.reason, embedded);
+            if (e.related.line) printLocation(file, e.related, "note", e.note, embedded);
+        } else std::cerr << path << ": " << e.what() << '\n';
+        return 1;
     } catch (const std::exception& e) {
         std::cerr << path << ": " << e.what() << '\n';
         return 1;

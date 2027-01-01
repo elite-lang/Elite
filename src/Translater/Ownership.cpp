@@ -303,7 +303,9 @@ struct Analysis {
             if (loan.owner != owner) continue;
             const auto& start = *trace.starts.at(key);
             message += ", borrowed at " + std::to_string(start.line) + ":" + std::to_string(start.column);
-            break;
+            OwnershipError error(at, message);
+            error.borrow = start;
+            throw error;
         }
         fail(at, message);
     }

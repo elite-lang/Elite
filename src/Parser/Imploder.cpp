@@ -1,3 +1,4 @@
+#include "InputError.h"
 #include "Imploder.h"
 #include "AST/EliteNodes.h"
 #include <algorithm>
@@ -175,8 +176,10 @@ Slot flatten(Slots slots)
 
 AST::NodeRef Imploder::implode(const Result& forest, std::string_view input) const
 {
-    if (!forest.accepted())
-        throw ParseError(std::string(forest.error()));
+    if (!forest.accepted()) {
+        auto pos = std::min(input.size(), forest.offset());
+        throw InputError(std::string(forest.error()), inputRange(input, pos, pos + (pos < input.size())));
+    }
     if (auto ambiguity = forest.ambiguity(); !ambiguity.empty())
         throw ParseError(ambiguity);
 

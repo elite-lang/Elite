@@ -1,0 +1,111 @@
+#case point to the unresolved identifier
+<<< unknown
+func main() -> Int {
+    return missingName + 1;
+}
+>>> --diagnostics=pretty --check {input}
+exit 1
+stderr:
+{input}:2:12: error: Unbound variable: missingName
+2 |     return missingName + 1;
+  |            ^~~~~~~~~~~
+#case end
+#case parser byte offset and column
+<<< parse
+func main() -> Int {
+    return 1 + ;
+}
+>>> --diagnostics=pretty --check {input}
+exit 1
+stderr:
+{input}:2:16: error: unexpected input at byte 36
+2 |     return 1 + ;
+  |                ^
+#case end
+#case resolve import site even when the comment has the same words
+<<< import
+// import gone;
+import gone;
+>>> --diagnostics=pretty --check {input}
+exit 1
+stderr:
+{input}:2:8: error: package or file not found: gone
+2 | import gone;
+  |        ^~~~
+#case end
+#case point into the imported file
+<<< dependency
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/main.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/broken.e:2:12: error: Unbound variable: missing
+2 |     return missing;
+  |            ^~~~~~~
+#case end
+#case highlight the supplied value of a named argument
+<<< argument
+func add(x: Int) -> Int { return x; }
+func main() -> Int {
+    return add(x: true);
+}
+>>> --diagnostics=pretty --check {input}
+exit 1
+stderr:
+{input}:3:19: error: Argument type mismatch: x
+3 |     return add(x: true);
+  |                   ^~~~
+#case end
+#case duplicate parameter shows both names
+<<< param
+func add(x: Int, x: Int) -> Int { return x; }
+>>> --diagnostics=pretty --check {input}
+exit 1
+stderr:
+{input}:1:18: error: Duplicate parameter: x
+1 | func add(x: Int, x: Int) -> Int { return x; }
+  |                  ^
+{input}:1:10: note: first declared here
+1 | func add(x: Int, x: Int) -> Int { return x; }
+  |          ^
+#case end
+#case borrowing site is shown next to the conflicting move
+<<< loan
+>>> --diagnostics=pretty --check {root}/test/fixtures/ownership_cases/invalid/move.e
+exit 1
+stderr:
+{root}/test/fixtures/ownership_cases/invalid/move.e:6:17: error: ownership: conflicting borrow for file, borrowed at 5:16
+6 |     let next := file;
+  |                 ^
+{root}/test/fixtures/ownership_cases/invalid/move.e:5:16: note: borrow begins here
+5 |     let view = ref file;
+  |                ^
+#case end
+#case plain diagnostics stay on one line
+<<< plain
+func main() -> Int { return unknown; }
+>>> --diagnostics=plain --check {input}
+exit 1
+stderr:
+{input}: 1:29: Unbound variable: unknown
+#case end
+#case EOF after the last byte without a trailing newline
+<<< end
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/eof.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/eof.e:2:15: error: unexpected end at byte 35
+2 |     return 42;
+  |               ^
+#case end
+#case preserve tab alignment
+<<< tab
+func main() -> Int {
+	return nope;
+}
+>>> --diagnostics=pretty --check {input}
+exit 1
+stderr:
+{input}:2:9: error: Unbound variable: nope
+2 | 	return nope;
+  | 	       ^~~~
+#case end

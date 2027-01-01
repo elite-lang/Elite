@@ -1,3 +1,5 @@
+#include "Diagnostic.h"
+#include "Parser/InputError.h"
 #include "SourcePackages.h"
 #include "SyntaxEditor.h"
 #include "StandardLibrary.h"
@@ -138,8 +140,16 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             }
             auto text = readFile(root / unit);
             Sdf::Extensions extensions;
-            for (const auto& name : Sdf::packageImports(text)) {
-                auto file = locate(unit, name);
+            for (const auto& [name, offset] : Sdf::packageImportSites(text)) {
+                fs::path file;
+                try {
+                    file = locate(unit, name);
+                } catch (const std::invalid_argument& error) {
+                    auto reason = std::string_view(error.what());
+                    if (reason.starts_with(unit + ": ")) reason.remove_prefix(unit.size() + 2);
+                    throw LocatedError(unit, Sdf::inputRange(text, offset, offset + name.size()),
+                                       std::string(reason), error.what());
+                }
                 if (file.extension() == ".elp") {
                     const auto& package = archive(file);
                     for (const auto& key : package.grammars())
@@ -151,6 +161,10 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             }
             auto tree = Sdf::parseSource(parser, std::move(text), root, root / unit, extensions);
             return tree;
+        } catch (const LocatedError&) {
+            throw;
+        } catch (const Sdf::InputError& e) {
+            throw LocatedError(unit, e.range, e.what(), e.what());
         } catch (const std::exception& e) {
             throw std::invalid_argument(unit + ": " + e.what());
         }

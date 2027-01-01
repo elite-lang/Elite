@@ -1,3 +1,4 @@
+#include "Diagnostic.h"
 #include "IRTranslate.h"
 #include "ValueFlow.h"
 #include "Elite/IR/Binary.h"
@@ -180,19 +181,17 @@ struct SourceScope {
     ~SourceScope() { builder.setSource(std::move(saved)); }
 };
 
-class LocatedError : public std::invalid_argument {
-public:
-    LocatedError(A::SourceRange range, const std::string& reason)
-        : std::invalid_argument(std::to_string(range.line) + ":" +
-                                std::to_string(range.column) + ": " + reason) {}
-};
-
 template<class F>
 static decltype(auto) located(const A::Syntax& syntax, F&& translate) {
     try {
         return translate();
     } catch (const OwnershipError& error) {
-        throw LocatedError({0, 0, error.at.line, error.at.column}, error.what());
+        LocatedError diagnostic({0, 0, error.at.line, error.at.column}, error.what());
+        if (error.borrow.line) {
+            diagnostic.related = {0, 0, error.borrow.line, error.borrow.column};
+            diagnostic.note = "borrow begins here";
+        }
+        throw diagnostic;
     } catch (const RequiredLocal&) {
         throw;
     } catch (const RequiredParameter&) {
@@ -1149,10 +1148,16 @@ void Translation::prescan(A::Decl decl) {
             return *generic;
         return type(syntax);
     };
-    std::set<std::string> names;
+    std::map<std::string, A::SourceRange> names;
     for (auto p : fn.parameters()) {
-        if (!names.insert(p.name().name()).second)
-            throw std::invalid_argument("Duplicate parameter: " + p.name().name());
+        auto at = p.name().node()->source;
+        auto [first, fresh] = names.emplace(p.name().name(), at);
+        if (!fresh) {
+            LocatedError error(at, "Duplicate parameter: " + p.name().name());
+            error.related = first->second;
+            error.note = "first declared here";
+            throw error;
+        }
         if (!p.modifiers().empty()) candidate.staticParameters.push_back(params.size());
         auto syntax = p.type();
         if (syntax.is<A::ConstType>()) syntax = syntax.as<A::ConstType>().base();
@@ -1979,6 +1984,9 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
             }
             modules.emplace(name, result);
             if (io && io->publishing(name)) run.publish(name, *result, run.expanded, modules, *io);
+        } catch (const LocatedError& error) {
+            if (!error.unit.empty()) throw;
+            throw LocatedError(name, error);
         } catch (const std::invalid_argument& error) {
             throw std::invalid_argument(name + ": " + error.what());
         }
@@ -2921,6 +2929,7 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
     }
     bool named = false;
     for (auto arg : arguments) {
+        auto at = arg.node()->source;
         std::size_t index = order.size();
         if (arg.is<A::NamedArg>()) {
             named = true;
@@ -2928,11 +2937,11 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
             auto it = std::find_if(params.begin(), params.end(), [&](const auto& p) {
                 return p.name == keyword.name();
             });
-            if (it == params.end()) throw std::invalid_argument("Unknown parameter: " + keyword.name());
+            if (it == params.end()) throw LocatedError(at, "Unknown parameter: " + keyword.name());
             index = it - params.begin();
             arg = keyword.value();
         } else if (named) {
-            throw std::invalid_argument("Positional argument after named argument");
+            throw LocatedError(at, "Positional argument after named argument");
         }
         if (index >= params.size() && function && function->signature.convention == I::Convention::CVariadic) {
             auto* extra = prepared.empty() ? &expression(arg) : prepared.at(index);
@@ -2943,8 +2952,8 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
             order.push_back(index);
             continue;
         }
-        if (index >= params.size()) throw std::invalid_argument("Too many arguments: " + name);
-        if (values[index]) throw std::invalid_argument("Duplicate argument: " + params[index].name);
+        if (index >= params.size()) throw LocatedError(at, "Too many arguments: " + name);
+        if (values[index]) throw LocatedError(at, "Duplicate argument: " + params[index].name);
         auto cached = prepared.empty() ? nullptr : prepared[order.size()];
         auto mode = borrowMode(arg);
         const auto& param = params[index];
@@ -2955,7 +2964,7 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
             const auto& value = cached ? *cached : checkedExpression(arg, pointer.element);
             auto load = dynamic_cast<const I::LoadExpr*>(&value);
             if (pointer.writable && (!load || !load->place.writable))
-                throw std::invalid_argument("Expected writable storage for mut ref " + param.name);
+                throw LocatedError(at, "Expected writable storage for mut ref " + param.name);
             const I::PlaceExpr& place = load ? load->place :
                 context.create<I::MaterializeExpr>(source(arg), value);
             values[index] = &context.create<I::BorrowExpr>(source(arg),
@@ -2979,13 +2988,15 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
                                        target.definingUnit->module->name + ":" + std::to_string(error.at.line));
                 }
             } else if (mode != param.mode) {
-                throw std::invalid_argument("Borrow mode mismatch for " + param.name +
+                throw LocatedError(at, "Borrow mode mismatch for " + param.name +
                                             (param.mode.empty() ? "" : ": expected " + param.mode));
             }
             if (cached && readonlyConversion(cached->type, *param.type))
                 cached = &context.create<I::ConversionExpr>(source(arg), *param.type, I::Conversion::Upcast, *cached);
             values[index] = cached ? cached : mode.empty() ? &checkedExpression(arg, *param.type) : &borrow(arg);
         }
+        if (&values[index]->type != param.type)
+            throw LocatedError(arg.node()->source, "Argument type mismatch: " + param.name);
         order.push_back(index);
     }
     for (std::size_t i = 0; i < params.size(); ++i) {
@@ -3784,9 +3795,10 @@ IRTranslate::IRTranslate() {
     auto declareLocal = [](Translation& t, A::Stmt s) -> const I::Stmt& {
         bool reference = false;
         bool direct = s.is<A::DirectInit>();
-        auto name = direct ? s.as<A::DirectInit>().name().name() : s.as<A::VarDecl>().name().name();
+        auto id = direct ? s.as<A::DirectInit>().name() : s.as<A::VarDecl>().name();
+        auto name = id.name();
         if (t.symbols.contains(name))
-            throw std::invalid_argument("Duplicate variable: " + name);
+            throw LocatedError(id.node()->source, "Duplicate variable: " + name);
         bool writable = true;
         auto localType = [&](A::TypeExpr syntax) -> const I::Type* {
             writable = !syntax.is<A::ConstType>();

@@ -4,6 +4,32 @@
 
 Run commands from the repository root after [building Elite](../README.md#build-and-test). The examples assume an LLVM-enabled build in `build`.
 
+## Source diagnostics
+
+Elite prints source excerpts when stderr is a terminal. Redirected output
+keeps the compact format. Put the format option before the command to
+override this choice.
+
+```sh
+build/bin/elite --diagnostics=pretty --check test/fixtures/diagnostics/main.e
+build/bin/elite --diagnostics=plain --check test/fixtures/diagnostics/main.e
+```
+
+The first command reports the error in the imported file. With the absolute
+path shortened, its output is
+
+```text
+broken.e:2:12: error: Unbound variable: missing
+2 |     return missing;
+  |            ^~~~~~~
+```
+
+Lines and byte columns start at one. Parser byte offsets start at zero.
+The underline stops at the end of the first affected line. A duplicate
+parameter or a conflicting borrow can also show a second source location.
+When source text is unavailable, Elite omits the excerpt. See the
+[diagnostic tests](../test/golden/jit/diagnostics.golden).
+
 ## Publish an Elite library
 
 ```sh
