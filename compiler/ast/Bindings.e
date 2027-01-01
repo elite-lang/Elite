@@ -14,6 +14,7 @@ func bindElite(kind: String, args: AstValues) -> String {
     if (kind == "EmptyList") { return "ListNode"; }
     if (kind == "ImportBare") { return "ImportDecl"; }
     if (kind == "OperatorDecl") { return "FunctionDecl"; }
+    if (kind == "ConstraintList") { args.push(astText("", "Constraint[]")); return "NamedType"; }
     if (kind == "EnumDeclTrailing") { return "EnumDecl"; }
     if (kind == "MatchExprTrailing") { return "MatchExpr"; }
     if (kind == "MatchStmtTrailing") { return "MatchStmt"; }

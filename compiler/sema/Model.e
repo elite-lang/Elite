@@ -17,7 +17,7 @@ struct Instance { let fn: Int; let actual: TypeArgs; }
 specialize Instances = std.Vector(Instance);
 specialize ImportsByFile = std.Map(Int, Assigned);
 
-struct ReflectedRule { let kind: String; let field: String; let expected: String; let fn: Int; }
+struct ReflectedRule { let kind: String; let fn: Int; }
 specialize ReflectedRules = std.Map(Int, ReflectedRule);
 
 struct Analysis {

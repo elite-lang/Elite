@@ -1,3 +1,4 @@
+import compiler.sema.RuleEval;
 import compiler.sema.Reflection;
 import compiler.sema.Constraints;
 import compiler.sema.Shapes;
@@ -112,11 +113,17 @@ import std.strings;
 @private func capability(s: Scope, ty: String, id: Int, kind: String, name: String) -> String {
     if (kind == "Operator") { return binaryResult(s, 0, name, ty, ty); }
     if (kind == "Member") { return fieldType(s, 0, ty, name); }
-    let rule = s.analysis.rules.getOr(id, ReflectedRule("", "", "", 0));
+    let rule = s.analysis.rules.getOr(id, ReflectedRule("", 0));
     if (rule.kind == "facts" && matchesFacts(s.analysis.tree, rule.fn, ty)) { return "true"; }
-    if (rule.kind == "sameType" && ty == rule.expected) { return "true"; }
-    if (rule.kind == "hasField" && fieldType(s, 0, ty, rule.field) == rule.expected) { return "true"; }
+    if (rule.kind == "body" && runRule(s, id, rule.fn, ty,
+        (child: Int, receiver: String) => testRule(s, child, receiver))) { return "true"; }
     return "false";
+}
+
+@private func testRule(s: Scope, child: Int, ty: String) -> Bool {
+    let result = evaluateRule(s.analysis.tree, child, ty,
+        (id: Int, kind: String, name: String) => capability(s, ty, id, kind, name));
+    return result.matches;
 }
 
 @private func testConstraint(s: Scope, p: Int, ty: String) -> Predicate {
@@ -452,6 +459,52 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     return appliedName(parts, family);
 }
 
+// Explicit type arguments fix the specialization before any value argument
+// is checked. Only an unshadowed type name can start this form.
+func typeOperand(s: Scope, id: Int) -> String {
+    let t = s.analysis.tree;
+    if (kindOf(t, id) != "Identifier") { return ""; }
+    let name = textOf(t, id, "name");
+    if (localId(s, name, 0) != 0) { return ""; }
+    let ty = substitute(s, canonicalType(name));
+    if (knownType(s, ty) && ty != "Void") { return ty; }
+    return "";
+}
+
+@private func explicitCall(s: Scope, callee: Int, name: String, args: Symbols) -> String {
+    let a = s.analysis;
+    let t = a.tree;
+    let selected = 0;
+    let bound = makeTypeArgs();
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (declName(t, fn) != name || !visibleDecl(s, fn)) { continue; }
+        let params = parameters(t, fn);
+        if (params.size() != args.size() || annotation(t, params.getOr(0, 0), "type") != "Type") { continue; }
+        if (selected != 0) { return reject(s, callee, "Ambiguous overload: " + name); }
+        selected = fn;
+    }
+    if (selected == 0) { return reject(s, callee, "No matching overload: " + name); }
+    let params = parameters(t, selected);
+    for (let i = 0; i < params.size(); i++) {
+        let p = params.getOr(i, 0);
+        let arg = args.getOr(i, 0);
+        let pattern = annotation(t, p, "type");
+        if (pattern == "Type") {
+            let ty = typeOperand(s, arg);
+            if (ty == "") { return reject(s, arg, "Expected type argument"); }
+            let checked = testConstraint(s, p, ty);
+            if (!checked.matches) { return reject(s, arg, "Unsatisfied constraint"); }
+            bound.put(declName(t, p), ty);
+        } else {
+            let target = applyTypes(bound, pattern);
+            let actual = inferExpected(s, arg, target);
+            requireType(s, arg, actual, target, "Generic argument type mismatch");
+        }
+    }
+    return bindFunction(s, callee, selected, bound, applyTypes(bound, annotation(t, selected, "result")));
+}
+
 @private func callType(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
     let t = a.tree;
@@ -509,12 +562,29 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         if (numericWidth(target) > 0 && numericWidth(value) > 0) { return target; }
         return reject(s, id, "Invalid cast");
     }
+    if (name == "eval") {
+        let builtinEval = true;
+        for (let i = 0; i < a.functions.size(); i++) {
+            let fn = a.functions.getOr(i, 0);
+            if (declName(t, fn) == name && visibleDecl(s, fn)) { builtinEval = false; break; }
+        }
+        if (builtinEval) {
+            let arg = args.getOr(0, 0);
+            if (args.size() != 1 || kindOf(t, arg) == "NamedArg") { return reject(s, id, "Expected eval(expression)"); }
+            let result = inferExpr(s, arg);
+            if (s.checking && result != "") { checkConstant(s, arg); }
+            return result;
+        }
+    }
     let record = recordFor(s, name);
     if (kindOf(t, record) == "GenericStructDecl") {
         return constructRecord(s, id, record, args, expected);
     }
     let named = false;
     let builtin = name == "len" || numericWidth(canonicalType(name)) > 0 || record != 0;
+    if (!builtin && args.size() > 0 && typeOperand(s, args.getOr(0, 0)) != "") {
+        return explicitCall(s, callee, name, args);
+    }
     for (let i = 0; i < args.size(); i++) {
         let arg = args.getOr(i, 0);
         if (!builtin && kindOf(t, arg) == "NamedArg") {
