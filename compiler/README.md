@@ -124,4 +124,16 @@ func main() -> Int {
 
 `lessValue` 比较两个整数并产生 Bool，`branchValue` 读取该值。汇合块开头可写 `phiValue(3, "Int", 1, 3, 2, 4)`，表示从块 1 进入块 3 时取值 3，从块 2 进入时取值 4。两个来源必须覆盖全部不同前驱。循环回边可以引用表中靠后的定义。
 
-`verifySSA` 要求所有块可达，不允许混入槽写入。失败时 `FlowCheck.slot` 表示出错的指令编号或终结指令读取的值编号。当前验证手工构造的 SSA，尚未实现从可变槽自动转换或执行这些指令。
+`verifySSA` 要求所有块可达，不允许混入槽写入。失败时 `FlowCheck.slot` 表示出错的指令编号或终结指令读取的值编号。该接口也可验证手工构造的 SSA。
+
+### 自动构造 SSA
+
+对通过验证的槽图，使用两个空容器接收结果。输入保持不变。只有返回的 `ok` 为真时才使用输出，失败时丢弃两个容器。
+
+```elite
+let output = makeFlowBlocks();
+let code = makeInstructions();
+let check = buildSSA(blocks, slots, "Int", output, code);
+```
+
+`dominatorTree(blocks, parent)` 要求已验证、全部可达的图和空的 `makeFlowQueue()`。成功后按块编号读取直接支配者，入口对应 -1。`inFrontier(blocks, parent, d, target)` 判断 target 是否位于 d 的支配边界。仅在槽值仍活跃时插入 phi，汇合后立即覆盖的槽无需合并。当前只支持双前驱 phi，保留块编号，尚未接入源码生成和执行。

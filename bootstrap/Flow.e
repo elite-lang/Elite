@@ -91,5 +91,66 @@ func checkSSA() -> Int {
     code.set(4, addValue(2, 2, 0));
     code.set(5, phiValue(1, "Int", 0, 0, 2, 4));
     if (verifySSA(blocks, code, "Int").message != "late phi") { return 21; }
+    return checkConversion();
+}
+
+func checkConversion() -> Int {
+    let slots = makeSlotTypes();
+    slots.push("Bool");
+    slots.push("Int");
+    let blocks = makeFlowBlocks();
+    blocks.push(branch(storeBool(0, true), 0, 1, 2));
+    blocks.push(jump(storeInt(1, 40), 3));
+    blocks.push(jump(storeInt(1, 42), 3));
+    blocks.push(returnSlot(noStore(), 1));
+    let tree = makeFlowQueue();
+    if (!dominatorTree(blocks, tree) || tree.getOr(3, -1) != 0 ||
+        !inFrontier(blocks, tree, 1, 3) || inFrontier(blocks, tree, 0, 3)) { return 22; }
+    let out = makeFlowBlocks();
+    let code = makeInstructions();
+    if (!buildSSA(blocks, slots, "Int", out, code).ok || code.size() != 4) { return 23; }
+    let phi = code.getOr(out.getOr(3, jump(noStore(), -1)).operand, intValue(-1, 0));
+    if (phi.op != "phi" || phi.leftPred != 1 || phi.rightPred != 2 ||
+        code.getOr(phi.left, intValue(-1, 0)).left != 40 ||
+        code.getOr(phi.right, intValue(-1, 0)).left != 42) { return 24; }
+    if (!verifyFlow(blocks, slots, "Int").ok) { return 25; }
+
+    // A store at the join kills both incoming definitions.
+    blocks.set(3, returnSlot(storeInt(1, 7), 1));
+    let dead = makeInstructions();
+    if (!buildSSA(blocks, slots, "Int", makeFlowBlocks(), dead).ok || dead.size() != 4) { return 26; }
+    blocks.set(0, jump(storeInt(1, 5), 1));
+    blocks.set(1, branch(storeBool(0, false), 0, 2, 3));
+    blocks.set(2, jump(storeInt(1, 9), 1));
+    blocks.set(3, returnSlot(noStore(), 1));
+    let loop = makeFlowQueue();
+    if (!dominatorTree(blocks, loop) || loop.getOr(3, -1) != 1 ||
+        !inFrontier(blocks, loop, 1, 1)) { return 27; }
+    let body = makeFlowBlocks();
+    let values = makeInstructions();
+    if (!buildSSA(blocks, slots, "Int", body, values).ok) { return 28; }
+    let carried = values.getOr(body.getOr(3, jump(noStore(), -1)).operand, intValue(-1, 0));
+    if (carried.op != "phi" || carried.block != 1 || carried.leftPred != 0 ||
+        carried.rightPred != 2 || values.getOr(carried.right, intValue(-1, 0)).left != 9) { return 29; }
+    blocks.set(0, jump(noStore(), 1));
+    let bad = buildSSA(blocks, slots, "Int", makeFlowBlocks(), makeInstructions());
+    if (bad.ok || bad.message != "possibly uninitialized") { return 30; }
+
+    // Only the phi at 4 puts 5 in the iterated frontier of the store at 3.
+    blocks.set(0, jump(storeInt(1, 7), 1));
+    blocks.set(1, branch(storeBool(0, true), 0, 2, 5));
+    blocks.set(2, branch(noStore(), 0, 3, 4));
+    blocks.set(3, jump(storeInt(1, 8), 4));
+    blocks.push(jump(noStore(), 5));
+    blocks.push(returnSlot(noStore(), 1));
+    let nested = makeInstructions();
+    let merged = makeFlowBlocks();
+    if (!buildSSA(blocks, slots, "Int", merged, nested).ok || nested.size() != 5) { return 31; }
+    let outer = nested.getOr(merged.getOr(5, jump(noStore(), -1)).operand, intValue(-1, 0));
+    let inner = nested.getOr(outer.right, intValue(-1, 0));
+    if (outer.op != "phi" || outer.block != 5 || inner.op != "phi" || inner.block != 4) { return 32; }
+    blocks.set(2, branch(noStore(), 0, 3, 5));
+    let wide = buildSSA(blocks, slots, "Int", makeFlowBlocks(), makeInstructions());
+    if (wide.ok || wide.message != "phi needs more than two inputs") { return 33; }
     return 0;
 }

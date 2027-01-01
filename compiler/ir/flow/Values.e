@@ -24,3 +24,8 @@ func lessValue(block: Int, a: Int, b: Int) -> Instruction {
 func phiValue(block: Int, kind: String, fromA: Int, a: Int, fromB: Int, b: Int) -> Instruction {
     return Instruction(block, "phi", kind, a, b, fromA, fromB);
 }
+
+func boolValue(block: Int, literal: Bool) -> Instruction {
+    if (literal) { return Instruction(block, "bool", "Bool", 1, -1, -1, -1); }
+    return Instruction(block, "bool", "Bool", 0, -1, -1, -1);
+}
