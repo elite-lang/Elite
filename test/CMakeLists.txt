@@ -57,6 +57,9 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         endforeach()
         add_test(NAME NativeBuild COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -P "${CMAKE_CURRENT_SOURCE_DIR}/NativeBuild.cmake")
+        add_test(NAME BootstrapSources COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSources.cmake")
+        set_tests_properties(BootstrapSources PROPERTIES LABELS "bootstrap" TIMEOUT 90)
     endif()
     if(ELITE_LLC AND ELITE_OPT AND ELITE_NM)
         add_test(NAME GenericABI COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
