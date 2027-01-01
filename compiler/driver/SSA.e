@@ -1,4 +1,6 @@
 import compiler.backend;
+import compiler.codegen.Scalar;
+import std.fs;
 import compiler.ast.Tree;
 import compiler.grammar;
 import compiler.sema.Model;
@@ -30,6 +32,28 @@ import std.strings;
     return " %" + toString(inst.left) + " %" + toString(inst.right);
 }
 
+@private func emitModule(a: Analysis, files: SourceFiles, program: ScalarProgram, path: String, output: String) -> Int {
+    let root = canonicalPath(path).path;
+    let directory = isDirectory(root);
+    let entry = 0;
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (declName(a.tree, fn) != "main") { continue; }
+        let file = files.getOr(fileOf(a.tree, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
+        if (file.path != root && !(directory && parentPath(file.path) == root)) { continue; }
+        if (entry != 0 || parameters(a.tree, fn).size() != 0 || annotation(a.tree, fn, "result") != "Int") {
+            eprintln(locationOf(a, files, fn) + ": expected one func main() -> Int");
+            return 1;
+        }
+        entry = fn;
+    }
+    if (entry == 0) { eprintln(path + ": missing func main() -> Int"); return 1; }
+    if (output != "") { return compileScalar(program, entry, output); }
+    let ir = scalarLLVM(program, entry);
+    if (ir == "" || !print(ir)) { eprintln(path + ": cannot emit LLVM IR"); return 1; }
+    return 0;
+}
+
 func processSSA(grammar: Grammar, grammarPath: String, path: String, cmd: String, output: String) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
@@ -42,19 +66,7 @@ func processSSA(grammar: Grammar, grammarPath: String, path: String, cmd: String
         else { eprintln(path + ": " + check.message); }
         return 1;
     }
-    if (cmd != "--ssa") {
-        let entry = 0;
-        for (let i = 0; i < a.functions.size(); i++) {
-            let id = a.functions.getOr(i, 0);
-            if (declName(a.tree, id) == "main" && parameters(a.tree, id).size() == 0
-                && annotation(a.tree, id, "result") == "Int") {
-                if (entry != 0) { eprintln("Ambiguous main"); return 1; }
-                entry = id;
-            }
-        }
-        if (entry == 0) { eprintln("Expected main() -> Int"); return 1; }
-        return compileScalar(program, entry, output);
-    }
+    if (cmd != "--ssa") { return emitModule(a, files, program, path, output); }
     for (let i = 0; i < program.bodies.size(); i++) {
         let id = a.functions.getOr(i, 0);
         let f = program.bodies.getOr(i, scalarFlow());

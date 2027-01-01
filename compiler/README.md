@@ -23,7 +23,27 @@ ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 
 CMake 用种子编译器的 `--emit-llvm` 生成驱动 IR，再用 llc 编译并链接 LLVM 和运行库。要验证外部种子，在单独的 CMake 构建目录配置时追加 `-DELITE_BOOTSTRAP_SEED=/absolute/path/to/elite`，再构建 `elite_bootstrap`。该编译器须能访问配套运行库、LLVM 工具和系统链接器。
 
-## B9 代码生成实验
+## B9 从源码生成 LLVM IR
+
+已有 `elite-bootstrap` 时，可以只用该驱动、文法文件和系统工具链构建[标量子集](#从源码生成-ssa)的程序。以下命令使用 LLVM 23。
+
+```sh
+printf '%s\n' 'func main() -> Int { let n = 0; while (n < 6) { n++; } return n * 7; }' > answer.e
+build/bin/elite-bootstrap --build src/Parser/Elite.sdf3 answer.e -o answer-native
+./answer-native
+echo "$?"  # 42
+
+build/bin/elite-bootstrap --emit-llvm src/Parser/Elite.sdf3 answer.e > answer.ll
+opt -passes=verify -disable-output answer.ll
+llc -filetype=obj -relocation-model=pic answer.ll -o answer.o
+cc answer.o -o answer
+./answer
+echo "$?"  # 42
+```
+
+`--build`、`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。`--emit-llvm` 使用[文本后端](codegen/Scalar.e)输出 IR。`--build` 使用[LLVM C API 后端](backend/Scalar.e)构建并验证模块，再通过运行库调用 llc 和链接器。两条路径都无需 Stage 0 分析输入程序。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int 和 Bool 分别使用 i32 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
+
+## B9 基于 Stage 0 类型化 IR 的代码生成实验
 
 在启用测试和 LLVM 23 的 Linux 本机构建中，[Elite 翻译器](codegen/Lower.e)通过[只读适配器](../bootstrap/TypedIR.cpp)读取 Stage 0 的类型化 IR，使用 [LLVM C API](llvm/Core.e) 生成代码。独立入口接受一个源文件，入口函数为 `func main() -> Int`。其他公开函数的参数和返回值支持 Int、Bool 以及由它们组成的非空嵌套结构体。支持结构体构造、按值复制、字段读写、局部变量、赋值、整数后缀自增自减、加减乘、整数比较、布尔取反和短路求值、直接调用、递归及条件表达式。语句支持 if、for、while、do-while、do-until、break、continue、return 和 defer。清理动作只能使用已支持的语句和表达式。失败时向标准错误报告原因，不输出部分 IR。
 
@@ -197,19 +217,7 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](ir/frontend/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、聚合类型、闭包和清理动作。
-
-### B9.1 标量程序的原生编译
-
-```sh
-build/bin/elite-bootstrap --emit-llvm src/Parser/Elite.sdf3 answer.e > answer.ll
-build/bin/elite-bootstrap --build src/Parser/Elite.sdf3 answer.e -o answer
-./answer
-```
-
-两个命令都要求唯一的 `func main() -> Int` 入口。[标量后端](backend/Scalar.e)直接读取验证后的 SSA，按声明 ID 预声明函数，生成基本块和指令后再填写 PHI 输入。LLVM 验证通过后，驱动输出 IR 或调用运行库的 llc 和链接器生成可执行文件。这条路径不调用 Stage 0 的 TypedIR 适配器，尚不支持 B9 实验中的结构体。
-
-[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0、SSA 解释器和原生程序的返回值。
+当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、聚合类型、闭包和清理动作。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0、SSA 测试解释器、LLVM JIT 和原生程序的执行结果。
 
 ### 从已绑定的函数生成 SSA
 

@@ -5,7 +5,6 @@ import compiler.llvm;
 import std.strings;
 import std.io;
 
-func puts(text: *Int8) -> Int;
 func elite_build_executable(ir: *Int8, path: String) -> Int;
 
 struct Ref { let value: *Void; }
@@ -129,7 +128,5 @@ func compileScalar(program: ScalarProgram, entry: Int, output: String) -> Int {
     if (invalid) { eprintln("LLVM module verification failed"); return 1; }
     let text = LLVMPrintModuleToString(m);
     defer LLVMDisposeMessage(text);
-    if (output != "") { return elite_build_executable(text, output); }
-    if (puts(text) < 0) { return 1; }
-    return 0;
+    return elite_build_executable(text, output);
 }
