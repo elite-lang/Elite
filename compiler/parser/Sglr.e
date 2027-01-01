@@ -28,7 +28,15 @@ func at(xs: Indices, i: Int) -> Int { return xs.getOr(i, -1); }
     return -1;
 }
 
+specialize FollowSets = std.Map(Int, BitSet);
+specialize Rejections = std.Set(String);
+struct ParseGuards { let follow: FollowSets; let rejected: Rejections; }
+
+func parseGuards() -> ParseGuards { return ParseGuards(makeFollowSets(), makeRejections()); }
+
 struct Automaton {
+    let guards: ParseGuards;
+    let input: StringView;
     let rules: Rules;
     let starts: Indices;
     let items: Indices;
@@ -153,23 +161,37 @@ func choiceAt(g: StackGraph, i: Int) -> Alternative {
     g.choices.push(Alternative(rule, left, right, -1));
 }
 
+// Test the actual predecessor range before packing a reduction. A rejected
+// spelling must not suppress other sorts spanning the same input.
+@private func allowed(t: Automaton, g: StackGraph, lhs: Int, prev: Int, node: Int) -> Bool {
+    let end = at(g.offsets, node);
+    if (t.guards.follow.contains(lhs)) {
+        let blocked = t.guards.follow.getOr(lhs, bitSet(0));
+        if (blocked.contains(t.input.byteAt(end))) { return false; }
+    }
+    if (t.guards.rejected.size() == 0) { return true; }
+    let spelling = t.input.subview(at(g.offsets, prev), end).toString();
+    return !t.guards.rejected.contains(toString(lhs) + ":" + spelling);
+}
+
 @private func reduceRule(t: Automaton, g: StackGraph, base: Int, node: Int, id: Int) -> Void {
     let r = ruleAt(t.rules, id);
     if (r.first < 0) {
+        if (!allowed(t, g, r.lhs, node, node)) { return; }
         connect(g, base, transition(t, at(g.states, node), r.lhs), node, r.lhs, id, -1, -1);
         return;
     }
     let i = at(g.heads, node);
     while (i >= 0) {
         let a = linkAt(g, i);
-        if (r.second < 0 && a.symbol == r.first) {
+        if (r.second < 0 && a.symbol == r.first && allowed(t, g, r.lhs, a.prev, node)) {
             connect(g, base, transition(t, at(g.states, a.prev), r.lhs), a.prev, r.lhs, id, i, -1);
         }
         if (a.symbol == r.second) {
             let j = at(g.heads, a.prev);
             while (j >= 0) {
                 let b = linkAt(g, j);
-                if (b.symbol == r.first) {
+                if (b.symbol == r.first && allowed(t, g, r.lhs, b.prev, node)) {
                     connect(g, base, transition(t, at(g.states, b.prev), r.lhs), b.prev, r.lhs, id, j, i);
                 }
                 j = b.sibling;
@@ -206,7 +228,11 @@ func ambiguityOffset(parsed: ParseResult) -> Int {
 }
 
 func parseBytes(rules: Rules, text: String) -> ParseResult {
-    let t = Automaton(rules, makeIndices(), makeIndices(), makeIndices());
+    return parseGuarded(rules, text, parseGuards());
+}
+
+func parseGuarded(rules: Rules, text: String, guards: ParseGuards) -> ParseResult {
+    let t = Automaton(guards, view(text), rules, makeIndices(), makeIndices(), makeIndices());
     t.starts.push(0);
     let initial = makeIndices();
     initial.push(0);

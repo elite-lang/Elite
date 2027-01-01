@@ -157,6 +157,7 @@ TEST_CASE("Layout rejects oversized records for the selected target") {
     const auto& mod = Translater::IRTranslate{}.translate(ctx, root, "test");
     const auto& record = dynamic_cast<const IR::StructDecl&>(*mod.members.front());
     CHECK_THROWS(CodeGen::layoutOf(record, llvm::DataLayout("e-p:32:32")));
+    CHECK_THROWS(CodeGen::layoutOf(record, llvm::DataLayout("e-p:64:64:64:32")));
     CHECK_EQ(CodeGen::layoutOf(record, llvm::DataLayout("e-p:64:64")).size, 2147483648ULL);
 }
 

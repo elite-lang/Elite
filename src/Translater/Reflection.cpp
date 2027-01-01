@@ -330,7 +330,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         }
         static const std::set<std::string> irMethods{
             "materialized", "withElements", "withElement", "fieldOf", "indexOf", "flatIndexOf", "arrayExtent",
-            "replacingParameterLoads", "replacingLocalLoads", "argument", "sameBinding", "replacing", "parameterName", "parameterType", "parameterRef",
+            "replacingParameterLoads", "replacingLocalLoads", "argument", "sameBinding", "replacing", "parameterName", "parameterType", "parameterId", "parameterRef",
             "caseBody", "casePattern", "isDefaultCase", "statement", "cleanup",
             "index", "dimension", "typeArgument", "element", "operand"
         };

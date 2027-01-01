@@ -37,7 +37,7 @@ let param = parameterAt(fn, 0);
 ```elite
 let fn = irFunction(irOf(compute));
 let body = irBody(fn);
-let call = irCall(irReturnValue(body[0]));
+let call = irCall(irReturnValue(irStatement(body, 0)));
 let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 ```
 
@@ -48,7 +48,7 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 | `describeIR(n)` | `IRNodeInfo` | 节点、种类、行列、结构子节点数 |
 | `irFunction(n)` | `IRFunctionInfo` | 节点、名称、参数数、返回类型、是否有函数体 |
 | `irParameter(fn, i)` | `IRParameterInfo` | 名称和参数类型 |
-| `irCall(n)` | `IRCallInfo` | 直接调用节点、目标名、签名、结果类型、实参数量 |
+| `irCall(n)` | `IRCallInfo` | 调用节点、目标名、签名、结果类型、实参数量 |
 
 `irOf` 接受能唯一确定的具体运行时函数名，也可使用模块限定名。用 `call.node.sameBinding(irOf(increment))` 比较符号身份，名称只用于显示。用 `sameType` 比较类型。底层 `IRNode` 支持按结构顺序读取 `n[i]`，不沿符号引用递归。返回和调用可能附带其他信息，建议通过 `irReturnValue`、`irArgument` 读取。
 
@@ -64,7 +64,11 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 
 [fold.e](../../examples/compiler/fold.e) 用 `foldIRInt(expr)` 递归读取已绑定的表达式，再用 `replaceIR` 把结果写入函数副本。示例将 `((3 + 4) * (14 - 2)) >> 1` 折叠为值为 42 的 `IntegerConstant`。
 
-`foldIRInt` 从空环境开始，接受 `Int` 常量、一元负号和按位取反、二元运算及直接调用。`BinaryExpr.op` 返回运算符文本，两个操作数分别是 `n[0]`、`n[1]`。支持四则运算、取余、位运算、移位和扩展语法产生的整数幂。负指数会报错，零次幂为 1。普通 `eval` 仍由宿主编译器处理。
+`foldIRInt` 从空环境开始，接受 `Int` 常量、一元负号和按位取反、二元运算及直接调用。求值使用 `n.operation`（如 `Add`）、`n.left` 和 `n.right`。`n.op` 仍可读取源码拼写。条件表达式只求选中分支的值，块表达式先保存尾表达式的值，再执行清理。支持四则运算、取余、位运算、移位和扩展语法产生的整数幂。负指数会报错，零次幂为 1。普通 `eval` 仍由宿主编译器处理。
+
+### 枚举直接调用依赖
+
+`let functions = irOf(entry).directCallClosure;` 返回编译期节点数组。使用 `functions.length` 和 `functions[i]` 读取函数声明。下标 0 是传入的声明，保留对函数副本的改写。随后按广度优先、函数体内结构先序的顺序加入首次看到的直接调用目标，按符号身份去重。每个节点保留原有的模块解析环境。外部声明缺少函数体时会报错，遍历计入编译期预算。内建、虚、泛型和间接调用不作为直接依赖展开。
 
 ### 固定数组与记录
 
@@ -80,7 +84,7 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 
 ```elite
 let fn = irFunction(irOf(compute));
-let expr = irReturnValue(irBody(fn)[0]);
+let expr = irReturnValue(irStatement(irBody(fn), 0));
 let result = foldIRInt(expr);
 ```
 

@@ -2,15 +2,37 @@
 #include "Elite/CodeGen/CodeGen.h"
 #include <llvm/AsmParser/Parser.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
-#include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
-#include <llvm/IR/Verifier.h>
+#include <llvm-c/LLJIT.h>
+#include <llvm-c/Target.h>
+#include "CodeGen/LLVMMessage.h"
 #include <llvm/Support/SourceMgr.h>
-#include <llvm/Support/TargetSelect.h>
 #include <unordered_map>
 #include "stdlib_api.h"
 
 namespace Elite::JIT {
 namespace {
+void check(LLVMErrorRef error) {
+    if (!error) return;
+    std::unique_ptr<char, decltype(&LLVMDisposeErrorMessage)> message(
+        LLVMGetErrorMessage(error), LLVMDisposeErrorMessage);
+    throw std::runtime_error(message.get());
+}
+
+struct JitOwner {
+    LLVMOrcLLJITRef ref = nullptr;
+    JitOwner() {
+        static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter();
+        if (!ready) throw std::runtime_error("LLVM native target unavailable");
+    }
+    JitOwner(const JitOwner&) = delete;
+    JitOwner& operator=(const JitOwner&) = delete;
+    ~JitOwner() {
+        if (ref) {
+            if (auto error = LLVMOrcDisposeLLJIT(ref)) LLVMConsumeError(error);
+        }
+    }
+};
+
 void check(llvm::Error error) {
     if (error) throw std::runtime_error(llvm::toString(std::move(error)));
 }
@@ -28,7 +50,9 @@ struct Engine::Impl {
         std::vector<Kind> args;
     };
     std::unordered_map<std::string, Signature> entries;
-    std::unique_ptr<llvm::orc::LLJIT> jit = createJIT();
+    JitOwner jit;
+    // LLVM 23 has no C bindings for LLJIT::initialize/deinitialize.
+    std::unique_ptr<llvm::orc::LLJIT> lifecycleJit;
 
     static Kind classify(llvm::Type* type) {
         if (type->isVoidTy()) return Kind::Void;
@@ -42,37 +66,38 @@ struct Engine::Impl {
 
     explicit Impl(const IR::Module& source, std::span<const IR::Module* const> dependencies,
                   std::string_view library) {
+        check(LLVMOrcCreateLLJIT(&jit.ref, nullptr));
         auto ctx = std::make_unique<llvm::LLVMContext>();
-        auto module = CodeGen::lower(source, *ctx, jit->getDataLayout(), dependencies);
+        llvm::DataLayout layout(LLVMOrcLLJITGetDataLayoutStr(jit.ref));
+        auto module = CodeGen::lower(source, *ctx, layout, dependencies);
         if (!library.empty()) {
-            auto generator = unwrap(llvm::orc::DynamicLibrarySearchGenerator::Load(
-                std::string(library).c_str(), jit->getDataLayout().getGlobalPrefix()));
-            jit->getMainJITDylib().addGenerator(std::move(generator));
+            LLVMOrcDefinitionGeneratorRef generator = nullptr;
+            check(LLVMOrcCreateDynamicLibrarySearchGeneratorForPath(&generator, std::string(library).c_str(),
+                LLVMOrcLLJITGetGlobalPrefix(jit.ref), nullptr, nullptr));
+            LLVMOrcJITDylibAddGenerator(LLVMOrcLLJITGetMainJITDylib(jit.ref), generator);
         }
         install(std::move(module), std::move(ctx));
     }
 
     Impl(std::unique_ptr<llvm::Module>&& module, std::unique_ptr<llvm::LLVMContext>&& ctx) {
+        if (module->getNamedGlobal("llvm.global_ctors") || module->getNamedGlobal("llvm.global_dtors"))
+            lifecycleJit = unwrap(llvm::orc::LLJITBuilder().create());
+        else
+            check(LLVMOrcCreateLLJIT(&jit.ref, nullptr));
         install(std::move(module), std::move(ctx));
     }
 
-    static std::unique_ptr<llvm::orc::LLJIT> createJIT() {
-        static const bool ready = !llvm::InitializeNativeTarget() &&
-                                  !llvm::InitializeNativeTargetAsmPrinter();
-        if (!ready) throw std::runtime_error("LLVM native target unavailable");
-        return unwrap(llvm::orc::LLJITBuilder().create());
-    }
-
     void install(std::unique_ptr<llvm::Module>&& module, std::unique_ptr<llvm::LLVMContext>&& ctx) {
+        const auto host = lifecycleJit ? lifecycleJit->getTargetTriple() : llvm::Triple(LLVMOrcLLJITGetTripleString(jit.ref));
         const auto& triple = module->getTargetTriple();
-        if (!triple.str().empty() && !triple.isCompatibleWith(jit->getTargetTriple()))
+        if (!triple.str().empty() && !triple.isCompatibleWith(host))
             throw std::invalid_argument("Module target incompatible with host: " + triple.str());
-        module->setTargetTriple(jit->getTargetTriple());
-        if (module->getDataLayout().isDefault()) module->setDataLayout(jit->getDataLayout());
-
-        std::string error;
-        llvm::raw_string_ostream stream(error);
-        if (llvm::verifyModule(*module, &stream)) throw std::invalid_argument(error);
+        module->setTargetTriple(host);
+        if (module->getDataLayout().isDefault()) {
+            if (lifecycleJit) module->setDataLayout(lifecycleJit->getDataLayout());
+            else module->setDataLayout(LLVMOrcLLJITGetDataLayoutStr(jit.ref));
+        }
+        CodeGen::verifyModule<std::invalid_argument>(llvm::wrap(module.get()), "");
         // Record callable definitions before ORC takes ownership of the IR.
         for (auto& fn : *module) {
             if (fn.isDeclarationForLinker() || !fn.hasExternalLinkage() || fn.isVarArg() ||
@@ -86,10 +111,10 @@ struct Engine::Impl {
             }
             entries.emplace(fn.getName().str(), std::move(sig));
         }
-        llvm::orc::SymbolMap symbols;
+        std::vector<std::pair<const char*, uintptr_t>> symbols;
         auto runtime = [&](const char* name, auto fn) {
             if (auto* decl = module->getFunction(name); decl && decl->isDeclaration())
-                symbols[jit->mangleAndIntern(name)] = llvm::orc::ExecutorSymbolDef::fromPtr(fn);
+                symbols.emplace_back(name, reinterpret_cast<uintptr_t>(fn));
         };
         runtime("elite_string_slice", &elite_string_slice);
         runtime("elite_string_concat", &elite_string_concat);
@@ -112,14 +137,40 @@ struct Engine::Impl {
         runtime("elite_fs_entry", &elite_fs_entry);
         runtime("elite_fs_release", &elite_fs_release);
         runtime("elite_fs_change", &elite_fs_change);
-        if (!symbols.empty())
-            check(jit->getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(symbols))));
-        check(jit->addIRModule(llvm::orc::ThreadSafeModule(std::move(module), std::move(ctx))));
-        check(jit->initialize(jit->getMainJITDylib()));
+        if (lifecycleJit) {
+            auto& jd = lifecycleJit->getMainJITDylib();
+            llvm::orc::SymbolMap defs;
+            for (auto [name, address] : symbols)
+                defs[lifecycleJit->mangleAndIntern(name)] = llvm::orc::ExecutorSymbolDef(
+                    llvm::orc::ExecutorAddr(address), llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable);
+            if (!defs.empty()) check(jd.define(llvm::orc::absoluteSymbols(std::move(defs))));
+            check(lifecycleJit->addIRModule(llvm::orc::ThreadSafeModule(std::move(module), std::move(ctx))));
+            check(lifecycleJit->initialize(jd));
+            return;
+        }
+        auto jd = LLVMOrcLLJITGetMainJITDylib(jit.ref);
+        if (!symbols.empty()) {
+            std::vector<LLVMOrcCSymbolMapPair> defs;
+            defs.reserve(symbols.size());
+            for (auto [name, address] : symbols)
+                defs.push_back({LLVMOrcLLJITMangleAndIntern(jit.ref, name),
+                    {address, {LLVMJITSymbolGenericFlagsExported | LLVMJITSymbolGenericFlagsCallable, 0}}});
+            auto unit = LLVMOrcAbsoluteSymbols(defs.data(), defs.size());
+            if (auto failure = LLVMOrcJITDylibDefine(jd, unit)) {
+                LLVMOrcDisposeMaterializationUnit(unit);
+                check(failure);
+            }
+        }
+        // The TSM retains the shared context. AddLLVMIRModule consumes the TSM even on error.
+        auto context = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(llvm::wrap(ctx.release()));
+        auto tsm = LLVMOrcCreateNewThreadSafeModule(llvm::wrap(module.release()), context);
+        LLVMOrcDisposeThreadSafeContext(context);
+        check(LLVMOrcLLJITAddLLVMIRModule(jit.ref, jd, tsm));
     }
 
     ~Impl() {
-        llvm::consumeError(jit->deinitialize(jit->getMainJITDylib()));
+        if (lifecycleJit)
+            llvm::consumeError(lifecycleJit->deinitialize(lifecycleJit->getMainJITDylib()));
     }
 };
 
@@ -148,6 +199,9 @@ std::uintptr_t Engine::lookup(std::string_view name, Kind result, std::vector<Ki
         throw std::invalid_argument("No exported C entry: " + std::string(name));
     if (result != it->second.result || args != it->second.args)
         throw std::invalid_argument("JIT signature mismatch: " + std::string(name));
-    return unwrap(impl->jit->lookup(name)).getValue();
+    if (impl->lifecycleJit) return unwrap(impl->lifecycleJit->lookup(name)).getValue();
+    LLVMOrcExecutorAddress address = 0;
+    check(LLVMOrcLLJITLookup(impl->jit.ref, &address, it->first.c_str()));
+    return address;
 }
 }

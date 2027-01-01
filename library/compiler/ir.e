@@ -385,7 +385,7 @@ func evalIRValue(n: IRNode, env: IRFrame) -> IRNode {
         return evalIRValue(n.elseValue, env);
     }
     if (n.kind == "BlockExpr") {
-        let flow = execIRSequence(n.body, env);
+        let flow = execIRBlock(n.body, env);
         if (flow.action != "next") { return syntaxError("IR block terminated before its result"); }
         let value = evalIRValue(n.result, env);
         return finishIRExit(n.body, env, value);
@@ -424,11 +424,11 @@ func evalIRValue(n: IRNode, env: IRFrame) -> IRNode {
         let target = resolveIRPlace(n.target, env);
         let old = loadIRPlace(target, env);
         if (isInteger(T)) {
-            let op = "+";
-            if (n.op == "--") { op = "-"; }
+            let op = "Add";
+            if (n.operation == "Subtract") { op = "Subtract"; }
             let next = evalIRInteger(op, old, irConstant(T(1)));
             let stored = storeIRPlace(target, next, env);
-        } else if (n.op == "++") {
+        } else if (n.operation == "Add") {
             let stored = storeIRPlace(target, irConstant(old.value + T(1)), env);
         } else {
             let stored = storeIRPlace(target, irConstant(old.value - T(1)), env);
@@ -436,7 +436,7 @@ func evalIRValue(n: IRNode, env: IRFrame) -> IRNode {
         return old;
     }
     if (n.kind == "LoadExpr") {
-        let place = n[0];
+        let place = n.place;
         if (place.kind == "IndexExpr") {
             if (sameType(place.object.type, String)) {
                 let object = resolveIRPlace(place.object, env);
@@ -460,16 +460,16 @@ func evalIRValue(n: IRNode, env: IRFrame) -> IRNode {
         }
         let v = operand.value;
         if (isInteger(T)) {
-            if (n.op == "-") { return irConstant(T(UInt64(0) - UInt64(v))); }
-            if (n.op == "~") { return irConstant(T(~UInt64(v))); }
+            if (n.operation == "Negate") { return irConstant(T(UInt64(0) - UInt64(v))); }
+            if (n.operation == "Complement") { return irConstant(T(~UInt64(v))); }
         }
-        if (n.op == "-") { return irConstant(-v); }
+        if (n.operation == "Negate") { return irConstant(-v); }
     }
     if (n.kind != "BinaryExpr") {
         return syntaxError("Unsupported scalar IR node: " + n.kind);
     }
-    let left = evalIRScalar(n[0], env);
-    let right = evalIRScalar(n[1], env);
+    let left = evalIRScalar(n.left, env);
+    let right = evalIRScalar(n.right, env);
     return evalIRBinary(n, left, right);
 }
 
@@ -523,23 +523,23 @@ func divideIRInt(left: IRNode, right: IRNode, remainder: Bool) -> IRNode {
 // the low bits at the result boundary, including after repeated squaring.
 func evalIRInteger(op: String, left: IRNode, right: IRNode) -> IRNode {
     let T = left.type;
-    if (op == "/" || op == "%") { return divideIRInt(left, right, op == "%"); }
+    if (op == "Divide" || op == "Remainder") { return divideIRInt(left, right, op == "Remainder"); }
     let a = UInt64(left.value);
     let b = UInt64(right.value);
-    if (op == "+") { return irConstant(T(a + b)); }
-    if (op == "-") { return irConstant(T(a - b)); }
-    if (op == "*") { return irConstant(T(a * b)); }
-    if (op == "&") { return irConstant(T(a & b)); }
-    if (op == "|") { return irConstant(T(a | b)); }
-    if (op == "^") { return irConstant(T(a ^ b)); }
-    if (op == "<<" || op == ">>") {
+    if (op == "Add") { return irConstant(T(a + b)); }
+    if (op == "Subtract") { return irConstant(T(a - b)); }
+    if (op == "Multiply") { return irConstant(T(a * b)); }
+    if (op == "BitAnd") { return irConstant(T(a & b)); }
+    if (op == "BitOr") { return irConstant(T(a | b)); }
+    if (op == "BitXor") { return irConstant(T(a ^ b)); }
+    if (op == "ShiftLeft" || op == "ShiftRight") {
         // Negative counts also exceed the width after conversion to UInt64.
         if (b >= UInt64(bitWidth(T))) { return syntaxError("invalid shift count"); }
-        if (op == "<<") { return irConstant(T(a << b)); }
+        if (op == "ShiftLeft") { return irConstant(T(a << b)); }
         if (left.value < T(0)) { return irConstant(T(~((~a) >> b))); }
         return irConstant(T(a >> b));
     }
-    if (op == "**") {
+    if (op == "Power") {
         if (right.value < T(0)) { return syntaxError("negative integer exponent"); }
         let result = UInt64(1);
         while (b != UInt64(0)) {
@@ -553,14 +553,14 @@ func evalIRInteger(op: String, left: IRNode, right: IRNode) -> IRNode {
 }
 
 func evalIRBinary(n: IRNode, left: IRNode, right: IRNode) -> IRNode {
-    let op = n.op;
+    let op = n.operation;
     if (isInteger(n.type)) { return evalIRInteger(op, left, right); }
     let a = left.value;
     let b = right.value;
-    if (op == "+") { return irConstant(a + b); }
-    if (op == "-") { return irConstant(a - b); }
-    if (op == "*") { return irConstant(a * b); }
-    if (op == "/") { return irConstant(a / b); }
+    if (op == "Add") { return irConstant(a + b); }
+    if (op == "Subtract") { return irConstant(a - b); }
+    if (op == "Multiply") { return irConstant(a * b); }
+    if (op == "Divide") { return irConstant(a / b); }
     return syntaxError("Unsupported scalar IR operator: " + op);
 }
 
@@ -575,29 +575,29 @@ func evalIRCondition(n: IRNode, env: IRFrame) -> IRNode {
 
 func evalIRPredicate(n: IRNode, env: IRFrame) -> IRNode {
     if (n.kind == "LogicalExpr") {
-        let lhs = evalIRCondition(n[0], env);
-        if (lhs.value == (n.op == "||")) { return lhs; }
-        return evalIRCondition(n[1], env);
+        let lhs = evalIRCondition(n.left, env);
+        if (lhs.value == (n.operation == "Or")) { return lhs; }
+        return evalIRCondition(n.right, env);
     }
     if (n.kind == "UnaryExpr") {
-        if (n.op != "!") { return syntaxError("Expected logical negation"); }
-        let operand = evalIRCondition(n[0], env);
+        if (n.operation != "Not") { return syntaxError("Expected logical negation"); }
+        let operand = evalIRCondition(n.operand, env);
         return irConstant(!operand.value);
     }
     if (n.kind != "CompareExpr") {
         return syntaxError("Unsupported Bool expression");
     }
-    let left = evalIRScalar(n[0], env);
-    let right = evalIRScalar(n[1], env);
+    let left = evalIRScalar(n.left, env);
+    let right = evalIRScalar(n.right, env);
     let a = left.value;
     let b = right.value;
-    let op = n.op;
-    if (op == "==") { return irConstant(a == b); }
-    if (op == "!=") { return irConstant(a != b); }
-    if (op == "<") { return irConstant(a < b); }
-    if (op == "<=") { return irConstant(a <= b); }
-    if (op == ">") { return irConstant(a > b); }
-    if (op == ">=") { return irConstant(a >= b); }
+    let op = n.operation;
+    if (op == "Equal") { return irConstant(a == b); }
+    if (op == "NotEqual") { return irConstant(a != b); }
+    if (op == "Less") { return irConstant(a < b); }
+    if (op == "LessEqual") { return irConstant(a <= b); }
+    if (op == "Greater") { return irConstant(a > b); }
+    if (op == "GreaterEqual") { return irConstant(a >= b); }
     return syntaxError("Unsupported IR comparison");
 }
 
@@ -626,30 +626,26 @@ func execIRExpression(expr: IRNode, env: IRFrame) -> IRNode {
 
 func execIRLoop(loop: IRNode, env: IRFrame) -> IRFlow {
     let counted = loop.kind == "ForStmt";
-    let testIndex = 0;
-    let bodyIndex = 1;
     if (counted) {
-        let init = execIRStmt(loop[0], env);
+        let init = execIRStmt(loop.init, env);
         if (init.action != "next") { return init; }
-        testIndex = 1;
-        bodyIndex = 3;
     }
     let mode = loop.test;
     while (true) {
         if (mode == "While") {
-            let before = evalIRCondition(loop[testIndex], env);
+            let before = evalIRCondition(loop.condition, env);
             if (!before.value) { break; }
         }
-        let flow = execIRStmt(loop[bodyIndex], env);
+        let flow = execIRStmt(loop.body, env);
         if (flow.action == "return") { return flow; }
         if (flow.action != "next") {
             if (!flow.payload.sameBinding(loop)) { return flow; }
             if (flow.action == "break") { break; }
         }
         // A continue still runs the for step or the post-test.
-        if (counted) { let step = execIRExpression(loop[2], env); }
+        if (counted) { let step = execIRExpression(loop.step, env); }
         if (mode != "While") {
-            let after = evalIRCondition(loop[testIndex], env);
+            let after = evalIRCondition(loop.condition, env);
             if (after.value == (mode == "DoUntil")) { break; }
         }
     }
@@ -667,7 +663,11 @@ func finishIRExit(exitNode: IRNode, env: IRFrame, saved: IRNode) -> IRNode {
     return saved;
 }
 
-func execIRSequence(block: IRNode, env: IRFrame) -> IRFlow {
+func execIRCleanups(exit: IRNode, env: IRFrame) -> IRNode {
+    return finishIRExit(exit, env, exit);
+}
+
+func execIRBlock(block: IRNode, env: IRFrame) -> IRFlow {
     for (let i = 0; i < block.statementCount; i++) {
         let flow = execIRStmt(irStatement(block, i), env);
         if (flow.action != "next") { return flow; }
@@ -679,12 +679,12 @@ func execIRStmt(stmt: IRNode, env: IRFrame) -> IRFlow {
     let kind = stmt.kind;
     if (kind == "CleanupStmt") { return IRFlow("next", stmt); }
     if (kind == "BlockStmt") {
-        let flow = execIRSequence(stmt, env);
+        let flow = execIRBlock(stmt, env);
         if (flow.action != "next") { return flow; }
-        return IRFlow("next", finishIRExit(stmt, env, stmt));
+        return IRFlow("next", execIRCleanups(stmt, env));
     }
     if (kind == "ReturnStmt") {
-        if (!stmt.hasResult) { return IRFlow("return", finishIRExit(stmt, env, stmt)); }
+        if (!stmt.hasResult) { return IRFlow("return", execIRCleanups(stmt, env)); }
         let result = evalIRValue(irReturnValue(stmt), env);
         return IRFlow("return", finishIRExit(stmt, env, result));
     }
@@ -696,26 +696,31 @@ func execIRStmt(stmt: IRNode, env: IRFrame) -> IRFlow {
         if (!isIRValueType(stmt.type)) {
             return syntaxError("Unsupported IR local type");
         }
-        if (stmt.childCount == 0) { return IRFlow("next", bindIRSlot(env, stmt, stmt)); }
-        let value = evalIRValue(stmt[0], env);
+        if (!stmt.hasInitializer) { return IRFlow("next", bindIRSlot(env, stmt, stmt)); }
+        let value = evalIRValue(stmt.initializer, env);
         return IRFlow("next", bindIRSlot(env, stmt, value));
     }
-    if (kind == "ExprStmt") { return IRFlow("next", execIRExpression(stmt[0], env)); }
+    if (kind == "ExprStmt") { return IRFlow("next", execIRExpression(stmt.expression, env)); }
     if (kind == "IfStmt") {
-        let condition = evalIRCondition(stmt[0], env);
-        if (condition.value) { return execIRStmt(stmt[1], env); }
-        if (stmt.childCount == 3) { return execIRStmt(stmt[2], env); }
+        let condition = evalIRCondition(stmt.condition, env);
+        if (condition.value) { return execIRStmt(stmt.thenBranch, env); }
+        if (stmt.hasElseBranch) { return execIRStmt(stmt.elseBranch, env); }
         return IRFlow("next", stmt);
     }
     if (kind == "ForStmt" || kind == "WhileStmt") { return execIRLoop(stmt, env); }
-    if (kind == "BreakStmt") { return IRFlow("break", finishIRExit(stmt, env, stmt)); }
-    if (kind == "ContinueStmt") { return IRFlow("continue", finishIRExit(stmt, env, stmt)); }
+    if (kind == "BreakStmt") { return IRFlow("break", execIRCleanups(stmt, env)); }
+    if (kind == "ContinueStmt") { return IRFlow("continue", execIRCleanups(stmt, env)); }
     return syntaxError("Unsupported foldIRCallInt statement: " + kind);
 }
 
 func foldIRCallInt(fn: IRFunctionInfo, call: IRCallInfo) -> IRNode {
     if (!sameType(fn.result, Int)) { return syntaxError("Expected an Int function"); }
     return invokeIRValue(fn, call, call.node.newFrame);
+}
+
+func invokeIRScalar(fn: IRFunctionInfo, call: IRCallInfo, caller: IRFrame) -> IRNode {
+    if (!isIRScalar(fn.result)) { return syntaxError("Expected a scalar IR result"); }
+    return invokeIRValue(fn, call, caller);
 }
 
 func invokeIRValue(fn: IRFunctionInfo, call: IRCallInfo, caller: IRFrame) -> IRNode {

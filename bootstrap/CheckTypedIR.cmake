@@ -1,0 +1,347 @@
+set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap-typed-ir")
+file(MAKE_DIRECTORY "${work}")
+
+function(check_program name expected source)
+    set(path "${work}/${name}")
+    file(WRITE "${path}.e" "${source}")
+    execute_process(COMMAND "${GEN}" "${path}.e" OUTPUT_FILE "${path}.ll" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${LLC}" -filetype=obj -relocation-model=pic "${path}.ll" -o "${path}.o"
+        COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CC}" "${path}.o" -o "${path}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${path}" RESULT_VARIABLE native)
+    execute_process(COMMAND "${JIT}" "${path}.ll" RESULT_VARIABLE jit)
+    execute_process(COMMAND "${ELITE}" --run "${path}.e" RESULT_VARIABLE reference)
+    foreach(mode native jit reference)
+        if(NOT "${${mode}}" STREQUAL "${expected}")
+            message(FATAL_ERROR "${name} ${mode} returned ${${mode}}, expected ${expected}")
+        endif()
+    endforeach()
+endfunction()
+
+check_program(nested 42 [=[
+func main() -> Int { return pick(3) + pick(9) + pick(1); }
+func pick(x: Int) -> Int {
+    return if (x < 4) { if (x == 3) { x * 5 } else { x + 2 } } else { x * 3 - 3 };
+}
+]=])
+check_program(signed 17 [=[
+func negative() -> Int { return 2 - 9; }
+func main() -> Int { return if (negative() < 0) { 17 } else { 4 }; }
+]=])
+
+function(reject name diagnostic source)
+    set(path "${work}/${name}.e")
+    file(WRITE "${path}" "${source}")
+    execute_process(COMMAND "${ELITE}" --check "${path}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${GEN}" "${path}" RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE error)
+    if(NOT "${status}" STREQUAL "1" OR NOT "${out}" STREQUAL "" OR NOT error MATCHES "${diagnostic}")
+        message(FATAL_ERROR "${name} did not fail cleanly (${status}): ${error} ${out}")
+    endif()
+endfunction()
+
+reject(signature "Unsupported function signature" [=[
+func unsupported(x: Float) -> Float { return x; }
+func main() -> Int { return 1; }
+]=])
+reject(operation "Unsupported function body" [=[
+func half(x: Int) -> Int { return x / 2; }
+func main() -> Int { return half(84); }
+]=])
+
+# Each iteration exits by exactly one edge, including continue and break.
+check_program(cleanup_edges 9 [=[
+func main() -> Int {
+    let x = 0;
+    for (let i = 0; i < 5; i++) {
+        defer x = x + 1;
+        if (i == 2) { continue; }
+        if (i == 4) { break; }
+        x = x + i;
+    }
+    return x;
+}
+]=])
+
+check_program(cleanup_order 21 [=[
+func main() -> Int {
+    let x = 0;
+    if (x == 0) {
+        defer x = x * 10 + 1;
+        defer x = x * 10 + 2;
+    }
+    defer x = 99;
+    return x;
+}
+]=])
+
+check_program(nested_loops 12 [=[
+func main() -> Int {
+    let x = 0;
+    let outer = 0;
+    while (outer < 3) {
+        outer++;
+        let inner = 0;
+        while (inner < 8) {
+            inner++;
+            if (inner == 2) { continue; }
+            if (inner == 4) { break; }
+            x = x + inner;
+        }
+    }
+    return x;
+}
+]=])
+
+check_program(post_test 7 [=[
+func main() -> Int {
+    let i = 0;
+    do { i++; } while (i < 3);
+    do { i++; } until (i >= 7);
+    return i;
+}
+]=])
+
+check_program(returns 42 [=[
+func pick(n: Int) -> Int {
+    let x = n;
+    if (x > 0) { return x--; } else { return 7; }
+}
+func main() -> Int { return pick(35) + pick(0); }
+]=])
+
+check_program(no_fallthrough 42 [=[
+func first() -> Int { do { return 20; } while (false); }
+func main() -> Int { while (true) { return first() + 22; } }
+]=])
+
+check_program(shadow 7 [=[
+func main() -> Int {
+    let x = 7;
+    if (x == 7) { let x = 1; x++; }
+    return x;
+}
+]=])
+
+reject(cleanup "Unsupported function body" [=[
+func main() -> Int {
+    let x = 2;
+    defer x = 84 / x;
+    return x;
+}
+]=])
+
+check_program(arguments 123 [=[
+func main() -> Int {
+    let x = 1;
+    return digits(x++, identity(x++), x++);
+}
+func identity(n: Int) -> Int { return n; }
+func digits(a: Int, b: Int, c: Int) -> Int { return a * 100 + b * 10 + c; }
+]=])
+
+check_program(recursive 55 [=[
+func sum(n: Int, acc: Int) -> Int {
+    if (n == 0) { return acc; }
+    return sum(n - 1, acc + n);
+}
+func main() -> Int { return sum(10, 0); }
+]=])
+
+check_program(wide 36 [=[
+func total(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int {
+    return a + b + c + d + e + f + g + h;
+}
+func main() -> Int { return total(1, 2, 3, 4, 5, 6, 7, 8); }
+]=])
+
+check_program(logical 42 [=[
+func gate(ok: Bool, n: Int, flip: Bool) -> Bool {
+    return if (flip) { !ok } else { ok && n == 2 };
+}
+func main() -> Int {
+    let i = 0;
+    let skip = i == 1 && i++ == 0;
+    let ok = !skip || i++ == 0;
+    ok = (ok && i++ == 0) && (skip || i++ == 1);
+    if (gate(ok, i, false) && gate(skip, i, true)) { return 40 + i; }
+    return 0;
+}
+]=])
+file(READ "${work}/logical.ll" logical)
+foreach(pattern "define zeroext i1 @gate(i1 zeroext" "call zeroext i1 @gate(i1 zeroext")
+    string(FIND "${logical}" "${pattern}" index)
+    if(index EQUAL -1)
+        message(FATAL_ERROR "Missing Boolean ABI attribute in ${pattern}")
+    endif()
+endforeach()
+
+reject(argument "Unsupported function body" [=[
+func sum(x: Int, y: Int) -> Int { return x + y; }
+func main() -> Int { return sum(10, 64 / 2); }
+]=])
+
+# Link a C caller against the generated code so that caller and callee do
+# not share the same lowering implementation. The executable owns main.
+file(WRITE "${work}/caller.c" [=[
+#include <stdbool.h>
+#include <stdint.h>
+extern bool gate(bool ok, int32_t n, bool flip);
+int main(void) {
+    for (int ok = 0; ok <= 1; ++ok)
+        for (int n = 1; n <= 3; ++n)
+            for (int flip = 0; flip <= 1; ++flip)
+                if (gate(ok, n, flip) != (flip ? !ok : ok && n == 2)) return 1;
+    return 0;
+}
+]=])
+execute_process(COMMAND "${CC}" -shared logical.o -o libgate.so
+    WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CC}" -std=c11 -Werror caller.c -L. -lgate "-Wl,-rpath,$ORIGIN" -o caller
+    WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${work}/caller" COMMAND_ERROR_IS_FATAL ANY)
+
+check_program(records 42 [=[
+struct Pair { let x: Int; let y: Int; }
+struct Box { let active: Bool; let pair: Pair; let bias: Int; }
+func update(b: Box, n: Int) -> Box {
+    let copy = b;
+    copy.pair.x++;
+    copy.pair.y = copy.pair.y + n;
+    copy.active = !copy.active;
+    return copy;
+}
+func main() -> Int {
+    let original = Box(false, Pair(1, 2), 5);
+    let next = update(original, 30);
+    if (original.active || !next.active) { return 0; }
+    return original.pair.x + original.pair.y + next.pair.x + next.pair.y + next.bias;
+}
+]=])
+
+check_program(record_choice 42 [=[
+struct Pair { let x: Int; let y: Int; }
+func choose(flag: Bool, p: Pair, q: Pair) -> Pair {
+    return if (flag) { p } else { q };
+}
+func main() -> Int {
+    let x = 20;
+    let p = Pair(x++, x++);
+    return choose(false, p, Pair(p.y, x)).x + p.y;
+}
+]=])
+
+reject(layout "Unsupported record layout" [=[
+struct Bad { let n: Float; }
+func main() -> Int { return 0; }
+]=])
+
+if(ARCH MATCHES "^(x86_64|amd64|AMD64)$")
+    check_program(record_abi 42 [=[
+struct Flag { let ready: Bool; let value: Int; }
+struct Pair { let x: Int; let y: Int; }
+struct Bits { let x: Bool; let y: Bool; let z: Bool; }
+@c func change(p: Bits) -> Bits { return Bits(p.z, !p.y, p.x); }
+@c func toggle(p: Flag, n: Int) -> Flag { return Flag(!p.ready, p.value + n); }
+@c func swap(p: Pair) -> Pair { return Pair(p.y, p.x); }
+func main() -> Int {
+    let f = toggle(Flag(false, 37), 3);
+    let bits = change(Bits(true, false, false));
+    if (!f.ready || bits.x || !bits.y || !bits.z) { return 0; }
+    return f.value + swap(Pair(1, 2)).x;
+}
+]=])
+    file(WRITE "${work}/record_caller.c" [=[
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+typedef struct { bool ready; int32_t value; } Flag;
+typedef struct { int32_t x, y; } Pair;
+_Static_assert(offsetof(Flag, value) == 4 && sizeof(Flag) == 8, "unexpected layout");
+typedef struct { bool x, y, z; } Bits;
+extern Bits change(Bits);
+extern Flag toggle(Flag, int32_t);
+extern Pair swap(Pair);
+int main(void) {
+    Bits bits = change((Bits){true, false, false});
+    if (bits.x || !bits.y || !bits.z) return 1;
+    Flag a = toggle((Flag){true, -17}, 10);
+    Flag b = toggle(a, 49);
+    Pair p = swap((Pair){-123, 789});
+    return a.ready || a.value != -7 || !b.ready || b.value != 42 || p.x != 789 || p.y != -123;
+}
+]=])
+    execute_process(COMMAND "${CC}" -shared record_abi.o -o librecord.so
+        WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CC}" -std=c11 -Werror record_caller.c -L. -lrecord "-Wl,-rpath,$ORIGIN" -o record_caller
+        WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${work}/record_caller" COMMAND_ERROR_IS_FATAL ANY)
+
+    # The last free GP register must remain available for tail when a
+    # two-eightbyte argument spills. hidden also consumes a register for sret.
+    check_program(wide_abi 42 [=[
+struct Triple { let a: Int; let b: Int; let c: Int; }
+struct Quad { let a: Int; let b: Int; let c: Int; let d: Int; }
+struct Large { let left: Triple; let right: Triple; }
+
+@c func rotate(p: Triple, yes: Bool) -> Triple {
+    return if (yes) { Triple(p.c, p.a, p.b) } else { p };
+}
+@c func reverse(q: Quad) -> Quad { return Quad(q.d, q.c, q.b, q.a); }
+@c func big(p: Large, add: Int) -> Large {
+    let copy = p;
+    copy.left.a = copy.left.a + add;
+    copy.right = rotate(p.right, true);
+    return copy;
+}
+@c func spill(a: Int, b: Int, c: Int, d: Int, e: Int, p: Triple, tail: Int) -> Int {
+    return a + b + c + d + e + p.a + p.b + p.c + tail;
+}
+@c func hidden(a: Int, b: Int, c: Int, d: Int, p: Triple, tail: Int) -> Large {
+    return Large(p, Triple(a + b, c + d, tail));
+}
+func main() -> Int {
+    let t = Triple(2, 3, 4);
+    let r = rotate(t, true);
+    let x = hidden(1, 2, 3, 4, t, 7);
+    let y = big(x, 9);
+    let q = reverse(Quad(1, 2, 3, 4));
+    if (r.a != 4 || r.b != 2 || r.c != 3 || q.a != 4 || q.d != 1) { return 1; }
+    if (y.left.a != 11 || x.left.a != 2 || y.right.a != 7 || y.right.b != 3) { return 2; }
+    return spill(1, 2, 3, 4, 5, t, 18);
+}
+]=])
+    file(WRITE "${work}/wide_caller.c" [=[
+#include <stdbool.h>
+#include <stdint.h>
+typedef struct { int32_t a, b, c; } Triple;
+typedef struct { int32_t a, b, c, d; } Quad;
+typedef struct { Triple left, right; } Large;
+extern Triple rotate(Triple, bool);
+extern Quad reverse(Quad);
+extern Large big(Large, int32_t);
+extern int32_t spill(int32_t, int32_t, int32_t, int32_t, int32_t, Triple, int32_t);
+extern Large hidden(int32_t, int32_t, int32_t, int32_t, Triple, int32_t);
+
+static bool same(Triple t, int a, int b, int c) {
+    return t.a == a && t.b == b && t.c == c;
+}
+
+int main(void) {
+    Triple t = {-8, 17, 101};
+    if (!same(rotate(t, true), 101, -8, 17)) return 1;
+    if (!same(rotate(t, false), -8, 17, 101)) return 2;
+    Quad q = reverse((Quad){1, 2, 3, 4});
+    if (q.a != 4 || q.b != 3 || q.c != 2 || q.d != 1) return 3;
+    Large x = hidden(1, 2, 3, 4, t, -9);
+    if (!same(x.left, -8, 17, 101) || !same(x.right, 3, 7, -9)) return 4;
+    Large y = big(x, 50);
+    if (!same(y.left, 42, 17, 101) || !same(y.right, -9, 3, 7) || x.left.a != -8) return 5;
+    return spill(1, 2, 3, 4, 5, t, 7) != 132;
+}
+]=])
+    execute_process(COMMAND "${CC}" -shared wide_abi.o -o libwide.so
+        WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CC}" -std=c11 -Wall -Werror wide_caller.c -L. -lwide "-Wl,-rpath,$ORIGIN" -o wide_caller
+        WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${work}/wide_caller" COMMAND_ERROR_IS_FATAL ANY)
+endif()
