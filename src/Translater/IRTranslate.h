@@ -31,12 +31,16 @@ public:
     using Units = std::vector<std::string>;
     // Map an import in a given unit to one or more independent source units.
     using Resolver = std::function<Units(const std::string&, const std::string&)>;
+    // Enter returns 0 for a new module, 1 to reuse a completed module,
+    // or -1 for a back edge. Finish follows successful lowering only.
+    using VisitUnit = std::function<int(const std::string&, bool finished)>;
     struct UnitIO {
         // A unique public provider is required before a template can move
         // its free names into an independent module.
         using Providers = std::map<std::string, std::set<std::string>>;
         std::function<AST::NodeRef(const std::string&, AST::NodeRef, const Providers&,
                                    const Providers&)> expand;
+        VisitUnit visit;
         std::function<std::string_view(const std::string&)> loadIR;
         std::function<bool(const std::string&)> publishing;
         std::function<void(const std::string&, std::string, const std::vector<AST::Decl>&)> publish;
