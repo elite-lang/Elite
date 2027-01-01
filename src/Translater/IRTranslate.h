@@ -31,6 +31,11 @@ public:
     // Map an import in a given unit to one or more independent source units.
     using Resolver = std::function<Units(const std::string&, const std::string&)>;
     struct UnitIO {
+        // A unique public provider is required before a template can move
+        // its free names into an independent module.
+        using Providers = std::map<std::string, std::set<std::string>>;
+        std::function<AST::NodeRef(const std::string&, AST::NodeRef, const Providers&,
+                                   const Providers&)> expand;
         std::function<std::string_view(const std::string&)> loadIR;
         std::function<bool(const std::string&)> publishing;
         std::function<void(const std::string&, std::string, const std::vector<AST::Decl>&)> publish;
@@ -98,7 +103,10 @@ private:
     const IR::ParameterSymbol* descriptor = nullptr;
     const IR::Type* refinement = nullptr;
     bool isDescriptor(AST::Expr) const;
+    bool denotesType(AST::Expr);
     const IR::Type& typeArgument(AST::Expr);
+    void checkRuntimeType(const IR::Type&);
+    void constraintPolicy();
     const IR::ValueExpr& genericCall(const IR::FunctionSymbol&, const std::vector<AST::Expr>&);
     const IR::LabelSymbol* loop;
     const IR::LabelSymbol* region = nullptr;
@@ -237,8 +245,13 @@ private:
         IR::Types placeholders;
         const IR::Type* resultPattern = nullptr;
     };
+    static Callable runtimePattern(const Callable&);
     Run* recordFamily(const std::string& name, const std::string& package = {}) const;
     Run* recordFamily(AST::Expr callee, std::string& name) const;
+    using ScalarKey = std::variant<int64_t, uint64_t, bool, std::string>;
+    using InstanceKey = std::pair<AST::NodeRef, std::vector<ScalarKey>>;
+    const Callable& materializeRecord(InstanceKey,
+        const std::string&, AST::Block, AST::Syntax, const IR::Types&, const IR::Types*, Callable*);
     const Callable& instantiateRecord(Run&, const std::string&, const IR::Types&, AST::Syntax, Callable* = nullptr);
     const Callable& recordConstructor(Run&, const std::string&, AST::CallExpr, IR::Values&);
     void checkLayout(const IR::StructType&);

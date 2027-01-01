@@ -119,14 +119,23 @@ struct Translation::Run {
     std::function<void(Imports&, const std::string&)> addImport;
     std::map<std::string, A::StructDecl> metaRecords;
     std::map<std::string, A::GenericStructDecl> families;
-    using RecordKey = std::pair<std::string, std::vector<uint64_t>>;
+    // A context belongs to exactly one defining unit. The declaration, not
+    // its spelling, distinguishes otherwise identical nominal families.
+    struct InstantiationContext {
+        std::map<InstanceKey, const Callable*> records;
+        std::map<InstanceKey, Callable*> building;
+        std::map<InstanceKey, const I::FunctionSymbol*> functions;
+        static InstanceKey key(A::NodeRef declaration, const I::Types& bindings) {
+            InstanceKey result{declaration, {}};
+            for (auto type : bindings) result.second.emplace_back(type->id);
+            return result;
+        }
+    } instances;
     // Shape identity is local to the module that evaluates recordOf.
     using ShapeKey = std::vector<std::pair<std::string, uint64_t>>;
     std::map<ShapeKey, const I::StructType*> shapes;
-    std::map<RecordKey, Callable> records;
     // Invert only canonical applications. Named specializations are nominal.
     std::map<const I::Type*, std::pair<std::string, I::Types>> recordArguments;
-    std::map<RecordKey, Callable*> building;
     bool layoutsReady = true;
     std::vector<std::pair<A::Syntax, const I::StructType*>> pendingLayouts;
     std::set<const I::StructType*> checkedLayouts;
@@ -142,7 +151,6 @@ struct Translation::Run {
         members.insert(members.end(), generated.begin(), generated.end());
         generated.clear();
     }
-    std::map<std::pair<A::NodeRef, std::vector<uint64_t>>, const I::FunctionSymbol*> instances;
     std::set<A::NodeRef> templates;
     I::Types placeholders;
     std::map<std::tuple<uint64_t, uint64_t, std::string>, bool> constraintResults;
@@ -150,14 +158,9 @@ struct Translation::Run {
     unsigned steps = 100000;
     std::map<const I::FunctionSymbol*, A::FunctionDecl> sources;
     std::map<const I::FunctionSymbol*, const I::FunctionDecl*> definitions;
-    using ScalarKey = std::variant<int64_t, uint64_t, bool, std::string>;
-    // Local declarations are nominal. The same declaration instantiated
-    // with the same compile-time arguments denotes one record.
-    using LocalRecordKey = std::pair<A::NodeRef, std::vector<ScalarKey>>;
-    std::map<LocalRecordKey, const I::StructType*> localRecords;
     std::map<const I::StructType*, Callable> constructors;
     static void appendKey(std::vector<ScalarKey>& parts, const I::ValueExpr& value) {
-        auto key = [](const I::ConstantExpr& c) -> Run::ScalarKey {
+        auto key = [](const I::ConstantExpr& c) -> ScalarKey {
             if (auto e = dynamic_cast<const I::EnumConstant*>(&c)) return uint64_t(e->tag);
             if (auto i = dynamic_cast<const I::IntegerConstant*>(&c)) return i->value;
             if (auto f = dynamic_cast<const I::FloatConstant*>(&c)) return std::bit_cast<uint64_t>(f->value);
@@ -403,6 +406,48 @@ bool Translation::metadataFunction(A::FunctionDecl fn) const {
 
 static std::pair<std::string, std::string> qualifiedName(A::MemberExpr);
 
+// Disambiguate a type application from a value constructor without
+// evaluating operands or allocating a second set of IR nodes.
+bool Translation::denotesType(A::Expr expr) {
+    if (expr.is<A::Identifier>()) {
+        auto name = identifier(expr);
+        if (auto c = constant(name)) return std::holds_alternative<const I::Type*>(*c);
+        if (lookup(name)) return false;
+        if (I::builtinType(builder.types, name) || run.namedTypes.contains(name)) return true;
+        return std::ranges::any_of(visible.units, [&](auto& e) {
+            return e.second->namedTypes.contains(name) && visible.accessible(*e.second, name);
+        });
+    }
+    if (expr.is<A::MemberExpr>()) {
+        auto root = expr;
+        while (root.is<A::MemberExpr>()) root = root.as<A::MemberExpr>().object();
+        if (!root.is<A::Identifier>() || lookup(identifier(root))) return false;
+        auto [path, name] = qualifiedName(expr.as<A::MemberExpr>());
+        if (!visible.qualifiers.contains(path)) return false;
+        for (auto& id : visible.qualifiers.at(path))
+            if (visible.units.at(id)->namedTypes.contains(name)) return true;
+    }
+    if (expr.is<A::CallExpr>()) {
+        auto call = expr.as<A::CallExpr>();
+        std::string family;
+        if (recordFamily(call.callee(), family)) {
+            auto args = call.arguments();
+            return !args.empty() && std::ranges::all_of(args, [&](auto arg) { return denotesType(arg); });
+        }
+        if (call.callee().is<A::MemberExpr>()) {
+            auto member = call.callee().as<A::MemberExpr>();
+            auto root = member.object();
+            while (root.is<A::MemberExpr>()) root = root.as<A::MemberExpr>().object();
+            if (!root.is<A::Identifier>() || lookup(identifier(root))) return false;
+            auto [path, name] = qualifiedName(member);
+            return generator(name, path, GeneratorKind::Type);
+        }
+        if (call.callee().is<A::Identifier>())
+            return generator(identifier(call.callee()), {}, GeneratorKind::Type);
+    }
+    return false;
+}
+
 bool Translation::metaCall(A::Expr expr) const {
     if (!expr.is<A::CallExpr>()) return false;
     auto callee = expr.as<A::CallExpr>().callee();
@@ -617,7 +662,7 @@ const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& 
     if (expr.is<A::IfExpr>()) return conditional(expr.as<A::IfExpr>(), &expected);
     if (expr.is<A::LambdaExpr>())
         return lambda(expr.as<A::LambdaExpr>(), &expected);
-    if (inference() && expected.kind == I::TypeKind::Function) {
+    if (expected.kind == I::TypeKind::Function) {
         std::string name;
         if (expr.is<A::Identifier>()) {
             auto id = identifier(expr);
@@ -631,7 +676,22 @@ const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& 
         }
         if (!name.empty()) {
             auto choices = lookupCallee(expr);
-            if (choices.size() > 1 || choices.front()->generic || expr.is<A::MemberExpr>()) {
+            if (choices.size() == 1 && choices.front()->parameter) {
+                auto& target = static_cast<const I::FunctionType&>(expected);
+                auto& fn = *choices.front()->function;
+                auto& sig = fn.signature;
+                if (target.convention == I::Convention::CPointer)
+                    throw std::invalid_argument("Cannot bind a generic descriptor to a C function pointer");
+                if (target.parameters.size() + 1 != sig.parameters.size() ||
+                    sig.result.kind != I::TypeKind::Parameter ||
+                    !std::all_of(sig.parameters.begin() + 1, sig.parameters.end(), [&](auto t) { return t == &sig.result; }) ||
+                    !std::ranges::all_of(target.parameters, [&](auto t) { return t == &target.result; }))
+                    throw std::invalid_argument("No overload matches Fn type: " + name);
+                checkRuntimeType(target.result);
+                auto& tag = context.create<I::TypeValueExpr>(source(expr), *sig.parameters.front(), target.result);
+                return context.create<I::BoundGenericExpr>(source(expr), target, fn, tag);
+            }
+            if (choices.front()->generic || (inference() && (choices.size() > 1 || expr.is<A::MemberExpr>()))) {
                 auto& signature = static_cast<const I::FunctionType&>(expected);
                 auto& match = functionReference(choices, signature, name);
                 return context.create<I::FunctionRefExpr>(source(expr), match);
@@ -910,14 +970,16 @@ struct Translation::MetaExecution {
         }
         if (stmt.is<A::StructDecl>() && metaType(fn.result(), false)) {
             auto name = fn.name().name();
-            auto& context = frame.context;
-            auto& builder = frame.builder;
             auto decl = stmt.as<A::StructDecl>();
             auto local = decl.name().name();
             if (!decl.body()) throw std::invalid_argument("Missing struct body: " + local);
-            Run::LocalRecordKey key{stmt.node(), {}};
+            InstanceKey key{stmt.node(), {}};
+            I::Types arguments;
             for (auto& arg : args) {
-                if (auto t = std::get_if<const I::Type*>(&arg)) key.second.push_back((*t)->id);
+                if (auto t = std::get_if<const I::Type*>(&arg)) {
+                    arguments.push_back(*t);
+                    key.second.emplace_back((*t)->id);
+                }
                 else if (auto v = frame.runtimeConstant(arg)) Run::appendKey(key.second, *v);
                 else throw std::invalid_argument("Expected type or constant for record generation");
             }
@@ -925,21 +987,9 @@ struct Translation::MetaExecution {
             // field types or array extents supplied by the loop body.
             auto types = frame.fieldTypes(decl.body().value());
             for (auto type : types) key.second.push_back(type->id);
-            auto found = run.localRecords.find(key);
-            if (found == run.localRecords.end()) {
-                auto id = name + "$" + local + "$" + std::to_string(run.serial++);
-                auto& symbol = context.create<I::TypeSymbol>(source(stmt), id, run.module);
-                auto& record = builder.types.record(symbol);
-                auto& ctor = run.constructors[&record];
-                ctor.record = &record;
-                ctor.module = run.module;
-                // Bind only completed layouts. A field can refer to earlier
-                // local records, but cannot embed an unfinished record.
-                auto& layout = frame.defineRecord(decl.body().value(), types, source(stmt), ctor);
-                run.generated.push_back(&layout);
-                found = run.localRecords.emplace(std::move(key), &record).first;
-            }
-            if (!frame.symbols.emplace(local, Meta{found->second}).second)
+            auto& ctor = frame.materializeRecord(std::move(key), name + "$" + local,
+                decl.body().value(), stmt, arguments, &types, nullptr);
+            if (!frame.symbols.emplace(local, Meta{static_cast<const I::Type*>(ctor.record)}).second)
                 throw std::invalid_argument("Duplicate local type: " + local);
             return Flow::Next;
         }
@@ -1185,7 +1235,7 @@ std::optional<Translation::Meta> Translation::metaConstant(A::ConstDecl decl) {
     auto init = decl.initializer();
     if (decl.type() && metadata(decl.type().value()) && !metaType(decl.type().value(), true) &&
         !metaType(decl.type().value(), false)) return checkedMeta(init, decl.type().value());
-    if (!decl.type() && metaCall(init)) return evaluate(init);
+    if (!decl.type() && (metaCall(init) || denotesType(init))) return evaluate(init);
     if (decl.type() && metaType(decl.type().value(), false)) {
         auto value = evaluate(init);
         if (!value || !std::holds_alternative<const I::Type*>(*value))
@@ -1246,6 +1296,12 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
     if (expr.is<A::QuoteExpr>()) return quote(expr.as<A::QuoteExpr>().fragment());
     if (expr.is<A::CallExpr>()) {
         auto call = expr.as<A::CallExpr>();
+        std::string family;
+        if (auto unit = recordFamily(call.callee(), family); unit && denotesType(expr)) {
+            I::Types args;
+            for (auto arg : call.arguments()) args.push_back(&reflectionTarget(arg));
+            return instantiateRecord(*unit, family, args, expr).record;
+        }
         std::string name, qualifier;
         Run* owner = &run;
         if (call.callee().is<A::Identifier>()) {
@@ -1526,7 +1582,25 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
             return *instantiateRecord(*unit, local, args, syntax).record;
         }
         std::vector<Meta> args;
-        for (auto arg : call.arguments()) args.emplace_back(&type(arg));
+        for (auto arg : call.arguments()) {
+            if (arg.is<A::NamedType>()) {
+                auto token = arg.as<A::NamedType>().name();
+                if (!token.empty() && token.front() >= '0' && token.front() <= '9') {
+                    int32_t n;
+                    auto end = token.data() + token.size();
+                    auto parsed = std::from_chars(token.data(), end, n);
+                    if (parsed.ec != std::errc{} || parsed.ptr != end)
+                        throw std::invalid_argument("Invalid Int type argument: " + token);
+                    args.emplace_back(&builder.integer(builder.types.integer(32), n));
+                    continue;
+                }
+                if (auto value = constant(token)) {
+                    args.push_back(*value);
+                    continue;
+                }
+            }
+            args.emplace_back(&type(arg));
+        }
         auto owner = generator(local, dot == std::string::npos ? "" : path.substr(0, dot), GeneratorKind::Type);
         auto value = owner ? Translation(*owner).invoke(local, std::move(args))
                            : invoke(call.name(), std::move(args));
@@ -1582,40 +1656,56 @@ const Translation::Callable& Translation::instantiateRecord(Run& unit, const std
     auto decl = unit.families.at(name);
     auto params = decl.parameters();
     if (params.size() != args.size()) throw std::invalid_argument("Wrong type argument count: " + name);
-    Run::RecordKey key{name, {}};
-    for (auto t : args) key.second.push_back(t->id);
-    if (!named) {
-        if (auto it = unit.building.find(key); it != unit.building.end()) return *it->second;
-        if (auto it = unit.records.find(key); it != unit.records.end()) return it->second;
-    }
-    Run::Expansion guard(unit);
     Translation frame(unit);
     // The caller may still be declaring local types passed to an imported family.
     frame.layoutOwner = layoutOwner ? layoutOwner : this;
     for (size_t i = 0; i < args.size(); ++i)
         frame.symbols.emplace(params[i].name(), Meta{args[i]});
-    auto& ctor = named ? *named : unit.records[key];
+    auto& result = frame.materializeRecord(Run::InstantiationContext::key(decl.node(), args),
+        name, decl.body(), site, args, nullptr, named);
+    if (!layoutOwner && run.layoutsReady) {
+        for (auto& [at, record] : run.pendingLayouts)
+            located(at, [&] { checkLayout(*record); });
+        run.pendingLayouts.clear();
+    }
+    return result;
+}
+
+const Translation::Callable& Translation::materializeRecord(InstanceKey key, const std::string& name,
+        A::Block body, A::Syntax site, const I::Types& args, const I::Types* fields, Callable* named) {
+    auto& cache = run.instances;
     if (!named) {
-        auto& symbol = context.create<I::TypeSymbol>(source(site), name + "$" + std::to_string(unit.serial++), unit.module);
+        if (auto it = cache.building.find(key); it != cache.building.end()) return *it->second;
+        if (auto it = cache.records.find(key); it != cache.records.end()) return *it->second;
+    }
+    Run::Expansion guard(run);
+    Callable shell;
+    auto& ctor = named ? *named : shell;
+    if (!named) {
+        auto& symbol = context.create<I::TypeSymbol>(source(site), name + "$" + std::to_string(run.serial++), run.module);
         ctor.record = &builder.types.record(symbol);
-        ctor.module = unit.module;
-        unit.recordArguments.emplace(ctor.record, std::pair{name, args});
+        ctor.module = run.module;
     }
-    // Publish the shell before resolving fields so self pointers can refer to it.
-    unit.building.emplace(key, &ctor);
-    frame.defineRecord(decl.body(), frame.fieldTypes(decl.body()), source(site), ctor, false, args);
-    unit.building.erase(key);
-    if (!named) unit.generated.push_back(&builder.types.definition(*ctor.record));
-    if (!named) {
-        auto& owner = *frame.layoutOwner;
-        owner.run.pendingLayouts.emplace_back(site, ctor.record);
-        if (!layoutOwner && owner.run.layoutsReady) {
-            for (auto& [at, record] : owner.run.pendingLayouts)
-                located(at, [&] { owner.checkLayout(*record); });
-            owner.run.pendingLayouts.clear();
-        }
+    // Only a pointer to the in-progress shell is visible during recursion.
+    // Never leave a partial layout in the completed instance cache.
+    auto [it, fresh] = cache.building.emplace(key, &ctor);
+    if (!fresh) throw std::invalid_argument("Recursive named specialization: " + name);
+    struct Remove {
+        decltype(cache.building)& active;
+        decltype(it) cursor;
+        ~Remove() { active.erase(cursor); }
+    } remove{cache.building, it};
+    auto& layout = defineRecord(body, fields ? *fields : fieldTypes(body), source(site), ctor, false, args);
+    if (named) return *named;
+    run.generated.push_back(&layout);
+    if (!fields) {
+        run.recordArguments.emplace(ctor.record, std::pair{name, args});
+        layoutOwner->run.pendingLayouts.emplace_back(site, ctor.record);
     }
-    return ctor;
+    auto record = ctor.record;
+    auto& completed = run.constructors.emplace(record, std::move(shell)).first->second;
+    cache.records.emplace(std::move(key), &completed);
+    return completed;
 }
 
 const Translation::Callable& Translation::recordConstructor(Run& unit, const std::string& name,
@@ -1875,7 +1965,36 @@ void Translation::prescan(A::Decl decl) {
     auto& metadata = candidate.parameters;
     candidate.comptime = seen.contains("comptime");
     const bool isPublic = hooks.empty() && !seen.contains("private");
-    if (inference() && declareGeneric(candidate, fn)) {
+    // The signature determines the ABI. Policy imports only rank conversions
+    // and constraints. One direct Type slot can use the erased runtime ABI.
+    auto formals = fn.parameters();
+    bool specializeTypes = run.counts[name] > 1;
+    if (!formals.empty()) {
+        auto first = formals.front();
+        auto simple = [](A::TypeExpr t) { return t.is<A::NamedType>(); };
+        specializeTypes |= !first.modifiers().empty() || !simple(first.type()) || !simple(fn.result());
+        bool used = false;
+        for (size_t i = 1; i < formals.size(); ++i) {
+            auto t = formals[i].type();
+            specializeTypes |= !simple(t) || metaType(t, false);
+            used |= simple(t) && t.as<A::NamedType>().name() == first.name().name();
+        }
+        if (metaType(first.type(), false) && !used && !specializeTypes) {
+            // A descriptor may be inspected without appearing in any value
+            // slot. An entirely unused binder, however, cannot be inferred.
+            auto mentions = [&](auto& self, A::Syntax s) -> bool {
+                if (s.is<A::Identifier>()) return s.as<A::Identifier>().name() == first.name().name();
+                for (auto& field : s.node()->schema().fields)
+                    if (field.type == A::Type::Child)
+                        for (auto value : s.node()->get(field.name))
+                            if (self(self, A::Syntax(value.asChild()))) return true;
+                return false;
+            };
+            specializeTypes = fn.result().as<A::NamedType>().name() == first.name().name() ||
+                !fn.body() || !mentions(mentions, fn.body().value());
+        }
+    }
+    if (specializeTypes && declareGeneric(candidate, fn)) {
         std::vector<TypeSystem::Requirements> signature;
         for (const auto& variable : candidate.variables) signature.push_back(signatureRequirements(variable.second));
         if (!fn.body() || name == "main" || !hooks.empty() || seen.size() > seen.count("public") + seen.count("private"))
@@ -1900,7 +2019,6 @@ void Translation::prescan(A::Decl decl) {
     }
     // Type- and syntax-producing generators were removed by the earlier pass.
     // A leading Type on an ordinary function is a runtime binder.
-    auto formals = fn.parameters();
     auto& generic = candidate.parameter;
     if (!formals.empty() && metaType(formals.front().type(), false)) {
         if (!fn.body() || name == "main") throw std::invalid_argument("Expected a runtime generic body");
@@ -1994,10 +2112,9 @@ const I::Type& Translation::placeholder(size_t index) {
 const I::FunctionSymbol& Translation::specialize(const Callable& candidate, const I::Types& bindings) {
     auto& unit = *candidate.definingUnit;
     auto fn = *candidate.generic;
-    std::vector<uint64_t> ids;
-    for (auto* t : bindings) ids.push_back(t->id);
-    auto key = std::pair{fn.node(), ids};
-    if (auto it = unit.instances.find(key); it != unit.instances.end()) return *it->second;
+    auto key = Run::InstantiationContext::key(fn.node(), bindings);
+    auto& functions = unit.instances.functions;
+    if (auto it = functions.find(key); it != functions.end()) return *it->second;
     Run::Expansion guard(unit);
     Translation body(unit);
     for (size_t i = 0; i < bindings.size(); ++i)
@@ -2013,7 +2130,7 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
     auto name = fn.name().name() + "$generic" + std::to_string(unit.serial++);
     const auto& symbol = context.create<I::FunctionSymbol>(source(fn), name, signature, unit.module,
                                                             nullptr, unit.namespaces.scopes.at(fn.node()));
-    unit.instances.emplace(key, &symbol); // Recursive calls reuse this declaration.
+    functions.emplace(std::move(key), &symbol); // Recursive calls reuse this declaration.
     body.localOwner = body.function = &symbol;
     I::Parameters params;
     for (auto& p : candidate.parameters) {
@@ -2119,7 +2236,20 @@ static void appendLegacyTypeFacts(I::IRBuilder& builder, I::Values& args, const 
     args.push_back(&builder.integer(integer, i ? i->bits : f ? f->bits : 0));
 }
 
+void Translation::constraintPolicy() {
+    if (inference() || !run.addImport) return;
+    // Only the private constraint evaluation scope sees the embedded policy.
+    // This must not enable implicit numeric conversions in its caller.
+    run.addImport(visible, "$constraints");
+    visible.qualifiers.emplace("inference", visible.qualifiers.at("$constraints"));
+}
+
 bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rule) {
+    if (!inference() && run.addImport) {
+        Translation scope(run, this);
+        scope.constraintPolicy();
+        return scope.satisfies(t, rule);
+    }
     using Kind = TypeSystem::Requirement::Kind;
     if (rule.kind == Kind::Reflected) {
         auto dot = rule.name.rfind('.');
@@ -2275,6 +2405,7 @@ int64_t Translation::promotionRank(const I::Type& target, int64_t total) {
 }
 
 int Translation::overloadRank(int cost, int converted, int defaults, int generic) {
+    if (!inference()) return (converted + defaults) * 3 + generic;
     auto& package = visible.imported("overloadRank", &Run::exports, "overload policy", "inference");
     auto fn = package.exports.at("overloadRank").front()->function;
     const auto& integer = builder.types.integer(32);
@@ -2592,7 +2723,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
         }
         // A type-only factory is evaluated at compile time. A generic with
         // value parameters can create a different closure on every call.
-        bool runtimeGeneric = inference() && std::ranges::any_of(fn.parameters(), [](auto p) {
+        bool runtimeGeneric = std::ranges::any_of(fn.parameters(), [](auto p) {
             return !metaType(p.type(), false) && !metaType(p.type(), true) && p.modifiers().empty();
         });
         bool generatesFunction = !runtimeGeneric && fn.result().is<A::ApplyType>() &&
@@ -2785,7 +2916,11 @@ void Translation::Run::publish(const std::string& name, const I::Module& result,
     // Lifecycle and partial-evaluation rules currently consult their defining
     // syntax. Keep those units intact until these rules have a portable form.
     auto syntaxOnly = [&] { io.publish(name, {}, declarations); };
-    if (!families.empty() || !interpreterOnly.empty() || !annotations.empty()) return syntaxOnly();
+    // Factory-local nominal records need their declaration/argument key.
+    // Until the image carries that key, replay the producer as one unit so
+    // imported signatures and new applications resolve to the same record.
+    if (!families.empty() || !instances.records.empty() || !interpreterOnly.empty() || !annotations.empty())
+        return syntaxOnly();
     // Already materialized specializations may share generated declarations.
     // Preserve their generating unit when that relationship is not portable.
     for (auto& [fn, demand] : demands)
@@ -2892,26 +3027,6 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
         }
         stack.push_back(name);
         auto root = A::Syntax(load(name));
-        std::vector<A::Decl> declarations;
-        bool script = false;
-        if (root.is<A::Module>()) declarations = root.as<A::Module>().declarations();
-        else {
-            auto items = root.as<A::Program>().statements();
-            // A standalone script can also import modules. Imported files always
-            // retain module semantics, even if reached through a local import.
-            bool hasFunctionOrRecord = false, hasImport = false, hasStatement = false;
-            for (auto item : items) {
-                if (item.is<A::NamespaceDecl>() || item.is<A::VisibleDecl>() || item.is<A::ExpansionDecl>() || item.is<A::GenericStructDecl>() || item.is<A::RecordSpecialization>() ||
-                    item.is<A::FunctionDecl>() || item.is<A::UnionDecl>() || item.is<A::StructDecl>() || item.is<A::EnumDecl>()) hasFunctionOrRecord = true;
-                else if (item.is<A::ImportDecl>()) hasImport = true;
-                else if (!item.is<A::MacroDecl>() && !item.is<A::VarDecl>()) hasStatement = true;
-            }
-            script = allowScript && entries.size() == 1 && name == entries.front() &&
-                     !hasFunctionOrRecord && (!hasImport || hasStatement);
-            for (auto stmt : items)
-                if (!script || stmt.is<A::ImportDecl>()) declarations.emplace_back(stmt.node());
-        }
-
         const auto& symbol = ctx.create<I::ModuleSymbol>({}, name);
         auto& run = scopes.try_emplace(name, *this, ctx, &symbol).first->second;
         run.insertions = &insertions;
@@ -2943,6 +3058,40 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
             }
             if (targets.empty()) throw std::invalid_argument("Empty import: " + path);
         };
+        // Resolve original imports before expansion, including the exports
+        // restored from binary packages. Expansion may add further imports.
+        if (io && io->expand && root.is<A::Program>()) {
+            for (auto item : root.as<A::Program>().statements())
+                if (item.is<A::ImportDecl>()) run.addImport(run.fileImports, item.as<A::ImportDecl>().path());
+            UnitIO::Providers functions, types;
+            for (auto& [id, dep] : run.fileImports.units) {
+                for (auto& [key, _] : dep->exports)
+                    if (run.fileImports.accessible(*dep, key)) functions[key].insert(id);
+                for (auto& [key, _] : dep->namedTypes)
+                    if (run.fileImports.accessible(*dep, key)) types[key].insert(id);
+            }
+            root = A::Syntax(io->expand(name, root.node(), functions, types));
+        }
+        std::vector<A::Decl> declarations;
+        bool script = false;
+        if (root.is<A::Module>()) declarations = root.as<A::Module>().declarations();
+        else {
+            auto items = root.as<A::Program>().statements();
+            // A standalone script can also import modules. Imported files always
+            // retain module semantics, even if reached through a local import.
+            bool hasFunctionOrRecord = false, hasImport = false, hasStatement = false;
+            for (auto item : items) {
+                if (item.is<A::NamespaceDecl>() || item.is<A::VisibleDecl>() || item.is<A::ExpansionDecl>() || item.is<A::GenericStructDecl>() || item.is<A::RecordSpecialization>() ||
+                    item.is<A::FunctionDecl>() || item.is<A::UnionDecl>() || item.is<A::StructDecl>() || item.is<A::EnumDecl>()) hasFunctionOrRecord = true;
+                else if (item.is<A::ImportDecl>()) hasImport = true;
+                else if (!item.is<A::MacroDecl>() && !item.is<A::VarDecl>()) hasStatement = true;
+            }
+            script = allowScript && entries.size() == 1 && name == entries.front() &&
+                     !hasFunctionOrRecord && (!hasImport || hasStatement);
+            for (auto stmt : items)
+                if (!script || stmt.is<A::ImportDecl>()) declarations.emplace_back(stmt.node());
+        }
+
         for (auto d : declarations)
             if (d.is<A::ImportDecl>()) run.addImport(run.fileImports, d.as<A::ImportDecl>().path());
         try {
@@ -3575,6 +3724,11 @@ bool Translation::isDescriptor(A::Expr expr) const {
 const I::Type& Translation::typeArgument(A::Expr expr) {
     if (isDescriptor(expr)) return refinement ? *refinement : *parameter;
     const auto& actual = reflectionTarget(expr);
+    checkRuntimeType(actual);
+    return actual;
+}
+
+void Translation::checkRuntimeType(const I::Type& actual) {
     // Erased copies currently have no custom copy/drop protocol.
     auto plain = [&](auto& self, const I::Type& t) -> bool {
         if (managed(t)) return false;
@@ -3590,7 +3744,6 @@ const I::Type& Translation::typeArgument(A::Expr expr) {
         }
     };
     if (!plain(plain, actual)) throw std::invalid_argument("Runtime type requires a plain copyable value");
-    return actual;
 }
 
 const I::ValueExpr& Translation::genericCall(const I::FunctionSymbol& fn, const std::vector<A::Expr>& args) {
@@ -3664,7 +3817,7 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
             if (auto t = std::get_if<const I::Type*>(&*value)) {
                 auto record = dynamic_cast<const I::StructType*>(*t);
                 // A type generator may have built the layout in a dependency.
-                if (record && record->symbol.name.starts_with("$record$"))
+                if (record && record->symbol.owner != run.module)
                     for (auto& [_, unit] : visible.units)
                         if (auto it = unit->constructors.find(record); it != unit->constructors.end())
                             return apply(it->second, {args.begin(), args.end()});
@@ -3788,19 +3941,49 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     if (callee.is<A::MemberExpr>()) {
         auto member = callee.as<A::MemberExpr>();
         auto object = member.object();
-        if (object.is<A::Identifier>()) {
-            auto name = identifier(object);
-            if (!visible.qualifiers.contains(name) && lookup(name) && !constant(name)) {
-                receiver = object;
-                callee = member.member();
-            }
+        auto root = object;
+        while (root.is<A::MemberExpr>()) root = root.as<A::MemberExpr>().object();
+        if (!root.is<A::Identifier>() || (!visible.qualifiers.contains(identifier(root)) &&
+            lookup(identifier(root)) && !constant(identifier(root)))) {
+            receiver = object;
+            callee = member.member();
         }
     }
     auto choices = lookupCallee(callee);
     auto args = syntax.arguments();
     if (choices.size() == 1 && choices.front()->parameter) {
-        if (receiver) throw std::invalid_argument("Expected an explicit generic type argument");
-        return genericCall(*choices.front()->function, args);
+        auto& target = *choices.front();
+        bool explicitType = !receiver && args.size() == target.parameters.size();
+        // id(Int) is a bound function, id(42) an inferred call.
+        if (!receiver && args.size() == 1)
+            explicitType |= isDescriptor(args.front()) || target.parameters.size() != 2 || denotesType(args.front());
+        if (explicitType) return genericCall(*target.function, args);
+        auto projected = runtimePattern(target);
+        if (interpreting && target.definingUnit->sources.contains(target.function)) {
+            projected.generic = target.definingUnit->sources.at(target.function);
+            projected.parameter = nullptr;
+        }
+        return resolveOverload({&projected}, args, receiver,
+            syntax.node() == resultHint.node ? resultHint.type : nullptr, target.function->name);
+    }
+    if (!receiver && choices.size() == 1 && choices.front()->generic) {
+        auto& candidate = *choices.front();
+        auto count = candidate.variables.size();
+        if (args.size() == count + candidate.parameters.size()) {
+            I::Types bindings;
+            for (size_t i = 0; i < count; ++i) {
+                auto& t = reflectionTarget(args[i]);
+                auto bound = solveBounds({&t}, candidate.variables[i].second, false, candidate.definingUnit);
+                if (!bound) throw std::invalid_argument("Unsatisfied constraint for " + candidate.variables[i].first);
+                bindings.push_back(bound);
+            }
+            auto concrete = candidate;
+            concrete.function = &specialize(candidate, bindings);
+            concrete.generic.reset();
+            for (size_t i = 0; i < concrete.parameters.size(); ++i)
+                concrete.parameters[i].type = concrete.function->signature.parameters[i];
+            return apply(concrete, {args.begin() + count, args.end()});
+        }
     }
     bool generic = std::ranges::any_of(choices, [](auto c) { return c->generic.has_value(); });
     if (generic || (inference() && choices.size() > 1 && std::ranges::none_of(choices, [](auto c) {
@@ -3871,7 +4054,7 @@ const I::FunctionSymbol& Translation::specialize(const I::FunctionSymbol& origin
         const auto& value = fold(*values.at(demand.index), true);
         known.emplace(demand.index, &value);
         // Each demand fixes the argument type, including field order and array shape.
-        std::vector<Run::ScalarKey> parts;
+        std::vector<ScalarKey> parts;
         Run::appendKey(parts, value);
         auto [it, fresh] = demand.variants.try_emplace(std::move(parts), nullptr);
         if (fresh) {

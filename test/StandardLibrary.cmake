@@ -250,3 +250,103 @@ execute_process(COMMAND "${ELITE}" --check "${nested}/shadow/main.e"
 if(NOT status STREQUAL "1" OR NOT errors MATCHES "Argument type mismatch")
     message(FATAL_ERROR "A shadowed model.Item must remain distinct. Got ${status} ${errors}")
 endif()
+
+# Provider-bound containers work with imports restored from source or ELP.
+set(bound "${root}/bound")
+file(MAKE_DIRECTORY "${bound}/app" "${bound}/client")
+file(WRITE "${bound}/.elite-root" "")
+file(WRITE "${bound}/model.e" "struct Item { let value: Int; }")
+file(WRITE "${bound}/tables.e" [=[
+import std.hash;
+import std.memory;
+import model;
+func read(m: std.HashMap(String, std.HashSet(Int)), pool: std.Arena(Int), id: ArenaId,
+          items: std.Vector(Item)) -> Int {
+    let seen = m.getOr("ids", std.HashSet(Int)());
+    if (!seen.contains(7)) { return 0; }
+    let first = items.getOr(0, Item(0));
+    return pool.getOr(id, 0) + first.value;
+}
+]=])
+file(WRITE "${bound}/app/main.e" [=[
+import tables;
+import model;
+import std.hash;
+import std.memory;
+func main() -> Int {
+    let m = std.HashMap(String, std.HashSet(Int32))();
+    let s = std.HashSet(Int)();
+    s.add(7);
+    m.put("ids", s);
+    let pool = std.Arena(Int)();
+    let id = pool.create(22);
+    let items = std.Vector(model.Item)();
+    items.push(model.Item(20));
+    return tables.read(m, pool, id, items);
+}
+]=])
+run("${bound}/app/main.e" 42 "")
+execute_process(COMMAND "${ELITE}" --lib "${bound}/tables.e" -o "${bound}/client/tables.elp"
+    COMMAND_ERROR_IS_FATAL ANY)
+file(COPY "${bound}/app/main.e" DESTINATION "${bound}/client")
+run("${bound}/client/main.e" 42 "")
+
+# Even later declarations can override the standard key policy.
+file(WRITE "${bound}/app/local.e" [=[
+import std.hash;
+func main() -> Int {
+    let m = std.HashMap(Int, Int)();
+    m.put(1, 42);
+    return m.getOr(2, 0);
+}
+func hashKey(key: Int) -> Int { return 0; }
+func keysEqual(a: Int, b: Int) -> Bool { return true; }
+]=])
+run("${bound}/app/local.e" 42 "")
+
+# A caller's custom policy must not be accepted as the library's default.
+file(WRITE "${bound}/defaults.e" [=[
+import std.hash;
+func count(s: std.HashSet(Int)) -> Int { return s.size(); }
+]=])
+file(WRITE "${bound}/app/conflict.e" [=[
+import defaults;
+import std.hash;
+func hashKey(k: Int) -> Int { return 0; }
+func keysEqual(a: Int, b: Int) -> Bool { return true; }
+func main() -> Int { return defaults.count(std.HashSet(Int)()); }
+]=])
+execute_process(COMMAND "${ELITE}" --check "${bound}/app/conflict.e"
+    RESULT_VARIABLE status ERROR_VARIABLE errors)
+if(NOT status STREQUAL "1" OR NOT errors MATCHES "Argument type mismatch")
+    message(FATAL_ERROR "Different hash policies must remain distinct. Got ${status} ${errors}")
+endif()
+
+# Template internals reuse the same container identities as the caller.
+file(WRITE "${bound}/app/storage.e" [=[
+import std.hash;
+func total(v: std.Vector(Int), h: std.HashMap(String, Bool)) -> Int {
+    return v.getOr(0, 0) + h.size();
+}
+func main() -> Int {
+    let set = std.Set(Int)();
+    set.add(41);
+    let hash = std.HashSet(String)();
+    hash.add("ok");
+    return total(set.entries, hash.entries);
+}
+]=])
+run("${bound}/app/storage.e" 42 "")
+
+# Nested anonymous constructors accept the same integer type arguments as annotations.
+file(WRITE "${bound}/app/buffers.e" [=[
+struct Buffer(T: Type, n: Int) { let data: [T; n]; }
+func main() -> Int {
+    let v = std.Vector(Buffer(Int, 2))();
+    let b = Buffer(Int, 1 + 1)([0, 42]);
+    v.push(b);
+    let first = v.getOr(0, b);
+    return first.data[1];
+}
+]=])
+run("${bound}/app/buffers.e" 42 "")

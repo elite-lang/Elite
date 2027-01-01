@@ -98,7 +98,9 @@ bool Translation::declareGeneric(Callable& candidate, AST::FunctionDecl fn) {
             if (constrained) {
                 auto args = annotation.as<AST::ApplyType>().arguments();
                 if (args.empty()) throw std::invalid_argument("Expected Type(Constraint)");
-                constraint = requirements(args);
+                Translation scope(run, this);
+                scope.constraintPolicy();
+                constraint = scope.requirements(args);
             }
             auto* token = &placeholder(candidate.variables.size());
             candidate.placeholders.push_back(token);
@@ -106,6 +108,8 @@ bool Translation::declareGeneric(Callable& candidate, AST::FunctionDecl fn) {
             candidate.variables.emplace_back(name, std::move(constraint));
             continue;
         }
+        if (!p.modifiers().empty())
+            throw std::invalid_argument("Mixed compile-time value and generic parameters are unsupported");
         if (annotation.is<AST::RefType>()) throw std::invalid_argument("Generic reference parameters are unsupported");
         auto& formal = pattern.type(annotation);
         TypeTerm{formal}.match(formal, [&](auto& token, auto&) {
@@ -199,8 +203,11 @@ bool Translation::needsContext(AST::Expr expr, unsigned depth) const {
     auto name = callee.as<AST::Identifier>().name();
     if (package.empty() && lookup(name)) return false;
     auto options = candidates(name, package);
-    if (options.size() != 1 || !options.front()->generic) return false;
-    const auto& fn = *options.front();
+    if (options.size() != 1) return false;
+    auto& choice = *options.front();
+    if (!choice.generic && !choice.parameter) return false;
+    auto projected = choice.parameter ? runtimePattern(choice) : Callable{};
+    const auto& fn = choice.parameter ? projected : choice;
     auto args = call.arguments();
     if (args.size() != fn.parameters.size()) return false;
 
@@ -231,11 +238,20 @@ bool Translation::needsContext(AST::Expr expr, unsigned depth) const {
     return !missing.empty();
 }
 
+// Project the descriptor ABI into the same signature the constraint solver
+// sees for static functions. This also works on IR-only ELP declarations.
+Translation::Callable Translation::runtimePattern(const Callable& target) {
+    Callable pattern = target;
+    pattern.variables.emplace_back(target.parameter->symbol.name, Requirements{});
+    pattern.placeholders.push_back(target.parameter);
+    pattern.resultPattern = &target.function->signature.result;
+    pattern.parameters.erase(pattern.parameters.begin());
+    return pattern;
+}
+
 const IR::ValueExpr& Translation::resolveOverload(const std::vector<const Callable*>& choices,
         const std::vector<AST::Expr>& arguments, std::optional<AST::Expr> receiver,
         const IR::Type* hint, const std::string& name) {
-    if (!inference()) throw std::invalid_argument("Import inference to resolve overload: " + name);
-
     // Elaborate each actual once. Trial translations would duplicate macro
     // expansions, capture bindings and lifetime registrations.
     std::vector<Actual> actual;
@@ -266,6 +282,30 @@ const IR::ValueExpr& Translation::resolveOverload(const std::vector<const Callab
     auto [best, bindings, order, tie, failure] = selectOverload(choices, actual, hint, name);
     if (!best) overloadError(name, choices, actual, false, &failure);
     if (tie) overloadError(name, {best, tie}, actual, true);
+
+    if (best->parameter) {
+        auto& type = *bindings.at(0);
+        auto& fn = *best->function;
+        auto& sig = fn.signature;
+        const IR::ValueExpr* tag;
+        if (&type == parameter && descriptor) {
+            tag = &builder.load(context.create<IR::ParameterRefExpr>(builder.source(), *descriptor));
+        } else {
+            checkRuntimeType(type);
+            tag = &context.create<IR::TypeValueExpr>(builder.source(), *sig.parameters.front(), type);
+        }
+        IR::Values values(actual.size());
+        for (size_t i = 0; i < actual.size(); ++i) {
+            auto index = order[i];
+            auto formal = sig.parameters[index + 1];
+            auto& target = formal == best->parameter ? type : *formal;
+            auto& arg = actual[i];
+            values[index] = arg.value ? &coerce(*arg.value, target) : &checkedExpression(arg.syntax, target);
+        }
+        return bindArguments(std::move(values), order, best, [&](IR::Values args) -> const IR::ValueExpr& {
+            return context.create<IR::GenericCallExpr>(builder.source(), type, fn, *tag, std::move(args));
+        });
+    }
 
     const auto& fn = best->generic ? specialize(*best, bindings) : *best->function;
     Callable selected = *best;
@@ -308,7 +348,7 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
         int64_t cost = 0;
         int conversions = 0;
         ConstraintSolver solver(candidate.placeholders);
-        if (candidate.generic && hint) solver.result({*candidate.resultPattern}, *hint);
+        if (candidate.resultPattern && hint) solver.result({*candidate.resultPattern}, *hint);
         for (const auto& arg : actual) {
             size_t i = indices.size();
             if (!arg.keyword.empty()) {
@@ -319,7 +359,7 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
             if (used[i]) return;
             used[i] = true;
             indices.push_back(i);
-            if (candidate.generic && arg.type && !solver.argument({*params[i].type}, *arg.type)) return;
+            if (candidate.resultPattern && arg.type && !solver.argument({*params[i].type}, *arg.type)) return;
         }
         auto solve = [&](size_t i) {
             return solveBounds(solver.inputs(i), candidate.variables[i].second, false, candidate.definingUnit);
@@ -341,6 +381,7 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
         }
         for (auto [pattern, type] : defaults) solver.argument({*pattern}, *type);
         auto instantiate = [&](size_t index, const IR::Types& bindings) -> const IR::Type& {
+            if (candidate.parameter && params[index].type == candidate.parameter) return *bindings.front();
             if (!candidate.generic) return *params[index].type;
             Translation env(*candidate.definingUnit);
             for (size_t i = 0; i < bindings.size(); ++i)

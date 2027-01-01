@@ -201,6 +201,33 @@ variables, `x = y = 42` stores 42 in both, and `x += 1` yields 43.
 Replacements with lifecycle hooks still transfer ownership to the
 destination and produce `Void`. An assignment can still be deferred.
 
+### Generic functions and constant parameters
+
+A single direct type parameter can use a shared runtime body. Both
+`id(42)` and `id(Int, 42)` pass a descriptor. Use `id(Int)` to bind the
+type and obtain a function value. These forms work without importing
+`inference`. Import that package for numeric conversions and custom policies.
+
+Use `@comptime T: Type` when the body needs a concrete type. Constrained
+functions also specialize. Older code that relied on an inference import to
+compile an unconstrained expression such as `x + x` should use one of these
+forms. Explicit static type arguments require an unambiguous function name.
+
+```elite
+struct Buffer(T: Type, N: Int) { let data: [T; N]; }
+let Four = Buffer(Int, 2 + 2);
+func id(T: Type, x: T) -> T { return x; }
+func twice(@comptime T: Type, x: T) -> T { return x + x; }
+func read(b: Buffer(Int, 4)) -> Int { return b.data[3]; }
+func main() -> Int { return id(twice(read(Four([0, 0, 0, 21])))); }
+```
+
+Supply constant parameters explicitly. Record declarations accept Int, Bool
+and String values in addition to Type. Use a decimal Int literal in a type
+annotation, or bind the result of a type factory to a name first. An ELP
+unit that materializes factory-local records retains its syntax so consumers
+can rebuild the same type identities as the exported signatures.
+
 ### Generic records and compound assignment
 
 Declare type parameters on a struct. Use a type application in annotations
@@ -267,9 +294,11 @@ a trailing `Self` in a factory name is replaced with the specialization name.
 Use `__Storage` for instance-local declarations and `make__Storage()` to
 call their generated factory. The prefix `shared__` is reserved for internal
 overloads. Anonymous construction calls `makeSelf` if present and otherwise
-uses the record constructor. Anonymous applications reuse the same spelling
-of a type application within one source file. Import a named specialization
-to share a container type across files. A direct file-level import exposes declaration templates from source or ELP.
+uses the record constructor. Anonymous standard containers can share instances across modules
+when their type arguments and dependencies resolve consistently. Hash
+containers require the built-in hash policy and supported keys. Arena requires
+the built-in memory provider. Import a named specialization to share containers
+with custom policies or other file-local dependencies. A direct file-level import exposes declaration templates from source or ELP.
 For example, [stack.e](../examples/stdlib/stack.e) exports `Stack`.
 After `import stack;`, use `specialize Numbers = stack.Stack(Int);` or
 `let values = stack.Stack(Int)();`. Both qualified and unqualified calls to

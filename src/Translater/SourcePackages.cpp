@@ -173,7 +173,12 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     };
     IR::TypeContext types(context);
     auto resolve = [&](const std::string& unit, const std::string& name) {
+        if (name == "$constraints") return IRTranslate::Units{name};
         if (name.starts_with(Sdf::instancePrefix)) return IRTranslate::Units{name};
+        // Embedded dependencies recorded in a shared instance cannot be
+        // redirected by a consumer's local std directory.
+        if (unit.starts_with(Sdf::instancePrefix) && name.starts_with("@std.") &&
+            standardLibrary.contains(name.substr(1))) return IRTranslate::Units{name};
         if (owners.contains(unit)) {
             auto file = owners.at(unit);
             if (archive(file).find("ast/" + name + ".e") || archive(file).find("ir/" + name + ".e"))
@@ -219,6 +224,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         return tree;
     };
     auto load = [&](const std::string& unit) -> AST::NodeRef {
+        if (unit == "$constraints") return parser.parse(defaultConstraints);
         if (unit.starts_with(Sdf::instancePrefix)) return Sdf::standardInstance(parser, unit, types);
         auto tree = raw(unit);
         if (unit.starts_with("@std.")) return tree;
@@ -230,7 +236,24 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             std::erase_if(items, [](AST::Stmt s) { return s.is<AST::TemplateDecl>(); });
             return program.withStatements(parser.astRegistry(), items).node();
         }
+        return tree;
+    };
+    IRTranslate::UnitIO io;
+    io.expand = [&](const std::string& unit, AST::NodeRef tree, const IRTranslate::UnitIO::Providers& functions,
+                    const IRTranslate::UnitIO::Providers& typeOwners) -> AST::NodeRef {
+        if (unit.starts_with("@std.") || unit.starts_with(Sdf::instancePrefix) || owners.contains(unit)) return tree;
+        auto program = AST::Program(tree);
         Sdf::TemplateImports imports;
+        auto providedBy = [](const auto& providers, const std::string& symbol, const std::string& module) {
+            auto entry = providers.find(symbol);
+            return entry != providers.end() && entry->second.size() == 1 && entry->second.contains(module);
+        };
+        if (providedBy(functions, "hashKey", "@std.hash") && providedBy(functions, "keysEqual", "@std.hash"))
+            imports.standardProviders.insert("@std.hash");
+        if (providedBy(functions, "freshArenaEpoch", "@std.memory") &&
+            providedBy(functions, "invalidArenaId", "@std.memory") && providedBy(typeOwners, "ArenaId", "@std.memory"))
+            imports.standardProviders.insert("@std.memory");
+        std::map<std::string, std::string> packagesByUnit;
         for (auto item : program.statements()) {
             if (!item.is<AST::ImportDecl>()) continue;
             auto path = item.as<AST::ImportDecl>().path();
@@ -248,10 +271,16 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             }
             for (auto& dep : resolve(unit, path)) {
                 if (dep.starts_with("@std.")) continue;
+                if (imports.stablePackages.contains(path)) packagesByUnit.emplace(dep, path);
                 raw(dep);
                 if (auto it = exported.find(dep); it != exported.end())
                     visible.insert(visible.end(), it->second.begin(), it->second.end());
             }
+        }
+        for (auto& [type, ids] : typeOwners) {
+            if (ids.size() != 1) continue;
+            auto package = packagesByUnit.find(*ids.begin());
+            if (package != packagesByUnit.end()) imports.importedTypes.emplace(type, package->second + "." + type);
         }
         try {
             return Sdf::specializeStandard(parser, tree, imports, types);
@@ -259,7 +288,6 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             throw std::invalid_argument(unit + ": " + e.what());
         }
     };
-    IRTranslate::UnitIO io;
     io.publishing = publishing;
     io.loadIR = [&](const std::string& unit) -> std::string_view {
         if (!owners.contains(unit)) return {};
@@ -280,7 +308,11 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             output->addUnit(name, *parser.astRegistry().make("Elite.Program", std::move(fields)));
         }
     };
-    return IRTranslate().translateUnits(context, entries, load, resolve, !output && fs::is_regular_file(path),
-                                        ownershipProviders, &io);
+    auto modules = IRTranslate().translateUnits(context, entries, load, resolve,
+                                                !output && fs::is_regular_file(path), ownershipProviders, &io);
+    // The private rules are evaluated by the compiler only. Do not export
+    // policy helpers or link their code into user programs.
+    modules.erase("$constraints");
+    return modules;
 }
 }

@@ -110,11 +110,15 @@ func main() -> Int {
 }
 ```
 
-匿名 `Vector`、`Deque`、`Pair`、`Option`、`Result`、`Map` 和 `Set` 在同一次编译的不同模块间可以共享实例。参数可以是内建基础类型、带包名的导入类型或这些容器的嵌套应用。例如，库函数可以接收 `std.Vector(Int)`，调用者可传入 `std.Vector(Int32)()`。两种拼写指向同一个整数类型。
+匿名 `Vector`、`Deque`、`Pair`、`Option`、`Result`、`Map` 和 `Set` 在同一次编译的不同模块间可以共享实例。参数可以是内建基础类型、来自稳定导入路径的类型或这些容器的嵌套应用。例如，库函数可以接收 `std.Vector(Int)`，调用者可传入 `std.Vector(Int32)()`。两种拼写指向同一个整数类型。
 
 例如两个模块都导入 `model`，可直接传递 `std.Vector(std.Vector(model.Item))`。前提是它们和项目根目录解析到同一个包。若某个模块就近加载了另一份 `model.e`，即使两个 Item 的字段一致，也不能互传。
 
-未限定包名的用户类型、局部包和依赖调用方函数的模板仍按文件复用。具名特化仍是独立类型。例如 `specialize Row = std.Vector(Int);` 产生的 Row 不能直接作为 Matrix 的元素。如果需要共享 Row，应声明 `specialize Rows = std.Vector(Row);`。
+如果 `Item` 只来自一个直接导入且没有本地同名声明，`std.Vector(Item)` 和 `std.Vector(model.Item)` 共享实例。局部包和无法唯一确定来源的类型仍按文件处理。
+
+`HashMap` 和 `HashSet` 使用内置 `std.hash` 的 Int、Bool、String 键时可以跨模块共享。`Arena` 使用内置 `std.memory` 的 ArenaId 和分配函数时也可共享。所有类型实参仍须满足上述条件。例如两个文件均导入 `std.hash` 后可以传递 `std.HashMap(String, std.HashSet(Int))`。如果存在本地哈希函数、其他包提供同名函数或键为自定义记录，仍按文件展开。此时跨模块传递可导入同一份具名特化。
+
+具名特化仍是独立类型。例如 `specialize Row = std.Vector(Int);` 产生的 Row 不能直接作为 Matrix 的元素。如果需要共享 Row，应声明 `specialize Rows = std.Vector(Row);`。
 
 [自定义 Stack](../examples/stdlib/stack.e) 用 `template Stack(T: Type)` 把记录、方法和存储依赖放在一起。块内 Self 指代当前实例，makeSelf 是构造工厂，双下划线标记实例内部名称。普通泛型记录仍用 struct 声明，构造器可从 `Box(T)` 等嵌套记录字段推导参数。声明模板使用显式类型实参。[调用示例](../examples/stdlib/templates.e)通过文件级 `import stack;` 导入模板，可写 `specialize Numbers = stack.Stack(Int);` 或 `let values = stack.Stack(Int)();`。源码和 ELP 都能提供尚未实例化的模板。文件内同名模板优先，多个导入提供同名模板时请用包名限定。
 
