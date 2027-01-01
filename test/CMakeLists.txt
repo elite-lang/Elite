@@ -5,7 +5,7 @@ FetchContent_Declare(zeroerr
 )
 FetchContent_MakeAvailable(zeroerr)
 
-set(flow_fixtures TypedFlow LoopJumps LoopPost LoopNested)
+set(flow_fixtures TypedFlow LoopJumps LoopPost LoopNested FlowCalls FlowRecursion)
 foreach(fixture IN LISTS flow_fixtures)
     add_test(NAME ${fixture}Check COMMAND $<TARGET_FILE:elite_cli> --check "${PROJECT_SOURCE_DIR}/bootstrap/${fixture}.e")
     set_tests_properties(${fixture}Check PROPERTIES LABELS "bootstrap" TIMEOUT 90)

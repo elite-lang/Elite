@@ -120,8 +120,39 @@ func verifyFlow(blocks: FlowBlocks, slots: SlotTypes, result: String) -> FlowChe
     return true;
 }
 
+struct ScalarSignature {
+    let binding: Int;
+    let result: String;
+    let parameters: SlotTypes;
+}
+specialize Signatures = std.Vector(ScalarSignature);
+
+func signatureIndex(signatures: Signatures, binding: Int) -> Int {
+    let absent = ScalarSignature(-1, "", makeSlotTypes());
+    for (let i = 0; i < signatures.size(); i++) {
+        let sig = signatures.getOr(i, absent);
+        if (sig.binding == binding) { return i; }
+    }
+    return -1;
+}
+
 @private func checkInstruction(blocks: FlowBlocks, code: Instructions, types: SlotTypes,
-                               id: Int, inst: Instruction) -> String {
+                               id: Int, inst: Instruction, signatures: Signatures) -> String {
+    if (inst.op == "DirectCall") {
+        if (inst.inputs.size() != 0 || inst.right != -1) { return "invalid call operands"; }
+        let index = signatureIndex(signatures, inst.left);
+        if (index < 0) { return "unresolved call target"; }
+        let sig = signatures.getOr(index, ScalarSignature(-1, "", makeSlotTypes()));
+        if (inst.kind != sig.result) { return "call result type mismatch"; }
+        if (inst.arguments.size() != sig.parameters.size()) { return "call arity mismatch"; }
+        for (let i = 0; i < inst.arguments.size(); i++) {
+            let arg = inst.arguments.getOr(i, -1);
+            if (!available(blocks, code, arg, inst.block, id)) { return "call argument unavailable"; }
+            if (types.getOr(arg, "") != sig.parameters.getOr(i, "")) { return "call argument type mismatch"; }
+        }
+        return "";
+    }
+    if (inst.arguments.size() != 0) { return "unexpected call arguments"; }
     if (inst.op == "phi") {
         if (!phiEdges(blocks, inst)) { return "phi predecessor mismatch"; }
         for (let i = 0; i < inst.inputs.size(); i++) {
@@ -166,6 +197,10 @@ func verifyFlow(blocks: FlowBlocks, slots: SlotTypes, result: String) -> FlowChe
 // SSA and mutable slots use the same terminators but disjoint operand spaces.
 // In SSA mode FlowCheck.slot identifies the offending value ID.
 func verifySSA(blocks: FlowBlocks, code: Instructions, result: String) -> FlowCheck {
+    return verifyLinkedSSA(blocks, code, result, makeSignatures());
+}
+
+func verifyLinkedSSA(blocks: FlowBlocks, code: Instructions, result: String, signatures: Signatures) -> FlowCheck {
     if (blocks.size() == 0) { return invalidFlow(-1, -1, "missing entry"); }
     if (!scalar(result)) { return invalidFlow(-1, -1, "invalid result type"); }
     let types = makeSlotTypes();
@@ -204,7 +239,7 @@ func verifySSA(blocks: FlowBlocks, code: Instructions, result: String) -> FlowCh
     }
     for (let i = 0; i < code.size(); i++) {
         let inst = code.getOr(i, intValue(-1, 0));
-        let message = checkInstruction(blocks, code, types, i, inst);
+        let message = checkInstruction(blocks, code, types, i, inst, signatures);
         if (message != "") { return invalidFlow(inst.block, i, message); }
     }
     return walk;
