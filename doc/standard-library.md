@@ -29,6 +29,12 @@ func main() -> Int {
 | std.math | `abs(x)`、`gcd(a, b)` | 返回非负 Int64，可表示最小 Int 的绝对值。gcd(0, 0) 为 0 |
 | [std.strings](../library/std/modules/strings.e) | `startsWith(s, prefix)`、`endsWith(s, suffix)`、`trim(s)` | 前后缀按字节比较，trim 去除两端 ASCII 空白 |
 | std.strings | `parseInt(s)`、`toString(n)` | 有符号十进制 Int。解析允许一个前导正负号，拒绝空串、空白、溢出和多余字符。读取结果前检查 `.ok`，成功时取 `.value` |
+| std.strings | `isDigit`、`isAlpha`、`isAlnum`、`isSpace`、`isHexDigit`、`isIdentStart`、`isIdentContinue`、`hexDigit` | 按 ASCII 字节分类。`hexDigit` 返回 0–15，非法字节返回 -1。标识符以字母或 `_` 开头，后续还可含数字 |
+| std.strings | `contains`、`find`、`rfind`、`compare` | 按字节搜索和比较。`find`/`rfind` 找不到时返回 -1。空模式匹配起始位置。`compare` 按字典序返回负、零或正 |
+| std.strings | `split(s, sep)`、`join(parts, sep)`、`replace(s, from, to)` | `split` 返回 `StringList`，用 `size()` 和 `getOr(i, fallback)` 读取。空分隔符得到原串。`replace` 替换全部匹配，空 `from` 保持原串 |
+| std.strings | `escape(s)`、`unescape(s)` | 转义 `"`、`\`、换行、回车、制表符，其余控制字节写成 `\xHH`。`unescape` 失败时 `.ok` 为 false，`.position` 为出错字节位置。结果不能含 NUL |
+| std.strings | `toString` 用于 Int64、UInt64、Bool；`parseInt64`、`parseUInt64`、`parseHex`；`appendInt64` | 宽整数解析允许前导 `+`。`parseHex` 还接受可选 `0x`/`0X`。失败时 `.error` 为 1 空串、2 非法、3 溢出，`.position` 为字节位置 |
+| [std.utf8](../library/std/modules/utf8.e) | `validUtf8`、`utf8Count`、`decodeUtf8(text, offset)` | 偏移单位是字节。拒绝过长编码、代理项和超出 U+10FFFF 的序列。`utf8Count` 在非法输入时返回 -1。`decodeUtf8` 成功时 `.value` 为码点，`.next` 为下一字节偏移。不做 Unicode 规范化 |
 
 ## StringView 和 StringBuilder
 
@@ -52,14 +58,14 @@ func main() -> Int {
 
 **StringView**　`view(text)` 获取只读字节指针并计算一次长度。之后 `size()`、`byteAt(i)` 和 `subview(start, end)` 均为 O(1)。下标从零开始，区间左闭右开。空区间有效，越界或反向区间产生 `.ok == false` 的视图。越界读取返回 -1。偏移单位是字节，调用方负责 UTF-8 字符边界。
 
-- `find(text, start = 0)` 返回视图内的字节位置，找不到时返回 -1。空模式匹配合法的起始位置。
-- `startsWith(text)`、`endsWith(text)` 和 `trim()` 直接使用原始字节，trim 返回子视图。`parseInt(v)` 无需先转成字符串。
+- `find(text, start = 0)` 返回视图内的字节位置，找不到时返回 -1。空模式匹配合法的起始位置。`rfind(text)` 从右侧搜索整段，`rfind(text, start)` 要求匹配起点不超过 start。`contains(text)` 判断是否出现子串。
+- `startsWith(text)`、`endsWith(text)` 和 `trim()` 直接使用原始字节，trim 返回子视图。`parseInt(v)`、`parseInt64(v)`、`parseUInt64(v)` 和 `parseHex(v)` 无需先转成字符串。`compare` 可比较两个视图或字符串。
 - `toString()` 生成不可变字符串。无效视图和空视图都得到空串，须先检查 `.ok` 才能区分。普通字符串切片 `s[i:j]` 仍生成字符串。
 - 视图不延长外部存储的生命周期。Elite 字面量和驻留字符串有稳定存储，来自 C 的字符串必须在最后一次使用视图之前保持有效且不可变。请通过工厂创建视图，不要手动组合指针和长度。
 
 **StringBuilder**　`stringBuilder()` 创建可增长字节缓冲区。赋值共享状态，`clone()` 复制当前内容并独立管理。最后一个持有者离开作用域时释放缓冲区。
 
-- `append(text)`、`append(v)`、`appendByte(n)`、`appendInt(n)` 成功返回 true。拒绝无效视图、长度溢出和 1 至 255 以外的字节值。整数以十进制直接写入缓冲区。二进制数据请使用文件字节接口。
+- `append(text)`、`append(v)`、`appendByte(n)`、`appendInt(n)`、`appendInt64(n)` 成功返回 true。拒绝无效视图、长度溢出和 1 至 255 以外的字节值。整数以十进制直接写入缓冲区。二进制数据请使用文件字节接口。
 - `size()` 返回已用字节数，`capacity()` 返回容量，`reserve(n)` 按需扩容，负数返回 false。`clear()` 保留容量。
 - `toString()` 得到不可变快照，后续修改不影响它。字符串仍会驻留到进程退出，建议在完成拼接时才取快照。要浏览快照可调用 `view(b.toString())`。
 

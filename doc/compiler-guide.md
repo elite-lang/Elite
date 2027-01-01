@@ -157,7 +157,8 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 | Module | Operations |
 | --- | --- |
 | `std.math` | Integer min, max, clamp, absolute value and GCD |
-| `std.strings` | Borrowed StringView, reusable StringBuilder, ASCII trim, search and integer conversion |
+| `std.strings` | Borrowed StringView, reusable StringBuilder, ASCII classification, search, split, join, replace, escape, and integer conversion |
+| `std.utf8` | UTF-8 validity, code-point count, and decoding from a byte offset |
 | `std.vector` | Growable IntVector with indexed updates, insertion, removal and sorting |
 | `std.map` | StringMap with String keys and Int values, linear lookup |
 | `std.fs` | Path operations, canonical root checks, file metadata, sorted directory snapshots and file operations |

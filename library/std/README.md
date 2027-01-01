@@ -2,7 +2,7 @@
 
 | 目录 | 用法 | 内容 |
 | --- | --- | --- |
-| [modules](modules) | `import std.math;` 或 `import std;` | [数学](modules/math.e)、[字符串](modules/strings.e)、[向量](modules/vector.e)、[映射](modules/map.e)、[输入输出](modules/io.e)、[文件系统](modules/fs.e) |
+| [modules](modules) | `import std.math;` 或 `import std;` | [数学](modules/math.e)、[字符串](modules/strings.e)、[UTF-8](modules/utf8.e)、[向量](modules/vector.e)、[映射](modules/map.e)、[输入输出](modules/io.e)、[文件系统](modules/fs.e) |
 | [templates](templates) | `specialize Names = std.Set(String);` | [Vector](templates/Vector.e)、[Map](templates/Map.e)、[Set](templates/Set.e)、[Pair](templates/Pair.e)、[Option](templates/Option.e)、[Result](templates/Result.e) |
 
 [CMake](../../CMakeLists.txt) 在构建时分别读取两个目录下的 `.e` 文件。模块文件名对应 `std.<模块名>`，模板文件名对应特化时使用的类型名。修改源码后需重新构建编译器。宿主函数位于 [runtime/src](../../runtime/src)。
