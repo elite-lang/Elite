@@ -7,7 +7,7 @@ function(check status out err)
     endif()
 endfunction()
 
-set(usage "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --repack <input.elp> <output.elp> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry>\n")
+set(usage "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry>\n")
 check(0 "${usage}" "" --help)
 check(0 "Elite bootstrap driver B0\n" "" --version)
 check(2 "" "${usage}")

@@ -67,6 +67,20 @@ ctest --test-dir build -R '^BootstrapELP$' --output-on-failure
 
 `--inspect` 只检查容器结构并输出目录。`--repack` 保留未知记录和原始载荷，支持原地重写。输出路径须以 `.elp` 结尾。先独占创建同目录的 `<output>.tmp`，写入并关闭成功后替换目标。临时文件已存在时操作失败，已有文件保持不变。构建自举驱动需要含 `std.io.openExclusive` 的种子。
 
+## ELP 中的 AST
+
+```sh
+build/bin/elite --lib test/fixtures/elp/mixed.e -o mixed.elp
+build/bin/elite-bootstrap --elp-ast mixed.elp mixed.e
+build/bin/elite-bootstrap --repack-ast mixed.elp restored.elp
+cmp mixed.elp restored.elp
+ctest --test-dir build -R '^BootstrapElpAst$' --output-on-failure
+```
+
+`--elp-ast` 按包内文件名选取 `ast/<文件名>`，输出 [Elite AST](ast/README.md) 的结构。混合单元通常只保留宏等剩余声明。仅含 IR 的单元没有对应的 AST，查询会报错。
+
+`--repack-ast` 对每条 AST 记录先构树再编码，其余记录保留原始载荷。旧版参数和枚举按当前字段布局输出。遇到未知节点、损坏字段或不支持的 AST 记录版本时，驱动拒绝写入，保留原有目标。仅转存未知语法扩展时可用 `--repack`。这两个命令均不执行包内代码。
+
 ## 包依赖
 
 `--deps ENTRY` 接受目录、单个 `.e` 文件或 `.elp` 归档，每行输出一个项目相对路径或内置模块名（如 `@std.io`）。目录按文件名排序，同一模块只输出一次，依赖先于使用它的文件。遇到错误时仅向标准错误输出诊断。
