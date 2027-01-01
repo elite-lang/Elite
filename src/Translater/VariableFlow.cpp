@@ -1,3 +1,4 @@
+#include "Diagnostic.h"
 #include "DefiniteAssignment.h"
 #include "VariableFlow.h"
 #include "IR/ControlFlow.h"
@@ -214,9 +215,7 @@ void diagnose(const VariableGraph& g, const VariableSets& facts) {
     for (size_t i = 0; i < g.points.size(); ++i) {
         auto& p = g.points[i];
         if (!uses(p) || !facts.in[i] || !scalar(p.binding->type) || facts.in[i]->contains(p.binding)) continue;
-        const auto& o = p.node->origin;
-        throw std::invalid_argument((o.file.empty() ? "" : o.file + ":") + std::to_string(o.line) + ":" + std::to_string(o.column) +
-                                    ": possibly uninitialized variable: " + p.binding->name);
+        throw LocatedError(*p.node, "possibly uninitialized variable: " + p.binding->name);
     }
 }
 

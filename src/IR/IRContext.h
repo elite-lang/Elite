@@ -65,6 +65,9 @@ class IRContext {
 
 public:
     const StructDecl& definition(const TypeSymbol& symbol) const;
+    // Half-open allocation intervals let a client associate a group of
+    // newly created nodes with a source expansion without modifying nodes.
+    std::uint64_t nextNodeId() const noexcept { return nextId; }
     IRContext() = default;
     IRContext(const IRContext&) = delete;
     IRContext& operator=(const IRContext&) = delete;

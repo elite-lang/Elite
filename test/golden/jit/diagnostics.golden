@@ -54,6 +54,7 @@ stderr:
 {input}:3:19: error: Argument type mismatch: x
 3 |     return add(x: true);
   |                   ^~~~
+note: expected Int, found Bool
 #case end
 #case duplicate parameter shows both names
 <<< param
@@ -193,4 +194,141 @@ test/fixtures/diagnostics/trace/failure.e:2:29: note: expanded reject (defined a
 exit 1
 stderr:
 {root}/test/fixtures/diagnostics/trace/rules.e:1:39: Unbound variable: missing
+#case end
+#case locate an imported uninitialized read
+<<< main
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/flow/main.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/flow/dep.e:3:12: error: possibly uninitialized variable: x
+3 |     return x;
+  |            ^
+#case end
+#case locate an imported missing return
+<<< missing
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/flow/missing.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/flow/partial.e:1:1: error: missing return in partial
+1 | func partial(b: Bool) -> Int {
+  | ^
+#case end
+#case trace a generated read after lowering
+<<< use
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/flow/use.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/flow/gen.e:2:32: error: possibly uninitialized variable: x
+2 |     return quote { let x: Int; x };
+  |                                ^
+test/fixtures/diagnostics/flow/use.e:2:29: note: expanded build (defined at test/fixtures/diagnostics/flow/gen.e:1:6)
+#case end
+#case show generic constraints
+<<< constraint
+>>> --diagnostics=pretty --check {root}/test/fixtures/diagnostics/flow/constraint.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/flow/constraint.e:3:30: error: No matching overload: f
+3 | func test() -> Bool { return f(true); }
+  |                              ^~~~~~~
+note: arguments (Bool)
+note: candidate f(x: T) requires T: Integer
+note: Bool does not satisfy Integer
+#case end
+#case highlight a wrong return value
+<<< ret
+func main() -> Int {
+    return true;
+}
+>>> --diagnostics=pretty --check {input}
+exit 1
+stderr:
+{input}:2:12: error: Return type mismatch
+2 |     return true;
+  |            ^~~~
+note: expected Int, found Bool
+#case end
+#case highlight a wrong initializer
+<<< var
+func main() -> Int {
+    let x: Int = true;
+    return x;
+}
+>>> --diagnostics=pretty --check {input}
+exit 1
+stderr:
+{input}:2:18: error: Initializer mismatch
+2 |     let x: Int = true;
+  |                  ^~~~
+note: expected Int, found Bool
+#case end
+#case highlight a wrong assignment
+<<< assign
+func main() -> Int {
+    let x = 1;
+    x = true;
+    return x;
+}
+>>> --diagnostics=pretty --check {input}
+exit 1
+stderr:
+{input}:3:9: error: Invalid assignment
+3 |     x = true;
+  |         ^~~~
+note: expected Int, found Bool
+#case end
+#case identify read-only storage
+<<< const
+func main() -> Int {
+    let a: const Int = 1;
+    a = 2;
+    return a;
+}
+>>> --diagnostics=pretty --check {input}
+exit 1
+stderr:
+{input}:3:5: error: Cannot assign to read-only storage
+3 |     a = 2;
+  |     ^
+#case end
+#case cap the overload list
+<<< limit
+func f(x: Int) -> Int { return x; }
+func f(x: Bool) -> Int { return 1; }
+func f(x: Float) -> Int { return 2; }
+func f(x: Byte) -> Int { return 3; }
+func main() -> Int { return f("abc"); }
+>>> --diagnostics=pretty --check {input}
+exit 1
+stderr:
+{input}:5:29: error: No matching overload: f
+5 | func main() -> Int { return f("abc"); }
+  |                             ^~~~~~~~
+note: arguments (String)
+note: candidate f(x: Int)
+note: candidate f(x: Bool)
+note: candidate f(x: Float64)
+note: 1 more candidates omitted
+#case end
+#case use the imported file in compact diagnostics
+<<< compact
+>>> --diagnostics=plain --check {root}/test/fixtures/diagnostics/flow/main.e
+exit 1
+stderr:
+{root}/test/fixtures/diagnostics/flow/dep.e: 3:12: possibly uninitialized variable: x
+#case end
+#case show ambiguous defaulted parameters
+<<< ambiguity
+func f(a: Int = 1) -> Int { return a; }
+func f(b: Bool = true) -> Int { return 3; }
+func main() -> Int { return f(); }
+>>> --diagnostics=pretty --check {input}
+exit 1
+stderr:
+{input}:3:29: error: Ambiguous overload: f
+3 | func main() -> Int { return f(); }
+  |                             ^~~
+note: arguments ()
+note: candidate f(a: Int = ...)
+note: candidate f(b: Bool = ...)
 #case end

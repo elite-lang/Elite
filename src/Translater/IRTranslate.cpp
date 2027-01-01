@@ -64,7 +64,36 @@ struct Generation {
     }
 };
 
+struct Insertion {
+    uint64_t begin, end;
+    const I::ModuleSymbol *origin, *caller;
+    unsigned line, column;
+    std::shared_ptr<const Generation> generation;
+
+    void describe(LocatedError& error) const {
+        if (error.sourceUnit.empty() && origin) error.sourceUnit = origin->name;
+        if (generation) generation->describe(error);
+        if (line && caller)
+            error.addFrame(caller->name + ":" + std::to_string(line) + ":" +
+                           std::to_string(column) + ": note: inserted here");
+    }
+
+    template<class F>
+    decltype(auto) lower(I::IRContext& context, std::vector<Insertion>* records, F translate) {
+        try {
+            const auto& result = translate();
+            end = context.nextNodeId();
+            if (records && begin != end) records->push_back(std::move(*this));
+            return result;
+        } catch (LocatedError& error) {
+            describe(error);
+            throw;
+        }
+    }
+};
+
 struct Translation::Run {
+    std::vector<Insertion>* insertions = nullptr;
     const IRTranslate& pass;
     I::IRContext& context;
     const I::ModuleSymbol* module;
@@ -260,6 +289,10 @@ static decltype(auto) located(const A::Syntax& syntax, F&& translate) {
         throw;
     } catch (const LocatedError&) {
         throw;
+    } catch (const OverloadError& e) {
+        LocatedError error(syntax.node()->source, e.what());
+        error.details = e.details;
+        throw error;
     } catch (const std::invalid_argument& e) {
         if (!syntax.node()->source.line) throw;
         throw LocatedError(syntax.node()->source, e.what());
@@ -1025,18 +1058,10 @@ Translation::SyntaxValue Translation::splice(A::SpliceExpr node) {
 
 template<class F>
 decltype(auto) Translation::withInsertion(const SyntaxValue& syntax, A::Expr site, F lower) {
-    try {
-        return lower();
-    } catch (LocatedError& error) {
-        auto origin = syntax.environment ? syntax.environment->run.module : run.module;
-        if (error.sourceUnit.empty() && origin) error.sourceUnit = origin->name;
-        if (syntax.generation) syntax.generation->describe(error);
-        auto at = site.node()->source;
-        if (at.line && run.module && site.is<A::SpliceExpr>())
-            error.addFrame(run.module->name + ":" + std::to_string(at.line) + ":" +
-                           std::to_string(at.column) + ": note: inserted here");
-        throw;
-    }
+    auto at = site.node()->source;
+    Insertion trace{context.nextNodeId(), 0, syntax.environment ? syntax.environment->run.module : run.module,
+                    run.module, site.is<A::SpliceExpr>() ? at.line : 0, at.column, syntax.generation};
+    return trace.lower(context, run.insertions, lower);
 }
 
 const I::ValueExpr& Translation::insert(const SyntaxValue& syntax, A::Expr site) {
@@ -2579,6 +2604,7 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
                                                const UnitIO* io) const {
     Modules modules;
     std::map<std::string, Translation::Run> scopes;
+    std::vector<Insertion> insertions;
     std::vector<std::string> stack;
     std::function<void(const std::string&)> visit = [&](const std::string& name) {
         if (modules.contains(name)) return;
@@ -2611,6 +2637,7 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
 
         const auto& symbol = ctx.create<I::ModuleSymbol>({}, name);
         auto& run = scopes.try_emplace(name, *this, ctx, &symbol).first->second;
+        run.insertions = &insertions;
         auto directory = [](const std::string& file) { return file.substr(0, file.rfind('/') + 1); };
         run.namespaces.load = [&, name, directory](NamespaceIndex& index, const std::string& path) {
             for (const auto& unit : resolve(name, path)) {
@@ -2685,8 +2712,18 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
     }
     for (auto& [name, module] : modules) {
         auto& unit = scopes.at(name);
+        auto analyze = [&](const PassManager& pipeline) {
+            try {
+                module = &pipeline.run(ctx, *module);
+            } catch (LocatedError& error) {
+                // Nested insertions finish first. Resolve only on failure.
+                for (const auto& trace : insertions)
+                    if (trace.begin <= error.nodeId && error.nodeId < trace.end) trace.describe(error);
+                throw LocatedError(name, error);
+            }
+        };
         if (!unit.fileImports.qualifiers.contains("dataflow")) {
-            module = &passes.run(ctx, *module);
+            analyze(passes);
             continue;
         }
         Translation t(unit);
@@ -2714,8 +2751,7 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
                     &t.builder.integer(integer, definitions), &t.builder.integer(integer, uses)});
                 auto result = dynamic_cast<const I::BoolConstant*>(&t.fold(call));
                 if (!result) throw std::invalid_argument("dataflow.checkAccess must return Bool");
-                if (!result->value) throw std::invalid_argument(name + ":" + std::to_string(at.line) + ":" +
-                    std::to_string(at.column) + ": rejected access to " + p.binding->name);
+                if (!result->value) throw LocatedError(*p.node, "rejected access to " + p.binding->name);
             });
         });
         if (auto it = provider.exports.find("checkValue"); it != provider.exports.end()) {
@@ -2734,12 +2770,11 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
                         &t.builder.integer(integer, range ? range->high : 0),
                         &ctx.create<I::BoolConstant>(at, boolean, escapes)});
                     auto& result = dynamic_cast<const I::BoolConstant&>(t.fold(call));
-                    if (!result.value) throw std::invalid_argument(name + ":" + std::to_string(at.line) + ":" +
-                        std::to_string(at.column) + ": rejected value of " + p.binding->name);
+                    if (!result.value) throw LocatedError(*p.node, "rejected value of " + p.binding->name);
                 });
             });
         }
-        module = &pipeline.run(ctx, *module);
+        analyze(pipeline);
     }
     return modules;
 }
@@ -3210,11 +3245,13 @@ const Translation::Callable& Translation::resolve(const std::string& name, const
             tie = nullptr;
         } else if (score == rank) tie = fn;
     }
-    if (!best) throw std::invalid_argument("No matching overload: " + name);
-    if (tie) {
-        if (tie->module != best->module)
+    if (!best || tie) {
+        if (tie && tie->module != best->module)
             throw std::invalid_argument("Ambiguous function: " + name + " in " + best->module->name + " and " + tie->module->name);
-        throw std::invalid_argument("Ambiguous overload: " + name);
+        std::vector<Actual> actual;
+        for (size_t i = 0; i < operands.size(); ++i)
+            actual.push_back({keywords[i], operands[i], literalType(operands[i]), values[i] ? &values[i]->type : nullptr});
+        overloadError(name, tie ? Candidates{best, tie} : choices, actual, tie);
     }
     return *best;
 }
@@ -3675,7 +3712,7 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
             values[index] = cached ? cached : mode.empty() ? &checkedExpression(arg, *param.type) : &borrow(arg);
         }
         if (&values[index]->type != param.type)
-            throw LocatedError(arg.node()->source, "Argument type mismatch: " + param.name);
+            throw mismatch(arg.node()->source, "Argument type mismatch: " + param.name, *param.type, values[index]->type);
         order.push_back(index);
     }
     for (std::size_t i = 0; i < params.size(); ++i) {
@@ -3989,15 +4026,13 @@ const I::ValueExpr& Translation::expand(A::MacroCall call) {
         throw std::invalid_argument("Expected macro result: " + name);
     }();
     if (result.is<A::QuoteExpr>()) result = result.as<A::QuoteExpr>().fragment().as<A::Expr>();
-    try {
+    Insertion trace{context.nextNodeId(), 0, origin.module, run.module, 0, 0,
+                    std::make_shared<Generation>(run.module, call.node()->source, origin.module, macro.name())};
+    return trace.lower(context, run.insertions, [&]() -> const I::ValueExpr& {
         if (items.empty()) return frame.expression(result);
         const auto& body = frame.block(items);
         return context.create<I::BlockExpr>(source(call), body, frame.expression(result));
-    } catch (LocatedError& error) {
-        if (error.sourceUnit.empty() && origin.module) error.sourceUnit = origin.module->name;
-        Generation(run.module, call.node()->source, origin.module, macro.name()).describe(error);
-        throw;
-    }
+    });
 }
 
 void IRTranslate::onExpr(std::string kind, ExprRule rule) {
@@ -4433,6 +4468,13 @@ IRTranslate::IRTranslate() {
                                                            target, t.expression(a.value()), a.op() == "-=");
         if (a.op() == "=") {
             auto& rhs = t.checkedExpression(a.value(), target.type);
+            if (!target.writable) {
+                LocatedError error(a.target().node()->source, "Invalid assignment");
+                error.reason = "Cannot assign to read-only storage";
+                throw error;
+            }
+            if (&rhs.type != &target.type)
+                throw mismatch(a.value().node()->source, "Invalid assignment", target.type, rhs.type);
             if (!t.managed(target.type)) return t.builder.assign(target, rhs);
             return t.updatePlace(target, [&](const I::PlaceExpr& slot) -> const I::ValueExpr& {
                 return t.replace(slot, rhs, false);
@@ -4535,6 +4577,8 @@ IRTranslate::IRTranslate() {
                 }
                 value = reference ? &t.borrow(init) :
                         declared ? &t.checkedExpression(init, *declared) : &t.expression(init);
+                if (declared && &value->type != declared)
+                    throw mismatch(init.node()->source, "Initializer mismatch", *declared, value->type);
             }
             if (!value && d.type() && d.type().value().is<A::RefType>())
                 throw std::invalid_argument("Reference requires an initializer");
@@ -4664,6 +4708,8 @@ IRTranslate::IRTranslate() {
             if (&value->type != t.refinement) throw std::invalid_argument("Return value does not match runtime T");
             value = &t.context.create<I::TypeViewExpr>(source(s), output, *value);
         }
+        if (value && &value->type != &output)
+            throw mismatch(result.value().node()->source, "Return type mismatch", output, value->type);
         if (auto addr = value ? addressOrigin(*value) : nullptr) {
             const auto& root = storageRoot(addr->place);
             if (dynamic_cast<const I::LocalRefExpr*>(&root) || dynamic_cast<const I::ParameterRefExpr*>(&root))

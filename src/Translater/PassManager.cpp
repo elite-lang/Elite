@@ -1,3 +1,4 @@
+#include "Diagnostic.h"
 #include "VariableFlow.h"
 #include "Elite/Translater/PassManager.h"
 #include "IR/Traversal.h"
@@ -39,6 +40,8 @@ const IR::Module& PassManager::run(IR::IRContext& ctx, const IR::Module& input,
             analyses.cache.clear();
             analyses.current = &next;
             checkDefiniteAssignment(analyses);
+        } catch (const LocatedError&) {
+            throw;
         } catch (const std::exception& error) {
             throw std::invalid_argument("IR pass " + pipeline + "/" + stage.name + ": " + error.what());
         }

@@ -1,3 +1,4 @@
+#include "Diagnostic.h"
 #include "DefiniteAssignment.h"
 #include "IR/ControlFlow.h"
 #include "IR/DataFlow.h"
@@ -72,8 +73,7 @@ State join(size_t, State a, const State& b) {
 }
 
 [[noreturn]] void fail(const IRNode& site, const std::string& message) {
-    auto& at = site.origin;
-    throw std::invalid_argument(std::to_string(at.line) + ":" + std::to_string(at.column) + ": " + message);
+    throw LocatedError(site, message);
 }
 
 std::optional<State> analyze(const ControlFlow&, State);

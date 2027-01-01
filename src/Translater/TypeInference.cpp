@@ -1,3 +1,4 @@
+#include "Diagnostic.h"
 #include "IRTranslate.h"
 #include "IR/Reflection.h"
 #include "TypeSystem/ConstraintSolver.h"
@@ -6,6 +7,59 @@
 
 namespace Elite::Translater {
 using namespace TypeSystem;
+
+static std::string describeRequirement(const Requirement& rule) {
+    using Kind = Requirement::Kind;
+    if (rule.kind == Kind::Policy || rule.kind == Kind::Reflected) return rule.name;
+    if (rule.kind == Kind::Implements) return "Implements(" + diagnosticType(*rule.expected) + ")";
+    std::string kind = rule.kind == Kind::Member ? "Member" : rule.kind == Kind::Method ? "Method" : "Operator";
+    return kind + "(" + rule.name + (rule.expected ? ", " + diagnosticType(*rule.expected) : "") + ")";
+}
+
+// Use only the already elaborated operands. Reporting must not run macros or predicates again.
+void Translation::overloadError(const std::string& name, const Candidates& choices,
+                                const std::vector<Actual>& actual, bool ambiguous,
+                                const ConstraintFailure* failure) {
+    OverloadError error((ambiguous ? "Ambiguous overload: " : "No matching overload: ") + name);
+    std::string supplied = "arguments (";
+    for (size_t i = 0; i < actual.size(); ++i) {
+        const auto& arg = actual[i];
+        if (i) supplied += ", ";
+        if (!arg.keyword.empty()) supplied += arg.keyword + ": ";
+        auto type = arg.type ? arg.type : arg.literal;
+        supplied += type ? diagnosticType(*type) : "?";
+    }
+    error.details.push_back(supplied + ")");
+    constexpr size_t limit = 3;
+    for (size_t i = 0; i < std::min(choices.size(), limit); ++i) {
+        auto& fn = *choices[i];
+        std::string text = "candidate " + name + "(";
+        for (size_t j = 0; j < fn.parameters.size(); ++j) {
+            const auto& param = fn.parameters[j];
+            if (j) text += ", ";
+            text += param.name + ": ";
+            if (!param.mode.empty()) text += param.mode + " ";
+            auto it = std::ranges::find(fn.placeholders, param.type);
+            text += it == fn.placeholders.end() ? diagnosticType(*param.type)
+                : fn.variables[it - fn.placeholders.begin()].first;
+            if (param.fallback) text += " = ...";
+        }
+        text += ")";
+        bool first = true;
+        for (const auto& [variable, rules] : fn.variables) {
+            for (const auto& rule : rules) {
+                text += (first ? " requires " : ", ") + variable + ": " + describeRequirement(rule);
+                first = false;
+            }
+        }
+        error.details.push_back(std::move(text));
+    }
+    if (choices.size() > limit)
+        error.details.push_back(std::to_string(choices.size() - limit) + " more candidates omitted");
+    if (failure && failure->rule)
+        error.details.push_back(diagnosticType(*failure->type) + " does not satisfy " + describeRequirement(*failure->rule));
+    throw error;
+}
 
 int Translation::implicitCost(const IR::Type& from, const IR::Type& to) {
     if (&from == &to) return 0;
@@ -209,9 +263,9 @@ const IR::ValueExpr& Translation::resolveOverload(const std::vector<const Callab
         append(key, arg);
     }
 
-    auto [best, bindings, order, tie] = selectOverload(choices, actual, hint, name);
-    if (!best) throw std::invalid_argument("No matching overload: " + name);
-    if (tie) throw std::invalid_argument("Ambiguous overload: " + name);
+    auto [best, bindings, order, tie, failure] = selectOverload(choices, actual, hint, name);
+    if (!best) overloadError(name, choices, actual, false, &failure);
+    if (tie) overloadError(name, {best, tie}, actual, true);
 
     const auto& fn = best->generic ? specialize(*best, bindings) : *best->function;
     Callable selected = *best;
@@ -237,7 +291,8 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
     const Callable* best = nullptr;
     int minimum = 0;
     IR::Types bindings;
-    bool tie = false;
+    const Callable* tie = nullptr;
+    ConstraintFailure failure;
     std::vector<size_t> order;
     // Prune with known operands first. No candidate is allowed to translate
     // a lambda body until its input context is unique.
@@ -324,7 +379,10 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
         } while (progress);
         IR::Types solution;
         for (size_t i = 0; i < candidate.variables.size(); ++i) {
-            auto* t = solve(i);
+            // A single candidate and a single bound identify a definite
+            // constraint failure. Other trials may reject many possible types.
+            auto* t = solveBounds(solver.inputs(i), candidate.variables[i].second, false,
+                                  candidate.definingUnit, choices.size() == 1 ? &failure : nullptr);
             if (!t && probe && solver.inputs(i).empty()) t = candidate.placeholders[i];
             if (!t) return;
             solution.push_back(t);
@@ -393,7 +451,7 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
         int rank = choices.size() == 1 && !candidate.generic ? 0 :
             overloadRank(cost, conversions, params.size() - actual.size(), priority);
         if (rank < 0 || (best && rank > minimum)) return;
-        tie = best && rank == minimum;
+        tie = best && rank == minimum ? best : nullptr;
         minimum = rank;
         bindings = std::move(solution);
         best = &candidate;
@@ -403,7 +461,7 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
         for (auto candidate : choices) consider(*candidate, true);
     } else viable = choices;
     for (auto candidate : viable) consider(*candidate, false);
-    return {best, std::move(bindings), std::move(order), tie};
+    return {best, std::move(bindings), std::move(order), tie, failure};
 }
 
 // Each operand constrains a single unknown result type T by source -> T.
@@ -421,13 +479,17 @@ void Translation::unify(IR::Values& values) {
 }
 
 const IR::Type* Translation::solveBounds(const IR::Types& bounds, const Requirements& constraints,
-                                          bool diagnose, Run* definition) {
+                                          bool diagnose, Run* definition, ConstraintFailure* failure) {
     // A caller may change conversion preferences, but cannot weaken the
     // constraints declared by an imported function.
     auto accepts = [&](const IR::Type& t) {
         if (constraints.empty()) return true;
         Translation owner(*definition);
-        return std::ranges::all_of(constraints, [&](const auto& rule) { return owner.satisfies(t, rule); });
+        return std::ranges::all_of(constraints, [&](const auto& rule) {
+            if (owner.satisfies(t, rule)) return true;
+            if (failure && bounds.size() == 1) *failure = {&t, &rule};
+            return false;
+        });
     };
     return ConstraintSolver::common(builder.types, bounds, [&](auto& from, auto& to) {
         return implicitCost(from, to);

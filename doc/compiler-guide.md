@@ -15,6 +15,15 @@ build/bin/elite --diagnostics=pretty --check test/fixtures/diagnostics/main.e
 build/bin/elite --diagnostics=plain --check test/fixtures/diagnostics/main.e
 ```
 
+Pretty diagnostics show expected and actual types for mismatched arguments,
+initializers, assignments and return expressions. Failed overload resolution
+shows the argument types and up to three candidate signatures with their
+declared constraints. For a single candidate with one inferred type for a
+parameter, Elite also reports the failed constraint, for example
+`Bool does not satisfy Integer`. A `?` marks an argument that still needs context.
+Uninitialized reads and missing returns point into the module being checked,
+including imported code.
+
 The first command reports the error in the imported file. With the absolute
 path shortened, its output is
 

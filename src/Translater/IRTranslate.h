@@ -243,7 +243,12 @@ private:
     std::string operatorToken(const std::string&);
     const IR::Type* binaryResult(const std::string&, const IR::Type&, const IR::Type&);
     bool lambdaCompatible(AST::LambdaExpr, const IR::FunctionType&);
-    const IR::Type* solveBounds(const IR::Types&, const TypeSystem::Requirements&, bool diagnose, Run* definition = nullptr);
+    struct ConstraintFailure {
+        const IR::Type* type = nullptr;
+        const TypeSystem::Requirement* rule = nullptr;
+    };
+    const IR::Type* solveBounds(const IR::Types&, const TypeSystem::Requirements&, bool diagnose,
+                                Run* definition = nullptr, ConstraintFailure* failure = nullptr);
     const IR::FunctionSymbol& specialize(const Callable&, const IR::Types&);
     int implicitCost(const IR::Type&, const IR::Type&);
     int overloadRank(int cost, int converted, int defaults, int generic);
@@ -263,12 +268,15 @@ private:
         const Callable* best = nullptr;
         IR::Types bindings;
         std::vector<size_t> order;
-        bool tie = false;
+        const Callable* tie = nullptr;
+        ConstraintFailure failure;
     };
     const IR::Type* literalType(AST::Expr);
     struct LambdaProbe;
     bool needsContext(AST::Expr, unsigned depth = 0) const;
     bool acceptsContext(AST::Expr, const IR::Type&, LambdaProbe*, int&);
+    [[noreturn]] void overloadError(const std::string&, const Candidates&, const std::vector<Actual>&, bool,
+                                    const ConstraintFailure* = nullptr);
     Selection selectOverload(const Candidates&, std::vector<Actual>&, const IR::Type*, const std::string&, LambdaProbe* = nullptr);
     std::optional<std::pair<Run*, AST::MacroDecl>> probeMacro(const std::string&);
     Candidates candidates(const std::string&, const std::string& package = {}) const;

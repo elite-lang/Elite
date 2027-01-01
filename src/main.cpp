@@ -269,11 +269,16 @@ int main(int argc, char* argv[]) {
             }
             printLocation(file, e.range, "error", e.reason, embedded);
             if (e.related.line) printLocation(file, e.related, "note", e.note, embedded);
+            for (const auto& detail : e.details) std::cerr << "note: " << detail << '\n';
             for (size_t i = 0; i < e.expansion.size(); ++i) {
                 if (e.omitted && i + 1 == e.expansion.size())
                     std::cerr << "note: " << e.omitted << " expansion frames omitted\n";
                 std::cerr << e.expansion[i] << '\n';
             }
+        } else if (e.nodeId && !e.unit.empty()) {
+            auto file = Translater::importRoot(fs::canonical(path)) / e.unit;
+            std::cerr << (file == fs::canonical(path) ? std::string(path) : file.string())
+                      << ": " << e.range.line << ":" << e.range.column << ": " << e.reason << '\n';
         } else std::cerr << path << ": " << e.what() << '\n';
         return 1;
     } catch (const std::exception& e) {
