@@ -124,7 +124,7 @@ func main() -> Int {
 }
 ```
 
-`lessValue` 比较两个整数并产生 Bool，`branchValue` 读取该值。汇合块开头可写 `phiValue(3, "Int", 1, 3, 2, 4)`，表示从块 1 进入块 3 时取值 3，从块 2 进入时取值 4。两个来源必须覆盖全部不同前驱。循环回边可以引用表中靠后的定义。
+`lessValue` 比较两个整数并产生 Bool，`branchValue` 读取该值。汇合块开头可写 `phiValue(3, "Int", 1, 3, 2, 4)`，表示从块 1 进入块 3 时取值 3，从块 2 进入时取值 4。更多前驱使用 `phiInputsValue(block, kind, inputs)`，其中 `inputs` 由 `makePhiInputs()` 创建，每个不同前驱恰好对应一个 `PhiInput(predecessor, value)`。循环回边可以引用表中靠后的定义。
 
 `verifySSA` 要求所有块可达，不允许混入槽写入。失败时 `FlowCheck.slot` 表示出错的指令编号或终结指令读取的值编号。该接口也可验证手工构造的 SSA。
 
@@ -138,4 +138,22 @@ let code = makeInstructions();
 let check = buildSSA(blocks, slots, "Int", output, code);
 ```
 
-`dominatorTree(blocks, parent)` 要求已验证、全部可达的图和空的 `makeFlowQueue()`。成功后按块编号读取直接支配者，入口对应 -1。`inFrontier(blocks, parent, d, target)` 判断 target 是否位于 d 的支配边界。仅在槽值仍活跃时插入 phi，汇合后立即覆盖的槽无需合并。当前只支持双前驱 phi，保留块编号，尚未接入源码生成和执行。
+`dominatorTree(blocks, parent)` 要求已验证、全部可达的图和空的 `makeFlowQueue()`。成功后按块编号读取直接支配者，入口对应 -1。`inFrontier(blocks, parent, d, target)` 判断 target 是否位于 d 的支配边界。仅在槽值仍活跃时插入 phi，汇合后立即覆盖的槽无需合并。转换保留块编号，允许三个及以上前驱汇合。
+
+### 从已绑定的函数生成 SSA
+
+[TypedFlow.e](../bootstrap/TypedFlow.e) 演示如何在 Stage 0 反射函数体，再交给 Elite 实现的 CFG 和 SSA 构造器。
+
+```elite
+let projected = projectFlow(irOf(score));
+let f = scalarFlow();
+let check = lowerScalar(projected.text, f);
+```
+
+[projectFlow](ir/bridge/Project.e) 只在编译期运行。每个函数独立投影为一串事件，每行包含操作、整数参数、行、列。第一行声明返回类型，随后按顺序声明形参。符号编号仅在当前投影中有效，不可写入包接口或跨函数比较。这是临时的编译期到运行时传递格式，避免将宿主节点和指针带入自举程序。
+
+[lowerScalar](ir/lowering/Scalar.e) 接收空的输出容器。每个基本块可有多条指令。按值编号读取 `f.code` 和 `f.locations`，按块编号读取 `f.blocks`。分支合并仍可达的定义，循环先保留头部 phi，再填回边。只有通过 `verifySSA` 的输出才能使用。失败时丢弃该容器。
+
+当前支持已初始化的 Int、Bool 局部和参数、整数加减乘、整数比较、短路逻辑、条件表达式、分支、带回边的前测循环、标量赋值清理和返回。调用、指针、资源析构、后测循环、break 和 continue 尚未接入这个转换器。该路径独立于原生驱动，仍由 Stage 0 负责绑定和类型检查。
+
+`TypedFlowCheck` 验证投影与类型检查。启用 LLVM 后，`BootstrapTypedFlow` 分别用 JIT 和原生构建运行差分测试，对照 SSA 解释结果和原函数。

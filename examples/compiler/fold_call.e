@@ -11,7 +11,7 @@ func compute() -> Int { return score(0, 7 + 7); }
 
 func main() -> Int {
     let fn = irFunction(irOf(compute));
-    let call = irCall(irReturnValue(irBody(fn)[0]));
+    let call = irCall(irReturnValue(irStatement(irBody(fn), 0)));
     let result = foldIRCallInt(irFunction(irOf(score)), call);
     return result.value;
 }

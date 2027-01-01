@@ -5,6 +5,9 @@ FetchContent_Declare(zeroerr
 )
 FetchContent_MakeAvailable(zeroerr)
 
+add_test(NAME TypedFlowCheck COMMAND $<TARGET_FILE:elite_cli> --check "${PROJECT_SOURCE_DIR}/bootstrap/TypedFlow.e")
+set_tests_properties(TypedFlowCheck PROPERTIES LABELS "bootstrap" TIMEOUT 90)
+
 add_executable(all_test apptest.cpp ELP.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp ir.cpp ir_translate.cpp VariableFlow.cpp)
 target_compile_definitions(all_test PRIVATE SDF_CASES="${PROJECT_SOURCE_DIR}/doc/design/grammar-cases/sdf3")
 target_compile_definitions(all_test PRIVATE ELP_MIXED="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elp/mixed.e")
@@ -86,7 +89,9 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             PROPERTIES LABELS "bootstrap" TIMEOUT 90)
         add_test(NAME BootstrapFlow COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckFlow.cmake")
-        set_tests_properties(BootstrapFlow PROPERTIES LABELS "bootstrap" TIMEOUT 90)
+        add_test(NAME BootstrapTypedFlow COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -Dfixture=TypedFlow -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckFlow.cmake")
+        set_tests_properties(BootstrapFlow BootstrapTypedFlow PROPERTIES LABELS "bootstrap" TIMEOUT 90)
     endif()
     if(ELITE_LLC AND ELITE_OPT AND ELITE_NM)
         add_test(NAME GenericABI COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>

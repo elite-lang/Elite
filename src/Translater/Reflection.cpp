@@ -206,7 +206,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             return CT::Node{value};
         }
         static const std::set<std::string> irMethods{
-            "replacingParameterLoads", "replacingLocalLoads", "argument", "sameBinding", "replacing", "parameterName", "parameterType",
+            "replacingParameterLoads", "replacingLocalLoads", "argument", "sameBinding", "replacing", "parameterName", "parameterType", "parameterId",
             "caseBody", "casePattern", "isDefaultCase", "statement", "cleanup",
             "index", "dimension", "typeArgument", "element", "operand"
         };
