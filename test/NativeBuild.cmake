@@ -1,5 +1,7 @@
 set(work "${CMAKE_CURRENT_BINARY_DIR}/native build")
 file(MAKE_DIRECTORY "${work}")
+set(ENV{ELITE_STDLIB_HOST_ENV} "host-ok")
+set(ENV{ELITE_STDLIB_EMPTY_ENV} "")
 set(app "${work}/generic app")
 set(root "${CMAKE_CURRENT_LIST_DIR}/../examples/generics")
 execute_process(COMMAND "${ELITE}" --build "${root}/main.e" -o "${app}"
