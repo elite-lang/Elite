@@ -1,3 +1,4 @@
+import compiler.backend;
 import compiler.ast.Tree;
 import compiler.grammar;
 import compiler.sema.Model;
@@ -29,7 +30,7 @@ import std.strings;
     return " %" + toString(inst.left) + " %" + toString(inst.right);
 }
 
-func dumpSourceSSA(grammar: Grammar, grammarPath: String, path: String) -> Int {
+func processSSA(grammar: Grammar, grammarPath: String, path: String, cmd: String, output: String) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
     if (analyzeProject(grammar, grammarPath, path, a, files) != 0) { return 1; }
@@ -40,6 +41,19 @@ func dumpSourceSSA(grammar: Grammar, grammarPath: String, path: String) -> Int {
         if (issue.node != 0) { eprintln(locationOf(a, files, issue.node) + ": " + issue.message); }
         else { eprintln(path + ": " + check.message); }
         return 1;
+    }
+    if (cmd != "--ssa") {
+        let entry = 0;
+        for (let i = 0; i < a.functions.size(); i++) {
+            let id = a.functions.getOr(i, 0);
+            if (declName(a.tree, id) == "main" && parameters(a.tree, id).size() == 0
+                && annotation(a.tree, id, "result") == "Int") {
+                if (entry != 0) { eprintln("Ambiguous main"); return 1; }
+                entry = id;
+            }
+        }
+        if (entry == 0) { eprintln("Expected main() -> Int"); return 1; }
+        return compileScalar(program, entry, output);
     }
     for (let i = 0; i < program.bodies.size(); i++) {
         let id = a.functions.getOr(i, 0);

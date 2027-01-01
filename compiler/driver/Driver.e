@@ -10,7 +10,7 @@ import std.process;
 import std.strings;
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry>";
+    return "usage: elite-bootstrap --help | --version | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --parse <grammar> <file> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output>";
 }
 
 @private func failure(path: String, message: String) -> Int {
@@ -57,7 +57,7 @@ import std.strings;
     return 0;
 }
 
-@private func parseFile(cmd: String, grammarPath: String, path: String) -> Int {
+@private func parseFile(cmd: String, grammarPath: String, path: String, output: String = "") -> Int {
     let grammar = loadSource(grammarPath);
     if (!grammar.ok) { return failure(grammarPath, "cannot read grammar"); }
     let linked = newGrammar();
@@ -66,7 +66,9 @@ import std.strings;
         if (cmd == "--parse") { return failure(grammarPath, "invalid or unsupported grammar"); }
         return failure(grammarPath, error);
     }
-    if (cmd == "--ssa") { return dumpSourceSSA(linked, grammarPath, path); }
+    if (cmd == "--ssa" || cmd == "--emit-llvm" || cmd == "--build") {
+        return processSSA(linked, grammarPath, path, cmd, output);
+    }
     if (cmd == "--check" || cmd == "--types") { return analyzeEntry(linked, grammarPath, path, cmd == "--types"); }
     let file = loadSource(path);
     if (!file.ok) { return failure(path, "cannot read source"); }
@@ -138,8 +140,11 @@ func runDriver() -> Int {
         return 0;
     }
     if (count == 2 && cmd == "--sources") { return sources(argument(1).text); }
+    if (count == 5 && cmd == "--build" && argument(3).text == "-o" && argument(4).text != "") {
+        return parseFile(cmd, argument(1).text, argument(2).text, argument(4).text);
+    }
     if (count == 3 && (cmd == "--parse" || cmd == "--tree" || cmd == "--ast" || cmd == "--recover"
-        || cmd == "--check" || cmd == "--types" || cmd == "--ssa")) {
+        || cmd == "--check" || cmd == "--types" || cmd == "--ssa" || cmd == "--emit-llvm")) {
         return parseFile(cmd, argument(1).text, argument(2).text);
     }
     if (count == 3 && cmd == "--locate") { return location(argument(1).text, argument(2).text); }

@@ -1,6 +1,6 @@
 # Elite 自举编译器
 
-[自举驱动](../doc/design/bootstrap.md#roadmap)能枚举源码文件、定位字节区间、解析源码依赖，链接多模块 SDF3 文法并解析单个输入文件。B6 已接入部分类型推导和语义检查。完整语言检查和机器码生成仍依赖 Stage 0。
+[自举驱动](../doc/design/bootstrap.md#roadmap)能枚举源码文件、定位字节区间、解析源码依赖，链接多模块 SDF3 文法并解析单个输入文件。B6 已接入部分类型推导和语义检查。标量程序可经 B8 SSA 和 LLVM C API 编译为原生程序。构建驱动本身仍需 Stage 0。
 
 [B5 AST 模块](ast/README.md)已支持内建节点构造、校验、遍历和局部改写，已通过 `--ast` 接入驱动，覆盖部分内建构造器。
 
@@ -21,7 +21,7 @@ cmake --build build --target sdf_reference
 ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 ```
 
-已有可用的 Stage 0 时，可以直接执行 `elite --build compiler -o elite-bootstrap`，也可以用 `elite --run compiler -- --version` 快速调试。要验证外部种子，在单独的 CMake 构建目录配置时追加 `-DELITE_BOOTSTRAP_SEED=/absolute/path/to/elite`，再构建 `elite_bootstrap`。该编译器须能访问配套运行库、LLVM 工具和系统链接器。
+CMake 用种子编译器的 `--emit-llvm` 生成驱动 IR，再用 llc 编译并链接 LLVM 和运行库。要验证外部种子，在单独的 CMake 构建目录配置时追加 `-DELITE_BOOTSTRAP_SEED=/absolute/path/to/elite`，再构建 `elite_bootstrap`。该编译器须能访问配套运行库、LLVM 工具和系统链接器。
 
 ## B9 代码生成实验
 
@@ -195,7 +195,19 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](ir/frontend/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、聚合类型、闭包和清理动作。此命令只输出 SSA，尚未连接 LLVM。[对照测试](../bootstrap/CheckSourceSSA.cmake)用独立的测试解释器执行 SSA，并与 Stage 0 运行源码的结果比较。
+当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、聚合类型、闭包和清理动作。
+
+### B9.1 标量程序的原生编译
+
+```sh
+build/bin/elite-bootstrap --emit-llvm src/Parser/Elite.sdf3 answer.e > answer.ll
+build/bin/elite-bootstrap --build src/Parser/Elite.sdf3 answer.e -o answer
+./answer
+```
+
+两个命令都要求唯一的 `func main() -> Int` 入口。[标量后端](backend/Scalar.e)直接读取验证后的 SSA，按声明 ID 预声明函数，生成基本块和指令后再填写 PHI 输入。LLVM 验证通过后，驱动输出 IR 或调用运行库的 llc 和链接器生成可执行文件。这条路径不调用 Stage 0 的 TypedIR 适配器，尚不支持 B9 实验中的结构体。
+
+[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0、SSA 解释器和原生程序的返回值。
 
 ### 从已绑定的函数生成 SSA
 
