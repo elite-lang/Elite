@@ -40,6 +40,7 @@ struct Scope {
     std::string path;
     std::map<std::string, std::string> locals;
     const Table* localImports = nullptr;
+    bool quoted = false;
 };
 
 // Leave ordinary modules and extension nodes in their original registry.
@@ -196,6 +197,8 @@ struct Binder {
     }
 
     A::NodeRef rewrite(A::Syntax node, Scope scope) {
+        // An import in quoted syntax is data until the fragment is expanded.
+        if (node.is<A::QuoteExpr>()) scope.quoted = true;
         auto n = node.node();
         if (node.is<A::Identifier>() || node.is<A::MemberExpr>()) {
             if (auto path = pathOf(node)) {
@@ -246,7 +249,7 @@ struct Binder {
         std::set<std::string> declared;
         NamespaceIndex local;
         for (auto stmt : input) {
-            if (stmt.is<A::ImportDecl>() && index.load) {
+            if (stmt.is<A::ImportDecl>() && !scope.quoted && index.load) {
                 if (scope.localImports != &local.imports)
                     local.imports = scope.localImports ? *scope.localImports : index.imports;
                 index.load(local, stmt.as<A::ImportDecl>().path());

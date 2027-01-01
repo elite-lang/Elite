@@ -480,6 +480,7 @@ reject_type("recordOf(fields().append(\"n\", Int)[0].offset)" "Field offset requ
 # The logical code model is written in Elite. Its metadata records must
 # survive publication even though they have no runtime StructDecl.
 elite(0 --check "${root}/examples/compiler/inspect.e")
+elite(0 --check "${root}/examples/compiler/imports.e")
 file(MAKE_DIRECTORY "${work}/compiler")
 elite(0 --lib "${root}/library/compiler/model.e" -o compiler/model.elp)
 configure_file("${root}/examples/compiler/inspect.e" "${work}/client/inspect_code.e" COPYONLY)
@@ -495,9 +496,76 @@ func main() -> Int {
 }
 ]=])
 elite(0 --check client/model_types.e)
+configure_file("${root}/examples/compiler/imports.e" "${work}/client/imports.e" COPYONLY)
+elite(0 --emit-ir client/imports.e)
+if(log MATCHES "ImportInfo|ImportList|::@directImports#")
+    message(FATAL_ERROR "Import metadata leaked into runtime IR: ${log}")
+endif()
+file(WRITE "${work}/client/import_order.e" [=[import compiler.model;
+func verify(source: Syntax) -> Syntax {
+    let deps = directImports(source);
+    if (deps.count != 3 || importAt(deps, 0).path != "missing.a" ||
+        importAt(deps, 1).path != "missing.b" || importAt(deps, 2).path != "missing.a" ||
+        importAt(deps, 0).node.line >= importAt(deps, 2).node.line) {
+        return syntaxError("Incorrect direct imports");
+    }
+    return importAt(deps, 0).node.syntax;
+}
+func main() -> Int {
+    let first = verify(quote {
+        import missing.a;
+        func nested() -> Int { import missing.inner; return 0; }
+        import missing.b;
+        import missing.a;
+    });
+    return first.line;
+}
+]=])
+elite(0 --check client/import_order.e)
+
+# The manifest uses logical names only. No dependency files are installed.
+elite(0 --check "${root}/examples/compiler/packages.e")
+configure_file("${root}/examples/compiler/packages.e" "${work}/client/packages.e" COPYONLY)
+elite(0 --check client/packages.e)
+if(jit)
+    elite(4 --run client/packages.e)
+endif()
+function(reject_manifest entries reason)
+    file(WRITE "${work}/client/bad_manifest.e"
+        "import compiler.model; func main() -> Int {
+            let manifest = quote { func packages() -> Void { ${entries} } };
+            let plan = packageOrder(bodyOf(describeFunction(manifest[0])), \"app\");
+            return plan.childCount;
+        }")
+    elite(1 --check client/bad_manifest.e)
+    string(FIND "${log}" "${reason}" found)
+    if(found LESS 0)
+        message(FATAL_ERROR "Expected ${reason}, got ${log}")
+    endif()
+endfunction()
+reject_manifest([[{ "app"; import a; } { "a"; import b; } { "b"; import a; }]]
+                "Import cycle: app -> a -> b -> a")
+reject_manifest([[{ "app"; import app; }]] "Import cycle: app -> app")
+reject_manifest([[{ "app"; import a; } { "a"; import missing; }]] "Missing package: app -> a -> missing")
+reject_manifest([[{ "app"; } { "app"; }]] "Duplicate package: app")
+reject_manifest([[{ "app"; return 0; }]] "Expected only imports after package name: app")
+reject_manifest([[{}]] "Expected a nonempty package block")
+reject_manifest([[{ import a; }]] "Expected a package name")
+
+file(WRITE "${work}/client/bad_index.e" [=[import compiler.model;
+func main() -> Int {
+    let bad = importAt(directImports(quote {}), 0);
+    return 0;
+}
+]=])
+elite(1 --check client/bad_index.e)
+if(NOT log MATCHES "Import index out of range")
+    message(FATAL_ERROR "Expected import bounds diagnostic: ${log}")
+endif()
 if(jit)
     elite(42 --run client/inspect_code.e)
     elite(42 --run client/model_types.e)
+    elite(42 --run client/imports.e)
 endif()
 file(WRITE "${work}/client/model_bad.e" [=[import compiler.model;
 func main() -> Int { let bad = describeFunction(quote { 42 }); return 0; }
