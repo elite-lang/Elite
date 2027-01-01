@@ -98,3 +98,93 @@ check("func f(x: Int) -> Int { let n = x; defer n += 1; return n; }"
     0 "store p2" "defer %" "return @")
 check("func f(x: Int64) -> Bool { return x < 42; }"
     0 "convert %" "< %[0-9]+ %[0-9]+")
+
+# Applications of the same template have distinct field layouts. Parameter
+# names affect routing but never reorder evaluation of caller expressions.
+check("struct Box(T:Type) { let value:T; }
+    func read(x:Box(Box(Int))) -> Int { return x.value.value; }
+    func main()->Int { return read(Box(Box(42))); }"
+    0 "record Box[(]Box[(]Int[)][)]" "construct @" "field p")
+check("func add(a:Int=40,b:Int=1)->Int{return a+b;}
+    func main()->Int{return add(b:2);}" 0 "literal 40" "literal 2" "call @")
+check("func bad(a:Int,b:Int=a)->Int{return a+b;}" 1 "Expected literal default: b")
+check("struct P { let x:Int; let y:Int=2; }
+    func main()->Int { let p=new P(x:40); defer delete p; return p.x+p.y; }"
+    0 "literal 40" "literal 2" "construct @")
+check("struct P { let x:Int; let y:Int=2; }
+    func main()->Int { return P(x:40,x:2).x; }" 1 "Duplicate argument: x")
+check("struct P { let x:Int; let y:Int=2; }
+    func main()->Int { return P(y:2).x; }" 1 "Missing argument: x")
+check("struct P { let x:Int; } operator -(p:P)->P{return P(-p.x);}
+    func main()->Int{let q=-P(2);return q.x+44;}" 0 "call @" "unary-")
+
+# A compile-time match evaluates only the selected arm and materializes
+# its result in the caller. The other arm would divide by zero.
+check("enum Code { Fail, Ready }
+    func score(x:Code)->Int{return match x { Code.Fail => 1/0, Code.Ready => 40+2 };}
+    func main()->Int{return eval(score(Code.Ready));}" 0 "literal 42")
+check("enum Code { Fail, Ready }
+    func choose(b:Bool)->Code {match b { true => {return Code.Ready;}, false => {return Code.Fail;} }}"
+    0 "literal 1" "match")
+
+# The address and indexed paths must observe the same storage, including
+# when a call mutates the indexed cell after the old value has been read.
+function(run_record_case source)
+    file(WRITE "${path}" "${source}\n")
+    execute_process(COMMAND "${DRIVER}" --run "${path}" RESULT_VARIABLE result
+        OUTPUT_VARIABLE output ERROR_VARIABLE error)
+    if(NOT result STREQUAL "42" OR NOT output STREQUAL "" OR NOT error STREQUAL "")
+        message(FATAL_ERROR "${source} returned ${result}\n${output}\n${error}")
+    endif()
+endfunction()
+# Reversed named arguments must evaluate b first, then a, exactly once.
+run_record_case([=[
+func take(a: Int, b: Int) -> Int { return a * 10 + b; }
+func main() -> Int {
+    let i = 2;
+    return take(b: i++, a: i++) + i + 6;
+}
+]=])
+
+run_record_case([=[
+func change(p:*Int)->Int{*p=80; return 2;}
+func main()->Int{
+    let a=[40,0]; let i=0;
+    a[i++] += change(&a[0]);
+    if(i!=1){return 1;}
+    return a[0];
+}
+]=])
+run_record_case([=[
+func main()->Int{
+    let a=new Int[2,3]; defer delete[] a;
+    let p=&a[0,0]; let q=p+5;
+    q[-1]=40; p[2]=2;
+    let d:Int64=p-q;
+    if(d != -5 || q != &a[1,2]){return 1;}
+    return a[1,1]+a[0,2];
+}
+]=])
+run_record_case([=[
+func main()->Int{
+    let a=new Float[2,3]; defer delete[] a;
+    a[1,2]=40.5;
+    let n=a[5]; let old=n++;
+    if(old!=40.5 || n!=41.5){return 1;}
+    return Int(n+0.5);
+}
+]=])
+run_record_case("func main()->Int { let n:Int64=4294967338; return Int(n); }")
+check("func fail(p:*const Int)->Int{p[0]=1;return p[0];}" 1 "Invalid assignment")
+
+run_record_case([=[
+func main() -> Int {
+    let x = 40;
+    let y = 42;
+    let p = &x;
+    let pp = &p;
+    if (**pp != 40) { return 1; }
+    p = &y;
+    return **pp;
+}
+]=])

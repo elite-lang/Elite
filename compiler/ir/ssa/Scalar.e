@@ -131,11 +131,23 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         return result >= 0 && s.stack.push(result);
     }
     if (e.op == "discard") { return popValue(s) >= 0; }
+    if (e.op == "FloatSplit" || e.op == "FloatToInt") {
+        let input = popValue(s);
+        if (input < 0) { return false; }
+        if (e.op == "FloatToInt") {
+            return s.stack.push(emitValue(f, binaryValue(block, e.op, "Int", input, -1), e.at));
+        }
+        let low = emitValue(f, binaryValue(block, "FloatLow", "Int", input, -1), e.at);
+        let high = emitValue(f, binaryValue(block, "FloatHigh", "Int", input, -1), e.at);
+        return low >= 0 && high >= 0 && s.stack.push(low) && s.stack.push(high);
+    }
     let inst = intValue(block, e.arg);
     if (e.op == "int64") {
         inst = binaryValue(block, "int64", "Int64", e.arg, e.high);
     } else if (e.op == "double") {
         inst = binaryValue(block, "double", "Float", e.arg, -1);
+    } else if (e.op == "Truncate") {
+        inst = binaryValue(block, "Truncate", "Int", popValue(s), -1);
     } else if (e.op == "Extend") {
         inst = binaryValue(block, "Extend", "Int64", popValue(s), -1);
     } else if (e.op == "Count") {
@@ -181,6 +193,10 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         if (e.op == "Concat" || e.op == "Index") { kind = "String"; }
         if (integerBinary(e.op)) { kind = valueType(f, left); }
         if (e.op == "Distance" || e.op == "ByteAt") { kind = "Int"; }
+        if (e.op == "PointerDiff") { kind = "Int64"; }
+        if (e.op == "ArrayAddress") { kind = "*I"; }
+        if (e.op == "FloatJoin" || e.op == "FloatAdd" || e.op == "FloatSubtract" ||
+            e.op == "FloatMultiply" || e.op == "FloatDivide") { kind = "Float"; }
         if (e.op == "OffsetFirst") { let swap = left; left = right; right = swap; }
         if (e.op == "Advance" || e.op == "OffsetFirst" || e.op == "Retreat") {
             let op = "GEP";

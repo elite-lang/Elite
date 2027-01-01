@@ -12,7 +12,7 @@ import std.strings;
 
 // Locals are keyed by declaration ID. Branches share type constraints,
 // but copy the set of variables definitely written on entry.
-@private func nested(s: Scope, assigned: Assigned, inference: Bool, loops: Int) -> Scope {
+@private func nested(s: Scope, assigned: Assigned, inference: Bool, loops: LoopPaths) -> Scope {
     return Scope(s.analysis, s.unit, s.visible, s.locals, assigned, s.result, inference, s.checking, loops, s.arguments, s.hints);
 }
 
@@ -30,6 +30,15 @@ import std.strings;
                 if (item.field != "element") { inferExpr(s, item.child); }
             }
             current = childOf(t, current, "element");
+        }
+        let extent = childOf(t, typeId, "size");
+        if (kindOf(t, extent) == "CallExpr" && callName(t, childOf(t, extent, "callee")) == "eval" &&
+            a.bindings.getOr(childOf(t, extent, "callee"), 0) == 0) {
+            let value = evaluateConstant(s, extent);
+            if (value.kind == "Int" && value.number >= 0) {
+                let element = typeSyntax(t, childOf(t, typeId, "element"));
+                return "[" + element + ";" + toString(value.number) + "]";
+            }
         }
         declared = arraySyntax(t, typeId, a.bindings, a.types);
         if (declared == "<invalid array length>") { reject(s, typeId, "Expected a non-negative fixed array length"); }
@@ -67,7 +76,7 @@ import std.strings;
     if (s.inference && (declared == "" || mentions(declared, "_"))) {
         hint = s.hints.getOr(id, declared);
     }
-    if (init != 0) { actual = inferExpected(s, init, hint); }
+    if (init != 0) { actual = inferExpected(s, init, hint, id); }
     let ty = declared;
     if (declared == "") { ty = actual; }
     else if (declared == "_" && s.inference) {
@@ -165,6 +174,7 @@ import std.strings;
             if (yes == 0) { yes = body; }
             if (no == 0) { no = body; }
         } else if (kindOf(t, pattern) == "BoolLiteral") {
+            if (s.checking) { s.analysis.types.put(pattern, "Bool"); }
             let value = astGet(t, pattern, "value");
             if (value.number == Int64(0) && no == 0) { no = body; }
             else if (value.number != Int64(0) && yes == 0) { yes = body; }
@@ -197,11 +207,30 @@ import std.strings;
     return thenStops && elseStops;
 }
 
+// Intersect definite assignments at the latch and again at the exit.
+@private func mergePaths(target: Assigned, paths: JumpStates) -> Void {
+    if (paths.size() == 0) { return; }
+    let first = paths.getOr(0, makeAssigned());
+    target.clear();
+    for (let i = 0; i < first.size(); i++) {
+        let key = first.getOr(i, 0);
+        let common = true;
+        for (let j = 1; j < paths.size(); j++) {
+            if (!paths.getOr(j, first).contains(key)) { common = false; break; }
+        }
+        if (common) { target.add(key); }
+    }
+}
+
 @private func statement(s: Scope, id: Int, start: Int) -> Bool {
     let t = s.analysis.tree;
     let kind = kindOf(t, id);
     if (kind == "Block") { return block(s, id, s.locals.size()); }
     if (kind == "VarDecl" || kind == "ConstDecl") { local(s, id, start); return false; }
+    if (kind == "StructDecl" && s.analysis.meta.deferred.contains(id)) {
+        declareLocal(s, start, id, "Type", true);
+        return false;
+    }
     if (kind == "DeleteArrayStmt") {
         let target = inferExpr(s, childOf(t, id, "target"));
         if (!heapArray(target)) { reject(s, id, "delete[] requires a heap array"); }
@@ -210,14 +239,18 @@ import std.strings;
     if (kind == "DeleteStmt") {
         let target = childOf(t, id, "target");
         let ty = inferExpr(s, target);
-        if (kindOf(t, recordFor(s, pointerBase(ty))) != "UnionDecl") { reject(s, target, "Expected union pointer"); }
+        let decl = s.analysis.bindings.getOr(target, 0);
+        if (kindOf(t, recordFor(s, pointerBase(ty))) != "UnionDecl" &&
+            (pointerBase(ty) == "" || kindOf(t, childOf(t, decl, "initializer")) != "NewExpr")) {
+            reject(s, target, "Expected local allocation");
+        }
         if (kindOf(t, target) == "Identifier") { s.assigned.erase(s.analysis.bindings.getOr(target, 0)); }
         return false;
     }
     if (kind == "ExprStmt") { inferExpr(s, childOf(t, id, "expression")); return false; }
     if (kind == "DeferStmt") {
         let action = childOf(t, id, "action");
-        if (kindOf(t, action) == "DeleteArrayStmt") { return statement(conditionalScope(s), action, start); }
+        if (kindOf(t, action) == "DeleteArrayStmt" || kindOf(t, action) == "DeleteStmt") { return statement(conditionalScope(s), action, start); }
         if (kindOf(t, action) != "ExprStmt") {
             reject(s, action, "defer requires an expression statement");
             return false;
@@ -244,56 +277,34 @@ import std.strings;
     if (kind == "IfStmt") { return branch(s, id); }
     if (kind == "WhileStmt" || kind == "ForStmt" || kind == "DoWhileStmt" || kind == "DoUntilStmt") {
         let base = s.locals.size();
-        if (kind == "ForStmt") { statement(s, childOf(t, id, "init"), base); }
         let post = kind == "DoWhileStmt" || kind == "DoUntilStmt";
-        if (!post) { condition(s, childOf(t, id, "condition")); }
-        let body = nested(s, s.assigned.clone(), s.inference, s.loops + 1);
-        statement(body, childOf(t, id, "body"), s.locals.size());
+        let test = childOf(t, id, "condition");
+        if (kind == "ForStmt") { statement(s, childOf(t, id, "init"), base); }
+        if (!post) { condition(s, test); }
+        let paths = loopPaths(true);
+        let body = nested(s, s.assigned.clone(), s.inference, paths);
+        let stops = statement(body, childOf(t, id, "body"), s.locals.size());
+        if (!stops) { paths.repeats.push(body.assigned.clone()); }
+        mergePaths(body.assigned, paths.repeats);
         if (kind == "ForStmt") { inferExpr(body, childOf(t, id, "step")); }
-        if (post) { condition(s, childOf(t, id, "condition")); }
+        if (post) { condition(body, test); }
+        let forever = kindOf(t, test) == "BoolLiteral" &&
+            ((astGet(t, test, "value").number != Int64(0)) != (kind == "DoUntilStmt"));
+        if (!forever) {
+            if (!post) { paths.exits.push(s.assigned.clone()); }
+            else if (paths.repeats.size() > 0) { paths.exits.push(body.assigned.clone()); }
+        }
+        mergePaths(s.assigned, paths.exits);
         popLocals(s, base);
-        return post && returnsAlways(t, childOf(t, id, "body"));
+        return paths.exits.size() == 0;
     }
     if (kind == "BreakStmt" || kind == "ContinueStmt") {
-        if (s.loops == 0) { reject(s, id, "Loop control outside loop"); }
+        if (!s.loops.active) { reject(s, id, "Loop control outside loop"); }
+        else if (kind == "BreakStmt") { s.loops.exits.push(s.assigned.clone()); }
+        else { s.loops.repeats.push(s.assigned.clone()); }
         return true;
     }
     reject(s, id, "Unsupported statement: " + kind);
-    return false;
-}
-
-// Break and continue leave a post-tested loop, so they do not satisfy a missing return.
-@private func returnsAlways(t: AstTree, id: Int) -> Bool {
-    if (id == 0) { return false; }
-    let kind = kindOf(t, id);
-    if (kind == "ReturnStmt") { return true; }
-    if (kind == "Block") {
-        let node = astNode(t, id);
-        let stops = false;
-        for (let i = 0; i < node.count; i++) {
-            let item = astAt(t, id, i);
-            if (returnsAlways(t, item.child)) { stops = true; }
-        }
-        return stops;
-    }
-    if (kind == "IfStmt") {
-        let other = childOf(t, id, "elseBranch");
-        return other != 0 && returnsAlways(t, childOf(t, id, "thenBranch")) && returnsAlways(t, other);
-    }
-    if (kind == "DoWhileStmt" || kind == "DoUntilStmt") {
-        return returnsAlways(t, childOf(t, id, "body"));
-    }
-    if (kind == "MatchStmt") {
-        let node = astNode(t, id);
-        let arms = 0;
-        for (let i = 0; i < node.count; i++) {
-            let arm = astAt(t, id, i);
-            if (arm.field != "arms") { continue; }
-            arms++;
-            if (!returnsAlways(t, childOf(t, arm.child, "body"))) { return false; }
-        }
-        return arms > 0;
-    }
     return false;
 }
 
@@ -318,6 +329,50 @@ import std.strings;
     return stops;
 }
 
+// Keep declaration constraints in sync with Stage 0's validateOperator.
+// Type parameters do not contribute to operator arity.
+@private func checkOperator(s: Scope, fn: Int) -> Void {
+    let a = s.analysis;
+    let t = a.tree;
+    let op = declName(t, fn);
+    if (op == "") { return; }
+    for (let i = 0; i < len(op); i++) {
+        if (view("!%&*+-/<=>?@^|~").find(op[i:i + 1]) < 0) { return; }
+    }
+    let reserved = op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" ||
+        op == "%=" || op == "&&" || op == "||" || op == "++" || op == "--" ||
+        op == "&=" || op == "|=" || op == "^=" || op == "<<=" || op == ">>=";
+    let comparison = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
+    let binary = op == "*" || op == "/" || op == "%" || op == "**" || op == "&" ||
+        op == "|" || op == "^" || op == "<<" || op == ">>";
+    let unary = op == "!" || op == "~";
+    let n = 0;
+    let userType = false;
+    let params = parameters(t, fn);
+    for (let i = 0; i < params.size(); i++) {
+        let ty = substitute(s, signatureType(a, params.getOr(i, 0), "type"));
+        if (ty == "Type") { continue; }
+        n++;
+        if (recordFor(s, ty) != 0 || genericRecord(s, familyName(ty)) > 0) { userType = true; }
+    }
+    if (reserved || n < 1 || n > 2 || (n == 1 && (binary || comparison)) || (n == 2 && unary)) {
+        reject(s, fn, "Invalid operator or arity: " + op);
+    } else if (comparison && s.result != "Bool") {
+        reject(s, fn, "Comparison must return Bool: " + op);
+    } else if (!userType && (comparison || binary || unary || op == "+" || op == "-")) {
+        reject(s, fn, "Cannot overload built-in operator: " + op);
+    }
+}
+
+// Runtime defaults are literals in the declaring scope. Metadata functions
+// evaluate dependent defaults in the compile-time interpreter instead.
+@private func literalDefault(s: Scope, id: Int, ty: String) -> Bool {
+    let kind = kindOf(s.analysis.tree, id);
+    return kind == "IntLiteral" || kind == "WideIntLiteral" || kind == "FloatLiteral" ||
+        kind == "BoolLiteral" || kind == "StringLiteral" || kind == "NullLiteral" ||
+        (kind == "MemberExpr" && kindOf(s.analysis.tree, recordFor(s, ty)) == "EnumDecl");
+}
+
 @private func visitFunction(s: Scope, fn: Int) -> Void {
     let a = s.analysis;
     let t = a.tree;
@@ -332,11 +387,15 @@ import std.strings;
         let init = childOf(t, param, "defaultValue");
         if (init != 0) {
             optional = true;
-            let actual = inferExpr(s, init);
+            if (!a.names.metadata.contains(fn) && !hasModifier(t, fn, "comptime") && !literalDefault(s, init, ty)) {
+                reject(s, init, "Expected literal default: " + declName(t, param));
+            }
+            let actual = inferExpected(s, init, ty);
             requireType(s, init, actual, ty, "Default value mismatch");
         } else if (optional) { reject(s, param, "Required parameter after default"); }
         declareLocal(s, 0, param, ty, true);
     }
+    if (s.checking) { checkOperator(s, fn); }
     let body = childOf(t, fn, "body");
     if (body != 0 && !block(s, body, 0) && s.result != "Void") {
         reject(s, fn, "missing return in " + declName(t, fn));
@@ -382,7 +441,7 @@ import std.strings;
     for (let pass = 0; pass <= t.nodes.size() + 1; pass++) {
         let prior = a.types.clone();
         let oldHints = hints.clone();
-        let s = Scope(a, unit, visible, makeSymbols(), makeAssigned(), result, inference, checking, 0, actual, hints);
+        let s = Scope(a, unit, visible, makeSymbols(), makeAssigned(), result, inference, checking, loopPaths(false), actual, hints);
         let owner = a.bindings.getOr(fn, 0);
         if (objectKind(kindOf(t, owner))) { s.locals.push(owner); }
         visitFunction(s, fn);
@@ -420,7 +479,7 @@ import std.strings;
 
 func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Qualifiers) -> Void {
     let t = a.tree;
-    let s = Scope(a, fileOf(t, root), visible, makeSymbols(), makeAssigned(), "", false, true, 0, makeTypeArgs(), makeNodeTypes());
+    let s = Scope(a, fileOf(t, root), visible, makeSymbols(), makeAssigned(), "", false, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
     for (let i = 0; i < a.records.size(); i++) {
         let id = a.records.getOr(i, 0);
         if (fileOf(t, id) != s.unit) { continue; }
@@ -463,21 +522,30 @@ func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Quali
 }
 
 // Only by-value edges contribute to a layout cycle. Pointers break the chain.
-@private func recursiveLayout(s: Scope, id: Int, active: Assigned, done: Assigned) -> Bool {
-    if (id == 0 || done.contains(id)) { return false; }
-    if (!active.add(id)) { return true; }
+// Track applied types separately so Box(Box(Int)) can visit Box(Int).
+@private func recursiveLayout(s: Scope, id: Int, ty: String, active: TypeArgs, done: TypeArgs) -> Bool {
+    if (id == 0 || done.contains(ty)) { return false; }
     let t = s.analysis.tree;
-    let layout = recordLayout(s.analysis, id);
+    if (active.contains(ty)) { return true; }
+    // Growing applications such as A(T) --> A(A(T)) never repeat a
+    // concrete type. Respect nativeLayout's recursion limit in that case.
+    if (active.size() > 64 || len(ty) > 65536) {
+        reject(s, id, "Record layout too complex");
+        return false;
+    }
+    active.put(ty, ty);
+    let layout = layoutForType(s, id, ty);
     let node = astNode(t, layout.body);
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, layout.body, i);
-        let ty = recordField(t, layout, item.child);
-        while (arrayElement(ty) != "") { ty = arrayElement(ty); }
-        let next = recordFor(s, ty);
-        if (next != 0 && fileOf(t, next) == s.unit && recursiveLayout(s, next, active, done)) { return true; }
+        let member = recordField(t, layout, item.child);
+        while (arrayElement(member) != "") { member = arrayElement(member); }
+        let next = recordFor(s, member);
+        if (familyName(member) != "") { next = genericRecord(s, familyName(member)); }
+        if (next > 0 && fileOf(t, next) == s.unit && recursiveLayout(s, next, member, active, done)) { return true; }
     }
-    active.erase(id);
-    done.add(id);
+    active.erase(ty);
+    done.put(ty, ty);
     return false;
 }
 
@@ -496,7 +564,7 @@ func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Quali
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, body, i);
         let field = item.child;
-        if (kindOf(t, field) != "VarDecl" || childOf(t, field, "initializer") != 0) {
+        if (kindOf(t, field) != "VarDecl" || (kindOf(t, id) == "UnionDecl" && childOf(t, field, "initializer") != 0)) {
             reject(s, field, "Unsupported record member");
             return;
         }
@@ -514,6 +582,11 @@ func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Quali
             reject(s, field, "Unknown type: " + ty);
             return;
         }
+        let init = childOf(t, field, "initializer");
+        if (init != 0 && knownType(s, ty)) {
+            if (!literalDefault(s, init, ty)) { reject(s, init, "Expected literal default: " + name); }
+            requireType(s, init, inferExpected(s, init, ty), ty, "Field initializer mismatch");
+        }
         if (kindOf(t, id) == "UnionDecl") { checkStorage(s, field, ty, makeAssigned()); }
         if (!s.analysis.layouts.contains(id)) { s.analysis.types.put(field, ty); }
     }
@@ -526,7 +599,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
     let inference = inherited;
     let globals = makeSymbols();
     let ready = makeAssigned();
-    let moduleScope = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
+    let moduleScope = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
         if (kindOf(t, item.child) == "FunctionDecl") {
@@ -536,7 +609,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
             }
         }
     }
-    let done = makeAssigned();
+    let done = makeTypeArgs();
     linkObjects(moduleScope);
     if (a.issues.size() != 0) { return; }
     // Check file-level data before any function uses it.
@@ -544,17 +617,23 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
         let item = astAt(t, root, i);
         let id = item.child;
         let kind = kindOf(t, id);
-        let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
+        let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
         if (objectKind(kind)) { validateObject(s, id); }
         if (kind == "ImportDecl" && textOf(t, id, "path") == "inference") { inference = true; }
         if (kind == "VarDecl" || kind == "ConstDecl") {
             local(s, id, 0);
             let init = childOf(t, id, "initializer");
-            if (kind == "VarDecl" && a.issues.size() == 0) {
+            if (init != 0 && a.issues.size() == 0 && (kind == "VarDecl" || metadataType(s, a.types.getOr(id, ""), makeAssigned()))) {
                 let value = evaluateConstant(s, init);
                 if (value.kind != a.types.getOr(id, "")) { reject(s, id, "Compile-time initializer mismatch"); }
                 a.meta.folded.put(id, value);
             }
+        }
+        // Diagnose script expressions in source order before the later
+        // unsupported-declaration check. They are not constant initializers.
+        if (kind == "ReturnStmt" || kind == "ExprStmt") {
+            let script = Scope(a, s.unit, visible, globals, ready, "Int", inference, true, loopPaths(false), s.arguments, s.hints);
+            statement(script, id, 0);
         }
         if (kind == "EnumDecl") { checkEnum(s, id); }
         if (kind == "UnionDecl") {
@@ -565,11 +644,16 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
         if (kind == "StructDecl" || kind == "RecordSpecialization") {
             resolveAnnotations(s, id);
             checkRecord(s, id);
-            if (recursiveLayout(s, id, makeAssigned(), done)) { report(a, id, "Recursive value field in " + declName(t, id)); }
+            // Records containing descriptors are evaluated in RuleEval and
+            // have no runtime storage, even if the final result is scalar.
+            if (kind == "StructDecl" && metadataType(s, declName(t, id), makeAssigned())) {
+                a.names.metadata.add(id);
+            }
+            if (recursiveLayout(s, id, declName(t, id), makeTypeArgs(), done)) { report(a, id, "Recursive value field in " + declName(t, id)); }
         }
         if (a.issues.size() > 0) { return; }
     }
-    let signatureScope = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
+    let signatureScope = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
         if (kindOf(t, item.child) == "FunctionDecl") {

@@ -61,6 +61,8 @@ if(INFERENCE_ONLY)
 endif()
 
 if(RECORD_ONLY)
+    compare("struct Box(T:Type){let value:T;} struct B(T:Type){let value:Box(Box(Box(Int)));} struct Root{let member:Box(B(Int));}" ok)
+    compare("struct Link(T:Type){let next:Link(T);} specialize Bad=Link(Int);" "Recursive value field")
     set(box "struct Box(T: Type) {let value:T;}")
     set(named "${box} specialize I=Box(Int);")
     # Anonymous applications infer arguments independently of the destination.

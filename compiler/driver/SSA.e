@@ -109,7 +109,9 @@ import std.strings;
 func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOptions, base: SourceFile) -> Int {
     let a = analysis(astTree());
     let files = makeSourceFiles();
-    if (analyzeProject(grammar, bindings, path, a, files, base) != 0) { return 1; }
+    let style = "";
+    if (options.command == "--run") { style = "plain"; }
+    if (analyzeProject(grammar, bindings, path, a, files, base, style) != 0) { return 1; }
     if (options.command == "--typed-ir") { return dumpTypedIR(a, files, path); }
     let objects = hasObjects(a);
     if (!objects && options.command != "--ssa" && a.meta.folded.size() > 0) { a = executableAnalysis(a); }
