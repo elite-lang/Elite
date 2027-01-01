@@ -1,14 +1,22 @@
+import std.bytes;
+
 @private func elite_arg_count() -> Int;
 @private func elite_arg(index: Int) -> String;
 @private func elite_get_env(name: String, found: *Int) -> String;
 @private func elite_command_create(program: String) -> *Void;
 @private func elite_command_arg(handle: *Void, arg: String) -> Int;
 @private func elite_command_run(handle: *Void, status: *Int) -> Int;
+@private func elite_command_capture(handle: *Void, status: *Int) -> Int;
+@private func elite_command_stdout(handle: *Void) -> *const UInt8;
+@private func elite_command_stdout_size(handle: *Void) -> Int;
+@private func elite_command_stderr(handle: *Void) -> *const UInt8;
+@private func elite_command_stderr_size(handle: *Void) -> Int;
 @private func elite_command_release(handle: *Void) -> Void;
 
 struct Argument { let ok: Bool; let text: String; }
 struct EnvValue { let ok: Bool; let value: String; }
 struct ProcessStatus { let ok: Bool; let code: Int; let status: Int; }
+struct CaptureResult { let ok: Bool; let code: Int; let status: Int; let stdout: Bytes; let stderr: Bytes; }
 
 // Zero-based user arguments, excluding the executable and compiler options.
 func argCount() -> Int { return elite_arg_count(); }
@@ -45,6 +53,30 @@ func run(c: Command) -> ProcessStatus {
 func run(program: String) -> ProcessStatus {
     let c = command(program);
     return run(c);
+}
+
+@private func copyCaptured(data: *const UInt8, n: Int) -> Bytes {
+    let out = bytes();
+    if (n <= 0) { return out; }
+    for (let i = 0; i < n; i++) {
+        if (!out.append(Int(data[i]))) { return bytes(); }
+    }
+    return out;
+}
+
+// Capture stdout and stderr. run() still inherits the parent streams.
+func capture(c: Command) -> CaptureResult {
+    let status = 0;
+    let code = elite_command_capture(c.state.handle, &status);
+    if (code != 0) { return CaptureResult(false, code, status, bytes(), bytes()); }
+    let out = copyCaptured(elite_command_stdout(c.state.handle), elite_command_stdout_size(c.state.handle));
+    let err = copyCaptured(elite_command_stderr(c.state.handle), elite_command_stderr_size(c.state.handle));
+    return CaptureResult(true, 0, status, out, err);
+}
+
+func capture(program: String) -> CaptureResult {
+    let c = command(program);
+    return capture(c);
 }
 
 lifecycle @shareCommand = onBindingCopied(exclusive, 0);

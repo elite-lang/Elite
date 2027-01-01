@@ -1,4 +1,5 @@
 import std.process;
+import std.bytes;
 import std.io;
 
 func main() -> Int {
@@ -24,6 +25,17 @@ func main() -> Int {
     if (!addArg(mismatch, "42") || !addArg(mismatch, "-eq") || !addArg(mismatch, "0")) { return 18; }
     let extra = run(mismatch);
     if (!extra.ok || extra.status == 0) { return 19; }
+
+    let spoken = command("/bin/sh");
+    if (!addArg(spoken, "-c") || !addArg(spoken, "printf out; printf err >&2; exit 7")) { return 20; }
+    let captured = capture(spoken);
+    let outBytes = captured.stdout;
+    let errBytes = captured.stderr;
+    if (!captured.ok || captured.status != 7 || outBytes.size() != 3 || errBytes.size() != 3) { return 21; }
+    if (outBytes.get(0) != 111 || outBytes.get(1) != 117 || outBytes.get(2) != 116) { return 22; }
+    if (errBytes.get(0) != 101 || errBytes.get(1) != 114 || errBytes.get(2) != 114) { return 23; }
+    let missingCapture = capture("/no/such/elite-stdlib-program");
+    if (missingCapture.ok || missingCapture.code == 0) { return 24; }
 
     if (argument(-1).ok || argument(argCount()).ok) { return 1; }
     if (argCount() == 0) { return 42; }

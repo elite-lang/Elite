@@ -35,5 +35,17 @@ func main() -> Int {
     let empty = listDirectory(src);
     if (!empty.ok || empty.count != 0 || snapshot.entryName(2) != "z.test.e") { return 14; }
     if (!removePath(src).ok || removePath(src).ok || fileInfo(file).ok || fileSize(file).ok) { return 15; }
+    if (exists("tree")) {
+        if (!removeTree("tree").ok) { return 21; }
+    }
+    let tree = joinPath("tree", "sub");
+    if (!createDirectories(tree).ok || !writeFile(joinPath(tree, "a"), "x")) { return 22; }
+    if (!removeTree("tree").ok || exists("tree") || removeTree("tree").ok) { return 23; }
+    let hostTemp = tempDir();
+    if (!hostTemp.ok || hostTemp.path == "") { return 24; }
+    let scratch = createTempDirectory("elite-fs-");
+    if (!scratch.ok || !isDirectory(scratch.path)) { return 25; }
+    if (!writeFile(joinPath(scratch.path, "m"), "t") || !removeTree(scratch.path).ok || exists(scratch.path)) { return 26; }
+    if (createTempDirectory("a/b").ok) { return 27; }
     return 42;
 }

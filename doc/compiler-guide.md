@@ -159,17 +159,17 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 | `std.math` | Integer and Float min, max, clamp and absolute value, integer GCD, Float parse and round-trip formatting |
 | `std.strings` | Borrowed StringView, reusable StringBuilder, ASCII classification, search, split, join, replace, escape, and integer conversion |
 | `std.utf8` | UTF-8 validity, code-point count, and decoding from a byte offset |
-| `std.bytes` | Shared `Bytes` buffers that store NUL and 255, with indexed access, append, copy and clone |
+| `std.bytes` | Shared `Bytes` buffers that store NUL and 255, with indexed access, append, copy, clone, String conversion and hex encode/decode |
 | `std.vector` | Growable IntVector with indexed updates, insertion, removal and sorting |
 | `std.map` | StringMap with String keys and Int values, linear lookup |
-| `std.fs` | Path operations, canonical root checks, file metadata, sorted one-level and recursive directory snapshots, and file operations |
+| `std.fs` | Path operations, canonical root checks, file metadata, sorted one-level and recursive directory snapshots, file operations, recursive delete and temporary directories |
 | `std.io` | Console output, stderr, whole files, lines, text chunks, raw bytes, seek/tell and host error codes |
 | `std.records` | Generic ValueResult and ValuePair records with constructor inference |
 | `std.bitset` | Fixed-width bit sets with membership, population count, union and intersection |
 | `std.hash` | Hash and equality functions for Int, Bool and String keys |
 | `std.memory` | ArenaId and generation checks for typed arenas |
 | `std.errors` | Error codes and messages with immutable context via `withContext` |
-| `std.process` | User arguments, environment lookup, and argv-style process spawn with exit status |
+| `std.process` | User arguments, environment lookup, argv-style process spawn, and captured stdout/stderr |
 | `std.time` | Unix timestamps in seconds and milliseconds, plus a monotonic millisecond clock |
 
 Run `build/bin/elite --run examples/stdlib/sources.e -- library/std/modules` to forward arguments after the separator. Native executables built with `--build` accept arguments directly through the Linux linker wrapper for main. Both omit the executable name. Check `.ok` to distinguish an empty argument from an invalid index. Standalone JIT hosts default to zero arguments.

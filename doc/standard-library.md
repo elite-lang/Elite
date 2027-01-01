@@ -95,6 +95,8 @@ func main() -> Int {
 - `get(i)` 返回 0 至 255，越界返回 -1。`set(i, byte)` 要求下标有效且字节在 0 至 255。
 - `append(byte)` 允许 0。`append(other)` 追加另一段字节。失败返回 false。
 - `copy()` 复制全部内容。`copy(start, end)` 与 `slice(start, end)` 复制左闭右开区间，非法区间得到空缓冲区。切片是独立副本，不借用可变存储。
+- `fromString(text)` 按字节复制字符串。`toString(b)` 在缓冲区不含 NUL 时得到 TextBytes；含 NUL 时 `ok` 为 false。
+- `toHex(b)` 输出小写十六进制。`parseHexBytes(text)` 要求偶数个十六进制数字，成功时 `value` 为 Bytes。奇数长度或非法字符时 `error` 为 2，并给出字节 `position`。
 - 文件读写见 `std.io` 的 `readBytes`、`writeBytes`、`readFileBytes` 和 `writeFileBytes`。不要把可能含 NUL 的数据放进 String。
 
 ## 文件系统
@@ -112,6 +114,8 @@ func main() -> Int {
 | `listDirectory(path)` | 只列一层，按文件名字节序排序。检查 ok 后用 size() 和 entryName(i) 读取，越界返回空串。快照包含链接与目录，创建后不随磁盘变化 |
 | `walkDirectory(path)` | 递归列出相对路径，按字节序排序。不跟随目录符号链接。一层快照仍用 listDirectory |
 | `createDirectories(path)`、`removePath(path)` | 递归创建目录，已有目录也成功。删除仅作用于单个文件、链接或空目录，目标不存在时失败 |
+| `removeTree(path)` | 递归删除文件、链接或目录。目标不存在或路径为空时失败。删除符号链接时去掉链接本身 |
+| `tempDir()`、`createTempDirectory(prefix)` | 返回宿主临时目录，或在其中创建唯一目录。空前缀使用 `elite-`。前缀不能包含路径分隔符 |
 | `copyFile(source, target)`、`renamePath(source, target)` | 复制不会覆盖已有目标。重命名遵循宿主规则，在部分平台会替换目标 |
 
 文件操作的结果记录提供 `.ok` 与 `.code`。成功时 code 为 0，失败时为宿主错误码，不应假定不同平台的错误码一致。目录快照共享所有权并自动释放。路径使用通用分隔符 `/`。根目录检查只反映查询时的文件系统状态，不能防止检查后符号链接被替换。
@@ -237,7 +241,9 @@ func main() -> Int {
 
 `getEnv(name)` 返回 EnvValue。缺失的名字 `ok` 为 false；已设置的空值 `ok` 为 true 且 `value` 为空串。
 
-`run(program)` 按 PATH 查找并启动进程，等待结束后返回 ProcessStatus。`command(program)` 创建参数列表，`addArg` 追加 argv 项，再 `run(command)`。不经过 shell，参数按原样传递。成功启动并等到退出时 `ok` 为 true，`status` 为退出码；被信号终止时 `status` 为 128 加信号编号。启动失败时 `ok` 为 false，`code` 为宿主错误码。子进程继承标准输入、输出和错误。Command 赋值共享状态。
+`run(program)` 按 PATH 查找并启动进程，等待结束后返回 ProcessStatus。`command(program)` 创建参数列表，`addArg` 追加 argv 项，再 `run(command)`。不经过 shell，参数按原样传递。成功启动并等到退出时 `ok` 为 true，`status` 为退出码；被信号终止时 `status` 为 128 加信号编号。启动失败时 `ok` 为 false，`code` 为宿主错误码。`run` 让子进程继承标准输入、输出和错误。Command 赋值共享状态。
+
+`capture(command)` 或 `capture(program)` 同样等待子进程结束，并把标准输出和标准错误读入 CaptureResult 的 `stdout` 与 `stderr`（均为 `Bytes`，可含 NUL）。成功启动时 `ok` 为 true，即使退出码非零。启动或读取失败时 `ok` 为 false。标准输入仍继承父进程。
 
 `eprint(text)` 和 `eprintln(text)` 写入并刷新标准错误流，后者追加换行。两者返回 Bool。
 

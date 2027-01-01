@@ -7,6 +7,8 @@
 @private func elite_fs_walk(path: String, count: *Int, code: *Int) -> *Void;
 @private func elite_fs_entry(handle: *Void, index: Int) -> String;
 @private func elite_fs_release(handle: *Void) -> Void;
+@private func elite_fs_temp_dir(code: *Int) -> String;
+@private func elite_fs_temp_create(prefix: String, code: *Int) -> String;
 
 struct PathResult { let ok: Bool; let code: Int; let path: String; }
 struct FileSize { let ok: Bool; let code: Int; let bytes: Int64; }
@@ -57,6 +59,22 @@ func createDirectories(path: String) -> FsStatus { return change(0, path, ""); }
 func removePath(path: String) -> FsStatus { return change(1, path, ""); }
 func renamePath(source: String, target: String) -> FsStatus { return change(2, source, target); }
 func copyFile(source: String, target: String) -> FsStatus { return change(3, source, target); }
+// Recursively delete a file, link or directory. Missing paths fail.
+func removeTree(path: String) -> FsStatus { return change(4, path, ""); }
+
+func tempDir() -> PathResult {
+    let code = 0;
+    let path = elite_fs_temp_dir(&code);
+    return PathResult(code == 0, code, path);
+}
+
+// Create a unique directory under the host temporary directory.
+// An empty prefix uses "elite-". Prefixes must not contain path separators.
+func createTempDirectory(prefix: String) -> PathResult {
+    let code = 0;
+    let path = elite_fs_temp_create(prefix, &code);
+    return PathResult(code == 0, code, path);
+}
 
 // An immutable snapshot. No open directory iterator escapes the call.
 struct DirectoryState { let refs: Int; let handle: const *Void; }

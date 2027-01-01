@@ -1,6 +1,10 @@
+import std.strings;
+
 // Shared growable storage for raw bytes, including NUL.
 struct BytesState { let refs: Int; let used: Int; let data: [UInt8;]; }
 struct Bytes { let state: const *BytesState; }
+struct TextBytes { let ok: Bool; let text: String; }
+struct HexBytes { let ok: Bool; let value: Bytes; let error: Int; let position: Int; }
 
 func bytes() -> Bytes {
     return Bytes(new BytesState(1, 0, new UInt8[32]));
@@ -97,3 +101,54 @@ func copy(b: Bytes, start: Int, end: Int) -> Bytes {
 func slice(b: Bytes, start: Int, end: Int) -> Bytes { return copy(b, start, end); }
 
 func clone(b: Bytes) -> Bytes { return copy(b); }
+
+func fromString(text: String) -> Bytes {
+    let v = view(text);
+    let out = bytes();
+    if (!out.reserve(v.length)) { return out; }
+    for (let i = 0; i < v.length; i++) {
+        if (!out.append(byteAt(v, i))) { return bytes(); }
+    }
+    return out;
+}
+
+// Succeeds only when the buffer contains no NUL.
+func toString(b: Bytes) -> TextBytes {
+    let builder = stringBuilder();
+    for (let i = 0; i < size(b); i++) {
+        let byte = get(b, i);
+        if (byte == 0 || !builder.appendByte(byte)) { return TextBytes(false, ""); }
+    }
+    return TextBytes(true, builder.toString());
+}
+
+@private func hexChar(n: Int) -> Int {
+    if (n < 10) { return 48 + n; }
+    return 87 + n;
+}
+
+func toHex(b: Bytes) -> String {
+    let builder = stringBuilder();
+    for (let i = 0; i < size(b); i++) {
+        let byte = get(b, i);
+        if (!builder.appendByte(hexChar(byte / 16)) || !builder.appendByte(hexChar(byte % 16))) { return ""; }
+    }
+    return builder.toString();
+}
+
+// Decode an even-length hex string. error 2 is invalid input, 3 is overflow.
+func parseHexBytes(text: String) -> HexBytes {
+    let v = view(text);
+    if (v.length % 2 != 0) { return HexBytes(false, bytes(), 2, v.length); }
+    let out = bytes();
+    let i = 0;
+    while (i < v.length) {
+        let hi = hexDigit(byteAt(v, i));
+        if (hi < 0) { return HexBytes(false, bytes(), 2, i); }
+        let lo = hexDigit(byteAt(v, i + 1));
+        if (lo < 0) { return HexBytes(false, bytes(), 2, i + 1); }
+        if (!out.append(hi * 16 + lo)) { return HexBytes(false, bytes(), 3, i); }
+        i += 2;
+    }
+    return HexBytes(true, out, 0, v.length);
+}
