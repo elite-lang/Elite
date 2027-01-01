@@ -10,6 +10,7 @@ func LLVMFunctionType(result: *Void, args: **Void, count: Int, variadic: Int) ->
 func LLVMAddFunction(m: *Void, name: String, ty: *Void) -> *Void;
 func LLVMAppendBasicBlockInContext(ctx: *Void, fn: *Void, name: String) -> *Void;
 func LLVMPositionBuilderAtEnd(b: *Void, block: *Void) -> Void;
+func LLVMConstNull(ty: *Void) -> *Void;
 func LLVMConstInt(ty: *Void, value: Int64, extend: Int) -> *Void;
 func LLVMGetParam(fn: *Void, index: Int) -> *Void;
 func LLVMBuildICmp(b: *Void, predicate: Int, left: *Void, right: *Void, name: String) -> *Void;
