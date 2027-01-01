@@ -115,7 +115,19 @@ if(ELITE_BUILD_CODEGEN)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
         find_program(ELITE_LLC NAMES llc-23 llc HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH)
         if(ELITE_LLC)
-            target_compile_definitions(elite_cli PRIVATE
+            set_target_properties(Elite EliteCodeGen PROPERTIES POSITION_INDEPENDENT_CODE ON)
+            add_library(EliteCompiler SHARED src/CodeGen/CompileSource.cpp)
+            # Record the absolute compiler path only in programs that use its API.
+            set_target_properties(EliteCompiler PROPERTIES NO_SONAME ON)
+            target_include_directories(EliteCompiler PRIVATE runtime/src)
+            target_link_libraries(EliteCompiler PRIVATE EliteCodeGen runtime)
+            set(compiler_map "${CMAKE_CURRENT_SOURCE_DIR}/src/CodeGen/compiler.map")
+            target_link_options(EliteCompiler PRIVATE "LINKER:--version-script=${compiler_map}")
+            set_property(TARGET EliteCompiler APPEND PROPERTY LINK_DEPENDS "${compiler_map}")
+            add_dependencies(EliteJIT EliteCompiler)
+            target_compile_definitions(elite_cli PRIVATE ELITE_LLC)
+            target_compile_definitions(runtime PRIVATE
+                ELITE_COMPILER="$<TARGET_FILE:EliteCompiler>"
                 ELITE_LLVM_LIBDIR="${LLVM_LIBRARY_DIRS}"
                 ELITE_LLC="${ELITE_LLC}" ELITE_CXX="${CMAKE_CXX_COMPILER}"
                 ELITE_RUNTIME="$<TARGET_FILE:runtime>")

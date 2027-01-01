@@ -1,0 +1,4 @@
+{
+    global: elite_compile_project;
+    local: *;
+};

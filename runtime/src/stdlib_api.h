@@ -6,6 +6,14 @@
 extern "C" {
 int64_t elite_arena_epoch() noexcept;
 void elite_set_args(int32_t, char**) noexcept;
+using EliteEmit = int32_t (*)(void*, const char*);
+using EliteRead = int32_t (*)(const char*, void*, EliteEmit);
+using EliteFiles = int32_t (*)(const char*, const char*, void*, EliteEmit);
+using EliteLocate = const char* (*)(const char*, const char*, const char*, const char*);
+using EliteVisit = int32_t (*)(void*, const char*, int32_t);
+const char* elite_compile_project(const char*, const char*, EliteRead, EliteFiles, EliteLocate,
+                                  void*, EliteVisit) noexcept;
+int32_t elite_build_executable(const char*, const char*) noexcept;
 int32_t elite_arg_count() noexcept;
 const char* elite_arg(int32_t) noexcept;
 int32_t elite_write_error(const char*, int32_t) noexcept;

@@ -3,6 +3,7 @@
 #include "Translater/SourcePackages.h"
 #ifdef ELITE_HAS_JIT
 #include "Elite/CodeGen/CodeGen.h"
+#include "CodeGen/Entry.h"
 #include "Elite/JIT/JIT.h"
 #include "stdlib_api.h"
 #endif
@@ -15,63 +16,8 @@
 #else
 #include <unistd.h>
 #endif
-#ifdef ELITE_LLC
-#include <cstdlib>
-#include <llvm/Support/Program.h>
-#endif
-
 using namespace Elite;
 namespace fs = std::filesystem;
-
-#ifdef ELITE_LLC
-static void runTool(llvm::ArrayRef<llvm::StringRef> args) {
-    std::string error;
-    // A relocatable LLVM installation may be outside the system loader's path.
-    std::optional<llvm::ArrayRef<llvm::StringRef>> env;
-    std::vector<llvm::StringRef> entries;
-    std::string searchPath = "LD_LIBRARY_PATH=" ELITE_LLVM_LIBDIR;
-    if (args.front() == ELITE_LLC) {
-        for (char** item = environ; *item; ++item) {
-            llvm::StringRef value(*item);
-            if (value.consume_front("LD_LIBRARY_PATH=")) {
-                if (!value.empty()) searchPath += ":" + value.str();
-            } else {
-                entries.emplace_back(*item);
-            }
-        }
-        entries.emplace_back(searchPath);
-        env = entries;
-    }
-    int status = llvm::sys::ExecuteAndWait(args.front(), args, env, {}, 0, 0, &error);
-    if (status != 0)
-        throw std::runtime_error(args.front().str() + " failed (" + std::to_string(status) + ") " + error);
-}
-
-static void buildExecutable(const std::string& ir, const fs::path& output) {
-    // Stage on the destination filesystem so a failed build preserves the old executable.
-    auto pattern = (output.parent_path() / ".elite-XXXXXX").string();
-    if (!mkdtemp(pattern.data()))
-        throw std::system_error(errno, std::generic_category(), "Cannot stage executable");
-    struct TempDirectory {
-        fs::path path;
-        ~TempDirectory() {
-            std::error_code ignored;
-            fs::remove_all(path, ignored);
-        }
-    } temp{pattern};
-    const auto source = (temp.path / "program.ll").string();
-    const auto object = (temp.path / "program.o").string();
-    const auto binary = (temp.path / "program").string();
-    std::ofstream file;
-    file.exceptions(std::ios::failbit | std::ios::badbit);
-    file.open(source);
-    file << ir;
-    file.close();
-    runTool({ELITE_LLC, "-filetype=obj", "-relocation-model=pic", source, "-o", object});
-    runTool({ELITE_CXX, object, "-Wl,--wrap=main", ELITE_RUNTIME, "-o", binary});
-    fs::rename(binary, output);
-}
-#endif
 
 static bool terminalDiagnostics() {
 #ifdef _WIN32
@@ -207,39 +153,13 @@ int main(int argc, char* argv[]) {
             return 0;
         }
 #ifdef ELITE_HAS_JIT
-        // Only files selected by the caller can provide the program entry.
-        const bool directory = fs::is_directory(entry);
-        const auto project = Translater::importRoot(entry);
-        const IR::Module* first = nullptr;
-        const IR::Module* root = nullptr;
-        for (const auto& [name, module] : modules) {
-            auto unit = project / name;
-            if ((directory ? unit.parent_path() : unit) != entry) continue;
-            if (!first) first = module;
-            for (auto* decl : module->members) {
-                auto* fn = dynamic_cast<const IR::FunctionDecl*>(decl);
-                if (fn && fn->body && fn->function.name == "main") {
-                    if (root) throw std::invalid_argument("Multiple main functions in entry directory");
-                    if (build) {
-                        auto result = dynamic_cast<const IR::IntegerType*>(&fn->function.signature.result);
-                        if (!fn->parameters.empty() || !result || !result->isSigned || result->bits != 32)
-                            throw std::invalid_argument("Expected func main() -> Int");
-                    }
-                    root = module;
-                    break;
-                }
-            }
-        }
-        if (!root && !build && mode != "--run") root = first;
-        if (!root) throw std::invalid_argument("Missing main function");
+        auto [root, dependencies] = CodeGen::selectProgram(entry, modules, build || mode == "--run", build,
+                                                           Translater::importRoot(entry));
         if (mode == "--emit-c-header") {
-            if (directory) throw std::invalid_argument("Select a single .e file for C header export");
+            if (fs::is_directory(entry)) throw std::invalid_argument("Select a single .e file for C header export");
             std::cout << CodeGen::emitCHeader(*root);
             return 0;
         }
-        std::vector<const IR::Module*> dependencies;
-        for (const auto& [name, module] : modules)
-            if (module != root) dependencies.push_back(module);
         if (mode == "--emit-llvm") {
             std::cout << CodeGen::emitIR(*root, dependencies);
             return 0;
@@ -250,8 +170,7 @@ int main(int argc, char* argv[]) {
             if (destination.extension() == ".e" || (fs::exists(destination) &&
                 (!fs::is_regular_file(destination) || fs::equivalent(entry, destination))))
                 throw std::invalid_argument("Invalid executable output path");
-            buildExecutable(CodeGen::emitIR(*root, dependencies), destination);
-            return 0;
+            return elite_build_executable(CodeGen::emitIR(*root, dependencies).c_str(), destination.c_str());
         }
 #endif
         const auto library = load ? fs::canonical(argv[3]).string() : std::string{};
