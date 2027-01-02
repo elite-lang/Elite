@@ -191,3 +191,11 @@ execute_process(COMMAND "${work}/threads" RESULT_VARIABLE status TIMEOUT 10)
 if(NOT status STREQUAL "42")
     message(FATAL_ERROR "Thread example returned ${status}")
 endif()
+
+execute_process(COMMAND "${ELITE}" --build
+    "${CMAKE_CURRENT_LIST_DIR}/../examples/stdlib/sync.e" -o "${work}/sync"
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${work}/sync" RESULT_VARIABLE status TIMEOUT 10)
+if(NOT status STREQUAL "42")
+    message(FATAL_ERROR "Sync example returned ${status}")
+endif()
