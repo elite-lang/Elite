@@ -100,3 +100,32 @@ func sumRow(row: Row) -> Int { return via(read, row); }" bounded "${bounded}")
 check(vectorForward "" "${bounded}")
 string(REPLACE "via(read, row)" "via(invalidate, row)" forbidden "${bounded}")
 check(vectorForwardInvalid "via: cannot prove callback membership" "${forbidden}")
+
+# Resolve nested offsets relative to the original slice, not the inner view.
+check(nestedAdjacent "" "${copy} func go(v: Slice(Int)) -> Int {
+    return copy(1, v[0:8][0:4], v[2:10][2:6]);
+}")
+check(nestedOverlap "overlapping slices" "${copy} func go(v: Slice(Int)) -> Int {
+    return copy(1, v[0:8][3:6], v[2:10][0:3]);
+}")
+check(localSplit "" "${copy} func go(v: Slice(Int)) -> Int {
+    let split = 2 + 2;
+    return copy(1, v[0:split], v[4:8]);
+}")
+check(updatedSplit "overlapping slices" "${copy} func go(v: Slice(Int)) -> Int {
+    let split = 4;
+    split = 5;
+    return copy(1, v[0:split], v[4:8]);
+}")
+check(joinSplit "cannot prove disjoint" "${copy} func go(v: Slice(Int), wide: Bool) -> Int {
+    let split = 4;
+    if (wide) { split = 5; }
+    return copy(1, v[0:split], v[4:8]);
+}")
+check(borrowedSplit "cannot prove disjoint" "${copy}
+func overwrite(p: *Int) -> Int { *p = 6; return 0; }
+func go(v: Slice(Int)) -> Int {
+    let split = 4;
+    overwrite(&split);
+    return copy(1, v[0:split], v[4:8]);
+}")

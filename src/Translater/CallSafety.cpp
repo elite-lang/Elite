@@ -1,4 +1,5 @@
 #include "FunctionDomain.h"
+#include "SafetyQueries.h"
 #include "Diagnostic.h"
 #include "IR/Extension.h"
 #include "IR/Traversal.h"
@@ -36,7 +37,16 @@ Verdict disjoint(const Region& a, const Region& b) {
         if (r.first.constant && r.last.constant && *r.first.constant > *r.last.constant)
             return Verdict::Unknown;
     if (le(a.last, a.first) || le(b.last, b.first)) return Verdict::Proven;
-    if (!a.root || a.root != b.root) return Verdict::Unknown;
+    if (!a.root || !b.root || a.storage != b.storage) return Verdict::Unknown;
+    if (a.root != b.root)
+        return a.storage == Storage::Direct ? Verdict::Proven : Verdict::Unknown;
+    if (a.fields != b.fields) {
+        // A record and its field can overlap. Only different siblings
+        // within an inline record have independent storage.
+        if (a.storage != Storage::Direct) return Verdict::Unknown;
+        auto [left, right] = std::ranges::mismatch(a.fields, b.fields);
+        return left != a.fields.end() && right != b.fields.end() ? Verdict::Proven : Verdict::Unknown;
+    }
     if (le(a.last, b.first) || le(b.last, a.first)) return Verdict::Proven;
     if (a.first.constant && a.last.constant && b.first.constant && b.last.constant)
         return Verdict::Conflict;
@@ -51,23 +61,10 @@ Binding immutableParameter(const ValueExpr* expr) {
     auto param = load ? dynamic_cast<const ParameterRefExpr*>(&load->place) : nullptr;
     return param && !param->variable.writable ? &param->variable : nullptr;
 }
-Bound endpoint(const ValueExpr* expr) {
-    if (auto c = dynamic_cast<const IntegerConstant*>(expr); c && c->value >= 0)
-        return {static_cast<uint64_t>(c->value)};
-    if (auto c = dynamic_cast<const UnsignedConstant*>(expr)) return {c->value};
-    return {std::nullopt, immutableParameter(expr)};
-}
 }
 
 Verdict disjoint(const ValueExpr& a, const ValueExpr& b) {
-    auto x = dynamic_cast<const SliceExpr*>(&a);
-    auto y = dynamic_cast<const SliceExpr*>(&b);
-    if (!x || !y || &x->object.type != &y->object.type) return Verdict::Unknown;
-    auto region = [](const SliceExpr& s) {
-        return Region{immutableParameter(&s.object),
-                      s.lower ? endpoint(s.lower) : Bound{0}, endpoint(s.upper)};
-    };
-    return disjoint(region(*x), region(*y));
+    return Regions{}.alias(a, b);
 }
 
 namespace {
@@ -480,62 +477,66 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
         for (auto& [slot, allowed] : slots)
             members.push_back({Contract::Member, {{fn}}, allowed, slot});
     auto facts = nested ? analyzeImpl(modules, 4096, members) : Results{};
-    for (auto m : modules) for (auto d : m->members) {
-        auto fn = dynamic_cast<const FunctionDecl*>(d);
-        if (!fn) continue;
-        if (nested) {
-            try { rules.verify(*fn, facts); }
-            catch (const std::invalid_argument& error) { throw LocatedError(*fn, error.what()); }
-        }
-        if (!fn->body || (required.empty() && domains.empty())) continue;
-        Guards guards;
-        visitGuarded(*fn->body, guards, [&](const IRNode& node) {
-            if (auto ref = dynamic_cast<const FunctionRefExpr*>(&node); ref && restricted(&ref->function))
-                throw LocatedError(node, "Cannot erase call precondition through a function reference");
-            auto call = dynamic_cast<const DirectCallExpr*>(&node);
-            if (!call || !restricted(&call->function)) return;
-            if (auto slots = domains.find(&call->function); slots != domains.end()) {
-                for (auto& [slot, allowed] : slots->second) {
-                    auto arg = call->arguments.at(slot);
-                    if (auto ref = dynamic_cast<const FunctionRefExpr*>(arg)) {
-                        if (allowed.finite.contains(&ref->function) != allowed.inverted) continue;
-                    } else if (auto bound = dynamic_cast<const BoundGenericExpr*>(arg)) {
-                        auto tag = dynamic_cast<const TypeValueExpr*>(&bound->descriptor);
-                        if (tag && allowed.bound.contains({&bound->function, &tag->represented}) != allowed.inverted)
-                            continue;
-                    } else if (auto param = immutableParameter(arg)) {
-                        auto outer = domains.find(&fn->function);
-                        if (outer != domains.end()) {
-                            auto index = std::ranges::find(fn->parameters, param) - fn->parameters.begin();
-                            auto actual = outer->second.find(index);
-                            if (actual != outer->second.end() && (actual->second - allowed).empty()) continue;
+    for (auto m : modules) {
+        ModuleAnalyses snapshot(*m);
+        Queries regions(snapshot);
+        for (auto d : m->members) {
+            auto fn = dynamic_cast<const FunctionDecl*>(d);
+            if (!fn) continue;
+            if (nested) {
+                try { rules.verify(*fn, facts); }
+                catch (const std::invalid_argument& error) { throw LocatedError(*fn, error.what()); }
+            }
+            if (!fn->body || (required.empty() && domains.empty())) continue;
+            Guards guards;
+            visitGuarded(*fn->body, guards, [&](const IRNode& node) {
+                if (auto ref = dynamic_cast<const FunctionRefExpr*>(&node); ref && restricted(&ref->function))
+                    throw LocatedError(node, "Cannot erase call precondition through a function reference");
+                auto call = dynamic_cast<const DirectCallExpr*>(&node);
+                if (!call || !restricted(&call->function)) return;
+                if (auto slots = domains.find(&call->function); slots != domains.end()) {
+                    for (auto& [slot, allowed] : slots->second) {
+                        auto arg = call->arguments.at(slot);
+                        if (auto ref = dynamic_cast<const FunctionRefExpr*>(arg)) {
+                            if (allowed.finite.contains(&ref->function) != allowed.inverted) continue;
+                        } else if (auto bound = dynamic_cast<const BoundGenericExpr*>(arg)) {
+                            auto tag = dynamic_cast<const TypeValueExpr*>(&bound->descriptor);
+                            if (tag && allowed.bound.contains({&bound->function, &tag->represented}) != allowed.inverted)
+                                continue;
+                        } else if (auto param = immutableParameter(arg)) {
+                            auto outer = domains.find(&fn->function);
+                            if (outer != domains.end()) {
+                                auto index = std::ranges::find(fn->parameters, param) - fn->parameters.begin();
+                                auto actual = outer->second.find(index);
+                                if (actual != outer->second.end() && (actual->second - allowed).empty()) continue;
+                            }
+                        }
+                        throw LocatedError(node, call->function.name + ": cannot prove callback membership");
+                    }
+                }
+                auto obligations = required.find(&call->function);
+                if (obligations == required.end()) return;
+                for (auto [first, second] : obligations->second) {
+                    auto& arg = *call->arguments.at(first);
+                    auto& other = *call->arguments.at(second);
+                    auto v = regions.alias(arg, other);
+                    if (v == Verdict::Unknown && guarded(arg, other, guards)) continue;
+                    if (v == Verdict::Unknown) {
+                        // A wrapper can forward a declared precondition, including
+                        // after reordering parameters. All its callers must prove it.
+                        auto x = immutableParameter(&arg), y = immutableParameter(&other);
+                        auto outer = required.find(&fn->function);
+                        if (outer != required.end()) for (auto [i, j] : outer->second) {
+                            auto a = fn->parameters.at(i), b = fn->parameters.at(j);
+                            if ((x == a && y == b) || (x == b && y == a)) v = Verdict::Proven;
                         }
                     }
-                    throw LocatedError(node, call->function.name + ": cannot prove callback membership");
+                    if (v != Verdict::Proven)
+                        throw LocatedError(node, call->function.name + (v == Verdict::Conflict
+                            ? ": overlapping slices" : ": cannot prove disjoint slices"));
                 }
-            }
-            auto obligations = required.find(&call->function);
-            if (obligations == required.end()) return;
-            for (auto [first, second] : obligations->second) {
-                auto& arg = *call->arguments.at(first);
-                auto& other = *call->arguments.at(second);
-                auto v = disjoint(arg, other);
-                if (v == Verdict::Unknown && guarded(arg, other, guards)) continue;
-                if (v == Verdict::Unknown) {
-                    // A wrapper can forward a declared precondition, including
-                    // after reordering parameters. All its callers must prove it.
-                    auto x = immutableParameter(&arg), y = immutableParameter(&other);
-                    auto outer = required.find(&fn->function);
-                    if (outer != required.end()) for (auto [i, j] : outer->second) {
-                        auto a = fn->parameters.at(i), b = fn->parameters.at(j);
-                        if ((x == a && y == b) || (x == b && y == a)) v = Verdict::Proven;
-                    }
-                }
-                if (v != Verdict::Proven)
-                    throw LocatedError(node, call->function.name + (v == Verdict::Conflict
-                        ? ": overlapping slices" : ": cannot prove disjoint slices"));
-            }
-        });
+            });
+        }
     }
 }
 }

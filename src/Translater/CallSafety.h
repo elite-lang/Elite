@@ -33,10 +33,16 @@ public:
 struct Bound {
     std::optional<uint64_t> constant;
     Binding symbol = nullptr;
+    auto operator<=>(const Bound&) const = default;
 };
+// Half-open element offsets relative to the projected storage.
+enum class Storage { Shared, Direct };
 struct Region {
-    Binding root;
+    Binding root = nullptr;
     Bound first, last;
+    Storage storage = Storage::Shared;
+    std::vector<const IR::FieldSymbol*> fields;
+    auto operator<=>(const Region&) const = default;
 };
 enum class Verdict { Proven, Conflict, Unknown };
 Verdict disjoint(const Region&, const Region&);

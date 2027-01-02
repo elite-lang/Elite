@@ -22,3 +22,14 @@ func twoBases(v: Slice(Int), w: Slice(Int)) -> Int { return copy(v[0:4], w[4:8])
 func shifted(v: Slice(Int)) -> Int { return copy(v[0:8][0:4], v[2:10][4:8]); }
 func identity(p: *Int) -> *Int { return p; }
 func returnSecond(a: *Int, b: *Int) -> *Int { identity(a); return identity(b); }
+func shiftedOverlap(v: Slice(Int)) -> Int { return copy(v[0:8][3:6], v[2:10][0:3]); }
+struct Pair { let left: Int; let right: Int; }
+func fields(p: Pair) -> Int { return p.left + p.right; }
+func arrays() -> Int {
+    let a = [1,2,3,4];
+    let b = [1,2,3,4];
+    let s = a[0:2];
+    let t = b[0:2];
+    return s[0] + t[0];
+}
+func known() -> Int { let k = 42; return k; }

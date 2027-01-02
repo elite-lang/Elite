@@ -1,3 +1,4 @@
+#include "Translater/SafetyQueries.h"
 #include "Translater/CallSafety.h"
 #include "Parser/EliteGrammar.h"
 #include "IR/Traversal.h"
@@ -80,7 +81,8 @@ TEST_CASE("CallSafety.TypedSource") {
     CHECK(regions("adjacent") == Verdict::Proven);
     CHECK(regions("overlap") == Verdict::Conflict);
     CHECK(regions("twoBases") == Verdict::Unknown);
-    CHECK(regions("shifted") == Verdict::Unknown);
+    CHECK(regions("shifted") == Verdict::Proven);
+    CHECK(regions("shiftedOverlap") == Verdict::Conflict);
 
     auto a = decls.at("bad")->parameters[0];
     auto b = decls.at("bad")->parameters[1];
@@ -90,5 +92,93 @@ TEST_CASE("CallSafety.TypedSource") {
     CHECK(disjoint({a, {0}, split}, {a, split, {12}}) == Verdict::Proven);
     CHECK(disjoint({a, {0}, {8}}, {b, {8}, {12}}) == Verdict::Unknown);
     CHECK(disjoint({a, {5}, {5}}, {a, {0}, {8}}) == Verdict::Proven);
+}
+}
+
+namespace {
+TEST_CASE("CallSafety.SharedQueries") {
+    IR::IRContext ctx;
+    auto parser = Sdf::eliteParser();
+    auto modules = compileSource(ctx, CALL_SAFETY_CASE, parser);
+    auto& module = *modules.begin()->second;
+    std::map<std::string, const IR::FunctionDecl*> decls;
+    for (auto d : module.members)
+        if (auto fn = dynamic_cast<const IR::FunctionDecl*>(d)) decls[fn->function.name] = fn;
+    auto symbol = [&](const char* name) { return &decls.at(name)->function; };
+    auto known = symbol("known");
+    auto param = [&](const char* name, size_t i) { return decls.at(name)->parameters.at(i); };
+    auto checkPoint = [&](Queries q, int expected) {
+        auto graph = q.accesses(known);
+        REQUIRE(graph != nullptr);
+        bool seen = false;
+        for (size_t i = 0; i < graph->points.size(); ++i) {
+            auto& point = graph->points[i];
+            if (point.kind != VariableGraph::Kind::Read) continue;
+            auto interval = q.range(known, i);
+            REQUIRE(interval.has_value());
+            CHECK_EQ(interval->low, expected);
+            CHECK_EQ(interval->high, expected);
+            auto life = q.lifetime(known, i);
+            REQUIRE(life.has_value());
+            CHECK(life->assignedBefore);
+            CHECK(life->liveBefore);
+            CHECK(!life->liveAfter);
+            CHECK(life->readVersion.has_value());
+            CHECK(!life->escapes);
+            seen = true;
+        }
+        CHECK(seen);
+        CHECK(!q.range(known, graph->points.size()));
+        CHECK(!q.lifetime(known, graph->points.size()));
+    };
+    PassManager passes;
+    const std::set<Invocation>* previous = nullptr;
+    const Region* previousRegion = nullptr;
+    std::vector<const IR::Expr*> fields, slices;
+    IR::walk(*decls.at("fields")->body, [&](const IR::IRNode& n) {
+        if (auto field = dynamic_cast<const IR::FieldRefExpr*>(&n)) fields.push_back(field);
+    });
+    IR::walk(*decls.at("arrays")->body, [&](const IR::IRNode& n) {
+        if (auto slice = dynamic_cast<const IR::SliceExpr*>(&n)) slices.push_back(slice);
+    });
+    REQUIRE_EQ(fields.size(), 2u);
+    REQUIRE_EQ(slices.size(), 2u);
+    passes.addCheck("consumer A", [&](ModuleAnalyses& a) {
+        Queries q(a);
+        CHECK(q.cfg(known) == &a.get<IR::ControlFlowAnalysis>().at(known));
+        CHECK(q.accesses(known) == &a.get<VariableAccessAnalysis>().at(known));
+        CHECK(q.cfg(symbol("foreign")) == nullptr);
+        CHECK(q.calls(symbol("opaque")).unknown);
+        CHECK(q.writes(symbol("apply")).unknown);
+        CHECK(q.returnsAlias(nullptr).unknown);
+        CHECK(!q.calls(symbol("bad")).unknown);
+        CHECK(q.returnsAlias(symbol("returnSecond")).known.contains(param("returnSecond", 1)));
+        CHECK(q.escapes(symbol("identity")).known.contains(param("identity", 0)));
+        CHECK(q.reads(symbol("inspect")).known.contains(Region{param("inspect", 0), {}, {}}));
+        CHECK(q.writes(symbol("bad")).known.contains(Region{param("bad", 0), {}, {}}));
+        CHECK(q.alias(*fields[0], *fields[1]) == Verdict::Proven);
+        CHECK(q.alias(*fields[0], *fields[0]) == Verdict::Conflict);
+        CHECK(q.alias(*slices[0], *slices[1]) == Verdict::Proven);
+        previousRegion = &q.region(*slices[0]);
+        previous = &q.calls(symbol("bad")).known;
+        CHECK(previous == &a.get<CallAnalysis>().functions.at(symbol("bad")).calls);
+        CHECK(!previous->empty());
+        checkPoint(q, 42);
+    });
+    passes.addCheck("consumer B", [&](ModuleAnalyses& a) {
+        Queries q(a);
+        CHECK(previous == &q.calls(symbol("bad")).known);
+        CHECK(previousRegion == &q.region(*slices[0]));
+        checkPoint(q, 42);
+    });
+    passes.add("replace literal", [&](IR::IRContext& arena, ModuleAnalyses& a) -> const IR::Module& {
+        return dynamic_cast<const IR::Module&>(IR::rewrite(arena, a.module(), [&](const IR::IRNode& n) -> const IR::IRNode& {
+            if (auto c = dynamic_cast<const IR::IntegerConstant*>(&n); c && c->value == 42)
+                return arena.create<IR::IntegerConstant>({}, c->type, 43);
+            return n;
+        }));
+    });
+    passes.addCheck("after rewrite", [&](ModuleAnalyses& a) { checkPoint(Queries(a), 43); });
+    CHECK(&passes.run(ctx, module) != &module);
 }
 }

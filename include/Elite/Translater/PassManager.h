@@ -13,8 +13,10 @@ class ModuleAnalyses {
     friend class PassManager;
     const IR::Module* current;
     std::map<std::type_index, std::any> cache;
-    explicit ModuleAnalyses(const IR::Module& module) : current(&module) {}
 public:
+    // A verifier outside a pass pipeline can own a cache for a frozen module.
+    // Only PassManager can advance a snapshot and invalidate its dependencies.
+    explicit ModuleAnalyses(const IR::Module& module) : current(&module) {}
     ModuleAnalyses(const ModuleAnalyses&) = delete;
     ModuleAnalyses& operator=(const ModuleAnalyses&) = delete;
     const IR::Module& module() const { return *current; }
