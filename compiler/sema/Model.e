@@ -33,11 +33,12 @@ struct Names {
 struct StageRecord { let body: Int; let fields: NodeRefs; }
 specialize StageRecords = std.Vector(StageRecord);
 struct Stages {
+    let closures: Symbols;
     let records: StageRecords;
     let inputs: NodeRefs;
     let values: NodeRefs;
 }
-func makeStages() -> Stages { return Stages(makeStageRecords(), makeNodeRefs(), makeNodeRefs()); }
+func makeStages() -> Stages { return Stages(makeSymbols(), makeStageRecords(), makeNodeRefs(), makeNodeRefs()); }
 
 struct Analysis {
     let stages: Stages;

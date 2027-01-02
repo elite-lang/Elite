@@ -25,6 +25,10 @@ struct FlowCheck {
         if (slots.getOr(w.slot, "") != w.kind) { return "invalid store type or slot"; }
         if (w.kind == "Bool" && w.value != 0 && w.value != 1) { return "invalid Bool literal"; }
     }
+    if (b.op == "trap") {
+        if (b.operand != -1 || b.first != -1 || b.second != -1) { return "invalid trap"; }
+        return "";
+    }
     if (b.op == "return") {
         if (b.first != -1 || b.second != -1) { return "return has successors"; }
         if (slots.getOr(b.operand, "") != result) { return "return type mismatch"; }

@@ -90,6 +90,7 @@ import std.strings;
 }
 
 @private func terminator(out: StringBuilder, f: ScalarFlow, block: Block) -> Bool {
+    if (block.op == "trap") { return out.append("  call void @llvm.trap()\n  unreachable\n"); }
     if (block.op == "return") { return out.append("  ret " + typed(f, block.operand) + "\n"); }
     if (block.op == "jump") { return out.append("  br label %b" + toString(block.first) + "\n"); }
     return block.op == "branch" && out.append("  br " + typed(f, block.operand) +
@@ -133,6 +134,7 @@ specialize BlockValues = std.Vector(FlowQueue);
 // Call only after lowerSource succeeds. Publish the module as a single string.
 func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
     let out = stringBuilder();
+    if (!out.append("declare void @llvm.trap()\n")) { return ""; }
     let empty = ScalarSignature(-1, "", makeSlotTypes());
     for (let i = 0; i < program.bodies.size(); i++) {
         let sig = program.signatures.getOr(i, empty);

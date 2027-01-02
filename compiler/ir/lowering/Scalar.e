@@ -350,6 +350,9 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
                 if (!capture(paths.leaves, block, s)) { return failure(); }
             } else if (!capture(paths.repeats, block, s)) { return failure(); }
             block = -1;
+        } else if (e.op == "trap") {
+            if (!f.blocks.set(block, Block(noStore(), "trap", -1, -1, -1))) { return failure(); }
+            block = -1;
         } else if (e.op == "return") {
             let result = events.getOr(0, missing()).op;
             let width = tupleWidth(result);

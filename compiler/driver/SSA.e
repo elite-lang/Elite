@@ -75,7 +75,11 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, outp
         let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
         let id = sig.binding;
         let f = program.bodies.getOr(i, scalarFlow());
-        println("func @" + toString(id) + " " + declName(a.tree, id) + " -> " + annotation(a.tree, id, "result"));
+        if (kindOf(a.tree, id) == "FunctionDecl") {
+            println("func @" + toString(id) + " " + declName(a.tree, id) + " -> " + annotation(a.tree, id, "result"));
+        } else {
+            println("func @" + toString(id) + " $closure -> " + sig.result);
+        }
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
             println("  b" + toString(inst.block) + " %" + toString(j) + " " + inst.kind +

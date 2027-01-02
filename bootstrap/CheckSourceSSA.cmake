@@ -331,3 +331,48 @@ func main()->Int {
     return 0;
 }
 ]=] 42 "Int = int 22" "Bool = bool 0")
+
+file(READ "${root}/examples/compiler/dynamic_index.e" dynamic_index)
+compare("${dynamic_index}" 42 "trap" "phi")
+file(READ "${root}/examples/compiler/staged_closure.e" staged_closure)
+compare("${staged_closure}" 42 "closure -> Int" "Int = int 2" "Int = int 3")
+compare([=[
+struct Config { let data: [Int; 2]; }
+@comptime func getter(n: Int) -> Fn(Int, Int) {
+    let c = Config([n, n + 1]);
+    return (i: Int) => c.data[i];
+}
+func main() -> Int { let get = $(getter(41)); return get(1); }
+]=] 42 "closure -> Int" "trap")
+compare([=[
+struct Row { let data: [Int; 2]; let active: Bool; }
+func run(i: Int, j: Int) -> Int {
+    let rows = [Row([1, 2], false), Row([10, 40], true)];
+    rows[i].data[j] += rows[0].data[j];
+    if (rows[i].active) { return rows[i].data[j]; }
+    return 0;
+}
+func main() -> Int { return run(1, 1); }
+]=] 42 "trap")
+
+# The interpreter returns -1010 (14 as a POSIX exit status) for a bounds trap.
+foreach(index -1 2)
+    file(WRITE "${path}" "func get(i:Int)->Int{let a=[40,42];return a[i];} func main()->Int{return get(${index})+1;}")
+    execute_process(COMMAND "${runner}" "${grammar}" "${path}" RESULT_VARIABLE status)
+    if(NOT status STREQUAL "14")
+        message(FATAL_ERROR "Expected bounds trap for ${index}, got ${status}")
+    endif()
+endforeach()
+compare([=[
+@comptime func offset(n:Int)->Fn(Int,Int) { return (x:Int)=>x+n; }
+func main()->Int { return $(offset(2))(40); }
+]=] 42 "closure -> Int")
+compare([=[
+func sum(n:Int)->Int {
+    let a=[1,2,3];
+    let s=0;
+    for(let i=0;i<n;i++){ a[i]+=12; s+=a[i]; }
+    return s;
+}
+func main()->Int { return sum(3); }
+]=] 42 "trap" "phi")

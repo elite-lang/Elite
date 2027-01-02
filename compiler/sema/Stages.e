@@ -47,7 +47,11 @@ import compiler.sema.Model;
     let t = a.tree;
     let kind = kindOf(t, id);
     let ty = a.types.getOr(id, "");
-    if (ty != "Int" && ty != "Bool" && arrayElement(ty) == "") {
+    if (kind == "LambdaExpr") {
+        // The body is deferred; its lexical bindings are already resolved.
+        return saveRecord(a, id, id, env.clone());
+    }
+    if (ty != "Int" && ty != "Bool" && arrayElement(ty) == "" && fnParts(ty).size() == 0) {
         let supported = false;
         for (let i = 0; i < a.records.size(); i++) {
             if (declName(t, a.records.getOr(i, 0)) == ty) { supported = true; break; }
@@ -333,6 +337,15 @@ func checkStages(a: Analysis) -> Void {
     }
     if (operand != 0) {
         let result = stagedValue(a, operand, makeNodeRefs(), makeSymbols(), 0);
+        if (a.issues.size() != 0) { return false; }
+        if (fnParts(a.types.getOr(id, "")).size() != 0) {
+            let closure = a.stages.records.getOr(result - 1, StageRecord(0, makeNodeRefs()));
+            if (kindOf(a.tree, closure.body) != "LambdaExpr") {
+                report(a, id, "Expected a compile-time closure");
+                return false;
+            }
+            a.stages.closures.push(id);
+        }
         a.stages.values.put(id, result);
     }
     return a.issues.size() == 0;

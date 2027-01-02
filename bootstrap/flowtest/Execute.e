@@ -67,6 +67,8 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                     actuals.push(values.getOr(inst.arguments.getOr(j, -1), -1006));
                 }
                 v = runBody(program, callee, actuals, fuel, depth + 1, results);
+                // A trap terminates all callers, even if the return value is ignored.
+                if (fuel.getOr(0, 0) < 0) { return -1010; }
             } else if (op == "parameter") { v = args.getOr(inst.left, -1007); }
             else if (op == "int" || op == "bool") { v = inst.left; }
             else if (op == "Add") { v = x + y; }
@@ -83,6 +85,7 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
         }
         let term = f.blocks.getOr(block, jump(noStore(), -1));
         let result = values.getOr(term.operand, -1002);
+        if (term.op == "trap") { fuel.set(0, -1); return -1010; }
         if (term.op == "return") { return result; }
         pred = block;
         block = term.first;
