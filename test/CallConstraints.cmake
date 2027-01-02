@@ -67,3 +67,36 @@ let protect = safety.separateBuffers(copy);
 ]=])
 check(imported "overlapping slices" "import buffers;
 func go(v: Slice(Int)) -> Int { return buffers.copy(v[0:5], v[4:8]); }")
+
+set(relays "${callback}
+@private func pass(f: Fn(*Int, Int), p: *Int) -> Int { return apply(p, f); }
+@private func relay(p: *Int, f: Fn(*Int, Int), n: Int) -> Int {
+    if (n == 0) { return pass(f, p); }
+    return relay(p, f, n - 1);
+}")
+check(callbackRelay "" "${relays} func go(p: *Int) -> Int { return relay(p, read, 2); }")
+check(callbackRelayBad "relay: cannot prove callback membership"
+    "${relays} func go(p: *Int) -> Int { return relay(p, reset, 2); }")
+check(publicUnknown "callback membership" "${callback}
+func forward(p: *Int, f: Fn(*Int, Int)) -> Int { return apply(p, f); }")
+set(domains "${callback}
+let Both = read | reset;
+func either(p: *Int, f: Fn(*Int, Int)) -> Int where f in Both { return f(p); }")
+check(publicNarrow "" "${domains}
+func forward(p: *Int, f: Fn(*Int, Int)) -> Int where f in Allowed { return either(p, f); }")
+check(publicWide "callback membership" "${domains}
+func forward(p: *Int, f: Fn(*Int, Int)) -> Int where f in Both { return apply(p, f); }")
+set(twoUses "${domains}
+@private func twice(p: *Int, f: Fn(*Int, Int)) -> Int { return either(p, f) + apply(p, f); }")
+check(commonMember "" "${twoUses} func go(p: *Int) -> Int { return twice(p, read); }")
+check(notCommon "twice: cannot prove callback membership"
+    "${twoUses} func go(p: *Int) -> Int { return twice(p, reset); }")
+string(REPLACE "func traverse(row: Row, f: Fn(Row, Int, Int)) -> Int {"
+    "let Readers = functionsOf(read);
+func traverse(row: Row, f: Fn(Row, Int, Int)) -> Int where f in Readers {" bounded "${iterator}")
+string(REPLACE "func sumRow(row: Row) -> Int { return traverse(row, read); }"
+    "@private func via(f: Fn(Row, Int, Int), row: Row) -> Int { return traverse(row, f); }
+func sumRow(row: Row) -> Int { return via(read, row); }" bounded "${bounded}")
+check(vectorForward "" "${bounded}")
+string(REPLACE "via(read, row)" "via(invalidate, row)" forbidden "${bounded}")
+check(vectorForwardInvalid "via: cannot prove callback membership" "${forbidden}")

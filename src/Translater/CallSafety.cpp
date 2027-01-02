@@ -373,12 +373,25 @@ void visitGuarded(const IRNode& node, Guards& guards,
     }
     forEachChild(node, [&](const IRNode& child) { visitGuarded(child, guards, visit); });
 }
-// Infer pairwise obligations only through private wrappers. Public signatures
+// Infer slice and callback obligations only through private wrappers. Public signatures
 // need an explicit contract because their callers may be compiled separately.
 using Pair = std::pair<size_t, size_t>;
 using Obligations = std::map<Function, std::set<Pair>>;
-void inferForwarding(std::span<const Module* const> modules, Obligations& required) {
-    if (required.empty()) return;
+using Memberships = std::map<Function, std::map<size_t, Domain>>;
+
+// Every use of a forwarded callback must accept it. The domain can only
+// shrink, so cycles converge even when the same slot has several consumers.
+bool narrow(Memberships& domains, Function f, size_t slot, const Domain& allowed) {
+    auto [it, inserted] = domains[f].try_emplace(slot, allowed);
+    if (inserted) return true;
+    auto common = it->second & allowed;
+    if (common == it->second) return false;
+    it->second = std::move(common);
+    return true;
+}
+
+void inferForwarding(std::span<const Module* const> modules, Obligations& required, Memberships& domains) {
+    if (required.empty() && domains.empty()) return;
     struct Use {
         const FunctionDecl* caller;
         const DirectCallExpr* call;
@@ -392,23 +405,38 @@ void inferForwarding(std::span<const Module* const> modules, Obligations& requir
                 uses[&call->function].push_back({fn, call});
         });
     }
-    std::deque<std::pair<Function, Pair>> queue;
-    for (auto& [fn, pairs] : required)
-        for (auto pair : pairs) queue.emplace_back(fn, pair);
+    std::deque<Function> queue;
+    std::set<Function> pending;
+    auto enqueue = [&](Function f) {
+        if (pending.insert(f).second) queue.push_back(f);
+    };
+    for (auto& [fn, pairs] : required) enqueue(fn);
+    for (auto& [fn, slots] : domains) enqueue(fn);
     while (!queue.empty()) {
-        auto [target, slots] = queue.front();
+        auto target = queue.front();
         queue.pop_front();
+        pending.erase(target);
         for (auto [fn, call] : uses[target]) {
             auto& params = fn->parameters;
             auto index = [&](size_t i) -> size_t {
                 auto arg = immutableParameter(call->arguments.at(i));
                 return std::ranges::find(params, arg) - params.begin();
             };
-            auto a = index(slots.first), b = index(slots.second);
-            if (a == b || a == params.size() || b == params.size()) continue;
-            Pair pair = std::minmax(a, b);
-            if (required[&fn->function].insert(pair).second)
-                queue.emplace_back(&fn->function, pair);
+            if (auto pairs = required.find(target); pairs != required.end()) {
+                for (auto [left, right] : pairs->second) {
+                    auto a = index(left), b = index(right);
+                    if (a == b || a == params.size() || b == params.size()) continue;
+                    if (required[&fn->function].insert(std::minmax(a, b)).second)
+                        enqueue(&fn->function);
+                }
+            }
+            if (auto slots = domains.find(target); slots != domains.end()) {
+                for (auto& [slot, allowed] : slots->second) {
+                    auto i = index(slot);
+                    if (i != params.size() && narrow(domains, &fn->function, i, allowed))
+                        enqueue(&fn->function);
+                }
+            }
         }
     }
 }
@@ -418,7 +446,7 @@ void inferForwarding(std::span<const Module* const> modules, Obligations& requir
 void verifyContracts(std::span<const Module* const> modules, std::span<const Contract> contracts) {
     if (contracts.empty()) return;
     Constraints rules;
-    FunctionSet constrained;
+    Memberships domains;
     Obligations required;
     bool nested = false;
     for (auto& contract : contracts) {
@@ -429,7 +457,8 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
             nested = true;
         } else {
             if (contract.kind == Contract::Member) {
-                constrained = constrained | contract.targets.finite;
+                for (auto f : contract.targets.finite)
+                    narrow(domains, f, contract.first, contract.forbidden);
                 continue;
             }
             for (auto f : contract.targets.finite) {
@@ -442,9 +471,13 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
             }
         }
     }
-    inferForwarding(modules, required);
-    auto restricted = [&](Function f) { return required.contains(f) || constrained.contains(f); };
-    auto facts = nested ? analyzeImpl(modules, 4096, contracts) : Results{};
+    inferForwarding(modules, required, domains);
+    auto restricted = [&](Function f) { return required.contains(f) || domains.contains(f); };
+    std::vector<Contract> members;
+    if (nested) for (auto& [fn, slots] : domains)
+        for (auto& [slot, allowed] : slots)
+            members.push_back({Contract::Member, {{fn}}, allowed, slot});
+    auto facts = nested ? analyzeImpl(modules, 4096, members) : Results{};
     for (auto m : modules) for (auto d : m->members) {
         auto fn = dynamic_cast<const FunctionDecl*>(d);
         if (!fn) continue;
@@ -452,18 +485,28 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
             try { rules.verify(*fn, facts); }
             catch (const std::invalid_argument& error) { throw LocatedError(*fn, error.what()); }
         }
-        if (!fn->body || (required.empty() && constrained.empty())) continue;
+        if (!fn->body || (required.empty() && domains.empty())) continue;
         Guards guards;
         visitGuarded(*fn->body, guards, [&](const IRNode& node) {
             if (auto ref = dynamic_cast<const FunctionRefExpr*>(&node); ref && restricted(&ref->function))
                 throw LocatedError(node, "Cannot erase call precondition through a function reference");
             auto call = dynamic_cast<const DirectCallExpr*>(&node);
             if (!call || !restricted(&call->function)) return;
-            for (auto& rule : contracts) {
-                if (rule.kind != Contract::Member || !rule.targets.finite.contains(&call->function)) continue;
-                auto ref = dynamic_cast<const FunctionRefExpr*>(call->arguments.at(rule.first));
-                if (!ref || rule.forbidden.finite.contains(&ref->function) == rule.forbidden.inverted)
+            if (auto slots = domains.find(&call->function); slots != domains.end()) {
+                for (auto& [slot, allowed] : slots->second) {
+                    auto arg = call->arguments.at(slot);
+                    if (auto ref = dynamic_cast<const FunctionRefExpr*>(arg)) {
+                        if (allowed.finite.contains(&ref->function) != allowed.inverted) continue;
+                    } else if (auto param = immutableParameter(arg)) {
+                        auto outer = domains.find(&fn->function);
+                        if (outer != domains.end()) {
+                            auto index = std::ranges::find(fn->parameters, param) - fn->parameters.begin();
+                            auto actual = outer->second.find(index);
+                            if (actual != outer->second.end() && (actual->second - allowed).empty()) continue;
+                        }
+                    }
                     throw LocatedError(node, call->function.name + ": cannot prove callback membership");
+                }
             }
             auto obligations = required.find(&call->function);
             if (obligations == required.end()) return;
