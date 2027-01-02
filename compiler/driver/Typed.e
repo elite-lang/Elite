@@ -75,7 +75,7 @@ func dumpTypedIR(a: Analysis, files: SourceFiles, path: String) -> Int {
         }
     }
     let view = Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.calls, a.imports, a.policies, a.tree, a.types,
-                        a.bindings, kept, a.records, a.layouts, a.constants, a.issues, a.clones, a.owners, a.lives, a.revisions, a.templates);
+                        a.bindings, kept, a.records, a.layouts, a.constants, a.issues, a.clones, a.owners, a.providers, a.lives, a.revisions, a.templates);
     let m = typedModule();
     if (!buildTyped(view, m)) {
         let issue = view.issues.getOr(0, Issue(0, "Cannot build Typed IR"));

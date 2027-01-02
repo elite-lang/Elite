@@ -281,7 +281,7 @@ import std.strings;
 @private func tryArgument(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
     let trial = Analysis(a.cells, makeCaptureLayouts(), a.meta, a.names, a.rules, makeInstances(), makeNodeRefs(), a.imports, a.policies, a.tree, a.types.clone(),
-                         a.bindings.clone(), a.functions, a.records, a.layouts, a.constants, makeIssues(), a.clones, a.owners, a.lives, makeRevisions(), a.templates);
+                         a.bindings.clone(), a.functions, a.records, a.layouts, a.constants, makeIssues(), a.clones, a.owners, a.providers, a.lives, makeRevisions(), a.templates);
     let probe = Scope(trial, s.unit, s.visible, s.locals.clone(), s.assigned.clone(), s.result, s.inference, true, s.loops, s.arguments, s.hints.clone());
     let ty = inferExpected(probe, id, expected);
     if (trial.issues.size() > 0) { return ""; }
@@ -296,7 +296,7 @@ import std.strings;
     if (kind == "LambdaExpr" || kind == "NullLiteral") { return; }
     if (kind != "CallExpr" || !s.inference) { inferExpr(s, arg); return; }
     let nested = Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.calls, a.imports, a.policies, a.tree, a.types,
-                          a.bindings, a.functions, a.records, a.layouts, a.constants, makeIssues(), a.clones, a.owners, a.lives, a.revisions, a.templates);
+                          a.bindings, a.functions, a.records, a.layouts, a.constants, makeIssues(), a.clones, a.owners, a.providers, a.lives, a.revisions, a.templates);
     let inner = Scope(nested, s.unit, s.visible, s.locals, s.assigned, s.result,
                       s.inference, s.checking, s.loops, s.arguments, s.hints);
     let ty = inferExpr(inner, arg);

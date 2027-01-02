@@ -1,3 +1,4 @@
+import library.compiler.flow;
 import compiler.translater.declarations.RuleEval;
 import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
@@ -16,7 +17,6 @@ struct OwnState {
 specialize OwnStates = std.Vector(OwnState);
 specialize EventOps = std.Vector(String);
 specialize EventNodes = std.Vector(Int);
-specialize EdgeLists = std.Vector(Symbols);
 specialize LiveSets = std.Vector(Assigned);
 specialize DeferLists = std.Vector(Symbols);
 
@@ -25,7 +25,7 @@ struct Trace {
     let nodes: EventNodes;
     let owners: EventNodes;
     let loans: EventNodes;
-    let edges: EdgeLists;
+    let edges: Edges;
     let locals: Assigned;
     let parents: NodeRefs;
     let cursor: NodeRefs;
@@ -53,14 +53,12 @@ struct Trace {
     tr.nodes.push(node);
     tr.owners.push(owner);
     tr.loans.push(loan);
-    tr.edges.push(makeSymbols());
+    tr.edges.push(makePoints());
     return tr.ops.size() - 1;
 }
 
 @private func connect(tr: Trace, from: Int, to: Int) -> Void {
-    let outs = tr.edges.getOr(from, makeSymbols());
-    outs.push(to);
-    tr.edges.set(from, outs);
+    addEdge(tr.edges, from, to);
 }
 
 @private func emit(tr: Trace, op: String, node: Int, owner: Int, loan: Int) -> Void {
@@ -320,7 +318,9 @@ struct Trace {
         let head = point(tr, "Point", id, 0, 0);
         connect(tr, here(tr), head);
         let exit = point(tr, "Point", id, 0, 0);
-        tr.heads.push(head);
+        let resume = head;
+        if (kind != "WhileStmt") { resume = point(tr, "Point", id, 0, 0); }
+        tr.heads.push(resume);
         tr.exits.push(exit);
         moveTo(tr, head);
         halt(tr, 0);
@@ -329,8 +329,17 @@ struct Trace {
             connect(tr, here(tr), exit);
         }
         walkStmt(a, tr, childOf(t, id, "body"));
+        // A continue reaches the increment/test even if the body never falls through.
+        if (resume != head) {
+            if (!halted(tr)) { connect(tr, here(tr), resume); }
+            moveTo(tr, resume);
+            halt(tr, 0);
+        }
         if (kind == "ForStmt") { walkExpr(a, tr, childOf(t, id, "step")); }
-        if (kind == "DoWhileStmt") { walkExpr(a, tr, childOf(t, id, "condition")); }
+        if (kind == "DoWhileStmt") {
+            walkExpr(a, tr, childOf(t, id, "condition"));
+            connect(tr, here(tr), exit);
+        }
         if (!halted(tr)) { connect(tr, here(tr), head); }
         tr.heads.removeAt(tr.heads.size() - 1);
         tr.exits.removeAt(tr.exits.size() - 1);
@@ -362,16 +371,7 @@ struct Trace {
     for (let i = 0; i < a.functions.size(); i++) {
         let fn = a.functions.getOr(i, 0);
         if (declName(a.tree, fn) != name) { continue; }
-        let unit = a.names.files.getOr(fileOf(a.tree, fn), "");
-        if (unit == "ownership" || endsWith(unit, "/ownership") || endsWith(unit, ".ownership")) {
-            if (found != 0) { return 0; }
-            found = fn;
-        }
-    }
-    if (found != 0) { return found; }
-    for (let i = 0; i < a.functions.size(); i++) {
-        let fn = a.functions.getOr(i, 0);
-        if (declName(a.tree, fn) == name) {
+        if (a.providers.contains(fileOf(a.tree, fn))) {
             if (found != 0) { return 0; }
             found = fn;
         }
@@ -546,44 +546,26 @@ struct Trace {
     return live;
 }
 
-@private func predecessors(tr: Trace, n: Int) -> EdgeLists {
-    let preds = makeEdgeLists();
-    for (let i = 0; i < n; i++) { preds.push(makeSymbols()); }
-    for (let i = 0; i < n; i++) {
-        let outs = tr.edges.getOr(i, makeSymbols());
-        for (let j = 0; j < outs.size(); j++) {
-            let next = outs.getOr(j, 0);
-            let incoming = preds.getOr(next, makeSymbols());
-            incoming.push(i);
-            preds.set(next, incoming);
-        }
-    }
-    return preds;
-}
-
 @private func solveLive(tr: Trace) -> LiveSets {
-    let n = tr.ops.size();
     let live = makeLiveSets();
-    for (let i = 0; i < n; i++) { live.push(makeAssigned()); }
-    let preds = predecessors(tr, n);
-    let changed = true;
-    let steps = 0;
-    while (changed && steps < 100000) {
-        changed = false;
-        steps++;
-        for (let i = n - 1; i >= 0; i--) {
-            let outgoing = makeAssigned();
-            let outs = tr.edges.getOr(i, makeSymbols());
-            for (let j = 0; j < outs.size(); j++) {
-                outgoing = unionLive(outgoing, live.getOr(outs.getOr(j, 0), makeAssigned()));
-            }
-            let next = liveBefore(tr, i, outgoing);
-            if (!sameLive(next, live.getOr(i, makeAssigned()))) {
-                live.set(i, next);
-                changed = true;
-            }
+    let work = worklist();
+    let preds = reverseEdges(tr.edges);
+    for (let i = 0; i < tr.ops.size(); i++) {
+        live.push(makeAssigned());
+        schedule(work, i);
+    }
+    while (work.stack.size() > 0) {
+        let i = takePoint(work);
+        let outgoing = makeAssigned();
+        let outs = tr.edges.getOr(i, makePoints());
+        for (let j = 0; j < outs.size(); j++) {
+            outgoing = unionLive(outgoing, live.getOr(outs.getOr(j, 0), makeAssigned()));
         }
-        if (preds.size() < 0) { return live; }
+        let next = liveBefore(tr, i, outgoing);
+        if (sameLive(next, live.getOr(i, makeAssigned()))) { continue; }
+        live.set(i, next);
+        let incoming = preds.getOr(i, makePoints());
+        for (let j = 0; j < incoming.size(); j++) { schedule(work, incoming.getOr(j, 0)); }
     }
     return live;
 }
@@ -607,10 +589,29 @@ struct Trace {
     return next;
 }
 
+@private func visitOwner(a: Analysis, tr: Trace, incoming: OwnStates, outgoing: OwnStates, i: Int) -> Bool {
+    if (a.issues.size() > 0) { return false; }
+    outgoing.set(0, transfer(a, tr, i, incoming.getOr(i, emptyState())));
+    return a.issues.size() == 0;
+}
+
+@private func mergeOwners(a: Analysis, tr: Trace, incoming: OwnStates, outgoing: OwnStates,
+                          live: LiveSets, fn: Int, i: Int, next: Int, first: Bool) -> Bool {
+    let out = outgoing.getOr(0, emptyState());
+    let carried = endLoans(a, tr, tr.nodes.getOr(i, fn), out, live.getOr(next, makeAssigned()));
+    if (tr.ops.getOr(next, "") == "Exit") { carried = emptyState(); }
+    if (first) { incoming.set(next, cloneState(carried)); return true; }
+    let before = incoming.getOr(next, emptyState());
+    let joined = joinState(a, tr, tr.nodes.getOr(next, fn), before, carried);
+    if (sameState(joined, before)) { return false; }
+    incoming.set(next, joined);
+    return true;
+}
+
 @private func checkFunctionBody(a: Analysis, fn: Int) -> Void {
     let body = childOf(a.tree, fn, "body");
     if (body == 0) { return; }
-    let tr = Trace(makeEventOps(), makeEventNodes(), makeEventNodes(), makeEventNodes(), makeEdgeLists(),
+    let tr = Trace(makeEventOps(), makeEventNodes(), makeEventNodes(), makeEventNodes(), makeEdges(),
                    makeAssigned(), makeNodeRefs(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeDeferLists());
     moveTo(tr, point(tr, "Point", fn, 0, 0));
     halt(tr, 0);
@@ -627,34 +628,17 @@ struct Trace {
     let live = solveLive(tr);
     let n = tr.ops.size();
     let incoming = makeOwnStates();
-    let seen = makeAssigned();
     for (let i = 0; i < n; i++) { incoming.push(emptyState()); }
-    let work = makeSymbols();
-    work.push(0);
-    seen.add(0);
-    let steps = 0;
-    while (work.size() > 0 && a.issues.size() == 0 && steps < 100000) {
-        steps++;
-        let i = work.getOr(work.size() - 1, 0);
-        work.removeAt(work.size() - 1);
-        let out = transfer(a, tr, i, incoming.getOr(i, emptyState()));
-        let outs = tr.edges.getOr(i, makeSymbols());
-        for (let j = 0; j < outs.size(); j++) {
-            let next = outs.getOr(j, 0);
-            let carried = endLoans(a, tr, tr.nodes.getOr(i, fn), out, live.getOr(next, makeAssigned()));
-            if (tr.ops.getOr(next, "") == "Exit") { carried = emptyState(); }
-            if (!seen.contains(next)) {
-                incoming.set(next, cloneState(carried));
-                seen.add(next);
-                work.push(next);
-            } else {
-                let joined = joinState(a, tr, tr.nodes.getOr(next, fn), incoming.getOr(next, emptyState()), carried);
-                if (!sameState(joined, incoming.getOr(next, emptyState()))) {
-                    incoming.set(next, joined);
-                    work.push(next);
-                }
-            }
-        }
+    let outgoing = makeOwnStates();
+    outgoing.push(emptyState());
+    let visit: Fn(Int, Bool) = (i: Int) => {
+        return visitOwner(a, tr, incoming, outgoing, i);
+    };
+    let merge: Fn(Int, Int, Bool, Bool) = (i: Int, next: Int, first: Bool) => {
+        return mergeOwners(a, tr, incoming, outgoing, live, fn, i, next, first);
+    };
+    if (!propagate(tr.edges, 0, 100000, visit, merge) && a.issues.size() == 0) {
+        report(a, fn, "ownership analysis did not converge");
     }
 }
 

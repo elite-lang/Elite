@@ -1240,3 +1240,14 @@ func checkLiteralDemands(a: Analysis) -> Void {
         }
     }
 }
+
+// Run an imported predicate in the provider's scope, with immutable facts.
+func evaluateNodeCheck(s: Scope, fn: Int, kind: String, ty: String) -> RuleValue {
+    let t = s.analysis.tree;
+    let args = parameters(t, fn);
+    let locals = makeRuleLocals();
+    locals.put(declName(t, args.getOr(0, 0)), RuleValue("String", kind, 0));
+    locals.put(declName(t, args.getOr(1, 0)), RuleValue("String", ty, 0));
+    let frame = RuleFrame(s, locals, (n: Int, name: String) => false, 0, makeNodeRefs(), "");
+    return execute(frame, childOf(t, fn, "body"));
+}

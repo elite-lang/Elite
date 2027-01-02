@@ -467,7 +467,7 @@ func lowerObjectSource(a: Analysis, files: SourceFiles, program: ScalarProgram) 
             actual = item.actual;
             binding = t.nodes.size() + 1 + index;
             model = Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, item.calls, a.imports, a.policies, t, item.types,
-                             item.bindings, a.functions, a.records, a.layouts, a.constants, a.issues, a.clones, a.owners, a.lives, a.revisions, a.templates);
+                             item.bindings, a.functions, a.records, a.layouts, a.constants, a.issues, a.clones, a.owners, a.providers, a.lives, a.revisions, a.templates);
         } else {
             let formals = parameters(t, fn);
             let generic = false;

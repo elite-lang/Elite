@@ -634,3 +634,17 @@ let check = lowerProgram(sources, program);
 `lowerProgram` 先收集签名，再生成并验证各函数体。`program.bodies` 和 `program.signatures` 的下标与输入顺序一致。仅在 `check.ok` 时使用结果。调用目标按函数绑定编号解析，允许前向引用、自递归和相互递归。单函数的 `lowerScalar` 也可以解析自身。
 
 `DirectCall` 指令的 `left` 保存目标绑定编号，`arguments` 按从左到右的求值顺序保存实参值编号。反射入口的参数和返回值限于 Int 和 Bool。源码入口还支持 Int64、String 以及上文的结构体拆分和元组返回。验证器检查每个实参在调用点是否可用、参数数量与类型以及结果类型。[FlowRecursion.e](../bootstrap/FlowRecursion.e) 和调用测试分别通过 JIT 和原生执行，对照源函数和独立 SSA 解释器的结果。
+
+### 语义检查注册
+
+[检查器目录](translater/Semantics.e)把能力名关联到检查函数、直接启用该能力的源文件和提供规则的源文件。导入的源码包在 SDF3 文件中用单独一行 `// @semantic ownership` 声明能力。规则包可以更名，普通用户函数不能代替缺失的规则。未知能力会在加载时被拒绝。自举检查器还支持源码包在 SDF3 中用 `// @semantic check acceptNode` 注册普通 Elite 函数，无需更改检查器目录。示例如下。
+
+```elite
+func acceptNode(kind: String, ty: String) -> Bool {
+    return kind != "IntLiteral" || ty != "Int";
+}
+```
+
+直接导入该包的文件在类型检查后遍历函数体。检查器把 AST 节点种类和已知类型名传给谓词，缺少类型信息时传空字符串。返回 false 会在该节点报告错误。规则必须由提供方公开，重名、缺失、签名不符或求值失败都会报错。[测试](../test/BootstrapPolicies.cmake)覆盖导入隔离与错误诊断。此接口属于自举驱动的源码导入路径，Stage 0 尚不识别自定义 check 指令。需要跨节点状态的完整分析仍由检查器目录注册。
+
+[compiler.flow](../library/compiler/README.md#compilerflow) 提供可复用的数据流算法。
