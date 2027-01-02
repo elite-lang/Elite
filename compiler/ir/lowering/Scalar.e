@@ -97,7 +97,9 @@ struct State { let locals: Registers; let stack: FlowQueue; let returns: Edges; 
     }
     if (e.op == "discard") { return popValue(s) >= 0; }
     let inst = intValue(block, e.arg);
-    if (e.op == "bool") {
+    if (e.op == "putchar") {
+        inst = Instruction(block, "putchar", "Int", popValue(s), -1, makePhiInputs(), makeCallArguments());
+    } else if (e.op == "bool") {
         if (e.arg != 0 && e.arg != 1) { return false; }
         inst = boolValue(block, e.arg == 1);
     } else if (e.op != "int") {

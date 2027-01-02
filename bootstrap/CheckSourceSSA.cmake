@@ -17,14 +17,14 @@ function(check_llvm entry expected)
     if(OPT)
         execute_process(COMMAND "${OPT}" -passes=verify -disable-output "${out}.ll" COMMAND_ERROR_IS_FATAL ANY)
     endif()
-    execute_process(COMMAND "${JIT}" "${out}.ll" RESULT_VARIABLE jit)
+    execute_process(COMMAND "${JIT}" "${out}.ll" RESULT_VARIABLE jit OUTPUT_VARIABLE jit_out)
     if(NOT jit STREQUAL expected)
         message(FATAL_ERROR "LLVM JIT returned ${jit}, expected ${expected}")
     endif()
     # Exercise the LLVM C API backend independently of the textual emitter.
     execute_process(COMMAND "${DRIVER}" --build "${grammar}" "${entry}" -o "${out}.native"
         WORKING_DIRECTORY "/" COMMAND_ERROR_IS_FATAL ANY)
-    execute_process(COMMAND "${out}.native" RESULT_VARIABLE built TIMEOUT 5)
+    execute_process(COMMAND "${out}.native" RESULT_VARIABLE built OUTPUT_VARIABLE built_out TIMEOUT 5)
     if(NOT built STREQUAL expected)
         message(FATAL_ERROR "Bootstrap --build returned ${built}, expected ${expected}")
     endif()
@@ -32,9 +32,14 @@ function(check_llvm entry expected)
         execute_process(COMMAND "${LLC}" -filetype=obj -relocation-model=pic "${out}.ll" -o "${out}.o"
             COMMAND_ERROR_IS_FATAL ANY)
         execute_process(COMMAND "${CC}" "${out}.o" -o "${out}" COMMAND_ERROR_IS_FATAL ANY)
-        execute_process(COMMAND "${out}" RESULT_VARIABLE native)
+        execute_process(COMMAND "${out}" RESULT_VARIABLE native OUTPUT_VARIABLE native_out)
         if(NOT native STREQUAL expected)
             message(FATAL_ERROR "Native program returned ${native}, expected ${expected}")
+        endif()
+    endif()
+    if(ARGC GREATER 2)
+        if(NOT jit_out STREQUAL ARGV2 OR NOT built_out STREQUAL ARGV2 OR (CC AND NOT native_out STREQUAL ARGV2))
+            message(FATAL_ERROR "Expected [${ARGV2}] from LLVM JIT, backend and native, got [${jit_out}] [${built_out}] [${native_out}]")
         endif()
     endif()
 endfunction()
@@ -508,3 +513,54 @@ foreach(operation call inline)
         message(FATAL_ERROR "Void ${operation} lost bounds trap: ${status}")
     endif()
 endforeach()
+
+# Destruction order is observable independently of the returned integer.
+function(check_cleanup entry trace)
+    execute_process(COMMAND "${ELITE}" --run "${entry}" RESULT_VARIABLE host OUTPUT_VARIABLE host_out)
+    execute_process(COMMAND "${runner}" "${grammar}" "${entry}" RESULT_VARIABLE ssa OUTPUT_VARIABLE ssa_out)
+    if(NOT host STREQUAL "42" OR NOT ssa STREQUAL "42" OR NOT host_out STREQUAL trace OR NOT ssa_out STREQUAL trace)
+        message(FATAL_ERROR "Expected [${trace}], got Stage 0 [${host_out}] (${host}) and SSA [${ssa_out}] (${ssa})")
+    endif()
+    check_llvm("${entry}" 42 "${trace}")
+endfunction()
+
+check_cleanup("${root}/examples/compiler/inline_cleanup.e" "XCDBAEF\n")
+file(WRITE "${path}" [=[
+func putchar(n:Int)->Int;
+func mark(n:Int)->Void {putchar(n);}
+struct Tag {let n:Int;}
+lifecycle @drop = onScopeExit(exclusive, 0);
+@drop func release(t:Tag)->Void {mark(t.n);}
+func work(n:Int)->Int {
+    let top = Tag(84);
+    for (let i=0; i<n; i++) {
+        let local = Tag(65+i);
+        defer mark(48+i);
+        if (i==0) { continue; }
+        if (i==1) { break; }
+    }
+    return 42;
+}
+func main()->Int {
+    let fn=irNewFunction(Int);
+    fn.ret(fn.inline(work,fn.constant(3)));
+    let run=functionOf(fn.build());
+    return run();
+}
+]=])
+check_cleanup("${path}" "0A1BT")
+file(WRITE "${path}" [=[
+func putchar(code: Int) -> Int;
+lifecycle @drop = onScopeExit(exclusive, 0);
+struct Tag { let code: Int; }
+struct Envelope { let tag: Tag; }
+@drop func finishTag(t: Tag) -> Void { putchar(t.code); }
+@drop func finishEnvelope(e: Envelope) -> Void { putchar(67); }
+func newline() -> Void { putchar(10); }
+func main() -> Int {
+    defer newline();
+    let items = [Envelope(Tag(65)), Envelope(Tag(66))];
+    return 42;
+}
+]=])
+check_cleanup("${path}" "CBCA\n")

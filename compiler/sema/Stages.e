@@ -47,6 +47,7 @@ import compiler.sema.Model;
     let t = a.tree;
     let kind = kindOf(t, id);
     let ty = a.types.getOr(id, "");
+    if (managed(a, ty)) { report(a, id, "Compile-time managed values are unsupported"); return 0; }
     if (kind == "LambdaExpr") {
         // The body is deferred; its lexical bindings are already resolved.
         return saveRecord(a, id, id, env.clone());
@@ -259,6 +260,7 @@ import compiler.sema.Model;
     fuel.push(id);
     let t = a.tree;
     let kind = kindOf(t, id);
+    if (kind == "DeferStmt") { report(a, id, "Compile-time defer is unsupported"); return next; }
     if (kind == "Block") {
         let block = astNode(t, id);
         for (let i = 0; i < block.count; i++) {

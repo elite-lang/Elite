@@ -185,6 +185,7 @@ import std.strings;
         if ((token != "-" || x.ty != "Int") && (token != "!" || x.ty != "Bool")) { return invalidIR(s, id, "Invalid unary IR operator"); }
         ty = x.ty;
     } else if (op == "local") {
+        if (managed(a, x.ty)) { return invalidIR(s, id, "Builder local requires explicit lifecycle support"); }
         if (depth != 0) { return invalidIR(s, id, "Builder locals require function scope"); }
         ty = x.ty;
     } else if (op == "store") {

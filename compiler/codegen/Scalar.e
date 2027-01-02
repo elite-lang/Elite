@@ -67,6 +67,9 @@ import std.strings;
     }
     if (inst.kind == "Void") { out.append("  "); }
     else if (!out.append("  %v" + toString(id) + " = ")) { return false; }
+    if (inst.op == "putchar") {
+        return out.append("call i32 @putchar(" + typed(f, inst.left) + ")\n");
+    }
     if (inst.op == "Extract") {
         return out.append("extractvalue " + typed(f, inst.left) + ", " + toString(inst.right) + "\n");
     }
@@ -137,7 +140,7 @@ specialize BlockValues = std.Vector(FlowQueue);
 // Call only after lowerSource succeeds. Publish the module as a single string.
 func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
     let out = stringBuilder();
-    if (!out.append("declare void @llvm.trap()\n")) { return ""; }
+    if (!out.append("declare i32 @putchar(i32)\ndeclare void @llvm.trap()\n")) { return ""; }
     let empty = ScalarSignature(-1, "", makeSlotTypes());
     for (let i = 0; i < program.bodies.size(); i++) {
         let sig = program.signatures.getOr(i, empty);

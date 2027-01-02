@@ -123,6 +123,17 @@ import std.strings;
     let kind = kindOf(t, id);
     if (kind == "Block") { return block(s, id, s.locals.size()); }
     if (kind == "VarDecl" || kind == "ConstDecl") { local(s, id, start); return false; }
+    if (kind == "DeferStmt") {
+        let action = childOf(t, id, "action");
+        if (kindOf(t, action) != "ExprStmt") { reject(s, id, "Expected deferred expression"); return false; }
+        let delayed = nested(s, s.assigned.clone(), s.inference, s.loops);
+        let control = s.analysis.stages.ir.control;
+        control.push(id);
+        let result = inferExpr(delayed, childOf(t, action, "expression"));
+        if (result != "Void") { reject(s, id, "defer requires a Void action"); }
+        control.removeAt(control.size() - 1);
+        return false;
+    }
     if (kind == "ExprStmt") { inferExpr(s, childOf(t, id, "expression")); return false; }
     if (kind == "ReturnStmt") {
         let value = childOf(t, id, "value");
@@ -319,6 +330,35 @@ import std.strings;
     }
 }
 
+@private func registerDrop(a: Analysis, root: Int, id: Int) -> Void {
+    let t = a.tree;
+    let priority = astGet(t, id, "priority");
+    if (declName(t, id) == "" || textOf(t, childOf(t, id, "event"), "name") != "onScopeExit" ||
+        textOf(t, childOf(t, id, "policy"), "name") != "exclusive" || priority.number != Int64(0)) {
+        report(a, id, "Expected onScopeExit(exclusive, 0)");
+        return;
+    }
+    let node = astNode(t, root);
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, root, i);
+        let fn = item.child;
+        if (kindOf(t, fn) != "FunctionDecl" || !hasModifier(t, fn, declName(t, id))) { continue; }
+        let params = parameters(t, fn);
+        let ty = annotation(t, params.getOr(0, 0), "type");
+        let record = false;
+        for (let j = 0; j < a.records.size(); j++) {
+            if (declName(t, a.records.getOr(j, 0)) == ty) { record = true; }
+        }
+        if (params.size() != 1 || !record || annotation(t, fn, "result") != "Void" ||
+            hasModifier(t, fn, "comptime") || childOf(t, fn, "body") == 0) {
+            report(a, fn, "Expected a runtime scope exit hook taking one record and returning Void");
+            return;
+        }
+        if (a.stages.drops.getOr(ty, 0) != 0) { report(a, fn, "Duplicate exclusive scope exit hook"); return; }
+        a.stages.drops.put(ty, fn);
+    }
+}
+
 func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = false) -> Void {
     let t = a.tree;
     a.imports.put(fileOf(t, root), visible);
@@ -333,10 +373,12 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
         let kind = kindOf(t, id);
         let s = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, 0, makeTypeArgs(), makeNodeTypes());
         if (kind == "ImportDecl" && textOf(t, id, "path") == "inference") { inference = true; }
+        if (kind == "LifecycleDecl") { registerDrop(a, root, id); }
         if (kind == "ConstDecl") { local(s, id, 0); }
         if (kind == "StructDecl" || kind == "GenericStructDecl") { checkRecord(s, id); }
         if (a.issues.size() > 0) { return; }
     }
+    markContainers(a);
     inference = inherited;
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
@@ -346,7 +388,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
             if (textOf(t, id, "path") == "inference") { inference = true; }
         } else if (kind == "FunctionDecl") { checkFunction(a, id, visible, inference, makeTypeArgs()); }
         else if (kind == "NamespaceDecl") { checkUnit(a, childOf(t, id, "body"), visible, inference); }
-        else if (kind != "StructDecl" && kind != "GenericStructDecl" && kind != "ConstDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
+        else if (kind != "LifecycleDecl" && kind != "StructDecl" && kind != "GenericStructDecl" && kind != "ConstDecl") { report(a, id, "Unsupported top-level declaration: " + kind); }
         if (a.issues.size() > 0) { return; }
     }
 }

@@ -2,6 +2,8 @@ import compiler.ir.lowering;
 import compiler.ir.flow;
 import compiler.analysis;
 
+func putchar(n: Int) -> Int;
+
 // Packed results are immutable snapshots. All frames in one test share
 // the same index space so a returned value survives its callee.
 specialize PackedResults = std.Vector(FlowQueue);
@@ -38,7 +40,8 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
             let x = values.getOr(inst.left, 0);
             let y = values.getOr(inst.right, 0);
             let v = 0;
-            if (op == "phi") {
+            if (op == "putchar") { v = putchar(x); }
+            else if (op == "phi") {
                 let found = false;
                 for (let j = 0; j < inst.inputs.size(); j++) {
                     let edge = inst.inputs.getOr(j, PhiInput(-1, -1));

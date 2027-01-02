@@ -201,6 +201,11 @@ func signatureIndex(signatures: Signatures, binding: Int) -> Int {
         if (inst.kind != "Int" || inst.right != -1) { return "invalid integer"; }
         return "";
     }
+    if (inst.op == "putchar") {
+        if (inst.kind != "Int" || inst.right != -1 || types.getOr(inst.left, "") != "Int" ||
+            !available(blocks, code, inst.left, inst.block, id)) { return "invalid putchar operand"; }
+        return "";
+    }
     let arithmetic = inst.op == "Add" || inst.op == "Subtract" || inst.op == "Multiply";
     let comparison = inst.op == "Less" || inst.op == "LessEqual" || inst.op == "Equal" ||
         inst.op == "NotEqual" || inst.op == "Greater" || inst.op == "GreaterEqual";

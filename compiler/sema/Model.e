@@ -59,7 +59,9 @@ func generation() -> Generation {
     return Generation(makeSymbols(), makeNodeRefs(), makeNodeRefs(), makeNodeRefs(), makeAssigned(), makeIRHandles(), makeSymbols(), makeNodeRefs(), makeAssigned(), makeNodeRefs());
 }
 specialize FactoryPlans = std.Map(Int, Generation);
+specialize DropHooks = std.Map(String, Int);
 struct Stages {
+    let drops: DropHooks;
     let plans: FactoryPlans;
     let ir: Generation;
     let closures: Symbols;
@@ -67,7 +69,7 @@ struct Stages {
     let inputs: NodeRefs;
     let values: NodeRefs;
 }
-func makeStages() -> Stages { return Stages(makeFactoryPlans(), generation(), makeSymbols(), makeStageRecords(), makeNodeRefs(), makeNodeRefs()); }
+func makeStages() -> Stages { return Stages(makeDropHooks(), makeFactoryPlans(), generation(), makeSymbols(), makeStageRecords(), makeNodeRefs(), makeNodeRefs()); }
 
 struct Analysis {
     let stages: Stages;
@@ -376,5 +378,36 @@ func requireType(s: Scope, id: Int, src: String, dst: String, message: String) -
         } else if (s.inference && numericWidth(src) > 0 && numericWidth(dst) > 0) {
             reject(s, id, "No implicit conversion from " + src + " to " + dst);
         } else { reject(s, id, message + ": expected " + dst + ", got " + src); }
+    }
+}
+
+func managed(a: Analysis, ty: String) -> Bool {
+    if (a.stages.drops.size() == 0) { return false; }
+    let element = ty;
+    while (arrayElement(element) != "") { element = arrayElement(element); }
+    return a.stages.drops.contains(element);
+}
+
+// A zero hook marks a container which owns managed fields but has no
+// destructor of its own. Declaration order need not follow layout order.
+func markContainers(a: Analysis) -> Void {
+    let changed = a.stages.drops.size() > 0;
+    while (changed) {
+        changed = false;
+        for (let i = 0; i < a.records.size(); i++) {
+            let record = a.records.getOr(i, 0);
+            let ty = declName(a.tree, record);
+            if (managed(a, ty)) { continue; }
+            let body = childOf(a.tree, record, "body");
+            let node = astNode(a.tree, body);
+            for (let j = 0; j < node.count; j++) {
+                let item = astAt(a.tree, body, j);
+                if (managed(a, annotation(a.tree, item.child, "type"))) {
+                    a.stages.drops.put(ty, 0);
+                    changed = true;
+                    break;
+                }
+            }
+        }
     }
 }

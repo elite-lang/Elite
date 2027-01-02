@@ -494,3 +494,16 @@ compare("func main()->Int{let b=irNewFunction(Int);b.ret();return 0;}"
     "Wrong argument count" "IR return type mismatch")
 compare("func main()->Int{let b=irNewFunction(Void);b.ret(b.constant(1));return 0;}"
     "Wrong argument count" "IR return type mismatch")
+compare("func action()->Int{return 1;}func main()->Int{defer action();return 0;}"
+    "defer requires a Void action")
+compare([=[
+struct Tag { let n: Int; }
+lifecycle @drop = onScopeExit(exclusive, 0);
+@drop func release(t: Tag) -> Void {}
+func make() -> Tag { return Tag(1); }
+func main() -> Int {
+    let fn = irNewFunction(Int);
+    let x = fn.local(fn.call(make));
+    return 0;
+}
+]=] "Builder local requires explicit lifecycle support")

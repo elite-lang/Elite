@@ -59,6 +59,14 @@ struct Backend {
     if (op == "Extract") {
         return LLVMBuildExtractValue(b, values[inst.left].value, inst.right, "");
     }
+    if (op == "putchar") {
+        let target = LLVMGetNamedFunction(e.module, "putchar");
+        if (target == null) {
+            let ty = Ref(LLVMInt32TypeInContext(e.ctx));
+            target = LLVMAddFunction(e.module, "putchar", LLVMFunctionType(ty.value, &ty.value, 1, 0));
+        }
+        return LLVMBuildCall2(b, LLVMGlobalGetValueType(target), target, &values[inst.left].value, 1, "");
+    }
     if (op == "DirectCall") {
         let index = signatureIndex(e.signatures, inst.left);
         if (index < 0) { return null; }

@@ -168,4 +168,8 @@ func squareExpr(e: Expr) -> Expr {
 
 [无返回值函数](../../examples/compiler/builder_void.e)用 `irNewFunction(Void)` 创建，构造器通过 `fn.emit(fn.call(check, n))` 或 `fn.emit(fn.inline(check, n))` 执行调用，最后以 `fn.ret()` 闭合。普通 Void 函数允许直接走到函数末尾。内联时，显式返回和自然结束都跳到本次调用的出口，只合并控制流。调用仍可能触发越界检查，所以即使没有结果也必须保留执行顺序。自举端拒绝将 Void 调用绑定为局部值。
 
-**验证**　[阶段回归](../../test/golden/jit/staged_codegen.golden)覆盖实参求值次数与嵌套循环提前返回。[构造循环](../../examples/compiler/build_loop.e)组合了局部存储、循环和分支。[自举对照测试](../../bootstrap/CheckSourceSSA.cmake)对比同一源码的执行结果，并检查保留调用数量和返回合并。当前自举范围限于能展开成 Int、Bool 的布局。完整的托管清理、数值转换及通用 IR 改写仍待实现。
+**自举端的作用域清理**　每个内联点独立登记实参、局部对象和 `defer` 表达式。返回表达式先求值，再逆序执行本条退出路径上的清理。直接返回的局部对象由调用者接管，`emit` 丢弃的临时结果则当场析构。若在遍历第一条返回边时删除清理记录，另一条分支就会漏掉析构。因此每条边只读取当前记录，在离开词法作用域后才移除记录。`break` 和 `continue` 只清理本轮循环内的绑定。结构体先执行自身钩子，再按逆序清理字段，定长数组从末尾开始清理。
+
+[清理示例](../../examples/compiler/inline_cleanup.e)输出 `XCDBAEF`。X 是立即丢弃的临时结果，C 是分支内的局部对象，D 来自延迟调用，B、A 是逆序释放的实参。调用者输出 E 后才释放返回的对象 F。当前自举实现支持同一声明块内的 `onScopeExit(exclusive, 0)` 和结果为 Void 的延迟表达式。构造器的 `fn.local` 与主编译器一样拒绝托管类型。
+
+**验证**　[阶段回归](../../test/golden/jit/staged_codegen.golden)覆盖实参求值次数与嵌套循环提前返回。[构造循环](../../examples/compiler/build_loop.e)组合了局部存储、循环和分支。[自举对照测试](../../bootstrap/CheckSourceSSA.cmake)对比同一源码的执行结果，并检查保留调用数量和返回合并。当前自举范围限于能展开成 Int、Bool 的布局。托管复制与移动钩子、编译时析构、数值转换及通用 IR 改写仍待实现。

@@ -9,7 +9,10 @@ import std.strings;
 specialize FieldSlots = std.Map(String, Int);
 
 // Source bindings and overload targets use B6 declaration IDs. Field slots are local to one function.
+struct Cleanup { let slot: Int; let ty: String; let loop: Int; }
+specialize Cleanups = std.Vector(Cleanup);
 struct Projection {
+    let cleanups: Cleanups;
     let handles: IRHandles;
     let model: Analysis;
     let file: SourceFile;
@@ -74,6 +77,17 @@ struct Projection {
 @private func transfer(p: Projection, id: Int, slot: Int, ty: String, op: String, depth: Int = 0) -> Int {
     let a = p.model;
     if (a.issues.size() != 0) { return 0; }
+    if (op == "drop") {
+        if (!managed(a, ty)) { return 0; }
+        let hook = a.stages.drops.getOr(ty, 0);
+        if (hook != 0) {
+            let width = transfer(p, id, slot, ty, "read");
+            emit(p, id, "arity", width);
+            emit(p, id, "callVoid", hook);
+        }
+        // The outer destructor sees intact fields. Then descend in reverse
+        // layout order, using the same slots as construction and assignment.
+    }
     if (ty == "Void" && (op == "discard" || op == "width")) { return 0; }
     if (ty == "Int" || ty == "Bool") {
         if (op == "param") { emit(p, id, "param" + ty, slot); }
@@ -104,7 +118,7 @@ struct Projection {
     let count = 0;
     for (let i = 0; i < dimension && a.issues.size() == 0; i++) {
         let index = i;
-        if (op == "write") { index = dimension - 1 - i; }
+        if (op == "write" || op == "drop") { index = dimension - 1 - i; }
         let field = -1 - index;
         let childType = element;
         if (body != 0) {
@@ -315,6 +329,7 @@ struct Projection {
         return;
     }
     if (kind == "Identifier" || kind == "MemberExpr" || kind == "IndexExpr") {
+        if (managed(a, ty)) { report(a, id, "Copy of managed value requires onBindingCopied"); return; }
         accessPlace(p, id, place(p, id), ty, "read");
         return;
     }
@@ -404,6 +419,7 @@ struct Projection {
     if (kind == "AssignExpr" || kind == "PostfixExpr") {
         let target = childOf(t, id, "target");
         if (kind == "PostfixExpr") { target = childOf(t, id, "operand"); }
+        if (managed(a, ty)) { report(a, id, "Managed reassignment requires ownership lowering"); return; }
         let slot = place(p, target);
         if (op != "=" && code == "") { report(a, id, "Unsupported scalar update"); return; }
         // A postfix expression leaves the old value underneath the update.
@@ -419,14 +435,65 @@ struct Projection {
     report(a, id, "Unsupported scalar expression " + kind);
 }
 
-@private func functionBody(p: Projection, body: Int, result: String) -> Void {
+@private func own(p: Projection, slot: Int, ty: String, loop: Int) -> Void {
+    if (managed(p.model, ty)) { p.cleanups.push(Cleanup(slot, ty, loop)); }
+}
+
+@private func destroy(p: Projection, id: Int, slot: Int, ty: String) -> Void {
+    transfer(p, id, slot, ty, "drop");
+}
+
+@private func discardResult(p: Projection, id: Int, ty: String) -> Void {
+    if (managed(p.model, ty)) {
+        let temp = fieldSlot(p, id, 0);
+        transfer(p, id, temp, ty, "write");
+        destroy(p, id, temp, ty);
+    } else { transfer(p, id, 0, ty, "discard"); }
+}
+
+// Emit a snapshot on each outgoing edge. Other branches still own their
+// bindings. A deferred expression reads the bindings at the point of exit.
+@private func unwind(p: Projection, start: Int, loop: Int, moved: Int) -> Void {
+    for (let i = p.cleanups.size() - 1; i >= start; i--) {
+        let item = p.cleanups.getOr(i, Cleanup(0, "", 0));
+        if (loop != 0 && item.loop != loop) { break; }
+        if (item.ty == "") { expression(p, item.slot); }
+        else if (item.slot != moved) { destroy(p, item.slot, item.slot, item.ty); }
+    }
+}
+
+@private func closeScope(p: Projection, id: Int, base: Int) -> Void {
+    if (p.cleanups.size() == base) { return; }
+    emit(p, id, "fallthrough");
+    unwind(p, base, 0, 0);
+    emit(p, id, "finish");
+    while (p.cleanups.size() > base) { p.cleanups.removeAt(p.cleanups.size() - 1); }
+}
+
+@private func functionBody(p: Projection, fn: Int, result: String) -> Void {
+    let t = p.model.tree;
+    let body = childOf(t, fn, "body");
+    let params = parameters(t, fn);
+    for (let i = 0; i < params.size(); i++) {
+        let param = params.getOr(i, 0);
+        let ty = p.model.types.getOr(param, "");
+        // A destructor borrows its argument.
+        if (p.model.stages.drops.getOr(ty, 0) != fn) { own(p, param, ty, 0); }
+    }
     statement(p, body, 0);
+    closeScope(p, body, 0);
     if (result == "Void") {
         emit(p, body, "fallthrough");
         if (p.inlineWidth == 0) { emit(p, body, "inlineReturn"); }
         else { emit(p, body, "return"); }
         emit(p, body, "finish");
     }
+}
+
+@private func scopedStatement(p: Projection, id: Int, loop: Int) -> Void {
+    let base = p.cleanups.size();
+    statement(p, id, loop);
+    closeScope(p, id, base);
 }
 
 @private func statement(p: Projection, id: Int, loop: Int) -> Void {
@@ -436,13 +503,28 @@ struct Projection {
     let node = astNode(t, id);
     let kind = node.kind;
     if (kind == "Block") {
+        let base = p.cleanups.size();
         for (let i = 0; i < node.count; i++) {
             let item = astAt(t, id, i);
             statement(p, item.child, loop);
         }
+        closeScope(p, id, base);
+    } else if (kind == "DeferStmt") {
+        let action = childOf(t, id, "action");
+        p.cleanups.push(Cleanup(childOf(t, action, "expression"), "", loop));
     } else if (kind == "ReturnStmt") {
         let value = childOf(t, id, "value");
-        if (value != 0) { expression(p, value); }
+        let moved = 0;
+        if (value != 0) {
+            let ty = a.types.getOr(value, "");
+            let binding = a.bindings.getOr(value, 0);
+            if (managed(a, ty) && kindOf(t, value) == "Identifier" &&
+                (kindOf(t, binding) == "VarDecl" || kindOf(t, binding) == "ConstDecl")) {
+                moved = binding;
+                transfer(p, value, binding, ty, "read");
+            } else { expression(p, value); }
+        }
+        unwind(p, 0, 0, moved);
         if (p.inlineWidth >= 0) { emit(p, id, "inlineReturn", p.inlineWidth); }
         else { emit(p, id, "return"); }
     } else if (kind == "VarDecl" || kind == "ConstDecl") {
@@ -452,25 +534,28 @@ struct Projection {
             a.types.getOr(id, "") == "FunctionBuilder") { return; }
         expression(p, init);
         transfer(p, id, id, a.types.getOr(id, ""), "write");
+        own(p, id, a.types.getOr(id, ""), loop);
     } else if (kind == "ExprStmt") {
         let expr = childOf(t, id, "expression");
         if (a.stages.ir.nodes.contains(expr) && a.types.getOr(expr, "") == "IRNode") { return; }
         expression(p, expr);
-        transfer(p, expr, expr, a.types.getOr(expr, ""), "discard");
+        if (kindOf(t, expr) == "CallExpr") { discardResult(p, expr, a.types.getOr(expr, "")); }
+        else { transfer(p, expr, expr, a.types.getOr(expr, ""), "discard"); }
     } else if (kind == "IfStmt") {
         expression(p, childOf(t, id, "condition"));
         emit(p, id, "if");
-        statement(p, childOf(t, id, "thenBranch"), loop);
+        scopedStatement(p, childOf(t, id, "thenBranch"), loop);
         emit(p, id, "else");
         let other = childOf(t, id, "elseBranch");
-        if (other != 0) { statement(p, other, loop); }
+        if (other != 0) { scopedStatement(p, other, loop); }
         emit(p, id, "end");
     } else if (kind == "WhileStmt" || kind == "ForStmt") {
+        let base = p.cleanups.size();
         if (kind == "ForStmt") { statement(p, childOf(t, id, "init"), loop); }
         emit(p, id, "While", id);
         expression(p, childOf(t, id, "condition"));
         emit(p, id, "body");
-        statement(p, childOf(t, id, "body"), id);
+        scopedStatement(p, childOf(t, id, "body"), id);
         emit(p, id, "step");
         if (kind == "ForStmt") {
             let step = childOf(t, id, "step");
@@ -478,7 +563,9 @@ struct Projection {
             transfer(p, step, step, a.types.getOr(step, ""), "discard");
         }
         emit(p, id, "back", id);
+        closeScope(p, id, base);
     } else if (kind == "BreakStmt" || kind == "ContinueStmt") {
+        unwind(p, 0, loop, 0);
         emit(p, id, kind, loop);
     } else { report(a, id, "Unsupported scalar statement " + kind); }
 }
@@ -546,6 +633,7 @@ struct Projection {
         return;
     }
     if (h.op == "parameter" || h.op == "local" || h.op == "getField") {
+        if (managed(a, h.ty)) { report(a, id, "Copy of managed value requires onBindingCopied"); return; }
         transfer(p, id, builtSlot(p, id), h.ty, "read");
         return;
     }
@@ -578,7 +666,7 @@ struct Projection {
     } else if (h.op == "inline") {
         let width = transfer(p, id, 0, h.ty, "width");
         emit(p, id, "inlineBegin", arity);
-        let inner = Projection(p.handles, a, p.file, p.events, makeFieldSlots(), stringBuilder(), width, 0, 0, makeSymbols());
+        let inner = Projection(makeCleanups(), p.handles, a, p.file, p.events, makeFieldSlots(), stringBuilder(), width, 0, 0, makeSymbols());
         if (kindOf(t, h.target) != "FunctionDecl") {
             closureBody(inner, h.target);
             emit(p, id, "inlineEnd", width);
@@ -589,7 +677,7 @@ struct Projection {
             let param = params.getOr(i, 0);
             transfer(inner, param, param, a.types.getOr(param, ""), "write");
         }
-        functionBody(inner, childOf(t, h.target, "body"), h.ty);
+        functionBody(inner, h.target, h.ty);
         emit(p, id, "inlineEnd", width);
     } else if (h.op == "!") {
         emit(p, id, "bool", 0);
@@ -609,7 +697,7 @@ struct Projection {
             let param = params.getOr(i, 0);
             transfer(p, param, param, a.types.getOr(param, ""), "param");
         }
-        functionBody(p, childOf(t, fn, "body"), annotation(t, fn, "result"));
+        functionBody(p, fn, annotation(t, fn, "result"));
         return;
     }
     let draft = nodes.getOr(def.owner, emptyHandle());
@@ -620,10 +708,21 @@ struct Projection {
         let h = nodes.getOr(id, emptyHandle());
         let x = h.args.getOr(0, 0);
         let input = nodes.getOr(x, emptyHandle());
-        if (h.op == "parameter") { transfer(p, id, id, h.ty, "param"); }
-        else if (h.op == "local") { builtValue(p, x, 0); transfer(p, id, id, h.ty, "write"); }
-        else if (h.op == "store") { builtValue(p, h.args.getOr(1, 0), 0); transfer(p, id, x, input.ty, "write"); }
-        else if (h.op == "emit") { builtValue(p, x, 0); transfer(p, id, 0, input.ty, "discard"); }
+        if (h.op == "parameter") { transfer(p, id, id, h.ty, "param"); own(p, id, h.ty, 0); }
+        else if (h.op == "local") {
+            if (managed(a, h.ty)) { report(a, site, "Builder local requires explicit lifecycle support"); return; }
+            builtValue(p, x, 0);
+            transfer(p, id, id, h.ty, "write");
+        }
+        else if (h.op == "store") {
+            builtValue(p, h.args.getOr(1, 0), 0);
+            transfer(p, id, x, input.ty, "write");
+        }
+        else if (h.op == "emit") {
+            builtValue(p, x, 0);
+            if (input.op == "call" || input.op == "inline") { discardResult(p, id, input.ty); }
+            else { transfer(p, id, 0, input.ty, "discard"); }
+        }
         else if (h.op == "loop") {
             regions.push(id);
             emit(p, id, "While", id);
@@ -641,6 +740,7 @@ struct Projection {
             else { emit(p, id, "step"); emit(p, id, "back", label); }
         } else if (h.op == "ret") {
             if (x != 0) { builtValue(p, x, 0); }
+            unwind(p, 0, 0, 0);
             emit(p, id, "return");
         }
         else { report(a, id, "Invalid generated statement"); }
@@ -655,20 +755,26 @@ func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> Flo
         // Direct compile-time calls have already been replaced by scalar values.
         if (hasModifier(t, fn, "comptime") || fnParts(annotation(t, fn, "result")).size() != 0) { continue; }
         let file = files.getOr(fileOf(t, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
-        let p = Projection(a.stages.ir.nodes, a, file, makeEvents(), makeFieldSlots(), stringBuilder(), -1, 0, 0, makeSymbols());
+        let p = Projection(makeCleanups(), a.stages.ir.nodes, a, file, makeEvents(), makeFieldSlots(), stringBuilder(), -1, 0, 0, makeSymbols());
         let result = annotation(t, fn, "result");
         let body = childOf(t, fn, "body");
-        if (body == 0) {
+        let params = parameters(t, fn);
+        let output = body == 0 && declName(t, fn) == "putchar" && result == "Int" &&
+            params.size() == 1 && annotation(t, params.getOr(0, 0), "type") == "Int";
+        if (body == 0 && !output) {
             report(a, fn, "Expected a function definition");
             break;
         }
         emit(p, fn, resultKind(p, fn, result), fn);
-        let params = parameters(t, fn);
         for (let j = 0; j < params.size(); j++) {
             let param = params.getOr(j, 0);
             transfer(p, param, param, a.types.getOr(param, ""), "param");
         }
-        functionBody(p, body, result);
+        if (output) {
+            emit(p, fn, "read", params.getOr(0, 0));
+            emit(p, fn, "putchar");
+            emit(p, fn, "return");
+        } else { functionBody(p, fn, result); }
         if (!streams.push(p.events)) { report(a, fn, "Cannot allocate scalar function"); }
     }
     let ir = a.stages.ir;
@@ -678,14 +784,14 @@ func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> Flo
         let plan = a.stages.plans.getOr(site, ir);
         let def = plan.nodes.getOr(generated.owner, emptyHandle());
         let file = files.getOr(fileOf(t, site) - 1, SourceFile("", "", 0, makeLineStarts(), false));
-        let p = Projection(plan.nodes, a, file, makeEvents(), makeFieldSlots(), stringBuilder(), -1, def.target, site, def.args);
+        let p = Projection(makeCleanups(), plan.nodes, a, file, makeEvents(), makeFieldSlots(), stringBuilder(), -1, def.target, site, def.args);
         generatedBody(p, site, def);
         if (!streams.push(p.events)) { report(a, site, "Cannot allocate generated function"); }
     }
     for (let i = 0; i < a.stages.closures.size() && a.issues.size() == 0; i++) {
         let site = a.stages.closures.getOr(i, 0);
         let file = files.getOr(fileOf(t, site) - 1, SourceFile("", "", 0, makeLineStarts(), false));
-        let p = Projection(a.stages.ir.nodes, a, file, makeEvents(), makeFieldSlots(), stringBuilder(), -1, 0, 0, makeSymbols());
+        let p = Projection(makeCleanups(), a.stages.ir.nodes, a, file, makeEvents(), makeFieldSlots(), stringBuilder(), -1, 0, 0, makeSymbols());
         closureBody(p, site);
         if (!streams.push(p.events)) { report(a, site, "Cannot allocate generated function"); }
     }
