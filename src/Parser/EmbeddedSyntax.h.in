@@ -1,5 +1,6 @@
 #pragma once
 #include "EliteGrammar.h"
+#include "EliteSource.h"
 #include "Elite/ELP/Package.h"
 #include "Translater/SyntaxEditor.h"
 
@@ -18,4 +19,22 @@ AST::NodeRef loadRules(const unsigned char (&data)[N]) {
     return package.unit("rules.e", Translater::SyntaxEditor::registry());
 }
 #endif
+
+template<auto& data>
+const AST::Program& bundledProgram() {
+    static const AST::Program program(loadRules(data));
+    return program;
+}
+
+struct BundledExtension {
+    const char* name;
+    const char* grammar;
+    const AST::Program& (*program)();
+};
+// Table order defines expansion order. A null grammar uses project lookup.
+inline constexpr BundledExtension bundledExtensions[] = {
+    {"@variant_MODULE@", variantSource, bundledProgram<variantRules>},
+    {"@oo_MODULE@", nullptr, bundledProgram<ooRules>},
+    {"@result_MODULE@", resultSource, bundledProgram<resultRules>},
+};
 }

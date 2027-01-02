@@ -49,6 +49,14 @@ func main() -> Int {
 
 [变体对照测试](../bootstrap/CheckVariant.cmake)覆盖构造、模式绑定、嵌套变体、跨越 32 位边界的布尔字段、重复标签和导入作用域。[联合体对照测试](../bootstrap/CheckEnumUnion.cmake)同时检查记录的按值复制，并验证写入一个字段后其他字段读取的值。
 
+### 通过 ELP 导入语法扩展
+
+自举驱动支持在客户端写 `import syntax choices;`。将声明 `module choices` 的单份 SDF3 文法和 `rules.e` 放在提供方目录，运行 `elite --lib provider -o consumer/choices.elp`。在 `consumer/app/main.e` 中导入即可，客户端无需提供方源码。参见[将 Variant 改名后独立交付的测试](../bootstrap/CheckSyntaxPackage.cmake)。
+
+[扩展加载器](translater/Extensions.e)按项目路径查找归档，读取文法、构造器绑定和 `ast/rules.e`，校验规则入口 `expand(program: Syntax) -> Syntax`。同一文件重复导入只执行一次。文法遵守块级作用域，转换入口接收整个文件的程序树。先执行内嵌的转换，再按首次导入顺序执行外部转换。只导入可信的扩展，规则可以改写整份程序。
+
+目前支持自包含的规则文件。外部包不能借此加载目标代码、导入其他规则包或替换内嵌扩展。OO 的视图和分派仍由自举后端处理。普通 `import` 的二进制模块加载与这条路径独立。
+
 ### 枚举与联合体
 
 枚举默认以 `Int` 为底层类型，支持显式整数值、递增和穷尽的 `match`。联合体构造时指定一个字段，写入一个字段后可通过同一存储读取其他字段。[布局计算](translater/declarations/Layout.e) 支持 x86-64 上的 `sizeOf`、`alignOf` 和 `fields(T)[i].offset`，所有联合体字段偏移均为零。通过 [BootstrapEnumUnion](../bootstrap/CheckEnumUnion.cmake) 对照 Stage 0、SSA 解释器和 LLVM 后端。

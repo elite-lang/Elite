@@ -15,6 +15,9 @@ def embed(source, output, function, check):
     for line in source.read_text(encoding="utf8").splitlines(keepends=True):
         lines.append(f"    source.append({json.dumps(line, ensure_ascii=False)});")
     content = "\n".join(lines + ["    return source.toString();", "}", ""])
+    if source.suffix == ".sdf3" and source != GRAMMAR:
+        module = source.read_text(encoding="utf8").split()[1]
+        content += f'\nfunc {function}Name() -> String {{ return "{module}"; }}\n'
     if check:
         if output.read_text(encoding="utf8") != content:
             raise SystemExit(f"Run python3 tools/bootstrap_grammar.py to refresh {output.name}")

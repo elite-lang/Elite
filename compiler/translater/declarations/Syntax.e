@@ -979,6 +979,11 @@ func expandRules(a: Analysis, root: Int, rules: Int, files: SourceFiles) -> AstR
         }
     }
     if (entry == 0) { return AstResult(0, "missing syntax rule entry"); }
+    let params = parameters(t, entry);
+    if (params.size() != 1 || syntaxType(t, childOf(t, params.getOr(0, 0), "type")) != "Syntax" ||
+        syntaxType(t, childOf(t, entry, "result")) != "Syntax") {
+        return AstResult(0, "expected expand(Syntax) -> Syntax");
+    }
     let args = makeFragmentArgs();
     args.push(fragment(root));
     let result = invokeSyntax(s, entry, args);
