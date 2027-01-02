@@ -74,6 +74,7 @@ class Generator {
     std::unordered_map<const LabelSymbol*, Loop> loops;
     const FunctionSymbol* current = nullptr;
     const BlockStmt* frame = nullptr;
+    const LocalSymbol* nrvo = nullptr;
 
     // Resolve nominal identity once per module. Pointer fields never recurse into
     // their pointee. An opaque record reached by value is an illegal layout cycle.
@@ -222,6 +223,18 @@ class Generator {
             a.first = args.size();
             auto* ty = type(t);
             if (sig.convention == Convention::Elite || !ty->isAggregateType()) {
+                // SysV returns aggregates larger than 16 bytes through a hidden
+                // pointer. Use that buffer directly so callers can supply the
+                // destination slot. Smaller Elite structs stay by value so they
+                // can travel in registers.
+                if (result && sig.convention == Convention::Elite && t.kind == TypeKind::Struct &&
+                    ty->isAggregateType() && sizeOf(ty) > 16) {
+                    a.memory = ty;
+                    args.push_back(b.getPtrTy());
+                    plan.result = a;
+                    ++gp;
+                    return b.getVoidTy();
+                }
                 if (!result) {
                     args.push_back(ty);
                     plan.params.push_back(a);
@@ -315,7 +328,6 @@ class Generator {
         constexpr bool call = std::is_same_v<F, llvm::CallInst>;
         if constexpr (call) LLVMSetInstructionCallConv(ref, LLVMCCallConv);
         else LLVMSetFunctionCallConv(ref, LLVMCCallConv);
-        if (sig.convention == Convention::Elite) return;
         auto ctx = llvm::wrap(&b.getContext());
         auto add = [&](unsigned index, std::string_view name, llvm::Type* ty = nullptr, uint64_t value = 0) {
             auto kind = LLVMGetEnumAttributeKindForName(name.data(), name.size());
@@ -328,6 +340,7 @@ class Generator {
         auto plan = abi(sig);
         // LLVM C attribute indices use 0 for the result and 1 for the first argument.
         if (plan.result.memory) add(1, "sret", plan.result.memory);
+        if (sig.convention == Convention::Elite) return;
         auto extend = [&](const Type& t, unsigned index) {
             auto* ty = type(t);
             if (ty->isIntegerTy() && ty->getIntegerBitWidth() < 32)
@@ -355,16 +368,25 @@ class Generator {
     }
     bool done() { return b.GetInsertBlock()->hasTerminator(); }
 
-    void bind(const VariableSymbol& v, Value* init) {
+    Value* allocateSlot(const VariableSymbol& v) {
         if (v.type.kind == TypeKind::Void || slots.contains(&v))
             fail(v, "invalid variable " + v.name);
-        // Allocate once even when a declaration executes inside a loop.
-        auto& entry = function(*current)->getEntryBlock();
-        CBuilder alloc(&entry, entry.begin());
-        auto* slot = alloc.CreateAlloca(type(v.type), nullptr, v.name + ".addr");
+        Value* slot = nullptr;
+        if (nrvo && &v == nrvo) slot = function(*current)->getArg(0);
+        else {
+            // Allocate once even when a declaration executes inside a loop.
+            auto& entry = function(*current)->getEntryBlock();
+            CBuilder alloc(&entry, entry.begin());
+            slot = alloc.CreateAlloca(type(v.type), nullptr, v.name + ".addr");
+        }
         slots.emplace(&v, slot);
+        return slot;
+    }
+
+    void bind(const VariableSymbol& v, Value* init) {
+        auto* slot = allocateSlot(v);
         if (dynamic_cast<const ParameterSymbol*>(&v)) b.CreateStore(init, slot); // borrowed
-        else initialize(slot, init);
+        else initialize(slot, type(v.type), init, nrvo && &v == nrvo);
     }
 
     void guard(Value* valid, const char* reason) {
@@ -468,7 +490,7 @@ class Generator {
             auto& entry = function(*current)->getEntryBlock();
             CBuilder alloc(&entry, entry.begin());
             auto* slot = alloc.CreateAlloca(type(tmp->type), nullptr, "temporary");
-            initialize(slot, value(tmp->value));
+            initialize(slot, type(tmp->type), value(tmp->value));
             return slot;
         }
         if (auto* item = dynamic_cast<const IndexExpr*>(&p)) {
@@ -874,13 +896,17 @@ class Generator {
 
     // Locals own their initializer. Entry zeroing makes branch-only bindings
     // safe to clean on every return, including returns emitted before the bind.
-    void initialize(llvm::AllocaInst* slot, Value* init) {
-        auto* ty = slot->getAllocatedType();
+    // The NRVO destination belongs to the caller, so it is written but not dropped.
+    void initialize(Value* slot, llvm::Type* ty, Value* init, bool resultSlot = false) {
         if (managed(ty)) {
-            CBuilder zero(slot->getParent(), std::next(slot->getIterator()));
-            zero.CreateStore(b.nullValue(ty), slot);
-            owned.push_back(slot);
-            manageAt(ty, slot, false);
+            if (!resultSlot) {
+                if (auto* local = llvm::dyn_cast<llvm::AllocaInst>(slot)) {
+                    CBuilder zero(local->getParent(), std::next(local->getIterator()));
+                    zero.CreateStore(b.nullValue(ty), slot);
+                } else b.CreateStore(b.nullValue(ty), slot);
+                owned.push_back(llvm::cast<llvm::AllocaInst>(slot));
+                manageAt(ty, slot, false);
+            }
             if (!init) init = b.nullValue(ty);
         }
         if (init) b.CreateStore(init, slot);
@@ -1054,7 +1080,43 @@ class Generator {
         return result.kind == TypeKind::Parameter ? output : b.CreateLoad(type(result), output);
     }
 
-    Value* call(const CallExpr& x) {
+    // Read a field or constant element from a temporary aggregate without
+    // spilling the whole value into a stack slot.
+    Value* readTemporary(const PlaceExpr& p) {
+        std::vector<unsigned> path;
+        const PlaceExpr* currentPlace = &p;
+        while (true) {
+            if (auto* tmp = dynamic_cast<const MaterializeExpr*>(currentPlace)) {
+                auto* result = value(tmp->value);
+                for (auto it = path.rbegin(); it != path.rend(); ++it)
+                    result = b.CreateExtractValue(result, *it);
+                return result;
+            }
+            if (auto* field = dynamic_cast<const FieldRefExpr*>(currentPlace)) {
+                const auto& decl = definition(field->object.type);
+                if (decl.isUnion) return nullptr;
+                auto it = std::find(decl.fields.begin(), decl.fields.end(), &field->field);
+                if (it == decl.fields.end()) fail(p, "field not in record");
+                path.push_back(static_cast<unsigned>(it - decl.fields.begin()));
+                currentPlace = &field->object;
+                continue;
+            }
+            if (auto* item = dynamic_cast<const IndexExpr*>(currentPlace)) {
+                if (item->object.type.kind != TypeKind::Array || item->indices.size() != 1)
+                    return nullptr;
+                auto* literal = dynamic_cast<const IntegerConstant*>(item->indices.front());
+                if (!literal || literal->value < 0) return nullptr;
+                auto* array = dynamic_cast<const ArrayType*>(&item->object.type);
+                if (!array || static_cast<std::uint64_t>(literal->value) >= array->length) return nullptr;
+                path.push_back(static_cast<unsigned>(literal->value));
+                currentPlace = &item->object;
+                continue;
+            }
+            return nullptr;
+        }
+    }
+
+    Value* call(const CallExpr& x, Value* dest = nullptr) {
         Value* pair = nullptr;
         Value* callee = nullptr;
         Value* env = nullptr;
@@ -1078,12 +1140,14 @@ class Generator {
             }
         } else fail(x, "unsupported call");
         auto plan = abi(x.signature, env != nullptr);
-        std::vector<Value*> args, originals;
-        if (plan.result.memory) args.push_back(scratch(plan.result.memory, "c.sret"));
+        std::vector<Value*> args, originals, forwarded;
+        if (plan.result.memory)
+            args.push_back(dest ? dest : scratch(plan.result.memory, "sret"));
         for (unsigned i = 0; i < x.arguments.size(); ++i) {
             auto* arg = x.arguments[i];
             auto* v = value(*arg);
             originals.push_back(v);
+            forwarded.push_back(v);
             if (i < plan.params.size()) {
                 explode(v, plan.params[i], args);
                 continue;
@@ -1107,7 +1171,7 @@ class Generator {
         // callee and arguments above are evaluated once before dispatch.
         if (env && x.type.kind == TypeKind::Parameter) {
             result = boundCall(x.type, env, args);
-        } else if (env && !args.empty() &&
+        } else if (env && !forwarded.empty() &&
                    std::all_of(x.signature.parameters.begin(), x.signature.parameters.end(),
                                [&](auto* p) { return p == &x.type; })) {
             auto* shared = block("generic");
@@ -1115,24 +1179,30 @@ class Generator {
             auto* merge = block("call.end");
             b.CreateCondBr(b.CreateIsNull(callee), shared, normal);
             b.SetInsertPoint(shared);
-            auto* a = boundCall(x.type, env, args);
+            auto* a = boundCall(x.type, env, forwarded);
+            if (plan.result.memory) b.CreateStore(a, args.front());
             b.CreateBr(merge);
             b.SetInsertPoint(normal);
             auto* c = ordinary();
             b.CreateBr(merge);
             b.SetInsertPoint(merge);
-            auto* phi = b.CreatePHI(type(x.type));
-            b.incoming(phi, a, shared);
-            b.incoming(phi, c, normal);
-            result = phi;
+            if (!plan.result.memory) {
+                auto* phi = b.CreatePHI(type(x.type));
+                b.incoming(phi, a, shared);
+                b.incoming(phi, c, normal);
+                result = phi;
+            }
         } else result = ordinary();
         for (auto* v : originals) release(v);
         if (pair) release(pair);
-        return unpack(x.signature.result, plan.result, [&](unsigned i) -> Value* {
+        if (dest && plan.result.memory) return dest;
+        auto* unpacked = unpack(x.signature.result, plan.result, [&](unsigned i) -> Value* {
             if (plan.result.memory) return args.front();
             if (plan.result.parts.size() < 2) return result;
             return b.CreateExtractValue(result, i);
         });
+        if (dest) b.CreateStore(unpacked, dest);
+        return unpacked;
     }
 
     Value* value(const Expr& e) {
@@ -1259,6 +1329,15 @@ class Generator {
         if (auto* x = dynamic_cast<const CallExpr*>(&e)) return call(*x);
         if (auto* x = dynamic_cast<const LoadExpr*>(&e)) {
             if (&x->place.type != &e.type || e.type.kind == TypeKind::Void) fail(e, "invalid load");
+            if (auto* extracted = readTemporary(x->place)) {
+                if (managed(extracted->getType())) {
+                    auto* tmp = scratch(extracted->getType(), "temporary");
+                    b.CreateStore(extracted, tmp);
+                    manageAt(extracted->getType(), tmp, true);
+                    return b.CreateLoad(type(e.type), tmp);
+                }
+                return extracted;
+            }
             auto* ptr = address(x->place);
             manageAt(type(e.type), ptr, true);
             auto* result = b.CreateLoad(type(e.type), ptr);
@@ -1324,7 +1403,12 @@ class Generator {
         if (auto* x = dynamic_cast<const ConditionalExpr*>(&e))
             return choose(x->condition, &x->thenValue, &x->elseValue);
         if (auto* x = dynamic_cast<const LetExpr*>(&e)) {
-            bind(x->variable, value(x->initializer));
+            if (auto* invoked = dynamic_cast<const CallExpr*>(&x->initializer);
+                invoked && abi(invoked->signature).result.memory) {
+                auto* slot = allocateSlot(x->variable);
+                initialize(slot, type(x->variable.type), nullptr, nrvo && &x->variable == nrvo);
+                call(*invoked, slot);
+            } else bind(x->variable, value(x->initializer));
             auto* result = value(x->body);
             slots.erase(&x->variable);
             return result;
@@ -1423,7 +1507,21 @@ class Generator {
             slots = std::move(saved);
         } else if (auto* x = dynamic_cast<const ReturnStmt*>(&s)) {
             if (&x->target != current) fail(s, "wrong return target");
-            auto* result = x->result ? value(*x->result) : nullptr;
+            auto plan = abi(current->signature);
+            Value* result = nullptr;
+            if (plan.result.memory && x->result) {
+                auto* dest = function(*current)->getArg(0);
+                if (auto* invoked = dynamic_cast<const CallExpr*>(x->result);
+                    invoked && abi(invoked->signature).result.memory) {
+                    call(*invoked, dest);
+                } else if (auto* load = dynamic_cast<const LoadExpr*>(x->result)) {
+                    auto* local = dynamic_cast<const LocalRefExpr*>(&load->place);
+                    if (!(nrvo && local && &local->variable == nrvo)) {
+                        if (managed(type(x->result->type))) b.CreateStore(value(*x->result), dest);
+                        else b.CreateMemCpy(dest, address(load->place), b.getInt64(sizeOf(type(x->result->type))));
+                    }
+                } else b.CreateStore(value(*x->result), dest);
+            } else result = x->result ? value(*x->result) : nullptr;
             if (current->signature.result.kind == TypeKind::Parameter) {
                 auto* fn = function(*current);
                 auto* bytes = b.CreateLoad(b.getInt64Ty(), fn->getArg(0));
@@ -1431,9 +1529,7 @@ class Generator {
                 result = nullptr;
             }
             cleanup(x->onExit);
-            auto plan = abi(current->signature);
             if (plan.result.memory) {
-                b.CreateStore(result, function(*current)->getArg(0));
                 b.CreateRetVoid();
             } else if (!plan.result.parts.empty()) {
                 std::vector<Value*> parts;
@@ -1452,7 +1548,12 @@ class Generator {
                 bind(x->variable, pack(*closure, &x->variable));
             else if (!x->initializer && x->variable.type.kind == TypeKind::Struct && definition(x->variable.type).isUnion)
                 bind(x->variable, b.nullValue(type(x->variable.type)));
-            else
+            else if (auto* invoked = x->initializer ? dynamic_cast<const CallExpr*>(x->initializer) : nullptr;
+                     invoked && abi(invoked->signature).result.memory) {
+                auto* slot = allocateSlot(x->variable);
+                initialize(slot, type(x->variable.type), nullptr, nrvo && &x->variable == nrvo);
+                call(*invoked, slot);
+            } else
                 bind(x->variable, x->initializer ? value(*x->initializer) : nullptr);
         } else if (auto* x = dynamic_cast<const FreeStmt*>(&s)) {
             destroyAllocation(x->target.type, value(x->target));
@@ -1517,10 +1618,27 @@ public:
         }
     }
 
+    const LocalSymbol* namedResult(const FunctionDecl& d) {
+        if (!abi(d.function.signature).result.memory) return nullptr;
+        const LocalSymbol* found = nullptr;
+        bool unique = true;
+        IR::walk(*d.body, [&](const IRNode& node) {
+            auto* ret = dynamic_cast<const ReturnStmt*>(&node);
+            if (!ret || &ret->target != &d.function) return;
+            auto* load = ret->result ? dynamic_cast<const LoadExpr*>(ret->result) : nullptr;
+            auto* local = load ? dynamic_cast<const LocalRefExpr*>(&load->place) : nullptr;
+            if (!local) unique = false;
+            else if (!found) found = &local->variable;
+            else if (found != &local->variable) unique = false;
+        });
+        return unique ? found : nullptr;
+    }
+
     void define(const FunctionDecl& d) {
         if (!d.body) return;
         current = &d.function;
         frame = d.body;
+        nrvo = namedResult(d);
         slots.clear();
         owned.clear();
         b.SetInsertPoint(block("entry"));
@@ -1533,7 +1651,7 @@ public:
         }
         if (!d.captures.empty()) {
             auto* layout = captureLayout(d);
-            auto* env = function(*current)->getArg(d.parameters.size());
+            auto* env = function(*current)->getArg(d.parameters.size() + (plan.result.memory ? 1 : 0));
             for (unsigned i = 0; i < d.captures.size(); ++i) {
                 auto* field = b.CreateStructGEP(layout, env, i);
                 bind(*d.captures[i], b.CreateLoad(layout->getElementType(i), field, 1));
@@ -1545,6 +1663,7 @@ public:
                 fail(d, "missing return in " + current->name);
             b.CreateRetVoid();
         }
+        nrvo = nullptr;
         if (owned.empty()) return;
         std::vector<llvm::ReturnInst*> exits;
         for (auto& bb : *function(*current))
