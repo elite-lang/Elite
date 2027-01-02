@@ -298,11 +298,72 @@ if(NOT log MATCHES "ast/stack.e")
     message(FATAL_ERROR "Missing template syntax in archive: ${log}")
 endif()
 foreach(dir template-source template-bin)
+    # Qualified and unqualified references to the same declaration share
+    # its instance, even if the builtin type argument uses another spelling.
+    file(WRITE "${work}/${dir}/identity.e" [=[
+import stack;
+func read(s: Stack(Int)) -> Int { return s.topOr(0); }
+func main() -> Int {
+    let s = stack.Stack(Int32)();
+    s.push(42);
+    return read(s);
+}
+]=])
+    elite(0 --check ${dir}/identity.e)
+    if(jit)
+        elite(42 --run ${dir}/identity.e)
+    endif()
     elite(0 --check ${dir}/templates.e)
     if(jit)
         elite(42 --run ${dir}/templates.e)
     endif()
 endforeach()
+
+file(WRITE "${work}/producer/fixed.e" [=[
+template Fixed(T: Type, n: Int, enabled: Bool, tag: String, gain: Float32) {
+    struct Self { let values: [T; n]; }
+    func last(x: Self) -> T {
+        if (enabled && tag == "ok" && gain == 0.5) { return x.values[n - 1]; }
+        return x.values[0];
+    }
+}
+]=])
+elite(0 --lib producer/fixed.e -o fixed.elp)
+file(WRITE "${work}/client/fixed_values.e" [=[
+import fixed;
+func read(b: Fixed(Int, 2, true, "ok", 0.5)) -> Int { return b.last(); }
+func main() -> Int {
+    const n = 1 + 1;
+    return read(fixed.Fixed(Int32, n, true, "o" + "k", 0.5)([0,42]));
+}
+]=])
+elite(0 --check client/fixed_values.e)
+if(jit)
+    elite(42 --run client/fixed_values.e)
+endif()
+
+# A generated method must retain its array even if the producer is replayed.
+file(WRITE "${work}/producer/table.e" [=[
+template Table(T: Type, rows: Int, values: [T; rows, rows]) {
+    struct Self { let index: Int; }
+    func get(t: Self) -> Int { return values[t.index, 0]; }
+}
+specialize Answer = Table(Int, 1 + 1, [[0, 1], [6 * 7, 2]]);
+func answer() -> Int { return Answer(1).get(); }
+]=])
+elite(0 --lib producer/table.e -o table.elp)
+file(WRITE "${work}/client/table_values.e" [=[
+import table;
+func main() -> Int {
+    let x = table.Table([[0, 1], [42, 2]])(1);
+    if (x.get() != table.answer()) { return 0; }
+    return x.get();
+}
+]=])
+elite(0 --check client/table_values.e)
+if(jit)
+    elite(42 --run client/table_values.e)
+endif()
 
 file(WRITE "${work}/producer/cells.e" [=[
 template Cell(T: Type) { struct Self { let value: T; } }
@@ -341,6 +402,16 @@ specialize Bad = Cell(Int);
 elite(1 --check client/ambiguous_template.e)
 if(NOT log MATCHES "Ambiguous template: Cell")
     message(FATAL_ERROR "Missing template ambiguity diagnostic: ${log}")
+endif()
+file(WRITE "${work}/client/distinct_templates.e" [=[
+import cells;
+import other;
+func read(x: cells.Cell(Int)) -> Int { return x.value; }
+func bad(x: other.Cell(Int32)) -> Int { return read(x); }
+]=])
+elite(1 --check client/distinct_templates.e)
+if(NOT log MATCHES "Argument type mismatch")
+    message(FATAL_ERROR "Different template declarations must stay distinct: ${log}")
 endif()
 file(WRITE "${work}/client/qualified_template.e" [=[
 import cells;

@@ -244,7 +244,8 @@ compare("func f() -> Int {let a: [Int;2,2]; a[1,0] = 42; return a[1];}" "possibl
 compare("func f(i:Int) -> Int {let a: [Int;2,2]; a[i,0] = 42; return a[i,0];}" "possibly uninitialized")
 compare("func f(i:Int) -> Int {let a: [Int;2]; if (i>0) {a[0]=1;} return a[0];}" "possibly uninitialized")
 compare("func f() -> Int {let a: [Int;2]; a[0] = a[0]+1; return a[0];}" "possibly uninitialized")
-compare("func f() -> Void {let a: [Int;1+1,2];}" "non-negative fixed array length")
+compare("func f() -> Void {let a: [Int;1+1,2];}" ok)
+compare("func f() -> Void {let a: [Int;1-2,2];}" "non-negative fixed array length")
 compare("const N = 2; func f(a: [Int;N]) -> [Int;N] {return a;}" ok)
 
 

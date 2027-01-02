@@ -108,7 +108,7 @@ func appendPart(site: BuildSite, fields: AstValues, spec: AstRule, part: Part, k
     if (spec.target == "Integer") { return decimal(part.text, spec.field, fields, kind == "IntLiteral"); }
     if (spec.target == "Text") {
         let value = part.text;
-        if (kind == "StringLiteral" && site.rule.sort == "Elite.Expr" && site.rule.ctor == "StringLiteral") {
+        if (kind == "StringLiteral" && site.rule.sort == "Elite.ScalarArg" && site.rule.ctor == "StringLiteral") {
             let out = stringBuilder();
             let error = unquote(value, out);
             if (error != "") { return error; }

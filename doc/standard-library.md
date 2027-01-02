@@ -193,7 +193,15 @@ func main() -> Int {
 
 具名特化仍是独立类型。例如 `specialize Row = std.Vector(Int);` 产生的 Row 不能直接作为 Matrix 的元素。如果需要共享 Row，应声明 `specialize Rows = std.Vector(Row);`。
 
-[自定义 Stack](../examples/stdlib/stack.e) 用 `template Stack(T: Type)` 把记录、方法和存储依赖放在一起。块内 Self 指代当前实例，makeSelf 是构造工厂，双下划线标记实例内部名称。普通泛型记录仍用 struct 声明，构造器可从 `Box(T)` 等嵌套记录字段推导参数。声明模板使用显式类型实参。[调用示例](../examples/stdlib/templates.e)通过文件级 `import stack;` 导入模板，可写 `specialize Numbers = stack.Stack(Int);` 或 `let values = stack.Stack(Int)();`。源码和 ELP 都能提供尚未实例化的模板。文件内同名模板优先，多个导入提供同名模板时请用包名限定。
+[依赖前序参数的 Buffer](../examples/stdlib/template_dependent.e) 声明 `template Buffer(T: Type, n: Int, initial: [T; n])`。写 `Buffer(Int, 1 + 2, [1, 2, 42])(2)` 时，编译器先确定 T 和 n，再按 `[Int; 3]` 检查最后一个模板实参。也可写 `Buffer([1, 2, 42])(2)`，由数组推导出 T 和 n。仅支持省略连续的前序参数，维度表达式如 `n + 1` 需要显式给出 n。
+
+[Lookup 示例](../test/fixtures/stdlib/template_arrays.e) 使用 `template Lookup(table: [Int; 3])` 接收定长数组。可以写 `Lookup([1, 2, 40])(2)`，也可传入局部常量。数组在生成时确定，读取它的下标可以由运行时传入。
+
+声明模板可接收有符号和无符号整数、浮点数、Bool 和 String 常量。[Sample](../test/fixtures/stdlib/template_scalars.e) 同时使用 Float、Float32、UInt8 和 UInt64。参数的类型会保留到生成的方法中。
+
+[Buffer 示例](../examples/stdlib/template_values.e) 声明 `template Buffer(T: Type, n: Int, enabled: Bool, label: String)`。构造时可写 `Buffer(Int32, 2 + 2, true, "input")([0, 0, 0, 40])`。类型标注和 `specialize` 也可以直接写 `Buffer(Int, 2 + 2, true, "input")`。常量名和函数调用可直接写。匿名实例按求值结果复用，具名特化保持独立。
+
+[自定义 Stack](../examples/stdlib/stack.e) 用 `template Stack(T: Type)` 把记录、方法和存储依赖放在一起。块内 Self 指代当前实例，makeSelf 是构造工厂，双下划线标记实例内部名称。普通泛型记录仍用 struct 声明，构造器可从 `Box(T)` 等嵌套记录字段推导参数。声明模板使用显式类型实参。同一文件内，同一模板的匿名实例会复用直接传入的内建类型别名，例如 `Stack(Int)` 与 `Stack(Int32)`。具名特化仍有独立身份。[调用示例](../examples/stdlib/templates.e)通过文件级 `import stack;` 导入模板，可写 `specialize Numbers = stack.Stack(Int);` 或 `let values = stack.Stack(Int)();`。源码和 ELP 都能提供尚未实例化的模板。文件内同名模板优先，多个导入提供同名模板时请用包名限定。
 
 ### 容器快照
 
@@ -234,7 +242,7 @@ func main() -> Int {
 - Vector 下标从 0 开始，`push(x)`、`insert(i,x)`、`set(i,x)`、`removeAt(i)`、`pop()`、`reserve(n)` 返回是否成功，越界不会修改内容。`frontOr` 与 `backOr` 在空向量时返回备用值。`eraseIf(predicate)` 删除匹配元素并返回删除个数，谓词不得修改正在遍历的向量。每个元素有一个独立分配的存储单元，扩容与移动只搬运指针，删除时触发元素的清理操作。代价是额外分配和间接访问。
 - Map 和 Set 以严格弱序 `<` 进行二分查找。若两个键都不小于对方，则视为同一键。自定义键可定义 `operator <`，见[复合键和结果测试](../test/fixtures/stdlib/values.e)。键的排序依据在插入后必须保持稳定。查找为 O(log n)，插入和删除最坏 O(n)。Map 的 `put(key, value)` 新增和更新成功均返回 true；Set 的 `add(key)` 遇重复键返回 false。两者 `erase(key)` 返回是否删除成功。
 - Vector 和 Set 用 `getOr(index, fallback)` 按下标读取，Map 用 `getOr(key, fallback)` 查值、`keyOr(index, fallback)` 按升序读取键、`valueOr(index, fallback)` 按同一升序下标读取值。找不到时返回备用值。Option 的 `getOr(fallback)` 和 Result 的 `valueOr(fallback)`、`errorOr(fallback)` 只接收备用值。所有备用参数都会在调用前求值。
-- 模板实现在 [Elite 源码](../library/std/templates) 中。[编译器](../src/Parser/StdSpecialization.cpp) 在处理源文件时替换类型节点并生成内部名字。标准库提供上述模板。用户可声明 `struct Box(T: Type) { let value: T; }`，再用 `specialize IntBox = Box(Int);` 得到可导出的记录。导入模板后也可用 `Box(42)` 从字段推导类型。嵌套容器可以直接组合，跨文件共享时请导入具名特化。不要修改容器内部状态、手工释放内部指针或构造引用环。
+- 模板实现在 [Elite 源码](../library/std/templates) 中。[编译器](../src/Parser/StdSpecialization.cpp) 解析模板和实参后，调用[内置 Elite 规则](../library/template/src/rules.e) 生成内部名字并替换类型节点。标准库提供上述模板。用户可声明 `struct Box(T: Type) { let value: T; }`，再用 `specialize IntBox = Box(Int);` 得到可导出的记录。导入模板后也可用 `Box(42)` 从字段推导类型。嵌套容器可以直接组合，跨文件共享时请导入具名特化。不要修改容器内部状态、手工释放内部指针或构造引用环。
 
 ## 首版容器与所有权
 

@@ -86,11 +86,15 @@ func astSchema(kind: String) -> String {
     if (kind == "ExpansionDecl") { return "Decl|scope:Text!|callee:Identifier!|arguments:Syntax*|"; }
     if (kind == "GenericStructDecl") { return "Decl|name:Identifier!|parameters:Identifier+|body:Block!|"; }
     if (kind == "RecordSpecialization") { return "Decl|name:Identifier!|family:Identifier!|arguments:TypeExpr+|"; }
-    if (kind == "TemplateDecl") { return "Decl|name:Identifier!|parameters:Identifier+|body:Block!|"; }
+    if (kind == "BoundConstant") { return "Expr|slot:Integer!|"; }
+    if (kind == "TypedConstant") { return "Expr|type:TypeExpr!|value:Expr!|"; }
+    if (kind == "TypeLiteral") { return "Expr|type:TypeExpr!|"; }
+    if (kind == "ValueArgument") { return "TypeExpr|expression:Expr!|"; }
+    if (kind == "TemplateDecl") { return "Decl|name:Identifier!|parameters:Syntax+|body:Block!|"; }
     return "";
 }
 
-func astKindCount() -> Int { return 86; }
+func astKindCount() -> Int { return 90; }
 
 func astKindAt(index: Int) -> String {
     if (index == 0) { return "Identifier"; }
@@ -178,6 +182,10 @@ func astKindAt(index: Int) -> String {
     if (index == 82) { return "ExpansionDecl"; }
     if (index == 83) { return "GenericStructDecl"; }
     if (index == 84) { return "RecordSpecialization"; }
-    if (index == 85) { return "TemplateDecl"; }
+    if (index == 85) { return "BoundConstant"; }
+    if (index == 86) { return "TypedConstant"; }
+    if (index == 87) { return "TypeLiteral"; }
+    if (index == 88) { return "ValueArgument"; }
+    if (index == 89) { return "TemplateDecl"; }
     return "";
 }

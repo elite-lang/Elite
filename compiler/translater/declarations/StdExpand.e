@@ -298,7 +298,7 @@ struct ExpandState {
     state.active.add(path);
     let types = makeTemplateTypes();
     for (let i = 0; i < args.size(); i++) {
-        types.put(textOf(t, params.getOr(i, 0), "name"), args.getOr(i, 0));
+        types.put(declName(t, params.getOr(i, 0)), args.getOr(i, 0));
     }
     state.enclosing.push(types);
     let provider = providerOf(path);

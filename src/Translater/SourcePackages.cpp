@@ -279,10 +279,11 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     };
     IRTranslate::UnitIO io;
     io.expand = [&](const std::string& unit, AST::NodeRef tree, const IRTranslate::UnitIO::Providers& functions,
-                    const IRTranslate::UnitIO::Providers& typeOwners) -> AST::NodeRef {
+                    const IRTranslate::UnitIO::Providers& typeOwners, const TemplateEvaluation& evaluation) -> AST::NodeRef {
         if (unit.starts_with("@std.") || unit.starts_with(Sdf::instancePrefix) || owners.contains(unit)) return tree;
         auto program = AST::Program(tree);
         Sdf::TemplateImports imports;
+        imports.evaluation = &evaluation;
         auto providedBy = [](const auto& providers, const std::string& symbol, const std::string& module) {
             auto entry = providers.find(symbol);
             return entry != providers.end() && entry->second.size() == 1 && entry->second.contains(module);

@@ -176,6 +176,51 @@ func main() -> Int {
 run("${root}/moves/storage.e" 42 "")
 
 run("${SOURCE}/examples/stdlib/templates.e" 42 "")
+run("${SOURCE}/examples/stdlib/template_values.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_constants.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_expressions.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_scalars.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_arrays.e" 42 "")
+run("${SOURCE}/examples/stdlib/template_dependent.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_dependent.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_inference.e" 42 "")
+set(inferred "template Both(T: Type, n: Int, a: [T; n], b: [T; n]) { struct Self { let x: T; } }")
+reject("${inferred} specialize Bad = Both([1], [2, 3]);" "Conflicting lengths for n")
+reject("${inferred} specialize Bad = Both([1], [true]);" "Conflicting types for T")
+reject("template Sized(n: Int, a: [Int; n + 1]) { struct Self { let x: Int; } }
+specialize Bad = Sized([1, 2]);" "Cannot infer length: n")
+set(dependent "template Init(T: Type, n: Int, data: [T; n]) { struct Self { let x: T; } }")
+reject("${dependent} specialize Bad = Init(Int, 2, [1]);" "Array length mismatch")
+reject("${dependent} specialize Bad = Init(Bool, 2, [true, 1]);" "Array element type mismatch")
+set(pair "template Pair(items: [Int; 2]) { struct Self { let x: Int; } }")
+reject("${pair} specialize Bad = Pair([1]);" "Array length mismatch")
+reject("${pair} specialize Bad = Pair([true, 1]);" "Array element type mismatch")
+reject("${pair} func bad(a: [Int; 2]) -> Int { return Pair(a)(0).x; }" "Runtime binding: a")
+reject("${pair} func read(x: Pair([1, 2])) -> Int { return x.x; }
+func bad(x: Pair([2, 1])) -> Int { return read(x); }" "Argument type mismatch")
+set(limit "template Limit(n: Int) { struct Self { let x: Int; } }")
+reject("${limit} func f(x: Limit(1)) -> Int { return x.x; }
+func bad(x: Limit(2)) -> Int { return f(x); }" "Argument type mismatch")
+reject("${limit} const n = 2; func bad(n: Int) -> Int { return Limit(n)(0).x; }" "requires a compile-time Int")
+reject("${limit} specialize Bad = Limit(true);" "Expected Int, got Bool")
+reject("template Wrong(x: UInt8) { struct Self { let x: Int; } }
+specialize Bad = Wrong(256);" "out of range")
+reject("template Scale(v: Float) { struct Self { let x: Int; } }
+func read(x: Scale(0.0)) -> Int { return x.x; }
+func bad(x: Scale(-0.0)) -> Int { return read(x); }" "Argument type mismatch")
+run("${SOURCE}/test/fixtures/stdlib/template_identity.e" 42 "")
+set(wrap "template Wrap(T: Type) { struct Self { let value: T; } }")
+reject("${wrap} func read(x: Wrap(Int)) -> Int { return x.value; }
+func bad(x: Wrap(UInt32)) -> Int { return read(x); }" "Argument type mismatch")
+reject("${wrap} specialize Other = Wrap(Int32);
+func read(x: Wrap(Int)) -> Int { return x.value; }
+func bad(x: Other) -> Int { return read(x); }" "Argument type mismatch")
+run("${SOURCE}/test/fixtures/stdlib/template_binding.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_calls.e" 42 "")
+reject("template Cell(T: Type) { struct Self { let x: T; } }
+func bad() -> Int { return Cell(Int, String)(0).x; }" "line 2: Cell has wrong type argument count")
+reject("template Cell(T: Type) { struct Self { let x: T; } } func bad() -> Int { return Cell(1 + 2)(0).x; }" "Expected template type argument")
+reject("template Bad(T: Type, T: Type) { struct Self { let v: T; } } specialize X = Bad(Int, Int);" "duplicate parameters")
 run("${SOURCE}/test/fixtures/stdlib/nested.e" 42 "")
 reject("template Loop(T: Type) { specialize __Again = Loop(T); } specialize X = Loop(Int);" "cyclic template dependency")
 reject("template Single(T: Type) { struct Self { let x: T; } } specialize Bad = Single(Int, Int);" "wrong type argument count")

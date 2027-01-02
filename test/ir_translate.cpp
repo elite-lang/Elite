@@ -19,6 +19,35 @@ struct IRTranslateTest {
     A::IntLiteral number(int n) { return A::IntLiteral(r, n); }
 };
 
+TEST_CASE_FIXTURE(IRTranslateTest, "IRTranslateTest.InstanceLifecycle") {
+    using namespace Elite::TypeSystem;
+    I::TypeContext types(ctx);
+    auto decl = id("Box");
+    InstanceKey key(decl.node(), {&types.integer(32)});
+    InstanceCache<int> instances;
+    {
+        auto pending = instances.begin(key, 1, "Box");
+        REQUIRE(instances.find(key));
+        CHECK_EQ(*instances.find(key), 1);
+        // Abandoned expansions leave no partial entry.
+    }
+    CHECK(instances.find(key) == nullptr);
+    {
+        auto pending = instances.begin(key, 2, "Box");
+        pending.publish(3);
+        CHECK_EQ(instances.size(), 1u);
+        CHECK_EQ(*instances.find(key), 3);
+    }
+    // A named recursive declaration sees its own shell only in its body.
+    {
+        auto named = instances.begin(key, 4, "NamedBox");
+        CHECK_EQ(*instances.find(key), 4);
+    }
+    CHECK_EQ(*instances.find(key), 3);
+    CHECK(instances.find(InstanceKey(id("Box").node(), {&types.integer(32)})) == nullptr);
+    CHECK(instances.find(InstanceKey(decl.node(), {&types.integer(32, false)})) == nullptr);
+}
+
 TEST_CASE_FIXTURE(IRTranslateTest, "IRTranslateTest.NamespaceIdentity") {
     A::NamedType type(r, "Int");
     A::Block body(r, {A::ReturnStmt(r, number(42))});

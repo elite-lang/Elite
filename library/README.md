@@ -15,3 +15,5 @@
 项目根目录的 `.elite-root` 让不同层级的示例共享这里的包。只有显式导入的扩展才会启用。详见[项目根目录与库查找](../doc/design/packages.md#项目根目录与库查找)。
 
 [Variant](variant/src/rules.e)、[OO](oo/src/rules.e)、[Result](result/src/rules.e) 和 [Thread](thread/src/rules.e) 共用 Elite 入口 `expand(program: Syntax) -> Syntax`，按此顺序处理已启用的扩展。原生构建嵌入预先解析的语法树，交叉编译嵌入源码。修改后重新构建即可生效。OO 的继承检查、对象布局、构造函数和方法闭包均由规则生成。Elite 规则通过[编译期声明查询](../doc/compiler-guide.md#look-up-declarations-at-compile-time)选择分支与方法实现并生成调用。
+
+[声明模板规则](template/src/rules.e) 由编译器自动调用，无需导入扩展。它们共用内置生成器的求值器，可分别接收多个 Syntax 参数并返回单个语法节点。以 [Stack](../examples/stdlib/stack.e) 的[调用示例](../examples/stdlib/templates.e) 为例，`application` 把内层调用解释为类型应用，`expand` 在需要实例化时生成声明块，`construct` 将外层调用指向实例的构造工厂。
