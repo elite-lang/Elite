@@ -6,7 +6,6 @@ import compiler.translater.declarations.RuleEval;
 import compiler.translater.Script;
 import compiler.translater.VariantRules;
 import compiler.translater.ResultRules;
-import compiler.translater.Templates;
 import compiler.parser.grammar;
 import std.bitset;
 import compiler.translater.declarations.Syntax;
@@ -41,6 +40,39 @@ import std.strings;
         if (list.getOr(i, "") == qualifier) { return; }
     }
     list.push(qualifier);
+}
+
+// Template bodies import providers such as std.records. Those modules must
+// become direct dependencies before visibility is computed.
+@private func attachTemplateImports(graph: PackageGraph, order: SourceNames, name: String, needed: SourceNames) -> String {
+    let empty = PackageUnit("", 0, makeDependencies());
+    let unit = graph.getOr(unitIndex(graph, name), empty);
+    for (let j = 0; j < needed.size(); j++) {
+        let path = needed.getOr(j, "");
+        let target = path;
+        if (startsWith(path, "std.")) { target = "@" + path; }
+        if (unitIndex(graph, target) < 0) {
+            if (!startsWith(target, "@std.") || standardSource(target) == "") {
+                return path + ": unknown template import";
+            }
+            let imports = makeDependencies();
+            let deps = makeSourceNames();
+            if (!standardImports(target, deps)) { return "too many imports"; }
+            for (let k = 0; k < deps.size(); k++) {
+                if (!imports.push(Dependency(deps.getOr(k, ""), "", ""))) { return "too many imports"; }
+            }
+            if (!graph.push(PackageUnit(target, 0, imports)) || !order.push(target)) { return "too many imports"; }
+        }
+        let imports = unit.imports.clone();
+        let present = false;
+        for (let k = 0; k < imports.size(); k++) {
+            if (imports.getOr(k, Dependency("", "", "")).unit == target) { present = true; }
+        }
+        if (!present && !imports.push(Dependency(target, "", path))) { return "too many imports"; }
+        unit = PackageUnit(unit.name, unit.fileId, imports);
+        if (!graph.set(unitIndex(graph, name), unit)) { return "too many imports"; }
+    }
+    return "";
 }
 
 func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
@@ -241,8 +273,6 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             result = expandRules(a, result.id, rules.id, files);
         }
         if (result.error != "") { eprintln(result.error); return 1; }
-        result = expandTemplates(a, result.id, files, grammar, bindings, entry);
-        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
         result = expandSyntax(a, result.id, files);
         if (result.error != "") { eprintln(result.error); return 1; }
         if (!embedded && file.path == canonicalPath(entry).path) {
@@ -271,32 +301,8 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         let expanded = expandTemplates(a, grammar, bindings, files, root, needed);
         if (expanded.error != "") { eprintln(expanded.error); return 1; }
         roots.put(unit.fileId, expanded.id);
-        for (let j = 0; j < needed.size(); j++) {
-            let path = needed.getOr(j, "");
-            let target = path;
-            if (startsWith(path, "std.")) { target = "@" + path; }
-            if (unitIndex(graph, target) < 0) {
-                if (!startsWith(target, "@std.") || standardSource(target) == "") {
-                    eprintln(path + ": unknown template import");
-                    return 1;
-                }
-                let imports = makeDependencies();
-                let deps = makeSourceNames();
-                if (!standardImports(target, deps)) { eprintln("too many imports"); return 1; }
-                for (let k = 0; k < deps.size(); k++) {
-                    if (!imports.push(Dependency(deps.getOr(k, ""), "", ""))) { eprintln("too many imports"); return 1; }
-                }
-                if (!graph.push(PackageUnit(target, 0, imports)) || !order.push(target)) { return 1; }
-            }
-            let imports = unit.imports.clone();
-            let present = false;
-            for (let k = 0; k < imports.size(); k++) {
-                if (imports.getOr(k, Dependency("", "", "")).unit == target) { present = true; }
-            }
-            if (!present && !imports.push(Dependency(target, "", path))) { eprintln("too many imports"); return 1; }
-            unit = PackageUnit(unit.name, unit.fileId, imports);
-            if (!graph.set(unitIndex(graph, name), unit)) { return 1; }
-        }
+        let attached = attachTemplateImports(graph, order, name, needed);
+        if (attached != "") { eprintln(attached); return 1; }
     }
     for (let i = 0; i < order.size(); i++) {
         let name = order.getOr(i, "");
@@ -347,6 +353,8 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         let needed = makeSourceNames();
         let expanded = expandTemplates(a, grammar, bindings, files, result.id, needed);
         if (expanded.error != "") { eprintln(expanded.error); return 1; }
+        let attached = attachTemplateImports(graph, order, name, needed);
+        if (attached != "") { eprintln(attached); return 1; }
         a.names.files.put(unit.fileId, name);
         roots.put(unit.fileId, expanded.id);
         if (embedded) { trusted.add(unit.fileId); }

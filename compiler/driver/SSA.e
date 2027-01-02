@@ -31,7 +31,7 @@ import std.strings;
     if (inst.op == "Extract") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
     if (inst.op == "int64") { return " " + wideText(UInt64(wideLiteral(inst))); }
     if (inst.op == "Length" || inst.op == "Count" || inst.op == "Extend") { return " %" + toString(inst.left); }
-    if (arraySignature(inst.op) != "" || inst.op == "Strings" || inst.op == "Slice" || inst.op == "Pack" || inst.op == "DirectCall" || inst.op == "IndirectCall" || inst.op == "Closure" || inst.op == "HeapAlloc" || inst.op == "RecordFree" || inst.op == "ArrayLoadPtr" || inst.op == "ArrayStorePtr") {
+    if (arraySignature(inst.op) != "" || inst.op == "Strings" || inst.op == "Slice" || inst.op == "Pack" || inst.op == "DirectCall" || inst.op == "IndirectCall" || inst.op == "Closure") {
         if (inst.op == "DirectCall" || inst.op == "Closure") { text = " @" + toString(inst.left); }
         if (inst.op == "IndirectCall") { text = " %" + toString(inst.left); }
         for (let i = 0; i < inst.arguments.size(); i++) {
@@ -42,7 +42,7 @@ import std.strings;
     if (unaryScalarType(inst.op) != "") { return " %" + toString(inst.left); }
     if (inst.op == "null") { return ""; }
     if (inst.op == "Alloca") { return " " + toString(len(inst.kind) - 1); }
-    if (inst.op == "FieldGEP" || inst.op == "HeapGEP") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
+    if (inst.op == "FieldGEP") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
     if (inst.op == "Load" || startsWith(inst.op, "Load*")) { return " %" + toString(inst.left); }
     if (inst.right < 0) { return " " + toString(inst.left); }
     return " %" + toString(inst.left) + " %" + toString(inst.right);

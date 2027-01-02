@@ -214,7 +214,7 @@ struct Projection {
             let part = parts.getOr(i, "");
             if (pointerBase(part) != "") {
                 if (pointerBase(part) == "Void") { part = "*P"; }
-                else { part = "*" + layout(p, id, pointerBase(part)); }
+                else { part = "*" + tupleLayout(p, id, pointerBase(part)); }
             }
             lowered.push(part);
         }
@@ -296,18 +296,18 @@ union DoubleBits { real: Float; raw: Int64; }
 
 // The LLVM memory backend currently supports four-byte Int and Bool cells.
 // An address-taken pointer local occupies one pointer cell, tagged P.
-@private func layout(p: Projection, id: Int, ty: String, depth: Int = 0, known: Int = 0) -> String {
+@private func layout(p: Projection, id: Int, ty: String, depth: Int = 0, known: Int = 0, addressable: Bool = true) -> String {
     if (ty == "Int") { return "I"; }
     if (ty == "Bool") { return "B"; }
     if (pointerBase(ty) != "") {
-        if (depth != 0) {
+        if (depth != 0 && addressable) {
             report(p.model, id, "Unsupported addressable type " + ty);
             return "";
         }
         return "P";
     }
     if (depth < 64 && arrayElement(ty) != "" && !heapArray(ty)) {
-        let item = layout(p, id, arrayElement(ty), depth + 1);
+        let item = layout(p, id, arrayElement(ty), depth + 1, 0, addressable);
         let count = fixedLength(arrayShape(ty));
         if (count <= 0 || count > 1024 || count * len(item) > 1024) {
             report(p.model, id, "Unsupported addressable array size"); return "";
@@ -325,10 +325,16 @@ union DoubleBits { real: Float; raw: Int64; }
     for (let i = 0; i < info.fields.size() && p.model.issues.size() == 0; i++) {
         let field = info.fields.getOr(i, IRField(0, "", 0));
         let child = typeAt(p.module, field.ty);
-        result = result + layout(p, id, child.name, depth + 1, field.ty);
+        result = result + layout(p, id, child.name, depth + 1, field.ty, addressable);
         if (len(result) > 1024) { report(p.model, id, "Record exceeds 1024 scalar fields"); }
     }
     return result;
+}
+
+// Tuple and pointer SSA kinds may name a record that contains pointers.
+// Addressable storage keeps the stricter layout, where a pointer field is rejected.
+@private func tupleLayout(p: Projection, id: Int, ty: String) -> String {
+    return layout(p, id, ty, 0, 0, false);
 }
 
 @private func memoryTransfer(p: Projection, id: Int, slot: Int, ty: String, op: String) -> Int {
@@ -368,11 +374,11 @@ union DoubleBits { real: Float; raw: Int64; }
     if (pointerBase(ty) != "") {
         if (op == "param") {
             let tag = "P";
-            if (pointerBase(ty) != "Void") { tag = layout(p, id, pointerBase(ty)); }
+            if (pointerBase(ty) != "Void") { tag = tupleLayout(p, id, pointerBase(ty)); }
             emit(p, id, "param*" + tag, slot);
         } else if (op == "layout") {
             let leaf = "*P";
-            if (pointerBase(ty) != "Void") { leaf = "*" + layout(p, id, pointerBase(ty)); }
+            if (pointerBase(ty) != "Void") { leaf = "*" + tupleLayout(p, id, pointerBase(ty)); }
             if (!p.layout.append("{" + leaf + "}")) { report(a, id, "Cannot allocate result layout"); }
         }
         else if (op != "width") { emit(p, id, op, slot); }
@@ -451,7 +457,7 @@ union DoubleBits { real: Float; raw: Int64; }
     let ty = storage(p, id, sourceType);
     if (pointerBase(ty) != "") {
         if (pointerBase(ty) == "Void") { return "*P"; }
-        return "*" + layout(p, id, pointerBase(ty));
+        return "*" + tupleLayout(p, id, pointerBase(ty));
     }
     if (heapArray(ty)) { return "Array"; }
     if (flowValueType(ty)) { return ty; }
@@ -835,8 +841,13 @@ struct ArrayAccess {
     let id = v.source;
     let ty = typeAt(p.module, v.ty);
     let element = typeAt(p.module, ty.element);
-    let shape = resultKind(p, id, ty.name);
-    if (shape == "" || p.model.issues.size() != 0) { return; }
+    let pointee = pointerBase(ty.name);
+    let shape = "*P";
+    if (pointee != "Void") {
+        let cells = layout(p, id, pointee);
+        if (cells == "" || p.model.issues.size() != 0) { return; }
+        shape = "*" + cells;
+    }
     let bytes = 4 * (len(shape) - 1);
     if (shape == "*P") { bytes = 8; }
     emit(p, id, "int", bytes);
@@ -1302,7 +1313,7 @@ struct ArrayPlace {
         }
         if (op == "postStore") { transfer(p, id, dest, ty, "read", 0, v.ty); }
         expression(p, first, v.place, dest);
-        if (op == "store" && managedDeep(p, ty) && loc.kind == "local") {
+        if (op == "store" && managedDeep(p, fileOf(a.tree, id), ty) && loc.kind == "local") {
             let incoming = valueAt(p.module, first);
             if (incoming.op == "load") { retainLocal(p, id, dest, ty); }
             transfer(p, id, dest, ty, "read");
@@ -1375,7 +1386,7 @@ struct ArrayPlace {
                     let item = valueAt(p.module, arg);
                     let typeInfo = typeAt(p.module, item.ty);
                     if (item.op == "double") { arity++; continue; }
-                    if (item.op == "load" && managedType(a, typeInfo.name)) {
+                    if (item.op == "load" && managedType(a, fileOf(a.tree, id), typeInfo.name)) {
                         let loc = placeAt(p.module, item.place);
                         if (loc.kind == "local") { retainLocal(p, id, loc.decl, typeInfo.name); }
                     }
@@ -1525,7 +1536,7 @@ struct ArrayPlace {
     let ty = typeAt(p.module, v.ty);
     expression(p, key);
     if (ty.name == "Void") { return; }
-    if (managedDeep(p, ty.name) && v.op != "load") {
+    if (managedDeep(p, fileOf(p.model.tree, v.source), ty.name) && v.op != "load") {
         dropValue(p, v.source, ty.name);
         return;
     }
@@ -1537,7 +1548,7 @@ struct ArrayPlace {
     let node = astNode(t, fn);
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, fn, i);
-        if (item.field == "modifiers" && lifeEvent(a, textOf(t, item.child, "name")) != "") { return true; }
+        if (item.field == "modifiers" && lifeEvent(a, fileOf(t, fn), textOf(t, item.child, "name")) != "") { return true; }
     }
     return false;
 }
@@ -1550,14 +1561,15 @@ struct ArrayPlace {
 
 @private func notifyLife(p: Projection, id: Int, ty: String, event: String) -> Void {
     let a = p.model;
-    let list = lifePriorities(a, ty, event);
+    let unit = fileOf(a.tree, id);
+    let list = lifePriorities(a, unit, ty, event);
     let parts = splitPriorities(list);
     let arity = transfer(p, id, id, ty, "width");
     let handlers = 0;
     for (let i = 0; i < parts.size(); i++) {
         let parsed = parseInt(parts.getOr(i, "0"));
         if (!parsed.ok) { continue; }
-        if (lifeHandler(a, ty, event, parsed.value) != 0) { handlers++; }
+        if (lifeHandler(a, unit, ty, event, parsed.value) != 0) { handlers++; }
     }
     if (handlers == 0) {
         for (let i = 0; i < arity; i++) { emit(p, id, "discard"); }
@@ -1570,7 +1582,7 @@ struct ArrayPlace {
     for (let i = 0; i < parts.size(); i++) {
         let parsed = parseInt(parts.getOr(i, "0"));
         if (!parsed.ok) { continue; }
-        let handler = lifeHandler(a, ty, event, parsed.value);
+        let handler = lifeHandler(a, unit, ty, event, parsed.value);
         if (handler == 0) { continue; }
         for (let j = 0; j < arity; j++) { emit(p, id, "read", fieldSlot(p, serial, -40000 - j)); }
         emit(p, id, "arity", arity);
@@ -1580,7 +1592,7 @@ struct ArrayPlace {
 
 @private func dropValue(p: Projection, id: Int, ty: String) -> Void {
     let a = p.model;
-    if (!managedDeep(p, ty)) { return; }
+    if (!managedDeep(p, fileOf(a.tree, id), ty)) { return; }
     let arity = transfer(p, id, id, ty, "width");
     let serial = lifeSerial(p);
     for (let i = 0; i < arity; i++) {
@@ -1594,7 +1606,7 @@ struct ArrayPlace {
         let member = record.fields.getOr(i - 1, IRField(0, "", 0));
         let fieldType = typeAt(p.module, member.ty);
         let fieldName = fieldType.name;
-        if (!managedDeep(p, fieldName)) { continue; }
+        if (!managedDeep(p, fileOf(a.tree, id), fieldName)) { continue; }
         // Nested records are dropped after the outer handler, last field first.
         for (let j = 0; j < arity; j++) { emit(p, id, "read", fieldSlot(p, serial, -41000 - j)); }
         let slot = fieldSlot(p, serial, member.decl);
@@ -1604,8 +1616,8 @@ struct ArrayPlace {
     }
 }
 
-@private func managedDeep(p: Projection, ty: String) -> Bool {
-    if (managedType(p.model, ty)) { return true; }
+@private func managedDeep(p: Projection, unit: Int, ty: String) -> Bool {
+    if (managedType(p.model, unit, ty)) { return true; }
     if (flowValueType(ty) || pointerBase(ty) != "" || ty == "Int" || ty == "Bool" || ty == "String") { return false; }
     let info = TypeInfo("", "", 0, 0, 0, makeIRFields());
     for (let i = 1; i <= p.module.types.size(); i++) {
@@ -1616,25 +1628,26 @@ struct ArrayPlace {
     for (let i = 0; i < info.fields.size(); i++) {
         let member = info.fields.getOr(i, IRField(0, "", 0));
         let fieldType = typeAt(p.module, member.ty);
-        if (managedDeep(p, fieldType.name)) { return true; }
+        if (managedDeep(p, unit, fieldType.name)) { return true; }
     }
     return false;
 }
 
 @private func retainLocal(p: Projection, id: Int, slot: Int, ty: String) -> Void {
-    if (managedType(p.model, ty)) {
+    let unit = fileOf(p.model.tree, id);
+    if (managedType(p.model, unit, ty)) {
         requireCopyHandler(p.model, id, ty);
         transfer(p, id, slot, ty, "read");
         notifyLife(p, id, ty, "onBindingCopied");
         return;
     }
-    if (!managedDeep(p, ty)) { return; }
+    if (!managedDeep(p, unit, ty)) { return; }
     let record = recordInfo(p, id, ty, 0);
     if (p.model.issues.size() != 0) { return; }
     for (let i = 0; i < record.fields.size(); i++) {
         let member = record.fields.getOr(i, IRField(0, "", 0));
         let fieldType = typeAt(p.module, member.ty);
-        if (!managedDeep(p, fieldType.name)) { continue; }
+        if (!managedDeep(p, unit, fieldType.name)) { continue; }
         retainLocal(p, id, fieldSlot(p, slot, member.decl), fieldType.name);
     }
 }
@@ -1644,7 +1657,7 @@ struct ArrayPlace {
         let slot = p.owners.getOr(i - 1, 0);
         if (p.moved.contains(slot)) { continue; }
         let ty = p.model.types.getOr(slot, "");
-        if (!managedDeep(p, ty)) { continue; }
+        if (!managedDeep(p, fileOf(p.model.tree, id), ty)) { continue; }
         transfer(p, id, slot, ty, "read");
         dropValue(p, id, ty);
     }
@@ -1737,7 +1750,7 @@ struct ArrayPlace {
             let fieldInfo = typeAt(p.module, ty.element);
             transfer(p, id, id, fieldInfo.name, "write", 0, ty.element);
         } else { transfer(p, id, id, ty.name, "write", 0, v.ty); }
-        if (managedDeep(p, ty.name)) {
+        if (managedDeep(p, fileOf(a.tree, id), ty.name)) {
             if (!p.owners.push(id)) { report(a, id, "Cannot register managed local"); return; }
             if (first != 0) {
                 let initializer = valueAt(p.module, first);

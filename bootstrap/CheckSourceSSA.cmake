@@ -43,6 +43,12 @@ func main() -> Int {
 ]=] 9 "Tuple:II = Pack" "Tuple:II = DirectCall" "Extract")
 
 compare([=[
+struct Node { let value: Int; let next: *Node; }
+func make() -> Node { return Node(42, null); }
+func main() -> Int { return make().value; }
+]=] 42 "Tuple:I{*" "Pack" "Extract")
+
+compare([=[
 struct Flag { let ok: Bool; }
 func ready(x: Int) -> Flag { return Flag(x > 2); }
 func main() -> Int {

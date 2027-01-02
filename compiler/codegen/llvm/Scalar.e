@@ -191,13 +191,6 @@ func scalarFunctionPointer(kind: String) -> Bool {
         return out.append("  " + result + " = getelementptr i32, ptr " + value(f, inst.left) +
             ", i64 " + toString(inst.right) + "\n");
     }
-    if (inst.op == "HeapGEP") {
-        return out.append("  " + result + " = getelementptr i64, ptr " + value(f, inst.left) +
-            ", i64 " + toString(inst.right) + "\n");
-    }
-    if (inst.op == "HeapAlloc") {
-        return out.append("  " + result + " = call ptr @elite.RecordAlloc(" + typed(f, inst.arguments.getOr(0, -1)) + ")\n");
-    }
     if (inst.op == "GEP" || inst.op == "BackGEP") {
         let stride = len(inst.kind) - 1;
         if (inst.kind == "*P") { stride = 2; }
@@ -299,7 +292,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
             typed(f, args.getOr(1, -1)) + ", " + typed(f, args.getOr(2, -1)) + ")\n");
     }
     // Runtime helpers have no source declaration or function binding.
-    if (inst.op == "RecordFree" || inst.op == "ArrayLoadPtr" || inst.op == "ArrayStorePtr" || arraySignature(inst.op) != "") {
+    if (arraySignature(inst.op) != "") {
         if (!out.append(dest + "call " + llvmType(inst.kind) + " @elite." + inst.op + "(")) { return false; }
         for (let i = 0; i < inst.arguments.size(); i++) {
             if (i > 0 && !out.append(", ")) { return false; }
