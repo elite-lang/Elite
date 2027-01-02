@@ -1,6 +1,6 @@
 template Set(K: Type) {
-    struct Self { let entries: std.Vector(K); }
-    func makeSelf() -> Self { return Self(std.Vector(K)()); }
+    struct Self { let entries: std.SharedVector(K); }
+    func makeSelf() -> Self { return Self(std.SharedVector(K)()); }
     func size(s: Self) -> Int { return size(s.entries); }
     func clear(s: Self) -> Void { clear(s.entries); }
     func clone(s: Self) -> Self { return Self(clone(s.entries)); }
@@ -11,13 +11,13 @@ template Set(K: Type) {
         let high = size(s);
         while (low < high) {
             let i = low + (high - low) / 2;
-            if (s.entries.state.slots[i].box.value < key) { low = i + 1; }
+            if (s.entries.handle.items.state.slots[i] < key) { low = i + 1; }
             else { high = i; }
         }
         return low;
     }
     @private func __found(s: Self, i: Int, key: K) -> Bool {
-        return i < size(s) && !(key < s.entries.state.slots[i].box.value);
+        return i < size(s) && !(key < s.entries.handle.items.state.slots[i]);
     }
     func contains(s: Self, key: K) -> Bool { return __found(s, __lower(s, key), key); }
     func add(s: Self, key: K) -> Bool {

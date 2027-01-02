@@ -84,7 +84,7 @@ struct Project { let root: String; let parent: String; let marked: Bool; let arc
     if (project.marked && name != "std" && !startsWith(name, "std.") && !startsWith(name, "library.")) {
         bases.push(joinPath(root, "library"));
     }
-    let path = stringBuilder();
+    let path = std.Vector(UInt8)();
     let text = view(name);
     for (let i = 0; i < text.size(); i++) {
         let c = text.byteAt(i);
@@ -115,10 +115,10 @@ struct Project { let root: String; let parent: String; let marked: Bool; let arc
 }
 
 struct Dependency { let unit: String; let origin: String; let qualifier: String; }
-specialize Dependencies = std.Vector(Dependency);
+specialize Dependencies = std.SharedVector(Dependency);
 // File ID zero denotes an embedded module and -1 denotes a binary unit.
 struct PackageUnit { let name: String; let fileId: Int; let imports: Dependencies; }
-specialize PackageGraph = std.Vector(PackageUnit);
+specialize PackageGraph = std.SharedVector(PackageUnit);
 
 func unitIndex(graph: PackageGraph, unit: String) -> Int {
     let missing = PackageUnit("", 0, makeDependencies());

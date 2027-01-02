@@ -30,7 +30,7 @@ func main() -> Int {
 | [std.strings](../library/std/modules/strings.e) | `startsWith(s, prefix)`、`endsWith(s, suffix)`、`trim(s)` | 前后缀按字节比较，trim 去除两端 ASCII 空白 |
 | std.strings | `parseInt(s)`、`toString(n)` | 有符号十进制 Int。解析允许一个前导正负号，拒绝空串、空白、溢出和多余字符。读取结果前检查 `.ok`，成功时取 `.value` |
 
-## StringView 和 StringBuilder
+## 不可变文本、切片与字节向量
 
 导入 `std.strings`。下面的程序从源文本借用数字片段，直接解析，再拼成诊断信息，输出 `line 42`。
 
@@ -40,28 +40,28 @@ import std.io;
 
 func main() -> Int {
     let text = view("line:42;");
-    let digits = text.subview(text.find(":") + 1, text.find(";"));
+    let digits = text[text.find(":") + 1:text.find(";")];
     let number = parseInt(digits);
     if (!number.ok) { return 1; }
-    let message = stringBuilder();
+    let message = std.Vector(UInt8)();
     if (!message.append("line ") || !message.appendInt(number.value)) { return 2; }
     if (!println(message.toString())) { return 3; }
     return 0;
 }
 ```
 
-**StringView**　`view(text)` 获取只读字节指针并计算一次长度。之后 `size()`、`byteAt(i)` 和 `subview(start, end)` 均为 O(1)。下标从零开始，区间左闭右开。空区间有效，越界或反向区间产生 `.ok == false` 的视图。越界读取返回 -1。偏移单位是字节，调用方负责 UTF-8 字符边界。
+**只读借用**　`view(text)` 取得只读的 `Slice(UInt8)`，长度直接从 String 读取。`len(v)`、`v.size()` 和 `v[i:j]` 均为 O(1)。子切片不复制字节，也不增减引用计数。直到最后一次使用切片及其子切片之前，不能移动或覆盖源字符串。临时结果可直接借用，例如 `parseInt(view(a + b))`。普通 `String` 的 `text[i:j]` 仍返回不可变字符串。
 
-- `find(text, start = 0)` 返回视图内的字节位置，找不到时返回 -1。空模式匹配合法的起始位置。
-- `startsWith(text)`、`endsWith(text)` 和 `trim()` 直接使用原始字节，trim 返回子视图。`parseInt(v)` 无需先转成字符串。
-- `toString()` 生成不可变字符串。无效视图和空视图都得到空串，须先检查 `.ok` 才能区分。普通字符串切片 `s[i:j]` 仍生成字符串。
-- 视图不延长外部存储的生命周期。Elite 字面量和驻留字符串有稳定存储，来自 C 的字符串必须在最后一次使用视图之前保持有效且不可变。请通过工厂创建视图，不要手动组合指针和长度。
+- `func count(v: Slice(UInt8)) -> Int` 可以接收视图。局部变量由初始化表达式推断类型。借用不能存入记录或作为拥有值返回。外部 C 字符串必须在最后一次读取前保持有效且不可变。
+- 区间左闭右开，允许空区间。旧的 `subview(i,j)` 和 `.ok` 已移除。先检查 `0 <= i`、`i <= j` 和 `j <= len(v)`，动态越界会触发运行时错误。`v.byteAt(i)` 越界返回 -1。偏移以字节计，调用者负责 UTF-8 边界。
+- `find(text, start = 0)` 返回字节位置，找不到时为 -1。`startsWith`、`endsWith` 和 `parseInt` 直接读取切片。`trim()` 与 `toString()` 返回不可变 String。
 
-**StringBuilder**　`stringBuilder()` 创建可增长字节缓冲区。赋值共享状态，`clone()` 复制当前内容并独立管理。最后一个持有者离开作用域时释放缓冲区。
+**构建文本**　使用 `std.Vector(UInt8)()` 代替原先的专用构建器和可写字符串。普通赋值复制字节，函数参数借用同一个向量，启用 ownership 后可用 `:=` 移动。
 
-- `append(text)`、`append(v)`、`appendByte(n)`、`appendInt(n)` 成功返回 true。拒绝无效视图、长度溢出和 1 至 255 以外的字节值。整数以十进制直接写入缓冲区。二进制数据请使用文件字节接口。
-- `size()` 返回已用字节数，`capacity()` 返回容量，`reserve(n)` 按需扩容，负数返回 false。`clear()` 保留容量。
-- `toString()` 得到不可变快照，后续修改不影响它。字符串仍会驻留到进程退出，建议在完成拼接时才取快照。要浏览快照可调用 `view(b.toString())`。
+- `append` 接受 String、只读字节切片或字节向量，支持自拼接。`appendByte(n)` 接受 1 至 255。`appendInt(n)` 直接追加十进制整数。这些操作返回 Bool，容量不足时按需增长。
+- `reserve(n)` 预留容量，`clear()` 清空并保留容量。普通向量的 `push` 和 `set` 可以写入任意字节。
+- `toString()` 复制当前内容生成不可变快照，后续修改向量不影响快照。String 使用以 NUL 结尾的 ABI，含 NUL 的向量转换时返回空串。二进制数据应保留在向量中。
+- 快照是独立的不可变字符串。最后一个引用释放后即可回收。逐字节用 `+` 追加仍需累计复制 O(n²) 个字节，建议在循环内复用向量，最后再转换。
 
 ## 文件系统
 
@@ -85,7 +85,7 @@ func main() -> Int {
 
 [std.records](../library/std/modules/records.e) 提供 ValueResult(T) 和 ValuePair(A, B)。例如导入 `std.records` 后可以写 `let pair = ValuePair("name", 42);`，构造器从字段推导类型。直接构造的值使用泛型实例类型。需要区分用途时，使用具名特化并调用对应的构造器。
 
-ParsedInt、MapResult 和 VectorResult 共用 ValueResult(Int) 的字段定义，仍是三个不同的具名类型，可分别重载。已有的 `specialize X = std.Pair(A, B);` 仍通过 X 构造。Vector 与 Deque 复用内部的 ElementBox 和 ElementSlot，扩容时只移动槽位。启用 ownership 后，可用 `let dst := src;` 转移整个容器，普通赋值仍共享状态。
+ParsedInt、MapResult 和 VectorResult 共用 ValueResult(Int) 的字段定义，仍是三个不同的具名类型，可分别重载。已有的 `specialize X = std.Pair(A, B);` 仍通过 X 构造。Vector 直接连续存储元素，Deque 仍使用 ElementBox 和 ElementSlot。启用 ownership 后，可用 `let dst := src;` 转移整个容器，原变量在重新初始化前不可使用。
 
 ## 按类型特化的容器和结果
 
@@ -147,6 +147,7 @@ func main() -> Int {
 
 | 声明右侧 | 假设左侧名为 X，如何构造 | 操作 |
 |---|---|---|
+| `std.SharedVector(T)` | `makeX()` | size、push、insert、set、getOr、removeAt、clear、clone、sortBy |
 | `std.Vector(T)` | `makeX()` | size、capacity、reserve、push、insert、set、getOr、removeAt、clear、clone、cloneWith |
 | `std.HashMap(K, V)` | `makeX()` | size、capacity、reserve、put、getOr、keyOr、contains、erase、clear、clone、cloneWith |
 | `std.HashSet(K)` | `makeX()` | size、capacity、reserve、add、getOr、contains、erase、clear、clone |
@@ -156,8 +157,8 @@ func main() -> Int {
 | `std.Option(T)` | `someX(value)`、`noneX()` | isSome、getOr |
 | `std.Result(T, U)` | `okX(value)`、`errX(error)` | isOk、isError、valueOr、errorOr |
 
-- 常规赋值共享容器。`clone()` 新建独立的容器，按元素自身的复制语义复制内容。记录内的共享对象仍然共享。Vector 和 Map 的 `cloneWith(fn)` 对元素或映射值应用复制函数，键仍按普通复制处理。函数签名分别为 `Fn(T, T)`、`Fn(V, V)`。原有的 IntVector 和 StringMap 也支持 `clone()`。
-- Vector 下标从 0 开始，`push(x)`、`insert(i,x)`、`set(i,x)`、`removeAt(i)`、`reserve(n)` 返回是否成功，越界不会修改内容。每个元素有一个独立分配的存储单元，扩容与移动只搬运指针，删除时触发元素的清理操作。代价是额外分配和间接访问。
+- Vector 在赋值时复制存储，耗时与元素复制总成本成正比。需要共享修改时显式使用 `std.SharedVector(T)`。有序 Map 和 Set 使用这个共享句柄，保留原有赋值语义。普通函数参数继续借用容器，函数中的 push 会修改调用方的向量。`clone()` 新建独立的容器，按元素自身的复制语义复制内容。记录内的共享对象仍然共享。Vector 和 Map 的 `cloneWith(fn)` 对元素或映射值应用复制函数，键仍按普通复制处理。函数签名分别为 `Fn(T, T)`、`Fn(V, V)`。原有的 IntVector 和 StringMap 也支持 `clone()`。
+- Vector 下标从 0 开始，`push(x)`、`insert(i,x)`、`set(i,x)`、`removeAt(i)`、`reserve(n)` 返回是否成功，越界不会修改内容。前 size 个槽位连续存放有效元素，扩容会迁移这些元素并使旧地址失效。删除、替换和清空时释放对应的元素。普通赋值后两个向量可独立修改，嵌套向量同样按值复制。显式移动转移存储，无需复制元素。
 - Map 和 Set 以严格弱序 `<` 进行二分查找。若两个键都不小于对方，则视为同一键。自定义键可定义 `operator <`，见[复合键和结果测试](../test/fixtures/stdlib/values.e)。键的排序依据在插入后必须保持稳定。查找为 O(log n)，插入和删除最坏 O(n)。Map 的 `put(key, value)` 新增和更新成功均返回 true；Set 的 `add(key)` 遇重复键返回 false。两者 `erase(key)` 返回是否删除成功。
 - Vector 和 Set 用 `getOr(index, fallback)` 按下标读取，Map 用 `getOr(key, fallback)` 查值、`keyOr(index, fallback)` 按升序读取键。找不到时返回备用值。Option 的 `getOr(fallback)` 和 Result 的 `valueOr(fallback)`、`errorOr(fallback)` 只接收备用值。所有备用参数都会在调用前求值。
 - 模板实现在 [Elite 源码](../library/std/templates) 中。[编译器](../src/Parser/StdSpecialization.cpp) 在处理源文件时替换类型节点并生成内部名字。标准库提供上述模板。用户可声明 `struct Box(T: Type) { let value: T; }`，再用 `specialize IntBox = Box(Int);` 得到可导出的记录。导入模板后也可用 `Box(42)` 从字段推导类型。嵌套容器可以直接组合，跨文件共享时请导入具名特化。不要修改容器内部状态、手工释放内部指针或构造引用环。
@@ -194,7 +195,7 @@ func main() -> Int {
 - `get(key)` 返回 `ok` 和 `value`，缺失键与值 0 可区分。`contains(key)` 判断键是否存在。
 - `erase(key)` 返回是否删除成功。`count()` 查询条目数，`clearMap()` 释放所有节点。
 
-容器和文件句柄的副本共享状态。修改任意副本会影响所有别名。最后一个持有者离开作用域时，生命周期钩子自动释放资源。请使用工厂函数创建对象，避免直接访问内部指针或修改引用计数。这些对象按单线程使用。
+旧版 IntVector、StringMap 和文件句柄的副本共享状态。修改任意副本会影响所有别名。最后一个持有者离开作用域时，生命周期钩子自动释放资源。请使用工厂函数创建对象，避免直接访问内部指针或修改引用计数。这些对象按单线程使用。
 
 ## 控制台与文件
 
@@ -210,7 +211,9 @@ func main() -> Int {
 | 逐行读到末尾且没有新数据 | false | true | 空串 |
 | 打开、读取失败或遇到 NUL | false | false | 空串 |
 
-`f.readChunk(limit)` 读取最多 limit 个字节，保留换行，可能在 UTF-8 字符内部切分。最后一块即使不足 limit 字节也返回成功，读不到更多内容才返回 eof。非正长度、文件关闭、只写文件、I/O 错误或块内含 NUL 均返回错误。出错时流可能已前进。二进制数据请用 readByte。各块字符串仍会驻留到进程退出。
+`f.readChunk(limit)` 读取最多 limit 个字节，保留换行，可能在 UTF-8 字符内部切分。最后一块即使不足 limit 字节也返回成功，读不到更多内容才返回 eof。非正长度、文件关闭、只写文件、I/O 错误或块内含 NUL 均返回错误。出错时流可能已前进。没有其他引用时，覆盖上一块就能释放它。
+
+大文件或二进制数据可用 `f.readInto(buffer)`。在循环外用 `let buffer = new UInt8[8192];` 分配一次，循环内复用，结束后执行 `delete[] buffer;`。返回正数 n 时，只有前 n 个字节是本次读取的数据，可以包含 NUL。返回 0 表示已到末尾，返回 -1 表示缓冲区为空、文件关闭、只写或读取出错。出错时缓冲区可能已被部分覆盖。此接口不创建字符串。
 
 逐行读取去掉 LF 或 CRLF，保留最后一个未以换行结尾的非空行。`readFile(path)` 保留原始换行，空文件读取成功。`writeFile(path, text)` 覆盖文件，`appendFile(path, text)` 追加。两者返回 Bool，包含关闭时的错误。
 
@@ -234,7 +237,7 @@ func main() -> Int {
 - `write(text)`、`writeByte(n)`、`flush()` 返回 Bool。字节值必须在 0 至 255 之间。
 - `close()` 关闭所有别名共享的流，重复关闭返回 false。需要检查写入是否落到操作系统时，显式检查 `flush()` 和 `close()` 的结果。
 
-Elite 字符串以 NUL 结尾，二进制内容请使用字节 API。运行时会保留不同的字符串结果直到进程退出。逐行读取不需要一次读入整个文件，但大量不同文本仍可能持续占用内存。
+Elite 字符串以 NUL 结尾，二进制内容请使用字节 API。最多 14 字节的内容内联保存，长动态字符串按原子引用计数回收。长期保存小片段时，可用 `toString()` 复制片段，让原文本尽早释放。
 
 ## Result 错误传播
 

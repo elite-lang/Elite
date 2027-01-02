@@ -10,7 +10,7 @@ struct Slots {
     let prefix: Kernels;
     let suffix: Kernels;
 }
-specialize Positions = std.Vector(Slots);
+specialize Positions = std.SharedVector(Slots);
 struct Filters {
     let positions: Positions;
     let tracked: SdfNames;
@@ -109,13 +109,13 @@ func prepareFilters(t: LR) -> Filters {
     let f = Filters(makePositions(), makeSdfNames(), makeSdfNames());
     for (let i = 0; i < t.grammar.tighter.size(); i++) {
         let key = view(t.grammar.tighter.getOr(i, ""));
-        f.tracked.add(key.subview(key.find(" ") + 1, key.size()).toString());
+        f.tracked.add(key[key.find(" ") + 1:].toString());
     }
     for (let i = 0; i < t.grammar.rejected.size(); i++) {
         let key = view(t.grammar.rejected.getOr(i, ""));
         let end = key.find(" ");
         if (end < 0) { end = key.size(); }
-        f.rejected.add(key.subview(0, end).toString());
+        f.rejected.add(key[0:end].toString());
     }
     for (let i = 0; i < t.grammar.rules.size(); i++) {
         let r = sdfRuleAt(t.grammar.rules, i);

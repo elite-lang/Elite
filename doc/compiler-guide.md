@@ -157,7 +157,7 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 | Module | Operations |
 | --- | --- |
 | `std.math` | Integer min, max, clamp, absolute value and GCD |
-| `std.strings` | Borrowed StringView, reusable StringBuilder, ASCII trim, search and integer conversion |
+| `std.strings` | Read-only Slice(UInt8), text operations on std.Vector(UInt8), ASCII trim, search and integer conversion |
 | `std.vector` | Growable IntVector with indexed updates, insertion, removal and sorting |
 | `std.map` | StringMap with String keys and Int values, linear lookup |
 | `std.fs` | Path operations, canonical root checks, file metadata, sorted directory snapshots and file operations |
@@ -171,11 +171,11 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 
 Run `build/bin/elite --run examples/stdlib/sources.e -- library/std/modules` to forward arguments after the separator. Native executables built with `--build` accept arguments directly through the Linux linker wrapper for main. Both omit the executable name. Check `.ok` to distinguish an empty argument from an invalid index. Standalone JIT hosts default to zero arguments.
 
-Use `eprint` or `eprintln` for flushed diagnostics. A positive `file.readChunk(limit)` byte limit can split UTF-8 characters. A final short chunk succeeds before the next call reports EOF. Embedded NUL is an error and may consume input.
+Use `eprint` or `eprintln` for flushed diagnostics. A positive `file.readChunk(limit)` byte limit can split UTF-8 characters. A final short chunk succeeds before the next call reports EOF. Embedded NUL is an error and may consume input. For bounded-memory streaming, reuse a heap array of type `[UInt8;]` with `file.readInto(buffer)`. It accepts binary data including NUL and returns the number of bytes read, 0 at EOF, or -1 on error (including an empty buffer). Only the returned prefix is valid for this read. Release the array with `delete[] buffer;` after the loop.
 
-Copies of a container or file share its state. The last owner releases it automatically. Check `.ok` before reading `.value` or `.text`. For line input, `.eof` distinguishes end of input from an error. Use byte operations for embedded NULs. Returned strings share the runtime intern pool for the process lifetime. Link native objects with a C++ linker and `build/lib/libruntime.a`. See the [API reference in Chinese](standard-library.md).
+Copies of a container or file share its state. The last owner releases it automatically. Check `.ok` before reading `.value` or `.text`. For line input, `.eof` distinguishes end of input from an error. Use byte operations for embedded NULs. String occupies 16 bytes on little-endian 64-bit targets. Up to 14 bytes fit inline alongside the tag and terminator. Long dynamic strings share an atomically counted allocation. Views borrow their source through the last use of any subview. A computed source gets a hidden temporary. Rebuild native modules and the runtime together. Link native objects with a C++ linker and `build/lib/libruntime.a`. See the [API reference in Chinese](standard-library.md).
 
-Run [examples/stdlib/sources.e](../examples/stdlib/sources.e) from the checkout root to scan the standard library. StringView operations use byte offsets and borrow immutable input. Bind the view to a local before calling its methods. A StringBuilder is shared on assignment, while `clone()` creates independent storage and `toString()` interns an immutable snapshot. Filesystem results expose `ok` and a host error `code`. `resolveWithin` compares canonical path components but cannot prevent a later symlink swap.
+Run [examples/stdlib/sources.e](../examples/stdlib/sources.e) from the checkout root to scan the standard library. Use `let bytes = view(text);` for a read-only slice of immutable String storage. Pass it to a function with a `Slice(UInt8)` parameter or borrow a subrange with `bytes[i:j]`. Slice bounds are checked. Build text with `let out = std.Vector(UInt8)();`, `out.append(bytes);` and `out.appendInt(42);`. Assignment copies the bytes. Parameters borrow the vector. `out.toString()` copies an immutable snapshot, returning an empty string if the vector contains NUL. Filesystem results expose `ok` and a host error `code`. `resolveWithin` compares canonical path components but cannot prevent a later symlink swap.
 
 ### Expression blocks and updates
 
@@ -204,7 +204,7 @@ destination and produce `Void`. An assignment can still be deferred.
 ### Generic functions and constant parameters
 
 A single direct type parameter can use a shared runtime body. Both
-`id(42)` and `id(Int, 42)` pass a descriptor. Use `id(Int)` to bind the
+`id(42)` and `id(Int, 42)` pass a descriptor. Plain descriptors contain a 64-bit size. Managed types set its top bit and append retain and release callbacks for erased storage. Rebuild generic providers and consumers together. Use `id(Int)` to bind the
 type and obtain a function value. These forms work without importing
 `inference`. Import that package for numeric conversions and custom policies.
 
@@ -262,11 +262,11 @@ Pointer updates support addition and subtraction of integer offsets.
 Import `std.records` to infer a pair with `let pair = ValuePair("name", 42);`.
 Use the named constructor for a named specialization. ParsedInt, MapResult
 and VectorResult specialize the same ValueResult record and remain distinct
-overload targets. Vector and Deque share generic box and slot definitions.
+overload targets. Deque uses boxed elements. Vector stores its live elements contiguously.
 
 ### Named standard library specializations
 
-Declare `specialize Tokens = std.Vector(Token);` at file scope and call `makeTokens()` to construct a vector. The source compiler expands declarations from [Elite templates](../library/std/templates). Each declaration creates a distinct nominal type. Import its defining file to share that type. Ordered maps and sets require a strict weak ordering via `<` and iterate by sorted index. Assignment shares a container. Use `clone()` for independent storage or `cloneWith(fn)` to copy nested vector elements or map values. See [the parser snapshot example](../examples/stdlib/snapshots.e) and [the API reference](standard-library.md).
+Declare `specialize Tokens = std.Vector(Token);` at file scope and call `makeTokens()` to construct a vector. The source compiler expands declarations from [Elite templates](../library/std/templates). Each declaration creates a distinct nominal type. Import its defining file to share that type. Ordered maps and sets require a strict weak ordering via `<` and iterate by sorted index. Vector assignment copies contiguous storage using each element’s copy protocol. SharedVector, ordered Map and Set retain shared handles on assignment. Ordinary arguments borrow the container. With `import ownership;`, `let dst := src;` transfers the allocation without copying elements. Growth invalidates element addresses. Use `cloneWith(fn)` for custom copying of vector elements or map values. See [the parser snapshot example](../examples/stdlib/snapshots.e) and [the API reference](standard-library.md).
 
 #### Declaration templates and nested containers
 
@@ -494,7 +494,8 @@ This version supports function hooks without arguments or AST rewriting.
 ### Register lifetime hooks
 
 Declare an annotation in the source file that defines the record. The handler
-takes one borrowed record by value and returns `Void`. Its parameter selects
+takes one borrowed record by value and normally returns `Void`. An exclusive
+copy handler can return the record type instead. Its parameter selects
 the type. Imports carry the resolved handlers with the type, even through a
 diamond. Neither the annotation name nor the handler is exported. Two files
 can give the same annotation different meanings.
@@ -538,6 +539,7 @@ are compile errors. The priority never changes the order of different objects.
   `break` and `continue`. A loop initializer lives until the loop exits.
 - Ordinary arguments are borrowed. An owned temporary passed to a function
   is released after the call. Discarded owned results are also released.
+- An exclusive `onBindingCopied` handler may return a fresh value of the same record type. It constructs the entire copy, including any managed fields. A Void handler keeps the usual field-wise protocol.
 - An exclusive exit handler requires an `onBindingCopied` handler for
   copying. A composable exit observer alone leaves copying unrestricted. Replacing a local acquires the new value before releasing the old one.
 - Fields and fixed array elements participate recursively. The record's drop
@@ -1343,7 +1345,7 @@ String literals preserve spaces and UTF-8 bytes. Use `\n`, `\r`, `\t`, `\"` and 
 
 `len(s)` returns an `Int` byte count. `s[i]` reads a `Byte` at a zero-based offset. Indexing checks the bounds and excludes the terminator. For example, `len("猫")` is 3. Both length and indexing scan to the terminator. `const` and `eval` support these operations at compile time.
 
-The C ABI uses borrowed, non-null, NUL-terminated pointers. Keep input storage valid during use. Runtime concatenation interns results until process exit, so avoid building an unbounded series of distinct strings. The JIT provides the concatenation helper automatically. When linking emitted object files that call `elite_string_concat`, use a C++ linker and include `build/lib/libruntime.a` on Linux.
+The C ABI uses non-null, NUL-terminated pointers. Use `@c` for String exports. C inputs are copied into Elite values. Pointers passed to C are valid for the call only. Release an exported String result from C with `void elite_string_free(const char *)`. External C results are borrowed and copied on import. The runtime uses `@native` declarations for functions that exchange native Elite values. The JIT provides the concatenation helper automatically. When linking emitted object files that call `elite_string_concat`, use a C++ linker and include `build/lib/libruntime.a` on Linux.
 
 ## String and array slices
 
@@ -1358,7 +1360,7 @@ The C ABI uses borrowed, non-null, NUL-terminated pointers. Keep input storage v
 
 The source, lower bound and upper bound are evaluated once in that order. Bounds must satisfy `0 <= i <= j <= len(a)`. Equal endpoints give an empty result. Invalid constant bounds produce diagnostics when known. Dynamic violations trap.
 
-String slices return immutable strings. Offsets count bytes, so slicing through a UTF-8 character can produce invalid UTF-8. Choose code point boundaries for text. String slices work in `const` and `eval`. Runtime results use the same pool as concatenation. Link the runtime library when emitted code calls `elite_string_slice`.
+String slices return immutable strings. Offsets count bytes, so slicing through a UTF-8 character can produce invalid UTF-8. Choose code point boundaries for text. String slices work in `const` and `eval`. Runtime results own a copy of the requested bytes. Link the runtime library when emitted code calls `elite_string_slice`.
 
 Fixed and heap array slices borrow the original elements. Each view holds a pointer and a length. Rectangular arrays use row-major linear offsets. Slicing a view adjusts the pointer and length again. Only the original heap allocation needs `delete[]`. Keep it alive until the last use of every view. A local view cannot be returned as an owning array, captured by a closure or rebound. Elements with custom lifecycle handlers are currently unsupported.
 

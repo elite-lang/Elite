@@ -86,7 +86,7 @@ This returns `60`. Try adding `Wait` to `Signal`, then run `build/bin/elite --ch
 
 ### Standard library
 
-Run `build/bin/elite --run examples/stdlib/stdlib.e` to print `sum = 42`. Use `import std;` or [import individual modules](doc/compiler-guide.md#standard-library) for math, strings, containers, I/O and the filesystem. [Scan a source directory](examples/stdlib/sources.e) with StringView and StringBuilder.
+Run `build/bin/elite --run examples/stdlib/stdlib.e` to print `sum = 42`. Use `import std;` or [import individual modules](doc/compiler-guide.md#standard-library) for math, strings, containers, I/O and the filesystem. [Scan a source directory](examples/stdlib/sources.e) with read-only slices and a byte vector.
 
 ### Load the OO library
 

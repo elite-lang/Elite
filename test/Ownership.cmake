@@ -27,6 +27,10 @@ function(check_result name path expected)
     endif()
 endfunction()
 
+check_case(text_move [=[let s = "small"; let v = view(s); let moved := s; return len(v);]=] "conflicting borrow")
+check_case(text_subview [=[let s = "longer than 14 bytes"; let v = view(s); let sub = v[1:]; let moved := s; return len(sub);]=] "conflicting borrow")
+check_case(text_last_use [=[let s = "small"; let v = view(s); let n = len(v); let moved := s; return n;]=] "ok")
+
 check_case(shared "let a = ref x; let b = ref x; let n = a + b; x = n; return x;" ok)
 check_case(raw_pointer "let p = &x; *p = 2; return *p;" ok)
 check_case(exclusive "let r = mut ref x; r += 1; return x;" ok)

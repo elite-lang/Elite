@@ -2,8 +2,8 @@ struct PhiInput {
     let predecessor: Int;
     let value: Int;
 }
-specialize PhiInputs = std.Vector(PhiInput);
-specialize CallArguments = std.Vector(Int);
+specialize PhiInputs = std.SharedVector(PhiInput);
+specialize CallArguments = std.SharedVector(Int);
 
 // Each instruction defines one value. Its index is the value ID.
 // Within a block the vector order is execution order, before the terminator.
@@ -18,7 +18,7 @@ struct Instruction {
     let arguments: CallArguments;
 }
 
-specialize Instructions = std.Vector(Instruction);
+specialize Instructions = std.SharedVector(Instruction);
 
 func intValue(block: Int, literal: Int) -> Instruction {
     return Instruction(block, "int", "Int", literal, -1, makePhiInputs(), makeCallArguments());

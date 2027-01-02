@@ -8,7 +8,7 @@ import std.strings;
     if (kind == "Bool") { return "i1"; }
     let width = tupleWidth(kind);
     if (width == 0) { return "i32"; }
-    let text = stringBuilder();
+    let text = std.Vector(UInt8)();
     text.append("{ ");
     for (let i = 0; i < width; i++) {
         if (i > 0) { text.append(", "); }
@@ -48,7 +48,7 @@ import std.strings;
     return "";
 }
 
-@private func instruction(out: StringBuilder, f: ScalarFlow, id: Int, entry: Int) -> Bool {
+@private func instruction(out: std.Vector(UInt8), f: ScalarFlow, id: Int, entry: Int) -> Bool {
     let inst = f.code.getOr(id, intValue(-1, 0));
     if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool") { return true; }
     if (inst.op == "Pack") {
@@ -89,16 +89,16 @@ import std.strings;
     return op != "" && out.append(op + " " + typed(f, inst.left) + ", " + value(f, inst.right) + "\n");
 }
 
-@private func terminator(out: StringBuilder, f: ScalarFlow, block: Block) -> Bool {
+@private func terminator(out: std.Vector(UInt8), f: ScalarFlow, block: Block) -> Bool {
     if (block.op == "return") { return out.append("  ret " + typed(f, block.operand) + "\n"); }
     if (block.op == "jump") { return out.append("  br label %b" + toString(block.first) + "\n"); }
     return block.op == "branch" && out.append("  br " + typed(f, block.operand) +
         ", label %b" + toString(block.first) + ", label %b" + toString(block.second) + "\n");
 }
 
-specialize BlockValues = std.Vector(FlowQueue);
+specialize BlockValues = std.SharedVector(FlowQueue);
 
-@private func functionIR(out: StringBuilder, f: ScalarFlow, sig: ScalarSignature, entry: Int) -> Bool {
+@private func functionIR(out: std.Vector(UInt8), f: ScalarFlow, sig: ScalarSignature, entry: Int) -> Bool {
     let linkage = "internal ";
     if (sig.binding == entry) { linkage = ""; }
     if (!out.append("define " + linkage + llvmType(sig.result) + " " + symbol(sig.binding, entry) + "(")) { return false; }
@@ -132,7 +132,7 @@ specialize BlockValues = std.Vector(FlowQueue);
 
 // Call only after lowerSource succeeds. Publish the module as a single string.
 func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     let empty = ScalarSignature(-1, "", makeSlotTypes());
     for (let i = 0; i < program.bodies.size(); i++) {
         let sig = program.signatures.getOr(i, empty);

@@ -173,3 +173,16 @@ execute_process(COMMAND "${program}" RESULT_VARIABLE status)
 if(NOT status STREQUAL "42")
     message(FATAL_ERROR "Chunked source with ELP import returned ${status}")
 endif()
+
+# A permanent string pool exhausts this budget even with short-lived prefixes.
+execute_process(COMMAND "${ELITE}" --build "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/string_lifetime.e"
+    -o "${program}" COMMAND_ERROR_IS_FATAL ANY)
+find_program(PRLIMIT prlimit)
+if(PRLIMIT)
+    execute_process(COMMAND "${PRLIMIT}" --as=67108864 -- "${program}" RESULT_VARIABLE status)
+else()
+    execute_process(COMMAND "${program}" RESULT_VARIABLE status)
+endif()
+if(NOT status STREQUAL "42")
+    message(FATAL_ERROR "String lifetime test returned ${status}")
+endif()

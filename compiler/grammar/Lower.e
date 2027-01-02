@@ -5,7 +5,7 @@ import std.strings;
 import std.bitset;
 
 struct SdfSymbol { let sort: String; let bytes: BitSet; let insertable: Int; }
-specialize SdfSymbols = std.Vector(SdfSymbol);
+specialize SdfSymbols = std.SharedVector(SdfSymbol);
 struct SdfOrigin { let moduleName: String; let start: Int; let end: Int; }
 struct SdfRule {
     let sort: String;
@@ -18,7 +18,7 @@ struct SdfRule {
     let bracket: Bool;
     let expected: String;
 }
-specialize SdfRules = std.Vector(SdfRule);
+specialize SdfRules = std.SharedVector(SdfRule);
 struct SdfTable {
     let rules: SdfRules;
     let repairs: SdfRules;

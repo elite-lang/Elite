@@ -4,7 +4,7 @@ import compiler.analysis;
 
 // Packed results are immutable snapshots. All frames in one test share
 // the same index space so a returned value survives its callee.
-specialize PackedResults = std.Vector(FlowQueue);
+specialize PackedResults = std.SharedVector(FlowQueue);
 
 // Read all phis from the predecessor snapshot before executing a block.
 func execute(f: ScalarFlow, arg: Int) -> Int {

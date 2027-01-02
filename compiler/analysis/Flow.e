@@ -41,7 +41,7 @@ struct FlowCheck {
     return "";
 }
 
-specialize FlowQueue = std.Vector(Int);
+specialize FlowQueue = std.SharedVector(Int);
 
 // For slot >= 0, follow only paths that have not yet defined the slot.
 // A store kills that path before the terminator reads its operand.
@@ -125,7 +125,7 @@ struct ScalarSignature {
     let result: String;
     let parameters: SlotTypes;
 }
-specialize Signatures = std.Vector(ScalarSignature);
+specialize Signatures = std.SharedVector(ScalarSignature);
 
 func signatureIndex(signatures: Signatures, binding: Int) -> Int {
     let absent = ScalarSignature(-1, "", makeSlotTypes());

@@ -6,8 +6,8 @@ import std.strings;
 
 // Delay materializing tokens until the schema selects text, integer or child.
 struct Part { let id: Int; let text: String; let token: String; let span: AstSpan; }
-specialize Parts = std.Vector(Part);
-specialize AstSlots = std.Vector(Parts);
+specialize Parts = std.SharedVector(Part);
+specialize AstSlots = std.SharedVector(Parts);
 struct BuildSite { let tree: AstTree; let span: AstSpan; let rule: SdfRule; }
 
 func partAt(parts: Parts, index: Int) -> Part {
@@ -48,7 +48,7 @@ func namedNode(site: BuildSite, kind: String, name: String) -> AstResult {
     return buildNode(site, kind, fields, true);
 }
 
-@private func unquote(text: String, out: StringBuilder) -> String {
+@private func unquote(text: String, out: std.Vector(UInt8)) -> String {
     let s = view(text);
     if (s.size() < 2 || s.byteAt(0) != 34 || s.byteAt(s.size() - 1) != 34) { return "Expected quoted string"; }
     for (let i = 1; i < s.size() - 1; i++) {
@@ -80,7 +80,7 @@ func namedNode(site: BuildSite, kind: String, name: String) -> AstResult {
     for (let j = i; j < s.size(); j++) {
         if (s.byteAt(j) < 48 || s.byteAt(j) > 57) { return error; }
     }
-    let digits = s.subview(i, s.size()).toString();
+    let digits = s[i:].toString();
     let limit = "9223372036854775807";
     if (negative) { limit = "9223372036854775808"; }
     if (len(digits) > 19 || (len(digits) == 19 && limit < digits)) {
@@ -106,7 +106,7 @@ func appendPart(site: BuildSite, fields: AstValues, spec: AstRule, part: Part, k
     if (spec.target == "Text") {
         let value = part.text;
         if (kind == "StringLiteral" && site.rule.sort == "Elite.Expr" && site.rule.ctor == "StringLiteral") {
-            let out = stringBuilder();
+            let out = std.Vector(UInt8)();
             let error = unquote(value, out);
             if (error != "") { return error; }
             value = out.toString();

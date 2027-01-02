@@ -7,14 +7,14 @@ import std.strings;
 import std.bitset;
 
 struct StackEdge { let prev: Int; let node: Int; }
-specialize Edges = std.Vector(StackEdge);
+specialize Edges = std.SharedVector(StackEdge);
 struct StackTop { let state: Int; let pos: Int; let edges: Edges; }
-specialize StackNodes = std.Vector(StackTop);
+specialize StackNodes = std.SharedVector(StackTop);
 
 // A module absent from scopes is active everywhere. Multiple half-open
 // ranges for the same module are alternatives, never a combined span.
 struct SyntaxRange { let name: String; let begin: Int; let end: Int; }
-specialize SyntaxScopes = std.Vector(SyntaxRange);
+specialize SyntaxScopes = std.SharedVector(SyntaxRange);
 
 @private func inScope(scopes: SyntaxScopes, name: String, begin: Int, end: Int) -> Bool {
     let limited = false;
@@ -34,7 +34,6 @@ struct Machine {
     let filters: Filters;
     let stacks: StackNodes;
     let forest: Forest;
-    let input: StringView;
     let budget: Int;
 }
 
@@ -61,7 +60,7 @@ struct Machine {
     return true;
 }
 
-@private func reducePath(m: Machine, front: Frontier, id: Int, r: SdfRule, top: Int, path: Ids) -> Bool {
+@private func reducePath(m: Machine, input: Slice(UInt8), front: Frontier, id: Int, r: SdfRule, top: Int, path: Ids) -> Bool {
     let stack = stackAt(m, top);
     if (path.size() < r.rhs.size()) {
         let changed = false;
@@ -70,7 +69,7 @@ struct Machine {
         for (let i = 0; i < stack.edges.size(); i++) {
             let edge = stack.edges.getOr(i, StackEdge(-1, -1));
             path.push(edge.node);
-            if (reducePath(m, front, id, r, edge.prev, path)) { changed = true; }
+            if (reducePath(m, input, front, id, r, edge.prev, path)) { changed = true; }
             path.removeAt(path.size() - 1);
         }
         return changed;
@@ -80,16 +79,16 @@ struct Machine {
     let target = row.jumps.getOr(id, -1);
     if (target < 0) { return false; }
     if (m.filters.rejected.contains(r.sort)) {
-        let key = stringBuilder();
+        let key = std.Vector(UInt8)();
         key.append(r.sort);
-        for (let j = stack.pos; j < front.pos; j++) { key.append(" " + toString(m.input.byteAt(j))); }
+        for (let j = stack.pos; j < front.pos; j++) { key.append(" " + toString(input.byteAt(j))); }
         if (m.table.grammar.rejected.contains(key.toString())) { return false; }
     }
     let node = pack(m.table, m.filters, m.forest, front, id, stack.pos, path, m.budget);
     return node >= 0 && connect(m, front, target, top, node);
 }
 
-@private func saturate(m: Machine, front: Frontier, byte: Int) -> Void {
+@private func saturate(m: Machine, input: Slice(UInt8), front: Frontier, byte: Int) -> Void {
     let path = makeIds();
     let suffix = " " + toString(byte);
     let changed = true;
@@ -103,7 +102,7 @@ struct Machine {
                 let id = row.reductions.getOr(j, -1);
                 let r = sdfRuleAt(m.table.grammar.rules, id);
                 if (byte >= 0 && m.table.grammar.forbidden.contains(r.sort + suffix)) { continue; }
-                if (reducePath(m, front, id, r, top, path)) { changed = true; }
+                if (reducePath(m, input, front, id, r, top, path)) { changed = true; }
             }
         }
     }
@@ -134,14 +133,15 @@ struct Machine {
 }
 
 func runSglr(t: LR, text: String, budget: Int, scopes: SyntaxScopes) -> ParseResult {
-    let m = Machine(scopes, t, prepareFilters(t), makeStackNodes(), makeForest(), view(text), budget);
+    let m = Machine(scopes, t, prepareFilters(t), makeStackNodes(), makeForest(), budget);
+    let input = view(text);
     let active = Frontier(0, makeIntMap(), makeNamesToId());
     active.stacks.put(0, 0);
     m.stacks.push(StackTop(0, 0, makeEdges()));
-    for (let pos = 0; pos <= len(text); pos++) {
-        let byte = m.input.byteAt(pos);
-        saturate(m, active, byte);
-        if (pos == len(text)) {
+    for (let pos = 0; pos <= len(input); pos++) {
+        let byte = input.byteAt(pos);
+        saturate(m, input, active, byte);
+        if (pos == len(input)) {
             let roots = bestRoots(m, active);
             if (roots.size() > 0) {
                 let kept = retainReachable(m.forest, roots);

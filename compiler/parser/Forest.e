@@ -5,7 +5,7 @@ import compiler.grammar.Lower;
 import std.strings;
 import std.bitset;
 
-specialize Paths = std.Vector(Ids);
+specialize Paths = std.SharedVector(Ids);
 struct Packed {
     let rule: Int;
     let begin: Int;
@@ -16,7 +16,7 @@ struct Packed {
     let skipped: Int;
     let alternatives: Paths;
 }
-specialize Forest = std.Vector(Packed);
+specialize Forest = std.SharedVector(Packed);
 
 struct ParseResult {
     let table: LR;
@@ -46,7 +46,7 @@ func nodeAt(forest: Forest, id: Int) -> Packed {
 }
 
 @private func boundaryKey(set: IdSet) -> String {
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     for (let i = 0; i < set.size(); i++) { out.append(" " + toString(set.getOr(i, -1))); }
     return out.toString();
 }
@@ -159,7 +159,7 @@ func ambiguityOffset(parsed: ParseResult) -> Int {
         let first = "";
         for (let j = 0; j < n.alternatives.size(); j++) {
             let path = n.alternatives.getOr(j, makeIds());
-            let key = stringBuilder();
+            let key = std.Vector(UInt8)();
             for (let k = 0; k < path.size(); k++) {
                 let value = projection.getOr(path.getOr(k, -1), 0);
                 if (value != 1) { key.append(" " + toString(value)); }
@@ -189,7 +189,7 @@ func ambiguityOffset(parsed: ParseResult) -> Int {
 // Negative work items close a constructor. Transparent productions share
 // the enclosing comma state. Iteration keeps long lists off the call stack.
 func printTree(parsed: ParseResult, text: String) -> String {
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     let pending = parsed.roots.clone();
     let comma = false;
     let source = view(text);
@@ -204,7 +204,7 @@ func printTree(parsed: ParseResult, text: String) -> String {
         if (rule.lexical || rule.ctor != "") {
             if (comma) { out.append(", "); }
             if (rule.lexical) {
-                out.append(source.subview(n.begin, n.end).toString());
+                out.append(source[n.begin:n.end]);
                 comma = true;
                 continue;
             }

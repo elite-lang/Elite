@@ -13,7 +13,7 @@ struct Projection {
     let file: SourceFile;
     let events: Events;
     let fields: FieldSlots;
-    let layout: StringBuilder;
+    let layout: std.Vector(UInt8);
 }
 
 @private func emit(p: Projection, id: Int, op: String, arg: Int = 0) -> Void {
@@ -268,7 +268,7 @@ func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> Flo
     for (let i = 0; i < a.functions.size() && a.issues.size() == 0; i++) {
         let fn = a.functions.getOr(i, 0);
         let file = files.getOr(fileOf(t, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
-        let p = Projection(a, file, makeEvents(), makeFieldSlots(), stringBuilder());
+        let p = Projection(a, file, makeEvents(), makeFieldSlots(), std.Vector(UInt8)());
         let result = annotation(t, fn, "result");
         let body = childOf(t, fn, "body");
         if (body == 0) {

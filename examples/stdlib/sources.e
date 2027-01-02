@@ -10,7 +10,7 @@ func main() -> Int {
     if (argCount() == 1) { root = argument(0).text; }
     let files = listDirectory(root);
     if (!files.ok) { eprint("cannot list directory "); eprintln(root); return 1; }
-    let output = stringBuilder();
+    let output = std.Vector(UInt8)();
     for (let i = 0; i < files.size(); i++) {
         let name = files.entryName(i);
         let text = view(name);
@@ -20,7 +20,7 @@ func main() -> Int {
         if (!info.regular) { continue; }
         let resolved = resolveWithin(root, name);
         if (!resolved.ok) { return 3; }
-        if (!output.append(text.subview(0, text.size() - 2)) || !output.appendByte(10)) { return 4; }
+        if (!output.append(text[:text.size() - 2]) || !output.appendByte(10)) { return 4; }
     }
     if (!print(output.toString())) { return 5; }
     return 0;

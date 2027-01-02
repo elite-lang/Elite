@@ -63,11 +63,13 @@ func lastDot(name: String) -> Int {
 }
 
 func beforeDot(name: String) -> String {
-    return view(name).subview(0, lastDot(name)).toString();
+    let end = lastDot(name);
+    if (end < 0) { return ""; }
+    return name[:end];
 }
 
 func afterDotName(name: String) -> String {
-    return view(name).subview(lastDot(name) + 1, len(name)).toString();
+    return name[lastDot(name) + 1:];
 }
 
 struct Resolved { let name: String; let error: String; }
@@ -80,7 +82,7 @@ func resolveSort(scope: SdfScope, m: SdfModule, sort: String) -> Resolved {
         if (!visible.contains(m.name + ":" + name)) { continue; }
         let local = sort;
         if (startsWith(sort, name + ".")) {
-            local = view(sort).subview(len(name) + 1, len(sort)).toString();
+            local = sort[len(name) + 1:];
         }
         let owner = scope.modules.getOr(name, m);
         let sorts = owner.sorts;

@@ -21,8 +21,8 @@ struct AstValue {
     let symbol: UInt64;
 }
 
-specialize AstNodes = std.Vector(AstNode);
-specialize AstValues = std.Vector(AstValue);
+specialize AstNodes = std.SharedVector(AstNode);
+specialize AstValues = std.SharedVector(AstValue);
 // Generated nodes share the invoking production's range. Rewrites inherit
 // provenance through previous, independently of symbol references.
 struct AstOrigin {
@@ -113,15 +113,15 @@ func astGet(tree: AstTree, id: Int, field: String, occurrence: Int = 0) -> AstVa
 
 struct AstRule { let field: String; let target: String; let count: String; let next: Int; }
 
-func astRule(rule: StringView, pos: Int) -> AstRule {
+func astRule(rule: Slice(UInt8), pos: Int) -> AstRule {
     let colon = rule.find(":", pos);
     let stop = rule.find("|", pos);
-    return AstRule(rule.subview(pos, colon).toString(), rule.subview(colon + 1, stop - 1).toString(),
-                   rule.subview(stop - 1, stop).toString(), stop + 1);
+    return AstRule(rule[pos:colon].toString(), rule[colon + 1:stop - 1].toString(),
+                   rule[stop - 1:stop].toString(), stop + 1);
 }
 
 // The generated schema is ordered. Empty optional/list fields consume no values.
-@private func validateFields(tree: AstTree, rule: StringView, start: Int, fields: AstValues) -> String {
+@private func validateFields(tree: AstTree, rule: Slice(UInt8), start: Int, fields: AstValues) -> String {
     let used = 0;
     let pos = start;
     let missing = astText("", "");
@@ -168,7 +168,7 @@ func astRule(rule: StringView, pos: Int) -> AstRule {
             break;
         }
     }
-    let node = AstNode(kind, rule.subview(0, split).toString(), span, first, count, previous);
+    let node = AstNode(kind, rule[0:split].toString(), span, first, count, previous);
     if (!complete || !tree.nodes.push(node)) {
         while (tree.values.size() > first) { tree.values.removeAt(tree.values.size() - 1); }
         return AstResult(0, "AST capacity exceeded");
@@ -180,7 +180,7 @@ func astMake(tree: AstTree, kind: String, span: AstSpan, fields: AstValues) -> A
     return storeNode(tree, kind, span, fields, 0);
 }
 
-specialize AstIds = std.Vector(Int);
+specialize AstIds = std.SharedVector(Int);
 
 // Walk occurrences, including repeated uses of the same node. Only child
 // edges participate: references and rewrite history are not syntax.

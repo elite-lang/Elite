@@ -11,7 +11,7 @@ import std.strings;
 
 struct SdfByte { let value: Int; let next: Int; }
 
-func decodeByte(text: StringView, i: Int) -> SdfByte {
+func decodeByte(text: Slice(UInt8), i: Int) -> SdfByte {
     let c = text.byteAt(i);
     if (c != 92) { return SdfByte(c, i + 1); }
     let escaped = text.byteAt(i + 1);

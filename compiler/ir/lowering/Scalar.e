@@ -5,7 +5,7 @@ import std.strings;
 // One projection describes one function. Binding IDs are shared within a
 // compilation. Value IDs index both code and locations.
 struct FlowLocation { let line: Int; let column: Int; }
-specialize FlowLocations = std.Vector(FlowLocation);
+specialize FlowLocations = std.SharedVector(FlowLocation);
 struct ScalarFlow {
     let blocks: FlowBlocks;
     let code: Instructions;
@@ -16,7 +16,7 @@ func scalarFlow() -> ScalarFlow {
 }
 
 struct Event { let op: String; let arg: Int; let at: FlowLocation; }
-specialize Events = std.Vector(Event);
+specialize Events = std.SharedVector(Event);
 @private func missing() -> Event { return Event("", -1, FlowLocation(0, 0)); }
 
 @private func decode(text: String, events: Events) -> Bool {
@@ -31,11 +31,11 @@ specialize Events = std.Vector(Event);
         if (c < 0) { return false; }
         let d = bytes.find("\n", c + 1);
         if (d < 0) { return false; }
-        let arg = parseInt(bytes.subview(a + 1, b));
-        let line = parseInt(bytes.subview(b + 1, c));
-        let column = parseInt(bytes.subview(c + 1, d));
+        let arg = parseInt(bytes[a + 1:b]);
+        let line = parseInt(bytes[b + 1:c]);
+        let column = parseInt(bytes[c + 1:d]);
         if (!arg.ok || !line.ok || !column.ok || line.value < 0 || column.value < 0) { return false; }
-        let op = toString(bytes.subview(i, a));
+        let op = toString(bytes[i:a]);
         if (!events.push(Event(op, arg.value, FlowLocation(line.value, column.value)))) { return false; }
         i = d + 1;
     }
@@ -43,7 +43,7 @@ specialize Events = std.Vector(Event);
 }
 
 struct Register { let symbol: Int; let value: Int; }
-specialize Registers = std.Vector(Register);
+specialize Registers = std.SharedVector(Register);
 struct State { let locals: Registers; let stack: FlowQueue; }
 @private func snapshot(s: State) -> State { return State(s.locals.clone(), s.stack.clone()); }
 @private func lookup(s: State, symbol: Int) -> Int {
@@ -161,7 +161,7 @@ struct Exit { let block: Int; let next: Int; }
 // Each transfer captures the definitions after its own exit cleanups.
 // Only locals visible before the loop can escape its body.
 struct Incoming { let block: Int; let locals: Registers; }
-specialize Edges = std.Vector(Incoming);
+specialize Edges = std.SharedVector(Incoming);
 struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
 
 @private func targets(label: Int) -> LoopTargets {
@@ -406,9 +406,9 @@ func lowerScalar(text: String, f: ScalarFlow) -> FlowCheck {
     return lowerBody(events, f, signatures);
 }
 
-specialize Projections = std.Vector(String);
-specialize EventStreams = std.Vector(Events);
-specialize ScalarBodies = std.Vector(ScalarFlow);
+specialize Projections = std.SharedVector(String);
+specialize EventStreams = std.SharedVector(Events);
+specialize ScalarBodies = std.SharedVector(ScalarFlow);
 struct ScalarProgram { let signatures: Signatures; let bodies: ScalarBodies; }
 func scalarProgram() -> ScalarProgram { return ScalarProgram(makeSignatures(), makeScalarBodies()); }
 
@@ -464,7 +464,7 @@ func lowerProjected(text: String, program: ScalarProgram) -> FlowCheck {
         let end = bytes.find("\n\n", start);
         if (end < 0) { end = bytes.size() - 1; }
         if (end <= start || end + 2 == bytes.size() ||
-            !sources.push(toString(bytes.subview(start, end + 1)))) {
+            !sources.push(toString(bytes[start:end + 1]))) {
             return FlowCheck(false, -1, -1, "invalid program projection", 0);
         }
         start = end + 2;

@@ -154,6 +154,7 @@ public:
 #undef UNARY
 #define CONVERT(op) V* Create##op(V* x, T* t) { \
     return llvm::unwrap(LLVMBuild##op(builder, llvm::wrap(x), llvm::wrap(t), "")); }
+    CONVERT(PtrToInt) CONVERT(IntToPtr)
     CONVERT(ZExt) CONVERT(Trunc) CONVERT(FPExt) CONVERT(FPCast)
     CONVERT(SIToFP) CONVERT(UIToFP) CONVERT(FPToSI) CONVERT(FPToUI)
 #undef CONVERT
@@ -172,6 +173,14 @@ public:
         auto store = LLVMBuildStore(builder, llvm::wrap(v), llvm::wrap(p));
         if (alignment) LLVMSetAlignment(store, alignment);
         return llvm::unwrap(store);
+    }
+    void zeroBytes(V* dest, V* size) {
+        LLVMBuildMemSet(builder, llvm::wrap(dest), llvm::wrap(integer(getInt8Ty(), 0)), llvm::wrap(size), 1);
+    }
+    V* constantStruct(llvm::ArrayRef<V*> fields) {
+        llvm::SmallVector<LLVMValueRef, 4> values;
+        for (auto* field : fields) values.push_back(llvm::wrap(field));
+        return llvm::unwrap(LLVMConstStructInContext(ctx, values.data(), values.size(), false));
     }
     void CreateMemCpy(V* dest, V* src, V* size) {
         LLVMBuildMemCpy(builder, llvm::wrap(dest), 1, llvm::wrap(src), 1, llvm::wrap(size));
@@ -211,7 +220,7 @@ public:
         auto module = LLVMGetGlobalParent(LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder)));
         auto global = llvm::wrap(constantGlobal(*llvm::unwrap(module), "", LLVMPrivateLinkage, llvm::unwrap(value)));
         LLVMSetUnnamedAddress(global, LLVMGlobalUnnamedAddr);
-        LLVMSetAlignment(global, 1);
+        LLVMSetAlignment(global, 4);
         return llvm::unwrap(global);
     }
 };

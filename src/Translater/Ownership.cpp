@@ -100,7 +100,11 @@ struct Trace {
         if (auto x = dynamic_cast<const FieldRefExpr*>(&p)) return root(x->object);
         if (auto x = dynamic_cast<const IndexExpr*>(&p)) {
             auto base = root(x->object);
+            auto* view = dynamic_cast<const SliceType*>(&x->object.type);
+            bool pin = view && !view->writable && base;
+            if (pin) emit({Op::Shared, p.origin, base, x});
             for (auto i : x->indices) expr(*i);
+            if (pin) emit({Op::End, p.origin, nullptr, x});
             return base;
         }
         if (auto x = dynamic_cast<const DereferenceExpr*>(&p)) {
@@ -139,9 +143,21 @@ struct Trace {
     // the existing backwards lifetime pass also extends its owner's loan.
     Binding sliceSource(const ValueExpr& value) {
         if (auto x = dynamic_cast<const SliceExpr*>(&value)) {
+            // Named strings may contain inline bytes. Rvalues get a hidden slot.
+            if (x->object.type.kind == TypeKind::String) {
+                if (auto load = dynamic_cast<const LoadExpr*>(&x->object))
+                    return access(load->place, Op::Read);
+                expr(x->object);
+                return nullptr;
+            }
             auto owner = sliceSource(x->object);
+            // Bounds can call user code after the base pointer was read.
+            auto* view = dynamic_cast<const SliceType*>(&x->object.type);
+            bool pin = view && !view->writable && owner;
+            if (pin) emit({Op::Shared, x->origin, owner, &x->object});
             if (x->lower) expr(*x->lower);
             if (x->upper) expr(*x->upper);
+            if (pin) emit({Op::End, x->origin, nullptr, &x->object});
             return owner;
         }
         if (auto load = dynamic_cast<const LoadExpr*>(&value))
@@ -151,6 +167,10 @@ struct Trace {
 
     void expr(const Expr& e) {
         if (dynamic_cast<const TypeValueExpr*>(&e)) return;
+        if (auto slice = dynamic_cast<const SliceExpr*>(&e); slice && e.type.kind == TypeKind::Slice) {
+            sliceSource(*slice);
+            return;
+        }
         // For ordinary value operands structural order is evaluation order.
         // Accesses, calls and control flow have their own loan rules below.
         if (dynamic_cast<const TypeViewExpr*>(&e) || dynamic_cast<const GenericCallExpr*>(&e) ||
@@ -196,10 +216,15 @@ struct Trace {
         }
         if (auto x = dynamic_cast<const CallExpr*>(&e)) {
             if (auto call = dynamic_cast<const IndirectCallExpr*>(x)) expr(call->callee);
-            std::vector<const BorrowExpr*> args;
+            std::vector<const IRNode*> args;
             for (auto arg : x->arguments) {
                 if (auto address = dynamic_cast<const BorrowExpr*>(arg)) {
                     if (borrow(*address, address, true)) args.push_back(address);
+                } else if (arg->type.kind == TypeKind::Slice) {
+                    if (auto owner = sliceSource(*arg)) {
+                        emit({Op::Shared, arg->origin, owner, arg});
+                        args.push_back(arg);
+                    }
                 } else expr(*arg);
             }
             for (auto arg : args) {
@@ -239,7 +264,7 @@ struct Trace {
                 if (!x->initializer) fail(s.origin, "slice requires an initializer");
                 auto owner = sliceSource(*x->initializer);
                 auto key = &x->variable;
-                emit({view->writable ? Op::Exclusive : Op::Shared, s.origin, owner, key});
+                if (owner) emit({view->writable ? Op::Exclusive : Op::Shared, s.origin, owner, key});
             } else if (x->initializer) expr(*x->initializer);
         } else if (auto x = dynamic_cast<const ExprStmt*>(&s)) expr(x->expression);
         else if (auto x = dynamic_cast<const FreeStmt*>(&s)) {
@@ -366,13 +391,29 @@ struct Analysis {
         return a;
     }
 
-    void run() const {
+    void run(bool viewsOnly = false) const {
         auto live = solveFlow(trace.edges, 0, Direction::Backward, Live{},
             [&](size_t i, const Live& out) { return before(i, out); },
             [](size_t, Live a, const Live& b) { a.insert(b.begin(), b.end()); return a; });
         for (size_t i = 0; i < live.size(); ++i)
             if (live[i]) live[i] = before(i, *live[i]);
 
+        if (viewsOnly) {
+            // Even without an ownership policy, a live subview pins every
+            // parent along its reborrow chain until the last use.
+            for (size_t i = 0; i < live.size(); ++i) {
+                const auto& e = trace.events[i];
+                if (!live[i] || (e.op != Op::Replace && e.op != Op::Write &&
+                                 e.op != Op::Move && e.op != Op::Drop)) continue;
+                for (auto key : *live[i]) {
+                    if (trace.parents.at(key) != e.owner) continue;
+                    OwnershipError error(e.at, "conflicting borrow for " + e.owner->name);
+                    error.borrow = *trace.starts.at(key);
+                    throw error;
+                }
+            }
+            return;
+        }
         solveFlow(trace.edges, 0, Direction::Forward, State{},
             [&](size_t i, const State& in) { return transfer(i, in); },
             [&](size_t i, const State& a, const State& b) { return join(i, a, b); },
@@ -389,6 +430,18 @@ struct Analysis {
             });
     }
 };
+}
+
+void Ownership::checkViews(const IRNode& node) const {
+    bool views = false;
+    walk(node, [&](const IRNode& child) {
+        if (auto slice = dynamic_cast<const SliceExpr*>(&child))
+            if (slice->object.type.kind == TypeKind::String) views = true;
+    });
+    if (!views) return;
+    Trace trace{*this};
+    trace.build(node);
+    Analysis{trace, {}}.run(true);
 }
 
 void Ownership::verifyPointer(const IR::BlockStmt& body, const IR::ParameterSymbol& param) const {

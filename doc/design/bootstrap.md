@@ -136,11 +136,11 @@ defer 注册点不执行动作。正常离开块时读取 onFallthrough，break�
 
 ## P0b 后续进展
 
-[源码扫描示例](../../examples/stdlib/sources.e)已经能用 Elite 从目录快照中选出直接子文件，过滤链接与非源码项，检查规范路径并按确定顺序输出模块名。StringView 可借用原文并记录字节范围，StringBuilder 可在生成最终文本前复用缓冲区。路径、文件操作与目录枚举目前通过[宿主适配层](../../runtime/src/filesystem.cpp)调用 C++ 文件系统库。
+[源码扫描示例](../../examples/stdlib/sources.e)已经能用 Elite 从目录快照中选出直接子文件，过滤链接与非源码项，检查规范路径并按确定顺序输出模块名。只读 `Slice(UInt8)` 可借用原文并记录字节范围，`std.Vector(UInt8)` 可在生成最终文本前复用缓冲区。路径、文件操作与目录枚举目前通过[宿主适配层](../../runtime/src/filesystem.cpp)调用 C++ 文件系统库。
 
-仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。Elite 驱动已实现顶层源码导入、路径优先级和循环检测。[ELP 容器](../../compiler/elp/Package.e)和[依赖清单](../../compiler/elp/Manifest.e)已接入自举驱动。内建 AST 记录可由 Elite 独立编解码。完整语法解析、发布时的声明划分和类型化 IR 编解码仍依赖 Stage 0。下一步应测量大量目录及重复扫描时的驻留字符串增长。
+仅做字符串前缀比较会错误地允许相邻目录（例如 pkg 和 pkg2）。resolveWithin 在目标存在时比较解析链接后的路径分量，[文件系统测试](../../test/fixtures/stdlib/fs.e)和[链接测试](../../test/fixtures/stdlib/symlink.e)覆盖这一点。Elite 驱动已实现顶层源码导入、路径优先级和循环检测。[ELP 容器](../../compiler/elp/Package.e)和[依赖清单](../../compiler/elp/Manifest.e)已接入自举驱动。内建 AST 记录可由 Elite 独立编解码。完整语法解析、发布时的声明划分和类型化 IR 编解码仍依赖 Stage 0。下一步应测量大量目录及重复扫描时的活跃字符串数量。
 
-[命令行与 I/O](../standard-library.md) 已支持用户参数、标准错误和按字节分块读取文本。JIT 用 `--` 隔开编译器和用户参数，Linux 原生构建通过链接器包装入口，保持 Elite 的无参 main。参数越界与合法空串分别报告。文本块复用驻留字符串，限制单次读取量无法限制累计驻留量。后续应以大型源码验证内存开销。
+[命令行与 I/O](../standard-library.md) 已支持用户参数、标准错误和按字节分块读取文本。JIT 用 `--` 隔开编译器和用户参数，Linux 原生构建通过链接器包装入口，保持 Elite 的无参 main。参数越界与合法空串分别报告。长文本块按原子引用计数回收。必须等借用切片最后一次使用后再覆盖文本块。
 
 ## 实测范围
 
@@ -185,7 +185,7 @@ defer 注册点不执行动作。正常离开块时读取 onFallthrough，break�
 1. [语法分析器](../../src/Parser/Sglr.cpp)用 `map<string, set<string>>` 计算可达性，用包含产生式、位置和子节点序列的复合键去重。[HashMap 和 HashSet](../standard-library.md#哈希表与哈希集合)已支持嵌套集合和自定义键。[冲突测试](../../test/fixtures/stdlib/hash.e)用相同的负哈希值检验链表删除、扩容和快照隔离。桶链保存槽位编号，扩容时复用缓存的哈希值。删除通过末项回填保持槽位连续，代价是索引会变化。改用哈希表后，输出仍须按稳定顺序生成。用不同插入顺序构建同一张表，比对状态编号、候选项和诊断。
 2. [解析表](../../src/Parser/Table.h)用 `bitset<256>` 和节点数组，[AST](../../src/AST/Node.h)用嵌套的 `vector<Value>`。[IRContext](../../src/IR/IRContext.h)持有节点并以符号身份建立索引。[Arena 示例](../../examples/stdlib/arena.e)已验证按页分配与跨池 ID 检查，实际 AST 和 IR 尚未迁移。先采用按编译单元分配的节点池与带类型 ID，可以避开逐节点引用计数和扩容悬垂。反例是两个上下文都拥有编号 7，跨上下文误用必须被拒绝。
 3. [翻译器](../../src/Translater/IRTranslate.h)的 Meta、Binding 和[常量求值器](../../src/Translater/Comptime.cpp)的 Scalar 使用不同载荷。裸枚举无法保证标签和载荷一致。先用受检构造和访问器也能表达，但新增节点时必须测试缺失分支和错误载荷。
-4. [首版容器](../../library/std/modules/vector.e)复制后共享状态，C++ 容器通常按值复制。移植解析分支或符号快照时，若副本修改污染原集合，即使程序能编译也会产生错误结果。需要显式 clone、借用、转移及元素析构测试。字符串池在进程退出前保留不同结果，反复切片和拼接大文件会积累内存。建议按源文件保存缓冲区，词法单元只记录起止偏移。
+4. [首版容器](../../library/std/modules/vector.e)复制后共享状态，C++ 容器通常按值复制。移植解析分支或符号快照时，若副本修改污染原集合，即使程序能编译也会产生错误结果。需要显式 clone、借用、转移及元素析构测试。反复切片和拼接大文件会复制大量字节。建议按源文件保存缓冲区，词法单元只记录起止偏移。
 
 ## 语言、标准库和宿主的分工
 
@@ -197,7 +197,7 @@ defer 注册点不执行动作。正常离开块时读取 onFallthrough，break�
 | 遍历及解构 | 前端约 208 处范围循环，61 处结构化绑定 | 现有 for、while、记录和下标可以先改写，后续再补迭代器、解构语法与修改期间的失效规则 |
 | CLI 与构建 | [入口](../../src/main.cpp)用 argc/argv、stderr、退出码。[包加载器](../../src/Translater/SourcePackages.cpp)依赖宿主文件系统 | 首版可由 C 启动器传入参数。还须选定内置标准库、文法和 AST 定义的打包方式。原生自举需要目标文件生成或外部 llc、链接器和可重复的构建驱动 |
 | 后端和 JIT | 后端出现 164 处 llvm::，包括 [IRBuilder 和验证](../../src/CodeGen/CodeGen.cpp)、[ORC 装载](../../src/JIT/JIT.cpp) | 优先保留 LLVM 23，以 C ABI 暴露模块、函数、基本块、诊断及销毁，或先输出文本 IR。现有后端接收 C++ IR 对象，仅保留一个库文件无法直接接上 Elite 前端 |
-| 运行库与测试 | [字符串运行库](../../runtime/src/strings.cpp)负责驻留与流桥接。OO 槽位还依赖线程局部状态与原子计数 | 明列宿主依赖，先复用现有黄金测试与进程驱动。测试框架、动态加载、线程同步和完整 C++ ABI 不作为首轮前端验收项 |
+| 运行库与测试 | [字符串运行库](../../runtime/src/strings.cpp)负责动态字符串的引用计数与流桥接。OO 槽位还依赖线程局部状态与原子计数 | 明列宿主依赖，先复用现有黄金测试与进程驱动。测试框架、动态加载、线程同步和完整 C++ ABI 不作为首轮前端验收项 |
 
 ## 建议的迁移顺序与验收
 

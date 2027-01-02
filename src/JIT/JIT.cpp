@@ -116,6 +116,10 @@ struct Engine::Impl {
             if (auto* decl = module->getFunction(name); decl && decl->isDeclaration())
                 symbols.emplace_back(name, reinterpret_cast<uintptr_t>(fn));
         };
+        runtime("elite_string_export", &elite_string_export);
+        runtime("elite_string_free", &elite_string_free);
+        runtime("elite_string_retain", &elite_string_retain);
+        runtime("elite_string_release", &elite_string_release);
         runtime("elite_string_slice", &elite_string_slice);
         runtime("elite_string_concat", &elite_string_concat);
         runtime("elite_format_int", &elite_format_int);
@@ -126,6 +130,7 @@ struct Engine::Impl {
         runtime("elite_arg", &elite_arg);
         runtime("elite_write_error", &elite_write_error);
         runtime("elite_read_chunk", &elite_read_chunk);
+        runtime("elite_read_into", &elite_read_into);
         runtime("elite_read_text", &elite_read_text);
         runtime("elite_write_text", &elite_write_text);
         runtime("elite_text_data", &elite_text_data);

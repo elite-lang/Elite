@@ -224,6 +224,8 @@ lifecycle @drop = onScopeExit(exclusive, 0);
 
 ### 泛型容器的释放路径
 
-Vector 和 Deque 共享 [ElementBox 与 ElementSlot](../../library/std/modules/records.e) 的记录定义。槽位持有元素盒的指针。清空时，先将待释放的指针绑定到局部变量，再删除该变量指向的对象。当前所有权检查按根绑定跟踪删除，直接删除字段可能把整个父状态标为已释放，导致循环回边状态冲突。该写法没有引入字段级移动语义。
+[Vector](../../library/std/templates/Vector.e) 的默认复制为目标建立独立的连续存储，嵌套元素按自身复制协议取得所有权。显式移动直接转移状态，普通参数借用。只有已使用的前缀拥有元素，扩容和移位转移所有权，清空时逆序释放。相比逐元素装箱，连续存储减少分配并改善遍历局部性，代价是扩容使旧地址失效。复制后修改与显式移动的行为见[测试](../../test/fixtures/stdlib/vector_value.e)。
 
-[标准库测试](../../test/StandardLibrary.cmake)覆盖包含向量的具名 Pair 移动、队列覆盖移动和清空后读取仍有持有者的元素。容器赋值继续共享状态，最后一个持有者负责销毁。
+Deque 使用 [ElementBox 与 ElementSlot](../../library/std/modules/records.e) 的记录定义。槽位持有元素盒的指针。清空时，先将待释放的指针绑定到局部变量，再删除该变量指向的对象。当前所有权检查按根绑定跟踪删除，直接删除字段可能把整个父状态标为已释放，导致循环回边状态冲突。该写法没有引入字段级移动语义。
+
+[标准库测试](../../test/StandardLibrary.cmake)覆盖包含向量的具名 Pair 移动、队列覆盖移动和清空后读取仍有持有者的元素。队列赋值继续共享状态，最后一个持有者负责销毁。解析器需要通过多个别名更新解析表时，显式选用 [SharedVector](../../library/std/templates/SharedVector.e)。其引用计数句柄持有一个连续存储的 Vector，有序 Map 和 Set 也沿用这个共享协议。

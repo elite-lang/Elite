@@ -5,7 +5,7 @@ import std.strings;
 
 // Length prefixes disambiguate spaces, quotes and escaped characters.
 func dumpSdf(m: SdfModule) -> String {
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     let imports = m.imports;
     let starts = m.starts;
     let sorts = m.sorts;
@@ -26,7 +26,7 @@ func dumpSdf(m: SdfModule) -> String {
     return toString(out);
 }
 
-@private func dumpRules(out: StringBuilder, rules: SdfRules, tag: String) -> Void {
+@private func dumpRules(out: std.Vector(UInt8), rules: SdfRules, tag: String) -> Void {
     for (let i = 0; i < rules.size(); i++) {
         let r = sdfRuleAt(rules, i);
         out.append("\n" + tag + " " + r.loc.moduleName + "@" + toString(r.loc.start) + "-" + toString(r.loc.end) + " " + r.sort + " " + r.ctor + " " + r.group + " " + r.assoc);
@@ -47,12 +47,12 @@ func dumpSdf(m: SdfModule) -> String {
     }
 }
 
-@private func dumpKeys(out: StringBuilder, keys: SdfNames, tag: String) -> Void {
+@private func dumpKeys(out: std.Vector(UInt8), keys: SdfNames, tag: String) -> Void {
     for (let i = 0; i < keys.size(); i++) { out.append("\n" + tag + " " + keys.getOr(i, "")); }
 }
 
 func dumpTable(t: SdfTable) -> String {
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     out.append("rules " + toString(t.rules.size()));
     dumpRules(out, t.rules, "rule");
     dumpRules(out, t.repairs, "repair");

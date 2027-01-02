@@ -26,7 +26,7 @@ T checked(int32_t* code, T failure, F fn) noexcept {
     return failure;
 }
 
-const char* text(const std::string& s) {
+EliteString text(const std::string& s) {
     if (s.size() > INT32_MAX) throw std::system_error(ENAMETOOLONG, std::generic_category());
     return elite_string_slice(s.data(), static_cast<int32_t>(s.size()));
 }
@@ -44,8 +44,10 @@ fs::path within(const fs::path& root, const fs::path& child) {
 }
 
 // Operation numbers are paired with the wrappers in library/std/modules/fs.e.
-extern "C" const char* elite_fs_path(int32_t op, const char* a, const char* b, int32_t* code) noexcept {
-    return checked(code, "", [&] {
+extern "C" EliteString elite_fs_path(int32_t op, EliteString left, EliteString right, int32_t* code) noexcept {
+    auto a = left.data();
+    auto b = right.data();
+    return checked(code, EliteString{}, [&] {
         fs::path p(a);
         switch (op) {
         case 0: return text(fs::current_path().generic_string());
@@ -96,9 +98,9 @@ extern "C" void* elite_fs_list(const char* path, int32_t* count, int32_t* code) 
     });
 }
 
-extern "C" const char* elite_fs_entry(void* handle, int32_t index) noexcept {
+extern "C" EliteString elite_fs_entry(void* handle, int32_t index) noexcept {
     auto* names = static_cast<Directory*>(handle);
-    if (!names || index < 0 || static_cast<size_t>(index) >= names->size()) return "";
+    if (!names || index < 0 || static_cast<size_t>(index) >= names->size()) return {};
     auto& name = (*names)[index];
     return elite_string_slice(name.data(), static_cast<int32_t>(name.size()));
 }

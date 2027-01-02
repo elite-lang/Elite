@@ -3,13 +3,13 @@ import compiler.grammar.Reader;
 import std.strings;
 import std.bitset;
 
-specialize Ids = std.Vector(Int);
+specialize Ids = std.SharedVector(Int);
 specialize IdSet = std.Set(Int);
 specialize IntMap = std.Map(Int, Int);
 specialize NameIds = std.Map(String, Ids);
 specialize NamesToId = std.Map(String, Int);
 specialize Kernels = std.Map(Int, IdSet);
-specialize Work = std.Vector(IdSet);
+specialize Work = std.SharedVector(IdSet);
 
 struct Row {
     let shifts: IntMap;
@@ -17,7 +17,7 @@ struct Row {
     let reductions: Ids;
     let accept: Bool;
 }
-specialize Rows = std.Vector(Row);
+specialize Rows = std.SharedVector(Row);
 
 func rowAt(rows: Rows, i: Int) -> Row {
     return rows.getOr(i, Row(makeIntMap(), makeIntMap(), makeIds(), false));
@@ -38,7 +38,7 @@ struct Items {
 }
 
 @private func intern(items: Items, kernel: IdSet) -> Int {
-    let key = stringBuilder();
+    let key = std.Vector(UInt8)();
     for (let i = 0; i < kernel.size(); i++) { key.append(" " + toString(kernel.getOr(i, -1))); }
     let name = key.toString();
     let known = items.numbers.getOr(name, -1);
@@ -127,7 +127,7 @@ func buildLR(grammar: SdfTable, recovery: BitSet) -> LR {
 }
 
 func dumpLR(t: LR) -> String {
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     out.append("states " + toString(t.rows.size()));
     for (let i = 0; i < t.rows.size(); i++) {
         let row = rowAt(t.rows, i);

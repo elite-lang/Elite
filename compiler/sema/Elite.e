@@ -2,7 +2,7 @@
 import std.strings;
 
 func eliteGrammar() -> String {
-    let source = stringBuilder();
+    let source = std.Vector(UInt8)();
     source.append("module Elite\n");
     source.append("context-free start-symbols Program\n");
     source.append("context-free sorts ValueBody ValuePrefix PlusToken MinusToken Program Stmt Expr Scoped MacroName TemplateName TypeParameterName TypeArg Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare\n");
@@ -227,7 +227,7 @@ func eliteGrammar() -> String {
 }
 
 func inferencePolicy() -> String {
-    let source = stringBuilder();
+    let source = std.Vector(UInt8)();
     source.append("// Prefer widening within a family, then signed widening, then exact floating conversion.\n");
     source.append("@comptime func implicitCost(src: Type, dst: Type) -> Int {\n");
     source.append("    let bits = bitWidth(src);\n");

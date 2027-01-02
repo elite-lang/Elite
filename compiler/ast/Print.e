@@ -2,12 +2,12 @@ import compiler.ast.Tree;
 import compiler.ast.Schema;
 import std.strings;
 
-@private func digits(out: StringBuilder, n: UInt64) -> Bool {
+@private func digits(out: std.Vector(UInt8), n: UInt64) -> Bool {
     if (n >= UInt64(10) && !digits(out, n / UInt64(10))) { return false; }
     return out.appendByte(48 + Int(n % UInt64(10)));
 }
 
-@private func quoted(out: StringBuilder, text: String, escaped: Bool) -> Bool {
+@private func quoted(out: std.Vector(UInt8), text: String, escaped: Bool) -> Bool {
     if (!out.appendByte(34)) { return false; }
     let hex = "0123456789abcdef";
     for (let i = 0; i < len(text); i++) {
@@ -33,7 +33,7 @@ import std.strings;
     return out.appendByte(34);
 }
 
-@private func printValue(out: StringBuilder, tree: AstTree, item: AstValue, depth: Int) -> Bool {
+@private func printValue(out: std.Vector(UInt8), tree: AstTree, item: AstValue, depth: Int) -> Bool {
     if (item.tag == "Child") { return printNode(out, tree, item.child, depth + 1); }
     if (item.tag == "Text" || item.tag == "BinaryText") {
         return quoted(out, item.text, item.tag == "BinaryText");
@@ -48,7 +48,7 @@ import std.strings;
 }
 
 // Match AST::print, including absent optionals and empty lists.
-@private func printNode(out: StringBuilder, tree: AstTree, id: Int, depth: Int) -> Bool {
+@private func printNode(out: std.Vector(UInt8), tree: AstTree, id: Int, depth: Int) -> Bool {
     if (depth > 512) { return false; }
     let node = astNode(tree, id);
     if (node.kind == "") { return false; }
@@ -80,7 +80,7 @@ import std.strings;
 }
 
 func astPrint(tree: AstTree, root: Int) -> String {
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     if (!printNode(out, tree, root, 0)) { return ""; }
     return out.toString();
 }

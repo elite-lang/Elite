@@ -32,7 +32,7 @@ func recoveryLR(strict: LR) -> LR {
             let literal = makeSdfSymbols();
             literal.push(s);
             rules.push(tokenRule(name, r.loc, literal, ""));
-            let expected = stringBuilder();
+            let expected = std.Vector(UInt8)();
             expected.appendByte(s.insertable);
             marked.push(rules.size());
             rules.push(tokenRule(name, r.loc, makeSdfSymbols(), expected.toString()));
@@ -78,7 +78,7 @@ func parseScoped(t: LR, text: String, budget: Int, scopes: SyntaxScopes) -> Pars
 func repairReport(result: ParseResult, repairsOnly: Bool = false) -> String {
     let pending = makeIds();
     pending.push(result.roots.getOr(0, -1));
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     if (!repairsOnly) { out.append("recovered " + toString(result.offset)); }
     while (pending.size() > 0) {
         let top = pending.size() - 1;

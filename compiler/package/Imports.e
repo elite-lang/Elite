@@ -7,7 +7,7 @@ struct SourceImport { let name: String; let start: Int; let next: Int; }
     return c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 }
 
-@private func wordEnd(s: StringView, start: Int) -> Int {
+@private func wordEnd(s: Slice(UInt8), start: Int) -> Int {
     if (!initial(s.byteAt(start))) { return start; }
     let i = start + 1;
     while (i < s.size()) {
@@ -18,7 +18,7 @@ struct SourceImport { let name: String; let start: Int; let next: Int; }
     return i;
 }
 
-@private func layoutEnd(s: StringView, start: Int) -> Int {
+@private func layoutEnd(s: Slice(UInt8), start: Int) -> Int {
     let i = start;
     while (i < s.size()) {
         let c = s.byteAt(i);
@@ -30,7 +30,7 @@ struct SourceImport { let name: String; let start: Int; let next: Int; }
     return i;
 }
 
-func nextImport(s: StringView, start: Int) -> SourceImport {
+func nextImport(s: Slice(UInt8), start: Int) -> SourceImport {
     let depth = 0;
     let i = start;
     while (i < s.size()) {
@@ -51,7 +51,7 @@ func nextImport(s: StringView, start: Int) -> SourceImport {
         if (!initial(c)) { i++; continue; }
         let token = i;
         i = wordEnd(s, i);
-        if (depth != 0 || i - token != 6 || toString(s.subview(token, i)) != "import") { continue; }
+        if (depth != 0 || i - token != 6 || toString(s[token:i]) != "import") { continue; }
         i = layoutEnd(s, i);
         let quoted = s.byteAt(i) == 34;
         if (quoted) { i++; }
@@ -63,7 +63,7 @@ func nextImport(s: StringView, start: Int) -> SourceImport {
             if (s.byteAt(i) != 46) { break; }
             i++;
         }
-        let name = toString(s.subview(begin, i));
+        let name = toString(s[begin:i]);
         if (quoted) {
             if (s.byteAt(i) != 34) { return SourceImport("", token, i); }
             i = layoutEnd(s, i + 1);

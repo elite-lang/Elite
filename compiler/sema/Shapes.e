@@ -3,12 +3,13 @@ import std.strings;
 // Canonical spelling is shared by --types, overload resolution and the
 // specialization cache. Decompose only the outer constructor at each step.
 specialize TypeArgs = std.Map(String, String);
-specialize TypeParts = std.Vector(String);
+specialize TypeParts = std.SharedVector(String);
 
 func arrayElement(name: String) -> String {
     if (!startsWith(name, "[")) { return ""; }
-    let end = len(name) - 1;
-    while (end > 0 && view(name).byteAt(end) != 59) { end--; }
+    let bytes = view(name);
+    let end = len(bytes) - 1;
+    while (end > 0 && bytes.byteAt(end) != 59) { end--; }
     if (end < 2) { return ""; }
     return name[1:end];
 }
@@ -36,8 +37,9 @@ func typeParts(name: String) -> TypeParts {
     if (family == "") { return parts; }
     let depth = 0;
     let start = len(family) + 1;
-    for (let i = start; i < len(name); i++) {
-        let ch = view(name).byteAt(i);
+    let bytes = view(name);
+    for (let i = start; i < len(bytes); i++) {
+        let ch = bytes.byteAt(i);
         if (depth == 0 && (ch == 44 || ch == 41)) {
             parts.push(name[start:i]);
             start = i + 1;
@@ -48,7 +50,7 @@ func typeParts(name: String) -> TypeParts {
 }
 
 func appliedName(parts: TypeParts, family: String) -> String {
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     out.append(family + "(");
     for (let i = 0; i < parts.size(); i++) {
         if (i > 0) { out.append(","); }

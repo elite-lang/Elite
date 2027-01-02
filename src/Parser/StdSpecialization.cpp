@@ -19,9 +19,12 @@ struct Instance {
     std::string name;
     std::map<std::string, A::TypeExpr> types;
 
+    bool vectorStorage = false;
+
     std::string rename(const std::string& key) const {
         // Self and factory suffixes refer to this instance. A double
         // underscore qualifies an internal name, including make__Storage.
+        if (vectorStorage && key.starts_with("storage__")) return "$storage." + key.substr(9);
         if (key.ends_with("Self")) return key.substr(0, key.size() - 4) + name;
         if (key.starts_with("shared__")) return "$" + key.substr(8);
         if (auto pos = key.find("__"); pos != std::string::npos)
@@ -107,7 +110,7 @@ struct Expansion {
         };
         auto params = decl.parameters();
         if (params.size() != args.size()) fail("has wrong type argument count");
-        Instance instance{r, site, name, {}};
+        Instance instance{r, site, name, {}, path == "std.Vector"};
         for (size_t i = 0; i < args.size(); ++i) {
             auto type = A::TypeExpr(rewrite(args[i].node()));
             if (!instance.types.emplace(params[i].name(), type).second) fail("has duplicate parameters");

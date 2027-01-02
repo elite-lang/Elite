@@ -6,15 +6,15 @@ import std.strings;
 
 specialize NodeTypes = std.Map(Int, String);
 specialize NodeRefs = std.Map(Int, Int);
-specialize Symbols = std.Vector(Int);
+specialize Symbols = std.SharedVector(Int);
 specialize Assigned = std.Set(Int);
 struct Issue { let node: Int; let message: String; }
-specialize Issues = std.Vector(Issue);
+specialize Issues = std.SharedVector(Issue);
 
 // IDs refer to one shared AST arena. Bindings map each use to a declaration,
 // including the selected overload, without modifying the source tree.
 struct Instance { let fn: Int; let actual: TypeArgs; }
-specialize Instances = std.Vector(Instance);
+specialize Instances = std.SharedVector(Instance);
 specialize ImportsByFile = std.Map(Int, Assigned);
 
 struct ReflectedRule { let kind: String; let field: String; let expected: String; let fn: Int; }
