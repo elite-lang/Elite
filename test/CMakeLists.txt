@@ -191,6 +191,10 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_test(NAME BootstrapPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckPackages.cmake")
+        add_test(NAME BootstrapSyntaxPackage COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSyntaxPackage.cmake")
+        set_tests_properties(BootstrapSyntaxPackage PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapVariant COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckVariant.cmake")

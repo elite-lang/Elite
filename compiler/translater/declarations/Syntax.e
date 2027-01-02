@@ -973,12 +973,17 @@ func expandRules(a: Analysis, root: Int, rules: Int, files: SourceFiles) -> AstR
         let stmt = astAt(t, rules, i);
         if (!generator(s, stmt.child)) { return AstResult(0, "expected syntax rule function"); }
         s.generators.push(stmt.child);
-        if (declName(t, stmt.child) == "expand") {
+        if (fileOf(t, stmt.child) == module.span.file && declName(t, stmt.child) == "expand") {
             if (entry != 0) { return AstResult(0, "duplicate syntax rule entry"); }
             entry = stmt.child;
         }
     }
     if (entry == 0) { return AstResult(0, "missing syntax rule entry"); }
+    let params = parameters(t, entry);
+    if (params.size() != 1 || syntaxType(t, childOf(t, params.getOr(0, 0), "type")) != "Syntax" ||
+        syntaxType(t, childOf(t, entry, "result")) != "Syntax") {
+        return AstResult(0, "expected expand(Syntax) -> Syntax");
+    }
     let args = makeFragmentArgs();
     args.push(fragment(root));
     let result = invokeSyntax(s, entry, args);

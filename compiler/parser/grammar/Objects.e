@@ -13,5 +13,9 @@ func objectGrammar() -> String {
     source.append("  Contracts = \"implements\" {Name \",\"}+\n");
     source.append("  Stmt.OOClassDecl = \"class\" Name Parent? Contracts? Body\n");
     source.append("  Stmt.OOInterfaceDecl = \"interface\" Name Body\n");
+    source.append("// @node Elite.Stmt.OOClassDecl Elite.OOClassDecl\n");
+    source.append("// @node Elite.Stmt.OOInterfaceDecl Elite.OOInterfaceDecl\n");
     return source.toString();
 }
+
+func objectGrammarName() -> String { return "library.oo"; }

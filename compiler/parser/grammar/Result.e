@@ -12,3 +12,5 @@ func resultGrammar() -> String {
     source.append("// @node Elite.Init.Propagate Elite.PostfixExpr op ?\n");
     return source.toString();
 }
+
+func resultGrammarName() -> String { return "library.result"; }

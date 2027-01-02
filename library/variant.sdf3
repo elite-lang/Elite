@@ -8,3 +8,6 @@ context-free syntax
   Alternative.VariantCase = Name Fields?
   Stmt.VariantDecl = "variant" Name "{" {Alternative ","}+ "}"
   Stmt.VariantTrailing = "variant" Name "{" {Alternative ","}+ "," "}"
+// @node Elite.Stmt.VariantDecl Elite.VariantDecl
+// @node Elite.Stmt.VariantTrailing Elite.VariantDecl
+// @node library.variant.Alternative.VariantCase Elite.VariantCase

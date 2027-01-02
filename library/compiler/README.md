@@ -159,6 +159,12 @@ build/bin/elite --build examples/compiler/link.e -o elite-link
 
 驱动依赖构建时记录的 `libEliteCompiler.so`、LLVM、llc、C++ 链接驱动和静态运行库路径。移动或删除这些文件会影响驱动。普通程序无需加载编译器库。
 
+## compiler.dispatch
+
+[独立示例](../../examples/compiler/receivers.e)用整数标识接收者和实现。先以 `registerReceiver` 注册父类型和本地方法，再用 `resolveMethod` 沿父链选择最近的实现。声明顺序不限，0 表示无父类型或未找到实现。调用方负责校验继承关系、方法签名和接收者可见性。
+
+自举后端通过同一接口构造目标表。调用方加载运行时标签后，`emitDispatch` 为已验证的闭合集合生成 LLVM 分支与直接调用，未识别的标签进入 trap。
+
 ## compiler.loader
 
 [加载器](loader.e)从入口目录向上查找最近的 `.elite-root`。没有标记时使用入口包的父目录。每个包只收录直接子目录项中的普通 `.e` 文件，按名称排序并跳过符号链接。导入目录内的 `.sdf3` 文件也使用同一枚举和分块读取接口。

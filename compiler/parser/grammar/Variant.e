@@ -13,5 +13,10 @@ func variantGrammar() -> String {
     source.append("  Alternative.VariantCase = Name Fields?\n");
     source.append("  Stmt.VariantDecl = \"variant\" Name \"{\" {Alternative \",\"}+ \"}\"\n");
     source.append("  Stmt.VariantTrailing = \"variant\" Name \"{\" {Alternative \",\"}+ \",\" \"}\"\n");
+    source.append("// @node Elite.Stmt.VariantDecl Elite.VariantDecl\n");
+    source.append("// @node Elite.Stmt.VariantTrailing Elite.VariantDecl\n");
+    source.append("// @node library.variant.Alternative.VariantCase Elite.VariantCase\n");
     return source.toString();
 }
+
+func variantGrammarName() -> String { return "library.variant"; }
