@@ -46,5 +46,8 @@ build/bin/elite --run --load build/lib/libelite_oo.so examples/oo/objects.e
 
 - [类型推断](inference/basic/main.e)、[重载](inference/overloads/main.e)、[泛型推断](inference/generics/main.e)
 - [所有权](ownership/basic/main.e)、[跨包借用](ownership/interop/main.e)
+- [受管记录](packages/managed_example/main.e) 依赖 ownership，运行输出 `MCMABA` 并返回 42
+
+[分支赋值](packages/dataflow_example/main.e) 与旁边的 [数据流策略](packages/dataflow/rules.e) 一起使用。检查用 `build/bin/elite --check examples/packages/dataflow_example`，运行返回 42。
 
 更多用法见[编译器指南](../doc/compiler-guide.md)和[标准库说明](../doc/standard-library.md)。
