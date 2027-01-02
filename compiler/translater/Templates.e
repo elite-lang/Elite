@@ -108,7 +108,7 @@ specialize TemplateCache = std.Map(String, Int);
         let item = astAt(t, decl, i);
         if (item.field != "parameters") { continue; }
         if (n >= args.size()) { return AstResult(0, "Wrong type argument count: " + family); }
-        types.put(textOf(t, item.child, "name"), args.getOr(n, ""));
+        types.put(declName(t, item.child), args.getOr(n, ""));
         n++;
     }
     if (n != args.size()) { return AstResult(0, "Wrong type argument count: " + family); }

@@ -110,7 +110,6 @@ func arraySyntax(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes) -> Strin
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
         if (item.field == "element") { continue; }
-        if (node.kind == "RectArrayType" && kindOf(t, item.child) != "IntLiteral") { return "<invalid array length>"; }
         let n = constantInt(t, item.child, refs, types);
         if (!n.ok || n.value < 0) { return "<invalid array length>"; }
         if (shape != "") { shape = shape + ","; }
