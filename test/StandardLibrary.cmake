@@ -451,3 +451,144 @@ reject("${workers} func main() -> Int {
 reject("${workers} func indirect(x: Int) -> Int { return square(x); }
 func main() -> Int { parallel { let a = indirect(1); } return a; }"
     "Worker must return arithmetic")
+
+run("${SOURCE}/examples/stdlib/sync.e" 42 "")
+file(WRITE "${root}/sync-unlock.e" [=[
+import library.thread;
+import std.thread;
+import std.sync;
+
+func hold(counter: Mutex) -> Int {
+    let g = lock(counter);
+    set(g, 7);
+    return 1;
+}
+
+func main() -> Int {
+    let counter = mutex(0);
+    let worker = thread hold(counter) else { return 1; };
+    let ignored = join worker;
+    let i = 0;
+    while (i < 2) {
+        let g = lock(counter);
+        set(g, i + 8);
+        i += 1;
+        if (i == 1) { continue; }
+        break;
+    }
+    let g = lock(counter);
+    if (get(g) != 9) { return 2; }
+    return 42;
+}
+]=])
+run("${root}/sync-unlock.e" 42 "")
+file(WRITE "${root}/sync-trylock.e" [=[
+import library.thread;
+import std.thread;
+import std.sync;
+import std.atomic;
+
+func hold(counter: Mutex, flag: AtomicInt) -> Int {
+    let g = lock(counter);
+    store(flag, 1);
+    while (load(flag) != 2) { sleep(1); }
+    return get(g);
+}
+
+func main() -> Int {
+    let counter = mutex(1);
+    let flag = atomic(0);
+    let worker = thread hold(counter, flag) else { return 1; };
+    while (load(flag) == 0) { sleep(1); }
+    let busy = tryLock(counter);
+    if (busy.ok) { return 3; }
+    store(flag, 2);
+    let ignored = join worker;
+    let free = tryLock(counter);
+    if (!free.ok) { return 5; }
+    set(free, 42);
+    return get(free);
+}
+]=])
+run("${root}/sync-trylock.e" 42 "")
+file(WRITE "${root}/sync-cond.e" [=[
+import library.thread;
+import std.thread;
+import std.sync;
+
+func waiter(counter: Mutex, ready: Cond) -> Int {
+    let g = lock(counter);
+    while (get(g) == 0) { wait(ready, g); }
+    return get(g);
+}
+
+func main() -> Int {
+    let counter = mutex(0);
+    let ready = cond();
+    let worker = thread waiter(counter, ready) else { return 1; };
+    if (true) {
+        let g = lock(counter);
+        set(g, 42);
+        notify(ready);
+    }
+    return join worker;
+}
+]=])
+run("${root}/sync-cond.e" 42 "")
+file(WRITE "${root}/sync-atomic-store.e" [=[
+import library.thread;
+import std.thread;
+import std.atomic;
+
+func publish(flag: AtomicInt) -> Int {
+    store(flag, 42);
+    return 0;
+}
+
+func main() -> Int {
+    let flag = atomic(0);
+    let worker = thread publish(flag) else { return 1; };
+    let ignored = join worker;
+    return load(flag);
+}
+]=])
+run("${root}/sync-atomic-store.e" 42 "")
+reject("import library.thread; import std.thread; import std.vector;
+func leak(items: IntVector) -> Int { return size(items); }
+func main() -> Int {
+    let items = vector();
+    let worker = thread leak(items) else { return 1; };
+    return join worker;
+}" "Expected a worker with shared handles")
+reject("import library.thread; import std.thread;
+func square(x: Int) -> Int { return x * x; }
+func main() -> Int {
+    let worker = thread square(6) else { return 1; };
+    let value = join worker;
+    return join worker;
+}" "No active worker")
+function(abortProgram program reason)
+    file(WRITE "${root}/abort.e" "${program}")
+    execute_process(COMMAND "${ELITE}" --run "${root}/abort.e"
+        RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(status STREQUAL "0" OR NOT errors MATCHES "${reason}")
+        message(FATAL_ERROR "Expected abort ${reason}, got ${status} ${errors}")
+    endif()
+endfunction()
+abortProgram("import std.sync;
+func main() -> Int {
+    let counter = mutex(0);
+    let g = lock(counter);
+    let h = lock(counter);
+    return get(h);
+}" "mutex already held by this thread")
+abortProgram("import library.thread;
+import std.thread;
+import std.sync;
+func square(x: Int) -> Int { return x * x; }
+func main() -> Int {
+    let counter = mutex(0);
+    let g = lock(counter);
+    let worker = thread square(1) else { return 1; };
+    return join worker;
+}" "join while holding a lock")

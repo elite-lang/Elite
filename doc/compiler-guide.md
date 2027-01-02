@@ -199,6 +199,10 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 | `std.errors` | Error codes and messages with immutable context via `withContext` |
 | `std.process` | User arguments, environment lookup, argv-style spawn with cwd, environment and stdin overrides, and captured stdout/stderr |
 | `std.time` | Unix timestamps in seconds and milliseconds, plus a monotonic millisecond clock |
+| `std.thread` | Thread jobs used by `library.thread`, plus `sleep` |
+| `std.sync` | Mutex protecting one Int, non-copyable Guard, tryLock, and condition variables |
+| `std.atomic` | Sequentially consistent AtomicInt load, store, and fetchAdd |
+| `std.channel` | Bounded Int channels with send, recv, and close |
 
 Run `build/bin/elite --run examples/stdlib/sources.e -- library/std/modules` to forward arguments after the separator. Native executables built with `--build` accept arguments directly through the Linux linker wrapper for main. Both omit the executable name. Check `.ok` to distinguish an empty argument from an invalid index. Standalone JIT hosts default to zero arguments.
 

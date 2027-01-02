@@ -615,7 +615,7 @@ class Scene {
 
 [讨论 08.6](design/thread.md)将冲突检查延伸到显式启动成功至回收之间的父线程操作。提前退出时仍需等待，返回表达式在隐式等待之前求值。
 
-[讨论 08.8](design/thread.md)建议共享可变状态走 thread、join 与显式同步。候选首轮用不可复制的 Guard 保护 Mutex 中的 Int，退出作用域时解锁；AtomicInt 只提供顺序一致的 load、store 和 fetchAdd。持锁期间 join 或再次锁定同一把锁，首轮拒绝。条件变量、通道和完整效果分析仍待后续。
+[讨论 08.8](design/thread.md)规定共享可变状态走 thread、join 与显式同步。首轮用不可复制的 Guard 保护 Mutex 中的 Int，退出作用域时解锁；AtomicInt 只提供顺序一致的 load、store 和 fetchAdd。持锁期间 join 或再次锁定同一把锁会终止。条件变量和有界 Int 通道已一并交付。完整效果分析和线程池仍待后续。
 
 [讨论 08.9](design/thread.md)记录用户对 parallel 可读性的异议。该写法借用普通块外形，却改变作用域、求值顺序和失败规则。建议先把公开模型收成显式启动和 join，parallel 是否保留为语法糖仍待确认。
 
@@ -1898,7 +1898,7 @@ entry func main() { print("math") }
 
 **讨论 08.9**　用户指出 parallel 不好理解。专题记录它借用普通块外形，却改变作用域、求值顺序和失败规则，并列出文档与实现的不一致。建议先把公开模型收成显式启动和 join。是否保留 parallel 语法糖仍待确认。第 5 节与 D18 同步重审该入口。
 
-**讨论 08.8**　查看线程与同步支持后，确认语言层尚无 Mutex、条件变量和 AtomicInt。文件级 `let` 只接受编译期值，共享对象需由父线程创建并传给 worker。建议先用封闭同步操作放宽 worker，再用 Guard 保护共享 Int。接口、重入策略和未同步冲突的语言级处理仍待确认。第 5 节与 D18 同步登记该范围。
+**讨论 08.8**　查看线程与同步支持后，确认语言层尚无 Mutex、条件变量和 AtomicInt。文件级 `let` 只接受编译期值，共享对象需由父线程创建并传给 worker。用户随后要求开始实现并补齐缺口。现已提供 `std.sync`、`std.atomic` 和 `std.channel`：Guard 保护 Mutex 中的 Int，AtomicInt 为顺序一致，Cond 与有界通道一并交付。同线程重入和持锁 join 会终止。第 5 节与 D18 同步登记该范围。
 
 **讨论 08.7**　[原型](design/thread.md)已在 JIT 与原生程序运行。首版仅在线程中执行受限整数函数，实参由父线程求值。D18 保留效果检查与控制流汇合问题。
 

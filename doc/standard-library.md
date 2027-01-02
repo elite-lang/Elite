@@ -47,8 +47,45 @@ func main() -> Int {
 
 - parallel 只接受带初始化的 let。父线程依次准备实参，最后一支由自己执行。其他分支启动失败时就地执行。所有输入准备完毕后依次等待，块后的代码能使用全部结果。
 - thread 的实参在父线程求值一次。创建失败时目标函数未执行，else 必须只含一条 return。成功后可在同一块中用 `let value = join worker;` 或 `return join worker;` 等待一次。未等待的任务在退出作用域时自动等待，结果丢弃。
-- [展开规则](../library/thread/src/rules.e)首版只接受同文件唯一的 Int 到 Int 具名函数，函数体限一条 return，表达式只含形参、整数常量和加减乘。避免同名遮蔽。检查发生在名字解析前，尚无完整的并发效果和别名检查。
-- [底层模块](../library/std/modules/thread.e)中的 ThreadJob 和辅助函数供展开使用。直接复制记录、手动改写指针或提前释放记录会破坏线程安全。不要把它们作为公开句柄使用。
+- [展开规则](../library/thread/src/rules.e)接受同文件唯一的具名 worker。`parallel` 仍只接受 Int 到 Int、函数体为一条 return 的算术函数。`thread` 还可传入 Mutex、AtomicInt、Channel、Cond，外加至多一个末尾 Int。这类 worker 可使用局部绑定、分支、循环，以及本页列出的同步操作。避免同名遮蔽。检查发生在名字解析前，尚无完整的并发效果和别名检查。
+- [底层模块](../library/std/modules/thread.e)中的 ThreadJob 和辅助函数供展开使用。直接复制记录、手动改写指针或提前释放记录会破坏线程安全。不要把它们作为公开句柄使用。`sleep(millis)` 按毫秒休眠。
+
+## 同步、原子量和通道
+
+共享状态由父线程在函数内创建，再把句柄传给 `thread`。文件级 `let` 仍只接受编译期值。完整示例见 [sync.e](../examples/stdlib/sync.e)。
+
+```elite
+import library.thread;
+import std.thread;
+import std.sync;
+
+func bump(counter: Mutex, x: Int) -> Int {
+    let g = lock(counter);
+    let n = get(g) + x;
+    set(g, n);
+    return n;
+}
+
+func main() -> Int {
+    let counter = mutex(0);
+    let worker = thread bump(counter, 2) else { return 1; };
+    bump(counter, 40);
+    let remote = join worker;
+    let g = lock(counter);
+    return get(g);
+}
+```
+
+这段程序在两边都完成临界区后返回 42。
+
+| 模块 | API | 约定 |
+| --- | --- | --- |
+| [std.sync](../library/std/modules/sync.e) | `mutex(n)`、`lock(m)`、`tryLock(m)`、`get(g)`、`set(g, n)` | Mutex 保护一个 Int。复制 Mutex 共享同一把锁。`lock` 返回不可复制的 Guard，离开作用域时解锁。同一线程再次锁定同一把锁会终止。`tryLock` 失败时 Guard 的 `.ok` 为假 |
+| std.sync | `cond()`、`wait(c, g)`、`notify(c)`、`notifyAll(c)` | `wait` 必须持有 Guard，等待时释放并在返回前重新取得同一把锁。调用者循环复查谓词 |
+| [std.atomic](../library/std/modules/atomic.e) | `atomic(n)`、`load(a)`、`store(a, n)`、`fetchAdd(a, n)` | 顺序一致。`fetchAdd` 返回加之前的值。溢出按 32 位 Int 回绕 |
+| [std.channel](../library/std/modules/channel.e) | `channel(n)`、`send(c, x)`、`recv(c)`、`close(c)` | 容量必须为正。`send` 在通道关闭后返回 false。`recv` 在关闭且排空后 `.ok` 为假 |
+
+持锁期间 `join` 或离开会隐式 join 的作用域会终止。普通 Int、Vector、文件和 OO 句柄仍不能作为共享状态传入 worker。
 
 ## 数字与字符串
 
