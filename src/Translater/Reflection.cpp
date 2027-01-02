@@ -756,6 +756,20 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         if (args.size() == 2) domain = CT::TypeDomain::combine("-", domain, operand(args.back()));
         return boolean(domain->empty(builder.types));
     }
+    if ((name == "functionsOf" || name == "isEmptyFunction" || name == "isSubsetFunction" ||
+         name == "containsFunction" || name == "nestedCallConstraint" || name == "disjointConstraint")
+        && !shadowsBuiltin(name)) {
+        auto args = call.arguments();
+        bool unary = name == "functionsOf" || name == "isEmptyFunction" || name == "disjointConstraint";
+        if (args.size() != (unary ? 1u : 2u)) throw std::invalid_argument("Wrong argument count: " + name);
+        auto a = functionDomain(args.front());
+        if (name == "functionsOf") return a;
+        if (name == "isEmptyFunction") return boolean(a.empty());
+        if (name == "disjointConstraint") return Safety::Contract{Safety::Contract::Disjoint, a, {}};
+        auto b = functionDomain(args.back());
+        if (name == "nestedCallConstraint") return Safety::Contract{Safety::Contract::During, a, b};
+        return boolean(name == "containsFunction" ? (b - a).empty() : (a - b).empty());
+    }
     if (name == "containsType" && !shadowsBuiltin(name)) {
         auto args = call.arguments();
         if (args.size() != 2) throw std::invalid_argument("containsType expects a domain and a concrete Type");

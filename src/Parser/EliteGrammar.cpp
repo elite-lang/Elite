@@ -74,6 +74,7 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bindings.constructors["Elite.DomainAtom.SetComplement"] = {"Elite.ApplyType", {{"name", "Not"}}};
     bindings.constructors["Elite.WhereRule.Guarded"] = {"Elite.ApplyType", {{"name", "Type"}}};
     bindings.constructors["Elite.WhereRule.Domain"] = {"Elite.ApplyType", {{"name", "Type"}}};
+    bindings.constructors["Elite.WhereParam.Disjoint"] = {"Elite.Identifier"};
     bindings.constructors["Elite.WhereParam.TypeBinding"] = {"Elite.Parameter", {}, {}, {"modifiers", "defaultValue"}};
     bindings.constructors["Elite.Stmt.WhereFunction"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};
     bindings.constructors["Elite.Stmt.FunctionDecl"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};

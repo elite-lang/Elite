@@ -125,6 +125,7 @@ rules
   DomainAtom = Type
   DomainAtom.SetComplement = "~" DomainAtom
   DomainAtom = "(" DomainUnion ")" {bracket}
+  WhereParam.Disjoint = "disjoint" "(" Name "," Name ")"
   WhereParam.TypeBinding = Name WhereRule
   Stmt.WhereFunction = Modifier* "func" Name "(" {Param ","}* ")" "->" Type "where" {WhereParam ","}+ Body
   Stmt.FunctionDecl = Modifier* "func" Name "(" {Param ","}* ")" "->" Type Body

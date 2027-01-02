@@ -431,7 +431,7 @@ bool Translation::metadata(A::TypeExpr annotation) const {
     if (annotation.is<A::ArrayType>()) return metadata(annotation.as<A::ArrayType>().element());
     if (!annotation.is<A::NamedType>()) return false;
     auto name = annotation.as<A::NamedType>().name();
-    return constraintType(annotation) || constraintType(annotation, true) || name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" || name == "IRNode" || name == "IRFrame" ||
+    return name == "Function" || name == "CallConstraint" || constraintType(annotation) || constraintType(annotation, true) || name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" || name == "IRNode" || name == "IRFrame" ||
            run.metaRecords.contains(name);
 }
 
@@ -538,6 +538,8 @@ bool Translation::matchesMeta(A::TypeExpr annotation, const Meta& value) {
         auto it = run.metaRecords.find(name);
         return it != run.metaRecords.end() && (*pack)->record == it->second.node();
     }
+    if (name == "Function") return std::holds_alternative<Safety::Domain>(value);
+    if (name == "CallConstraint") return std::holds_alternative<Safety::Contract>(value);
     return (std::holds_alternative<CT::FrameRef>(value) && name == "IRFrame") ||
            (std::holds_alternative<CT::Node>(value) && name == "IRNode") ||
            (CT::typeValue(value) && name == "Type") ||
@@ -559,6 +561,8 @@ Translation::Meta Translation::checkedMeta(A::Expr expr, A::TypeExpr annotation)
 }
 
 Translation::Meta Translation::metaInput(A::Expr expr, A::TypeExpr annotation) {
+    if (annotation.is<A::NamedType>() && annotation.as<A::NamedType>().name() == "Function")
+        return functionDomain(expr);
     if (annotation.is<A::ArrayType>() && expr.is<A::ListNode>()) {
         auto pack = std::make_shared<CT::Aggregate>();
         auto element = annotation.as<A::ArrayType>().element();
@@ -1602,7 +1606,82 @@ Translation::Fields Translation::appendField(Fields fields, A::CallExpr call) {
     return fields;
 }
 
+bool Translation::denotesFunctions(A::Expr e) {
+    if (e.is<A::UnaryExpr>()) {
+        auto u = e.as<A::UnaryExpr>();
+        return u.op() == "~" && denotesFunctions(u.operand());
+    }
+    if (e.is<A::BinaryExpr>()) {
+        auto b = e.as<A::BinaryExpr>();
+        return (b.op() == "|" || b.op() == "&" || b.op() == "-") && denotesFunctions(b.left());
+    }
+    if (e.is<A::Identifier>()) {
+        auto name = identifier(e);
+        if (auto v = constant(name)) return std::holds_alternative<Safety::Domain>(*v);
+        if (lookup(name)) return false;
+        if (run.callables.contains(name)) return true;
+        return std::ranges::any_of(visible.units, [&](auto& dep) { return dep.second->exports.contains(name); });
+    }
+    if (e.is<A::MemberExpr>()) {
+        auto base = e.as<A::MemberExpr>().object();
+        while (base.is<A::MemberExpr>()) base = base.as<A::MemberExpr>().object();
+        if (!base.is<A::Identifier>() || lookup(identifier(base))) return false;
+        auto [path, name] = qualifiedName(e.as<A::MemberExpr>());
+        if (!visible.qualifiers.contains(path)) return false;
+        for (auto& unit : visible.qualifiers.at(path))
+            if (visible.units.at(unit)->exports.contains(name)) return true;
+    }
+    if (e.is<A::CallExpr>()) {
+        auto c = e.as<A::CallExpr>().callee();
+        if (!c.is<A::Identifier>()) return false;
+        auto name = identifier(c);
+        if (name == "functionsOf" && !shadowsBuiltin(name)) return true;
+        if (auto owner = generator(name, {}, GeneratorKind::Metadata)) {
+            auto result = owner->generators.at(name).result();
+            return result.is<A::NamedType>() && result.as<A::NamedType>().name() == "Function";
+        }
+    }
+    return false;
+}
+
+Safety::Domain Translation::functionDomain(A::Expr e) {
+    if (e.is<A::UnaryExpr>() && e.as<A::UnaryExpr>().op() == "~")
+        return ~functionDomain(e.as<A::UnaryExpr>().operand());
+    if (e.is<A::BinaryExpr>()) {
+        auto b = e.as<A::BinaryExpr>();
+        auto l = functionDomain(b.left()), r = functionDomain(b.right());
+        if (b.op() == "|") return l | r;
+        if (b.op() == "&") return l & r;
+        if (b.op() == "-") return l - r;
+        throw std::invalid_argument("Invalid function set operator");
+    }
+    if (e.is<A::Identifier>()) {
+        if (auto v = constant(identifier(e))) {
+            if (auto s = std::get_if<Safety::Domain>(v)) return *s;
+            if (auto f = std::get_if<const I::FunctionSymbol*>(v)) return {{*f}};
+            throw std::invalid_argument("Expected Function set");
+        }
+        if (lookup(identifier(e))) throw std::invalid_argument("Expected compile-time function");
+    }
+    if (e.is<A::Identifier>() || e.is<A::MemberExpr>()) {
+        auto choices = lookupCallee(e);
+        Safety::Domain result;
+        for (auto target : choices) {
+            if (!target->function || target->comptime || target->generic || !target->staticParameters.empty())
+                throw std::invalid_argument("Expected concrete runtime function in Function set");
+            result.finite = result.finite | Safety::FunctionSet{target->function};
+        }
+        if (!result.empty()) return result;
+    } else if (e.is<A::CallExpr>()) {
+        if (auto v = evaluate(e))
+            if (auto s = std::get_if<Safety::Domain>(&*v)) return *s;
+    }
+    throw std::invalid_argument("Expected Function set");
+}
+
 std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
+    if ((expr.is<A::UnaryExpr>() || expr.is<A::BinaryExpr>()) && denotesFunctions(expr))
+        return functionDomain(expr);
     if ((expr.is<A::UnaryExpr>() || expr.is<A::BinaryExpr>()) && denotesType(expr)) {
         auto operand = [&](A::Expr e) {
             auto v = evaluate(e);
@@ -2373,6 +2452,7 @@ void Translation::prescan(A::Decl decl) {
         auto tag = item.name();
         if (!seen.insert(tag).second)
             throw std::invalid_argument("Duplicate annotation: @" + tag);
+        if (tag.starts_with("$disjoint:") || tag.starts_with("$member:")) continue;
         if (tag == "native" && !fn.body()) continue;
         if (tag == "c" || tag == "$variadic" || tag == "public" || tag == "private" || tag == "comptime") continue;
         if (run.lifecycle.declared(tag)) hooks.push_back(tag);
@@ -2548,6 +2628,30 @@ void Translation::prescan(A::Decl decl) {
     candidate.exported = isPublic;
     auto& stored = set.emplace_back(std::move(candidate));
     run.declarations.emplace(fn.node(), &stored);
+    for (const auto& tag : seen) {
+        bool member = tag.starts_with("$member:");
+        if (!member && !tag.starts_with("$disjoint:")) continue;
+        if (generic || stored.comptime || !stored.staticParameters.empty())
+            throw std::invalid_argument("Call constraints require concrete runtime parameters");
+        auto start = tag.find(':') + 1;
+        auto sep = tag.find(':', start);
+        auto slot = [&](const std::string& param) {
+            for (size_t i = 0; i < formals.size(); ++i)
+                if (formals[i].name().name() == param) return i;
+            throw std::invalid_argument("Unknown constrained parameter: " + param);
+        };
+        Safety::Contract rule{member ? Safety::Contract::Member : Safety::Contract::Disjoint,
+                              {{stored.function}}, {}};
+        rule.first = slot(tag.substr(start, sep - start));
+        auto rhs = tag.substr(sep + 1);
+        if (member) {
+            auto value = constant(rhs);
+            auto domain = value ? std::get_if<Safety::Domain>(value) : nullptr;
+            if (!domain) throw std::invalid_argument("Expected function set: " + rhs);
+            rule.forbidden = *domain;
+        } else rule.second = slot(rhs);
+        run.globals.emplace(tag + ":" + std::to_string(run.globals.size()), rule);
+    }
     run.sources.emplace(stored.function, fn);
     if (isPublic) run.exports[name].push_back(&stored);
 }
@@ -3064,6 +3168,11 @@ const I::Module& IRTranslate::module(I::IRContext& ctx, const std::vector<A::Dec
         if (d.is<A::ImportDecl>()) throw std::invalid_argument("Missing package loader for " + d.as<A::ImportDecl>().path());
     const auto& result = t.lowerModule(declarations);
     t.checkStages();
+    std::vector<Safety::Contract> contracts;
+    for (auto& [_, value] : run.globals)
+        if (auto rule = std::get_if<Safety::Contract>(&value)) contracts.push_back(*rule);
+    const I::Module* graph[] = {&result};
+    Safety::verifyContracts(graph, contracts);
     return passes.run(ctx, result);
 }
 
@@ -3498,6 +3607,9 @@ void Translation::Run::publish(const std::string& name, const I::Module& result,
     // Lifecycle and partial-evaluation rules currently consult their defining
     // syntax. Keep those units intact until these rules have a portable form.
     auto syntaxOnly = [&] { io.publish(name, {}, declarations); };
+    for (auto& [_, value] : globals)
+        if (std::holds_alternative<Safety::Contract>(value) || std::holds_alternative<Safety::Domain>(value))
+            return syntaxOnly();
     // Factory-local nominal records need their declaration/argument key.
     // Until the image carries that key, replay the producer as one unit so
     // imported signatures and new applications resolve to the same record.
@@ -4160,6 +4272,15 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
         } catch (const std::invalid_argument& error) {
             throw std::invalid_argument(name + ": " + error.what());
         }
+    }
+    std::vector<Safety::Contract> contracts;
+    for (auto& [_, unit] : scopes)
+        for (auto& [key, value] : unit.globals)
+            if (auto rule = std::get_if<Safety::Contract>(&value)) contracts.push_back(*rule);
+    if (!contracts.empty()) {
+        std::vector<const I::Module*> graph;
+        for (auto& [_, module] : modules) graph.push_back(module);
+        Safety::verifyContracts(graph, contracts);
     }
     return modules;
 }

@@ -1,4 +1,5 @@
-#include "CallSafety.h"
+#include "FunctionDomain.h"
+#include "Diagnostic.h"
 #include "IR/Extension.h"
 #include "IR/Traversal.h"
 #include <algorithm>
@@ -105,7 +106,7 @@ struct Body {
     std::set<Function> users;
 };
 
-void scan(Body& body) {
+void scan(Body& body, std::span<const Contract> contracts) {
     auto& s = body.direct;
     if (!body.decl->body) {
         s.unknown = true;
@@ -123,6 +124,17 @@ void scan(Body& body) {
                 body.edges.push_back({&ref->function, c->arguments});
             else if (auto arg = dynamic_cast<const ParameterSymbol*>(root(c->callee));
                      arg && !arg->writable && arg->type.kind == TypeKind::Function) {
+                // The membership check at every call site bounds the possible
+                // targets. Keep a symbolic callback for open domains.
+                for (auto& rule : contracts) {
+                    if (rule.kind != Contract::Member || rule.forbidden.inverted ||
+                        !rule.targets.finite.contains(&body.decl->function) ||
+                        body.decl->parameters.at(rule.first) != arg) continue;
+                    for (auto target : rule.forbidden.finite)
+                        if (target->signature.parameters == static_cast<const FunctionType&>(arg->type).parameters)
+                            body.edges.push_back({target, c->arguments});
+                    return;
+                }
                 Callback callback{arg, {}};
                 for (auto v : c->arguments) callback.arguments.push_back(root(*v));
                 s.callbacks.insert(std::move(callback));
@@ -184,7 +196,7 @@ void propagate(Summary& out, const FunctionDecl& callee, const Summary& in,
 }
 }
 
-Results analyze(std::span<const Module* const> modules, size_t limit) {
+static Results analyzeImpl(std::span<const Module* const> modules, size_t limit, std::span<const Contract> contracts) {
     Results result;
     std::map<Function, Body> bodies;
     std::deque<Function> queue;
@@ -199,7 +211,7 @@ Results analyze(std::span<const Module* const> modules, size_t limit) {
         if (!body.decl || fn->body) body.decl = fn;
     }
     for (auto& [f, body] : bodies) {
-        scan(body);
+        scan(body, contracts);
         for (auto& e : body.edges) {
             if (auto it = bodies.find(e.target); it != bodies.end())
                 it->second.users.insert(f);
@@ -275,6 +287,10 @@ Results analyze(std::span<const Module* const> modules, size_t limit) {
     return result;
 }
 
+Results analyze(std::span<const Module* const> modules, size_t limit) {
+    return analyzeImpl(modules, limit, {});
+}
+
 Results CallAnalysis::operator()(const Module& m) const {
     const Module* modules[] = {&m};
     return analyze(modules);
@@ -317,5 +333,106 @@ void Constraints::verify(const FunctionDecl& fn, const Results& results) const {
     if (verdict == Verdict::Proven) return;
     throw std::invalid_argument(fn.function.name + (verdict == Verdict::Conflict
         ? ": forbidden nested call on protected storage" : ": cannot prove nested call safety"));
+}
+}
+
+
+namespace Elite::Translater::Safety {
+namespace {
+// Only facts about immutable parameters survive intervening calls. A comparison
+// made in one branch must never justify a call in the other branch.
+using Guards = std::vector<std::pair<Binding, Binding>>;
+bool guarded(const ValueExpr& a, const ValueExpr& b, const Guards& guards) {
+    auto x = dynamic_cast<const SliceExpr*>(&a);
+    auto y = dynamic_cast<const SliceExpr*>(&b);
+    if (!x || !y || !immutableParameter(&x->object) ||
+        immutableParameter(&x->object) != immutableParameter(&y->object)) return false;
+    for (auto [lo, hi] : guards)
+        if ((immutableParameter(x->upper) == lo && immutableParameter(y->lower) == hi) ||
+            (immutableParameter(y->upper) == lo && immutableParameter(x->lower) == hi)) return true;
+    return false;
+}
+
+void visitGuarded(const IRNode& node, Guards& guards,
+                  const std::function<void(const IRNode&)>& visit) {
+    visit(node);
+    if (auto branch = dynamic_cast<const IfStmt*>(&node)) {
+        visitGuarded(branch->condition, guards, visit);
+        auto saved = guards.size();
+        if (auto cmp = dynamic_cast<const CompareExpr*>(&branch->condition)) {
+            auto l = immutableParameter(&cmp->left), r = immutableParameter(&cmp->right);
+            if (l && r && (cmp->operation == CompareOp::Less || cmp->operation == CompareOp::LessEqual))
+                guards.emplace_back(l, r);
+        }
+        visitGuarded(branch->thenBranch, guards, visit);
+        guards.resize(saved);
+        if (branch->elseBranch) visitGuarded(*branch->elseBranch, guards, visit);
+        return;
+    }
+    forEachChild(node, [&](const IRNode& child) { visitGuarded(child, guards, visit); });
+}
+}
+
+void verifyContracts(std::span<const Module* const> modules, std::span<const Contract> contracts) {
+    if (contracts.empty()) return;
+    Constraints rules;
+    FunctionSet separated;
+    bool nested = false;
+    for (auto& contract : contracts) {
+        if (contract.targets.inverted || (contract.kind == Contract::During && contract.forbidden.inverted))
+            throw std::invalid_argument("Call constraint requires a finite domain");
+        if (contract.kind == Contract::During) {
+            rules.add({contract.targets.finite, contract.forbidden.finite});
+            nested = true;
+        } else {
+            for (auto f : contract.targets.finite)
+                if (contract.kind == Contract::Disjoint && f->signature.parameters.size() <= std::max(contract.first, contract.second))
+                    throw std::invalid_argument("Disjoint constraint needs two arguments");
+            separated = separated | contract.targets.finite;
+        }
+    }
+    auto facts = nested ? analyzeImpl(modules, 4096, contracts) : Results{};
+    for (auto m : modules) for (auto d : m->members) {
+        auto fn = dynamic_cast<const FunctionDecl*>(d);
+        if (!fn) continue;
+        if (nested) {
+            try { rules.verify(*fn, facts); }
+            catch (const std::invalid_argument& error) { throw LocatedError(*fn, error.what()); }
+        }
+        if (!fn->body || separated.empty()) continue;
+        Guards guards;
+        visitGuarded(*fn->body, guards, [&](const IRNode& node) {
+            if (auto ref = dynamic_cast<const FunctionRefExpr*>(&node); ref && separated.contains(&ref->function))
+                throw LocatedError(node, "Cannot erase call precondition through a function reference");
+            auto call = dynamic_cast<const DirectCallExpr*>(&node);
+            if (!call || !separated.contains(&call->function)) return;
+            for (auto& rule : contracts) {
+                if (rule.kind == Contract::During || !rule.targets.finite.contains(&call->function)) continue;
+                auto& arg = *call->arguments.at(rule.first);
+                if (rule.kind == Contract::Member) {
+                    auto ref = dynamic_cast<const FunctionRefExpr*>(&arg);
+                    if (!ref || rule.forbidden.finite.contains(&ref->function) == rule.forbidden.inverted)
+                        throw LocatedError(node, call->function.name + ": cannot prove callback membership");
+                    continue;
+                }
+                auto& other = *call->arguments.at(rule.second);
+                auto v = disjoint(arg, other);
+                if (v == Verdict::Unknown && guarded(arg, other, guards)) continue;
+                if (v == Verdict::Unknown) {
+                    // A wrapper can forward a declared precondition, including
+                    // after reordering parameters. All its callers must prove it.
+                    auto x = immutableParameter(&arg), y = immutableParameter(&other);
+                    for (auto& outer : contracts) {
+                        if (outer.kind != Contract::Disjoint || !outer.targets.finite.contains(&fn->function)) continue;
+                        auto a = fn->parameters.at(outer.first), b = fn->parameters.at(outer.second);
+                        if ((x == a && y == b) || (x == b && y == a)) v = Verdict::Proven;
+                    }
+                }
+                if (v != Verdict::Proven)
+                    throw LocatedError(node, call->function.name + (v == Verdict::Conflict
+                        ? ": overlapping slices" : ": cannot prove disjoint slices"));
+            }
+        });
+    }
 }
 }

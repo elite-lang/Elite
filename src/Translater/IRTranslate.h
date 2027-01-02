@@ -165,6 +165,8 @@ private:
     using Meta = CT::Value;
     bool metadata(AST::TypeExpr) const;
     bool metadataFunction(AST::FunctionDecl) const;
+    Safety::Domain functionDomain(AST::Expr);
+    bool denotesFunctions(AST::Expr);
     Meta metaInput(AST::Expr, AST::TypeExpr);
     Meta checkedMeta(AST::Expr, AST::TypeExpr);
     Meta constructMeta(AST::StructDecl, AST::CallExpr);
