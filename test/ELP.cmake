@@ -220,6 +220,30 @@ if(jit)
     elite(42 --run client/inferred.e)
 endif()
 
+# The archive has no source AST. All three uses share the same concrete
+# declaration, and a side-effecting runtime input is evaluated once.
+file(WRITE "${work}/client/builder.e" [=[
+import base;
+func main() -> Int {
+    let fn = irNewFunction(Int);
+    let x = fn.parameter(Int);
+    fn.ret(fn.inline(base.identity, fn.call(base.identity, x)));
+    let generated = functionOf(fn.build());
+    let n = 20;
+    let result = generated(n++);
+    return result + $(base.identity(1)) + base.identity(n);
+}
+]=])
+elite(0 --emit-ir client/builder.e)
+string(REGEX MATCHALL "FunctionDecl [^\n]*builder[$][0-9]+" targets "${log}")
+list(LENGTH targets target_count)
+if(NOT target_count EQUAL 1)
+    message(FATAL_ERROR "Expected one concrete ELP target: ${log}")
+endif()
+if(jit)
+    elite(42 --run client/builder.e)
+endif()
+
 # Even when its name is unchanged, a dependency with a new signature cannot
 # silently bind an existing call to a different ABI.
 file(WRITE "${work}/producer/base.e" [=[

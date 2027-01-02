@@ -73,3 +73,15 @@ _start:
         endif()
     endforeach()
 endif()
+
+# Reuse a source path across widths. An inactive import must stay unresolved.
+set(source "${work}/layout.e")
+file(WRITE "${source}" [=[
+@comptime if (false) { import missing.unselected; }
+struct Handle { let p: *Int; }
+func main() -> Int { return sizeOf(Handle); }
+]=])
+foreach(tool IN ITEMS ELITE DRIVER)
+    check_target(${tool} i686-pc-windows-msvc "4c01" 4)
+    check_target(${tool} aarch64-unknown-linux-gnu "7f454c460201......................00b700" 8)
+endforeach()

@@ -200,6 +200,7 @@ struct IRHandle {
 specialize IRHandles = std.Map(Int, IRHandle);
 func emptyHandle() -> IRHandle { return IRHandle("", "", 0, 0, makeSymbols()); }
 struct Generation {
+    let genericSites: CaptureLayouts;
     let fieldLoops: NodeRefs;
     let evaluations: NodeRefs;
     let control: Symbols;
@@ -211,7 +212,7 @@ struct Generation {
     let regions: NodeRefs;
 }
 func generation() -> Generation {
-    return Generation(makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeNodeRefs(), makeIRHandles(), makeSymbols(), makeNodeRefs(), makeAssigned(), makeNodeRefs());
+    return Generation(makeCaptureLayouts(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeNodeRefs(), makeIRHandles(), makeSymbols(), makeNodeRefs(), makeAssigned(), makeNodeRefs());
 }
 
 struct MetaStore {

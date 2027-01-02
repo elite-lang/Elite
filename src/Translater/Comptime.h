@@ -82,11 +82,12 @@ struct RequiredParameter : std::invalid_argument {
         : std::invalid_argument("compile-time argument required for " + p.name +
                                 ": cannot access runtime storage"), parameter(p) {}
 };
+using ResolveGeneric = std::function<const IR::FunctionDecl&(const IR::FunctionSymbol&, const IR::Type&)>;
 using ResolveBody = std::function<const IR::FunctionDecl&(const IR::FunctionSymbol&)>;
 // Supplied only for the dynamic extent of an imported semantic rule.
 using SemanticQuery = std::function<CT::Value(const std::string&, const std::vector<CT::Value>&)>;
 CT::Value evaluateValue(const IR::ValueExpr&, const ResolveBody&, unsigned& budget, unsigned& depth, bool staged,
-                        const SemanticQuery* query = nullptr);
+                        const SemanticQuery* query = nullptr, const ResolveGeneric& generic = {});
 const IR::ValueExpr& emitConstant(IR::IRContext&, IR::Origin, const IR::Type&, const CT::Value&, unsigned& budget);
 inline const IR::ValueExpr& foldValue(IR::IRContext& ctx, IR::Origin origin, const IR::ValueExpr& expr,
                                       const ResolveBody& resolve, unsigned& budget, bool staged = false) {

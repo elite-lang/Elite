@@ -19,20 +19,7 @@ struct Node {
     std::function<const IR::FunctionDecl&(const IR::FunctionSymbol&)> resolve = {};
 };
 
-// A frame is shared by statement helpers within one interpreted invocation.
-struct IRFrame {
-    const IR::FunctionDecl* function;
-    // Untyped node buffer. The Elite evaluator owns its layout and lookup policy.
-    std::vector<Node> nodes;
-    // Compatibility for compiler.ir packages using the original symbol-keyed API.
-    std::map<const IR::VariableSymbol*, const IR::ValueExpr*> slots;
-    // Incomplete aggregates never become IR expressions. Each entry holds
-    // only initialized children of one parent, keyed by its resolved path.
-    using Path = std::vector<size_t>;
-    using Parts = std::map<size_t, const IR::ValueExpr*>;
-    std::map<const IR::VariableSymbol*, std::map<Path, Parts>> partial;
-    IR::Values elements; // Temporary frame for left-to-right aggregate construction.
-};
+struct IRFrame;
 struct FunctionBuilder {
     const IR::LambdaScope* scope;
     const IR::Type* result;
@@ -104,6 +91,23 @@ struct Local {
     Value value;
     bool writable;
     Local(Value initial, bool mut = false) : value(std::move(initial)), writable(mut) {}
+};
+
+// A frame is shared by statement helpers within one interpreted invocation.
+struct IRFrame {
+    const IR::FunctionDecl* function = nullptr;
+    // Untyped node buffer. The Elite evaluator owns its layout and lookup policy.
+    std::vector<Node> nodes;
+    // Native evaluation stores typed values. The reflection API binds
+    // immutable expression handles through the same lexical slot table.
+    std::map<const IR::VariableSymbol*, Local> slots;
+    std::vector<const IR::VariableSymbol*> declarations;
+    // Incomplete aggregates never become IR expressions. Each entry holds
+    // only initialized children of one parent, keyed by its resolved path.
+    using Path = std::vector<size_t>;
+    using Parts = std::map<size_t, const IR::ValueExpr*>;
+    std::map<const IR::VariableSymbol*, std::map<Path, Parts>> partial;
+    IR::Values elements; // Temporary frame for left-to-right aggregate construction.
 };
 
 struct Aggregate {

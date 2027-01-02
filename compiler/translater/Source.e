@@ -1,3 +1,4 @@
+import compiler.translater.typed.Frame;
 import compiler.translater.declarations.Lifecycle;
 import compiler.translater.declarations.Layout;
 import compiler.typesystem.types.Types;
@@ -27,6 +28,7 @@ struct Payloads { let views: PayloadViews; let layouts: PayloadLayouts; let offs
 // Source bindings and overload targets use B6 declaration IDs. Field slots are local to one function.
 struct Projection {
     let inlineWidth: Int;
+    let expanding: Assigned;
     let model: Analysis;
     let module: TypedModule;
     let file: SourceFile;
@@ -297,8 +299,6 @@ struct Projection {
 // representation shared by the floating and integer members of a union.
 union SingleBits { real: Float32; raw: Int; }
 union DoubleBits { real: Float; raw: Int64; }
-@private func strtof(text: String, end: *Void) -> Float32;
-@private func strtod(text: String, end: *Void) -> Float;
 
 @private func emitWide(p: Projection, id: Int, value: Int64) -> Void {
     emit(p, id, "int", Int(value));
@@ -1232,6 +1232,11 @@ struct ArrayPlace {
         if (words(storage(p, id, fieldInfo.name, input.ty)) == 2) { emit(p, id, "discard"); }
         return;
     }
+    if (op == "real") {
+        if (ty == "Float32") { emit(p, id, "int", Int(v.literal)); }
+        else { emitWide(p, id, v.literal); }
+        return;
+    }
     if (op == "float") {
         let text = p.module.strings.getOr(Int(v.literal), "");
         if (ty == "Float32") {
@@ -1438,7 +1443,7 @@ struct ArrayPlace {
                 start = 1;
             }
             let widths = op == "call";
-            arity += lowerNamedOperands(p, id, args, start, widths);
+            arity += lowerNamedOperands(p, id, args, start, widths, op == "call" && kindOf(a.tree, target) == "CallExpr");
             if (op == "call") {
                 // Named operands are already on the stack, last argument on top.
                 for (let i = args.size(); i > 0; i--) { saveTemporary(p, id, i - 1, valueAt(p.module, args.getOr(i - 1, 0))); }
@@ -1560,7 +1565,7 @@ struct ArrayPlace {
 }
 
 // Named arguments evaluate in source order, then reload in declaration order.
-@private func lowerNamedOperands(p: Projection, id: Int, args: IRIds, start: Int, widths: Bool) -> Int {
+@private func lowerNamedOperands(p: Projection, id: Int, args: IRIds, start: Int, widths: Bool, partial: Bool) -> Int {
     let a = p.model;
     let t = a.tree;
     let node = astNode(t, id);
@@ -1569,7 +1574,12 @@ struct ArrayPlace {
         let item = astAt(t, id, i);
         if (item.field != "arguments") { continue; }
         let operand = findOperand(p, args, start, operandSite(t, item.child));
-        if (operand == 0) { report(a, id, "Missing named operand"); return 0; }
+        if (operand == 0) {
+            if (!partial) { report(a, id, "Missing named operand"); return 0; }
+            // Static arguments have already been evaluated in the IR frame.
+            index++;
+            continue;
+        }
         expression(p, operand);
         let written = valueAt(p.module, operand);
         let info = typeAt(p.module, written.ty);
@@ -1582,7 +1592,7 @@ struct ArrayPlace {
         if (providedOperand(p, id, current.source)) { continue; }
         expression(p, operand);
         let info = typeAt(p.module, current.ty);
-        transfer(p, id, fieldSlot(p, id, args.size() + i + 1), info.name, "write", 0, current.ty);
+        transfer(p, id, fieldSlot(p, id, node.count + i + 1), info.name, "write", 0, current.ty);
     }
     let arity = 0;
     for (let i = start; i < args.size(); i++) {
@@ -1597,7 +1607,7 @@ struct ArrayPlace {
             if (operandSite(t, item.child) == site) { slot = fieldSlot(p, id, seen + 1); }
             seen++;
         }
-        if (slot == 0) { slot = fieldSlot(p, id, args.size() + i + 1); }
+        if (slot == 0) { slot = fieldSlot(p, id, node.count + i + 1); }
         let info = typeAt(p.module, current.ty);
         transfer(p, id, slot, info.name, "read", 0, current.ty);
         if (widths) {
@@ -1777,7 +1787,8 @@ struct ArrayPlace {
         if (action > 0) { discard(p, action); continue; }
         let slot = -action;
         if (p.moved.contains(slot)) { continue; }
-        let ty = p.model.types.getOr(slot, "");
+        let info = typeAt(p.module, p.module.symbols.getOr(slot, 0));
+        let ty = info.name;
         transfer(p, slot, slot, ty, "read");
         dropValue(p, slot, ty);
     }
@@ -1915,15 +1926,16 @@ struct ArrayPlace {
 @private func inlineBody(p: Projection, v: Value, arity: Int) -> Void {
     let m = p.module;
     let id = v.source;
-    if (p.inlineWidth >= 0) { report(p.model, id, "Recursive inline expansion"); return; }
+    if (p.expanding.contains(v.decl) || p.expanding.size() >= 64) { report(p.model, id, "Recursive inline expansion"); return; }
     for (let i = 0; i < m.functions.size(); i++) {
         let fn = m.functions.getOr(i, Function(0, "", 0, makeIRFields(), makeIRIds()));
         if (fn.decl != v.decl) { continue; }
         let result = typeAt(m, fn.result);
         let width = 0;
         if (result.name != "Void") { width = transfer(p, id, 0, result.name, "width", 0, fn.result); }
-        let inner = Projection(width, p.model, m, p.file, p.events, makeSymbols(), makeFieldSlots(), p.memory,
+        let inner = Projection(width, p.expanding, p.model, m, p.file, p.events, makeSymbols(), makeFieldSlots(), p.memory,
             std.Vector(UInt8)(), p.literals, p.ids, Payloads(makePayloadViews(), makePayloadLayouts(), makeTypeIndex()), makeAssigned());
+        p.expanding.add(v.decl);
         emit(p, id, "inlineBegin", arity);
         let captures = p.model.captures.getOr(fn.decl, makeSymbols());
         for (let j = captures.size() - 1; j >= 0; j--) {
@@ -1945,6 +1957,7 @@ struct ArrayPlace {
             emit(inner, id, "finish");
         }
         emit(p, id, "inlineEnd", width);
+        p.expanding.erase(v.decl);
         return;
     }
     report(p.model, id, "Missing inline definition");
@@ -1977,7 +1990,7 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
         let file = files.getOr(fileOf(a.tree, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
         let ret = typeAt(module, item.result);
         let result = ret.name;
-        let p = Projection(-1, a, module, file, makeEvents(), makeSymbols(), makeFieldSlots(), memory, std.Vector(UInt8)(), program.literals, ids,
+        let p = Projection(-1, makeAssigned(), a, module, file, makeEvents(), makeSymbols(), makeFieldSlots(), memory, std.Vector(UInt8)(), program.literals, ids,
                            Payloads(makePayloadViews(), makePayloadLayouts(), makeTypeIndex()), makeAssigned());
         if (kindOf(a.tree, fn) == "LambdaExpr" && pointerBase(result) != "") {
             report(a, fn, "Pointer results may escape local storage");
@@ -1998,7 +2011,7 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
             // Parameters are borrowed. The caller keeps ownership until scope exit.
         }
         let external = "";
-        if (childOf(a.tree, fn, "body") == 0 && !a.meta.ir.nodes.contains(fn)) {
+        if (item.body.size() == 0 && childOf(a.tree, fn, "body") == 0 && !a.meta.ir.nodes.contains(fn)) {
             external = item.name;
             if (hasModifier(a.tree, fn, "$variadic")) { emit(p, fn, "param...", 0); }
         }

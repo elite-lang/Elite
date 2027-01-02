@@ -64,7 +64,8 @@ func main() -> Int {
 compare("${types}\n${entry}" 64 "Strings" "Count" "Index" "Int64 = phi" "Int64 = Multiply")
 
 # Keep the original paths so the public compiler.ir import is resolved.
-foreach(example compose build_loop inline_return typed materialize reflect_branch inspect_generated builder_void inline_cleanup reuse staged_record dynamic_index
+foreach(example partial_call nested_inline replace_bound replace_generated managed_local generic_builder staged_float staged_cleanup
+        compose build_loop inline_return typed materialize reflect_branch inspect_generated builder_void inline_cleanup reuse staged_record dynamic_index
         staged_array staged_closure multiply fields make_sum staged_control)
     set(entry "${root}/examples/compiler/${example}.e")
     execute_process(COMMAND "${DRIVER}" --typed-ir "${grammar}" "${entry}"
@@ -98,6 +99,24 @@ foreach(example compose build_loop inline_return typed materialize reflect_branc
         if(NOT count EQUAL 1)
             message(FATAL_ERROR "Expected a single materialized function: ${ir}")
         endif()
+    elseif(example STREQUAL "partial_call")
+        string(REGEX MATCHALL "offset[$]partial[0-9]+[(]x:t[0-9]+[)]" instances "${typed}")
+        list(LENGTH instances count)
+        if(NOT count EQUAL 2)
+            message(FATAL_ERROR "Expected distinct one-argument specializations: ${typed}")
+        endif()
+    elseif(example STREQUAL "generic_builder")
+        if(NOT typed MATCHES " = call @([0-9]+) %")
+            message(FATAL_ERROR "Missing concrete call: ${typed}")
+        endif()
+        string(REGEX MATCH " = call @([0-9]+) %[^\n]*\n[^\n]* = inline @([0-9]+) %" pair "${typed}")
+        if(NOT pair OR NOT CMAKE_MATCH_1 STREQUAL CMAKE_MATCH_2)
+            message(FATAL_ERROR "Expected one generic instance for call and inline: ${typed}")
+        endif()
+    elseif(example STREQUAL "nested_inline")
+        if(ir MATCHES "DirectCall.*DirectCall")
+            message(FATAL_ERROR "Unexpected residual call after nested inline: ${ir}")
+        endif()
     elseif(example STREQUAL "inline_return")
         string(REGEX MATCH "generated -> Int.*" generated "${ir}")
         if(NOT generated MATCHES "phi" OR generated MATCHES "DirectCall")
@@ -112,10 +131,42 @@ foreach(example compose build_loop inline_return typed materialize reflect_branc
     check_llvm("${entry}" 42)
     execute_process(COMMAND "${ELITE}" --run "${entry}" RESULT_VARIABLE reference OUTPUT_VARIABLE expected)
     execute_process(COMMAND "${DRIVER}" --run "${entry}" RESULT_VARIABLE actual OUTPUT_VARIABLE output)
+    if(example STREQUAL "managed_local" AND NOT output STREQUAL "CADB\n")
+        message(FATAL_ERROR "Expected reverse cleanup with ownership transfer: ${output}")
+    endif()
     if(NOT reference STREQUAL "42" OR NOT actual STREQUAL "42" OR NOT output STREQUAL expected)
         message(FATAL_ERROR "${example}: Stage 0 [${expected}] (${reference}), bootstrap [${output}] (${actual})")
     endif()
 endforeach()
+
+file(READ "${root}/examples/compiler/staged_cleanup.e" cleanup)
+string(REPLACE "work(41)" "work(0)" failed_defer "${cleanup}")
+reject("${failed_defer}" "Compile-time evaluation: division by zero")
+string(REPLACE "defer verify(n);" "" failed_drop "${failed_defer}")
+reject("${failed_drop}" "Compile-time evaluation: division by zero")
+reject("func f(x:Float)->Int{return Int(Int8(x));} func main()->Int{return $(f(128.0));}"
+    "Compile-time numeric conversion out of range")
+
+reject([=[
+func compute(x: Int) -> Int {
+    if (x > 0) { let inner = x; return inner; }
+    return 0;
+}
+func main() -> Int {
+    let fn = irFunction(irOf(compute));
+    let body = irBody(fn);
+    let branch = irIf(irStatement(body, 0));
+    let inner = irReturnValue(irStatement(branch.thenBranch, 1));
+    let fallback = irReturnValue(irStatement(body, 1));
+    let generated = functionOf(replaceIR(fn, fallback, inner));
+    return generated(42);
+}
+]=] "IR replacement references an unavailable binding")
+reject([=[
+func f(@comptime x: Int, y: Int) -> Int { return x + y; }
+func run(n: Int) -> Int { return f(n, 1); }
+func main() -> Int { return run(41); }
+]=] "Compile-time evaluation: cannot access runtime storage")
 
 # Errors must stop projection before any target code is printed.
 reject("func f(n:Int)->Int{return n+1;} func g(x:Int)->Int{return $(f(x));} func main()->Int{return g(41);}"

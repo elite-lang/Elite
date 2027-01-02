@@ -41,6 +41,7 @@ struct Specializer {
     std::map<const ModuleSymbol*, std::vector<const FunctionDecl*>> extras;
     const ModuleSymbol* host = nullptr;
     unsigned serial = 0;
+    std::string prefix = "$known$";
     static constexpr unsigned limit = 1024;
 
     explicit Specializer(IRContext& c) : ctx(c), types(c) {}
@@ -160,7 +161,7 @@ struct Specializer {
             params.push_back(&subst(*source.signature.parameters[i], *erased, concrete));
         const auto& result = subst(source.signature.result, *erased, concrete);
         const auto& signature = types.function(std::move(params), result, source.signature.convention);
-        auto name = "$known$" + std::to_string(serial++);
+        auto name = prefix + std::to_string(serial++);
         auto& symbol = ctx.create<FunctionSymbol>(source.origin, name, signature, &owner);
         Parameters formals;
         for (size_t i = 1; i < original->parameters.size(); ++i) {
@@ -401,6 +402,20 @@ struct Specializer {
                                   std::move(members));
     }
 };
+}
+
+const IR::FunctionDecl& specializeIRTarget(IRContext& ctx, const FunctionDecl& source,
+                                         const Type& type, const ModuleSymbol& host, unsigned& serial) {
+    Specializer spec(ctx);
+    spec.host = &host;
+    spec.prefix = "$builder$";
+    spec.serial = serial;
+    spec.bodies.emplace(&source.function, &source);
+    auto target = spec.instantiate(source.function, type, host);
+    if (!target) throw std::invalid_argument("Cannot specialize imported IR target");
+    verify(*target);
+    serial = spec.serial;
+    return *target;
 }
 
 void specializeKnownGenerics(IRContext& ctx, IRTranslate::Modules& modules) {

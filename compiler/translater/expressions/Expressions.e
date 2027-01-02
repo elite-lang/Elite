@@ -289,11 +289,16 @@ import std.strings;
 }
 
 // Speculation must not publish bindings, diagnostics or nested instances.
-@private func tryArgument(s: Scope, id: Int, expected: String) -> String {
+@private func trialScope(s: Scope) -> Scope {
     let a = s.analysis;
     let trial = Analysis(a.cells, makeCaptureLayouts(), a.meta, a.names, a.rules, makeInstances(), makeNodeRefs(), a.imports, a.policies, a.tree, a.types.clone(),
                          a.bindings.clone(), a.functions, a.records, a.layouts, a.constants, makeIssues(), a.clones, a.owners, a.providers, a.lives, makeRevisions(), a.templates);
-    let probe = Scope(trial, s.unit, s.visible, s.locals.clone(), s.assigned.clone(), s.result, s.inference, true, s.loops, s.arguments, s.hints.clone());
+    return Scope(trial, s.unit, s.visible, s.locals.clone(), s.assigned.clone(), s.result, s.inference, true, s.loops, s.arguments, s.hints.clone());
+}
+
+@private func tryArgument(s: Scope, id: Int, expected: String) -> String {
+    let probe = trialScope(s);
+    let trial = probe.analysis;
     let ty = inferExpected(probe, id, expected);
     if (trial.issues.size() > 0) { return ""; }
     return ty;
@@ -1458,6 +1463,28 @@ func typeOperand(s: Scope, id: Int) -> String {
     }
 }
 
+// Probe the same generic candidate as an ordinary call. The operands
+// describe IR values, so their types here differ from the handle types.
+@private func resolveBuilderTarget(s: Scope, id: Int, fn: Int, operands: Symbols) -> String {
+    let a = s.analysis;
+    let trial = trialScope(s);
+    for (let i = 0; i < operands.size(); i++) {
+        let key = operands.getOr(i, 0);
+        let value = a.meta.ir.nodes.getOr(key, emptyHandle());
+        trial.analysis.types.put(key, value.ty);
+    }
+    let probe = candidate(trial, fn, operands, "", true, makeTypeParts());
+    if (probe.score < 0 || probe.bound.size() == 0) { return reject(s, id, "Cannot specialize IR target"); }
+    let parts = makeTypeParts();
+    let params = parameters(a.tree, fn);
+    for (let i = 0; i < params.size(); i++) {
+        let ty = signatureType(a, params.getOr(i, 0), "type");
+        if (ty != "Type") { parts.push(applyTypes(probe.bound, ty)); }
+    }
+    parts.push(probe.result);
+    return bindFunction(s, id, fn, probe.bound, appliedName(parts, "Fn"));
+}
+
 @private func bindFunction(s: Scope, id: Int, selected: Int, instance: TypeArgs, result: String) -> String {
     let a = s.analysis;
     let concrete = instance.size() > 0;
@@ -2227,7 +2254,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     let a = s.analysis;
     let fn = a.bindings.getOr(childOf(a.tree, arg, "callee"), 0);
     if (kindOf(a.tree, fn) == "FunctionDecl" && !a.names.metadata.contains(fn) && !hasModifier(a.tree, fn, "runtime") &&
-        (ty == "Int" || ty == "Bool" || startsWith(ty, "Fn(") || arrayElement(ty) != "" || recordFor(s, ty) != 0)) {
+        (numericWidth(ty) > 0 || ty == "Bool" || startsWith(ty, "Fn(") || arrayElement(ty) != "" || recordFor(s, ty) != 0)) {
         // --check runs before TypedIR construction. Reject explicit reads
         // of runtime parameters here as well as at the frame boundary.
         let call = astNode(a.tree, arg);
@@ -2263,7 +2290,7 @@ func inferExpected(s: Scope, id: Int, expected: String, initializerOwner: Int = 
         }
     }
     if (nodeKind == "CallExpr" || ((nodeKind == "MemberExpr" || nodeKind == "IndexExpr") && s.analysis.meta.ir.nodes.size() > 0)) {
-        result = builderType(s, inferExpr, id);
+        result = builderType(s, inferExpr, resolveBuilderTarget, id);
     }
     if (result == "") { result = expressionType(s, id, expected, initializerOwner); }
     if (sliceElement(result) != "") {

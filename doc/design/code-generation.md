@@ -162,7 +162,7 @@ func squareExpr(e: Expr) -> Expr {
 
 [由类型生成函数](../../examples/compiler/make_sum.e)展示另一种用法。生成器接收 T，遍历 `fields(T)`，按字段名构造访问和累加操作，最后返回 `Fn(T, Int)`。这条路径由生成器显式指定目标，适用于字段类型都能与 Int 相加的记录。
 
-**自举实现**　自举前端在绑定和类型检查后提供 [TypedIR 视图](../../examples/compiler/typed.e)。视图记录所属定义和所选节点。查询调用目标使用已经选择的声明身份。[生成函数检查](../../examples/compiler/inspect_generated.e)沿构造器的操作和参数句柄读取返回表达式。[分支检查](../../examples/compiler/reflect_branch.e)展示了从函数体到条件分支、返回值和二元运算数的路径。改写副本保存同类型标量常量的替换关系，物化时只在该副本内应用，递归调用也重定向到副本。
+**自举实现**　自举前端在绑定和类型检查后提供 [TypedIR 视图](../../examples/compiler/typed.e)。视图记录所属定义和所选节点。查询调用目标使用已经选择的声明身份。[生成函数检查](../../examples/compiler/inspect_generated.e)沿构造器的操作和参数句柄读取返回表达式。[分支检查](../../examples/compiler/reflect_branch.e)展示了从函数体到条件分支、返回值和二元运算数的路径。[普通定义](../../examples/compiler/replace_bound.e)和[构造器生成的定义](../../examples/compiler/replace_generated.e)都能用同一视图内类型相同的表达式替换操作数。改写关系只在物化副本时生效。递归调用重定向到副本。替换一个调用表达式会在新位置再次执行它。若需要共享一次求值的结果，应先绑定局部变量。
 
 构造器的操作按源码顺序登记。参数和局部变量属于一个草稿，未闭合的控制流区域、跨函数引用和参数或返回类型不匹配都会阻止物化。自举端由[句柄检查](../../compiler/translater/typed/Builders.e)登记操作，再由[类型化构造](../../compiler/translater/typed/Build.e)将草稿物化到普通函数使用的 TypedModule。内联时，实参先在调用者中求值，再绑定到单独的局部变量表。每个返回点跳到本次内联的出口，多条路径用 SSA 的 phi 指令合并。即使返回发生在[循环内部](../../examples/compiler/inline_return.e)，后续计算也在调用者中继续。
 
@@ -170,9 +170,9 @@ func squareExpr(e: Expr) -> Expr {
 
 **自举端的作用域清理**　每个内联点独立登记实参、局部对象和 `defer` 表达式。返回表达式先求值，再逆序执行本条退出路径上的清理。直接返回的局部对象由调用者接管，`emit` 丢弃的临时结果则当场析构。若在遍历第一条返回边时删除清理记录，另一条分支就会漏掉析构。因此每条边只读取当前记录，在离开词法作用域后才移除记录。`break` 和 `continue` 只清理本轮循环内的绑定。结构体先执行自身钩子，再按逆序清理字段，定长数组从末尾开始清理。
 
-[清理示例](../../examples/compiler/inline_cleanup.e)输出 `XCDBAEF`。X 是立即丢弃的临时结果，C 是分支内的局部对象，D 来自延迟调用，B、A 是逆序释放的实参。调用者输出 E 后才释放返回的对象 F。自举端复用主线的生命周期规则，延迟表达式和托管局部变量按登记顺序统一入栈。构造器的 `fn.local` 与主编译器一样拒绝托管类型。
+[清理示例](../../examples/compiler/inline_cleanup.e)输出 `XCDBAEF`。X 是立即丢弃的临时结果，C 是分支内的局部对象，D 来自延迟调用，B、A 是逆序释放的实参。调用者输出 E 后才释放返回的对象 F。自举端复用主线的生命周期规则，延迟表达式和托管局部变量按登记顺序统一入栈。[托管局部变量](../../examples/compiler/managed_local.e)在构造器的函数作用域内登记。示例输出 `CADB`，因为直接返回的 B 移交给调用者，C 和 A 在返回时依次释放，调用者打印 D 后释放 B。两端都拒绝用 `store` 覆盖托管局部变量。
 
-**验证**　[阶段回归](../../test/golden/jit/staged_codegen.golden)覆盖实参求值次数与嵌套循环提前返回。[构造循环](../../examples/compiler/build_loop.e)组合了局部存储、循环和分支。[自举对照测试](../../test/bootstrap/CheckSourceSSA.cmake)对比同一源码的执行结果，并检查保留调用数量和返回合并。自举构造器目前只支持具体函数目标。编译时析构、构造器数值转换及通用 IR 改写仍待实现。
+**验证**　[阶段回归](../../test/golden/jit/staged_codegen.golden)覆盖实参求值次数与嵌套循环提前返回。[构造循环](../../examples/compiler/build_loop.e)组合了局部存储、循环和分支。[自举对照测试](../../test/bootstrap/CheckSourceSSA.cmake)对比同一源码的执行结果，并检查保留调用数量和返回合并。[泛型构造器调用](../../examples/compiler/generic_builder.e)通过已有的候选匹配和实例绑定获得具体目标。[嵌套内联](../../examples/compiler/nested_inline.e)跟踪当前展开路径，退出后可在另一调用点再次展开同一个函数。
 
 <a id="typed-integration"></a>
 ### 04.4.1　模板与 TypedIR 的集成建议
@@ -181,6 +181,6 @@ func squareExpr(e: Expr) -> Expr {
 
 **调用边界。** 类型系统负责选择声明、推断、约束检查、特化和参数映射。主线 [Build.e](https://github.com/elite-lang/Elite/blob/132243c/compiler/translater/typed/Build.e#L209-L220) 构造运行时实参时省略 Type 参数。建议在此之前保留解析结果。若目标声明已唯一标识实例，直接复用该身份，否则由调用协议提供规范化实例键及编译期绑定。运行时操作数仍按源码求值顺序记录，另保留到形参的映射、转换、阶段和所有权信息。反射、IRFrame 和内联都读取同一解析结果。跨包恢复时先重绑定，避免把文件内节点编号当作稳定身份。
 
-**执行与生成。** 已接通反射、直接调用及生成函数，后续将统一编译时求值。以 [execIRCall](../../library/compiler/ir.e) 为语义参照，每次调用建立独立帧。调用者依次求值实参一次，退出时保存结果并执行清理。构造与内联复用主线生命周期声明及退出动作，避免解释器和 SSA 重复析构。强制编译期求值缺少可执行函数体时报告来源。允许部分求值且目标支持运行时调用时，保留已绑定调用。本次集成未引入旧分支的独立 Stages 解释器。
+**执行与生成。** 主编译器的 TypedIR 求值与反射使用同一套 [IRFrame 局部绑定](../../src/Translater/ComptimeValue.h)。自举端的[执行帧](../../compiler/translater/typed/Frame.e)处理普通调用、控制流与退出清理。以 [execIRCall](../../library/compiler/ir.e) 为语义参照，每次调用建立独立帧。调用者依次求值实参一次，退出时保存结果并执行清理。构造与内联复用主线生命周期声明及退出动作，避免解释器和 SSA 重复析构。强制编译期求值缺少可执行函数体时报告来源。允许部分求值且目标支持运行时调用时，保留已绑定调用。本次集成未引入旧分支的独立 Stages 解释器。
 
-**待验证。** 两个仅编译期参数不同、运行时签名相同的实例必须保留不同绑定。未选分支引用不存在的包时不得加载该包。对同一跨 ELP 泛型调用比较直接调用、编译期执行和内联的目标及结果，并核对含副作用的实参只执行一次。用[清理示例](../../examples/compiler/inline_cleanup.e)检查退出顺序。交叉编译时用不同指针宽度的目标检查布局查询和实例缓存隔离。
+**集成验证。** [部分求值](../../examples/compiler/partial_call.e)保留运行时签名相同、静态参数不同的两个实例。[跨包测试](../../test/ELP.cmake)从只有 IR 的 ELP 恢复泛型定义，比较直接调用、编译时计算及内联，检查有副作用的实参只执行一次。[交叉编译测试](../../test/bootstrap/CheckCrossTarget.cmake)在相同源路径上分别查询 32 位与 64 位指针字段的结构体大小，并检查未选分支中的缺失导入。测试分别启动编译器进程，未覆盖同进程切换目标的缓存。
