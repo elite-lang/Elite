@@ -28,7 +28,16 @@ struct Names {
     let imports: TypeArgs;
 }
 
+// Explicit requests are collected during binding. Evaluate after all bodies
+// have been checked so calls to later definitions use the selected overload.
+struct Stages {
+    let inputs: NodeRefs;
+    let values: NodeRefs;
+}
+func makeStages() -> Stages { return Stages(makeNodeRefs(), makeNodeRefs()); }
+
 struct Analysis {
+    let stages: Stages;
     let names: Names;
     let rules: ReflectedRules;
     let instances: Instances;
@@ -44,7 +53,7 @@ struct Analysis {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    return Analysis(Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
+    return Analysis(makeStages(), Names(makeNodeTypes(), makeNodeTypes(), makeTypeArgs()), makeReflectedRules(), makeInstances(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeSymbols(), makeIssues());
 }
 
 func childOf(t: AstTree, id: Int, field: String) -> Int {

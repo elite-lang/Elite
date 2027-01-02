@@ -260,3 +260,8 @@ file(WRITE "${path}" "func main() -> Int { return 12 / 2; }")
 reject_llvm("Unsupported scalar operator")
 file(WRITE "${path}" "import lib.other; func main() -> Int { return 42; }")
 check_llvm("${work}/app" 42)
+
+# Exercise Stage 0, bootstrap SSA, emitted LLVM and the native driver.
+compare("func inc(n:Int)->Int{return n+1;} func main()->Int{return eval(inc(41));}" 42)
+compare("func inc(n:Int)->Int{return n+1;} func main()->Int{return $(inc(41));}" 42)
+compare("@runtime func inc(n:Int)->Int{return n+1;} func main()->Int{return $(inc)(41);}" 42)

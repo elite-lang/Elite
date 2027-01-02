@@ -202,6 +202,10 @@ import std.strings;
 @private func checkFunction(a: Analysis, fn: Int, visible: Assigned, inference: Bool, actual: TypeArgs) -> Void {
     let t = a.tree;
     let params = parameters(t, fn);
+    if (hasModifier(t, fn, "comptime") && hasModifier(t, fn, "runtime")) {
+        report(a, fn, "Conflicting stages @runtime and @comptime");
+        return;
+    }
     // Reflected predicates are validated at the constraint use site.
     if (hasModifier(t, fn, "comptime") && params.size() > 0 &&
         annotation(t, params.getOr(0, 0), "type") == "Type" && annotation(t, fn, "result") == "Bool") { return; }
@@ -330,7 +334,7 @@ func checkInstances(a: Analysis) -> Void {
             let id = a.constants.getOr(j, 0);
             local.types.put(id, a.types.getOr(id, ""));
         }
-        let isolated = Analysis(a.names, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
+        let isolated = Analysis(local.stages, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
                                 a.functions, a.records, a.constants, a.issues);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }

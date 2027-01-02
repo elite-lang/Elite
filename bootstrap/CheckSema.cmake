@@ -458,3 +458,10 @@ compare("${use} import widths; struct Box{let value:Int;}
     func get(T:Type(widths.NamedBox,Member(value,Int)),x:T)->Int{return x.value;}
     func f()->Int{return get(Box(42));}" ok)
 compare("${use} import widths; func f(T:Type(widths.Wrong),x:T)->T{return x;}" "Expected widths.Wrong")
+
+# Stage queries must fold after binding, including calls to later declarations.
+compare("func main()->Int{return eval(inc(41));} func inc(n:Int)->Int{return n+1;}" ok)
+compare("func inc(n:Int)->Int{return n+1;} func main()->Int{return $(inc(41));}" ok)
+compare("@runtime func inc(n:Int)->Int{return n+1;} func main()->Int{return eval(inc(41));}" "Cannot execute @runtime")
+compare("@runtime @comptime func bad(n:Int)->Int{return n;}" "Conflicting stages")
+compare("func bad(n:Int)->Int{return eval(n+1);}" "cannot access runtime storage")

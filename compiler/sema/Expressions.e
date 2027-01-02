@@ -169,7 +169,7 @@ import std.strings;
 // Speculation must not publish bindings, diagnostics or nested instances.
 @private func tryArgument(s: Scope, id: Int, expected: String) -> String {
     let a = s.analysis;
-    let trial = Analysis(a.names, a.rules, makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
+    let trial = Analysis(makeStages(), a.names, a.rules, makeInstances(), a.imports, a.policies, a.tree, a.types.clone(),
                          a.bindings.clone(), a.functions, a.records, a.constants, makeIssues());
     let probe = Scope(trial, s.unit, s.visible, s.locals.clone(), s.assigned.clone(), s.result, s.inference, true, s.loops, s.arguments, s.hints.clone());
     let ty = inferExpected(probe, id, expected);
@@ -184,7 +184,7 @@ import std.strings;
     let kind = kindOf(a.tree, arg);
     if (kind == "LambdaExpr") { return; }
     if (kind != "CallExpr" || !s.inference) { inferExpr(s, arg); return; }
-    let nested = Analysis(a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
+    let nested = Analysis(a.stages, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, a.types,
                           a.bindings, a.functions, a.records, a.constants, makeIssues());
     let inner = Scope(nested, s.unit, s.visible, s.locals, s.assigned, s.result,
                       s.inference, s.checking, s.loops, s.arguments, s.hints);
@@ -488,6 +488,18 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         let item = astAt(t, id, i);
         if (item.field == "arguments") { args.push(item.child); }
     }
+    if (name == "eval" && localId(s, name, 0) == 0) {
+        let builtin = true;
+        for (let i = 0; i < a.functions.size(); i++) {
+            if (matchesFunction(s, a.functions.getOr(i, 0), name)) { builtin = false; break; }
+        }
+        if (builtin) {
+            if (args.size() != 1) { return reject(s, id, "Expected eval(expression)"); }
+            let operand = args.getOr(0, 0);
+            a.stages.inputs.put(id, operand);
+            return inferExpected(s, operand, expected);
+        }
+    }
     if (kindOf(t, callee) == "CallExpr") {
         let family = textOf(t, childOf(t, callee, "callee"), "name");
         let decl = recordFor(s, family);
@@ -736,6 +748,18 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
 @private func expressionType(s: Scope, id: Int, expected: String) -> String {
     let t = s.analysis.tree;
     let kind = kindOf(t, id);
+    if (kind == "SpliceExpr") {
+        let operand = childOf(t, id, "expression");
+        let ty = inferExpected(s, operand, expected);
+        let target = s.analysis.bindings.getOr(operand, 0);
+        if (kindOf(t, target) == "FunctionDecl") {
+            if (hasModifier(t, target, "comptime")) {
+                return reject(s, id, "@comptime function requires a direct call");
+            }
+            s.analysis.bindings.put(id, target);
+        } else { s.analysis.stages.inputs.put(id, operand); }
+        return ty;
+    }
     if (kind == "LambdaExpr") { return lambdaType(s, id, expected); }
     if (kind == "Identifier") { return identifier(s, id, true, expected); }
     if (kind == "IntLiteral") {

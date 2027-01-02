@@ -1,3 +1,4 @@
+import compiler.sema.Stages;
 import compiler.sema.Shapes;
 import compiler.sema.Elite;
 import compiler.implode;
@@ -85,6 +86,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         if (a.issues.size() > 0) { break; }
     }
     if (a.issues.size() == 0) { checkInstances(a); }
+    if (a.issues.size() == 0) { checkStages(a); }
     if (a.issues.size() > 0) {
         let issue = a.issues.getOr(0, Issue(0, ""));
         eprintln(locationOf(a, files, issue.node) + ": " + issue.message);

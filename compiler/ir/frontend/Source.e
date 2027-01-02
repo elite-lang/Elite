@@ -131,6 +131,12 @@ struct Projection {
     if (ty != "Int" && ty != "Bool") {
         if (recordBody(a, id, ty) == 0) { return; }
     }
+    if (a.stages.values.contains(id)) {
+        let value = a.stages.values.getOr(id, 0);
+        if (ty == "Bool") { emit(p, id, "bool", value); }
+        else { emit(p, id, "int", value); }
+        return;
+    }
     if (kind == "IntLiteral" || kind == "BoolLiteral") {
         let literal = astGet(t, id, "value");
         if (kind == "IntLiteral") { emit(p, id, "int", Int(literal.number)); }

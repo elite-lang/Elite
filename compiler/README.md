@@ -373,3 +373,9 @@ let check = lowerProgram(sources, program);
 `lowerProgram` 先收集签名，再生成并验证各函数体。`program.bodies` 和 `program.signatures` 的下标与输入顺序一致。仅在 `check.ok` 时使用结果。调用目标按函数绑定编号解析，允许前向引用、自递归和相互递归。单函数的 `lowerScalar` 也可以解析自身。
 
 `DirectCall` 指令的 `left` 保存目标绑定编号，`arguments` 按从左到右的求值顺序保存实参值编号。反射入口的参数和返回值限于 Int 和 Bool。源码入口还支持上文的结构体拆分和元组返回。验证器检查每个实参在调用点是否可用、参数数量与类型以及结果类型。[FlowRecursion.e](../bootstrap/FlowRecursion.e) 和调用测试分别通过 JIT 和原生执行，对照源函数和独立 SSA 解释器的结果。
+
+### 自举阶段求值
+
+[Stages.e](sema/Stages.e)在绑定完成后，用声明身份查找形参，求值明确要求提前计算的标量表达式。自举源码投影读取折叠值生成整数或布尔常量。`$(f)(x)` 可以保留指向具体函数的调用。`eval(f(41))` 和 `$(f(41))` 要求提前计算，并拒绝执行 `@runtime` 目标。
+
+目前支持 Int 和 Bool 字面量、形参读取、加减乘、相等判断及单返回直接调用。求值深度上限 64，每个请求最多 4096 个节点。该路径尚未覆盖主编译器的聚合值、闭包、函数构造器和通用部分特化。
