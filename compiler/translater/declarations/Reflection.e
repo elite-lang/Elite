@@ -148,6 +148,23 @@ func matchesFacts(t: AstTree, fn: Int, ty: String) -> Bool {
         if (fn != 0) { bindRule(a, id, name, fn, unit, graph); }
         return;
     }
+    if (kindOf(t, id) == "NamedType" && name != "Any" && name != "Never") {
+        for (let i = 0; i < a.constants.size(); i++) {
+            let decl = a.constants.getOr(i, 0);
+            if (fileOf(t, decl) == unit.fileId && declName(t, decl) == name) {
+                a.rules.put(id, ReflectedRule("domain", decl));
+                return;
+            }
+        }
+        let records = a.names.recordsByName.getOr(name, makeSymbols());
+        for (let i = 0; i < records.size(); i++) {
+            let record = records.getOr(i, 0);
+            if (fileOf(t, record) == unit.fileId && kindOf(t, record) != "GenericStructDecl") {
+                a.rules.put(id, ReflectedRule("singleton", record));
+                return;
+            }
+        }
+    }
     if (name != "Type" && name != "AllOf" && name != "AnyOf" && name != "Not") { return; }
     let node = astNode(t, id);
     for (let i = 1; i < node.count; i++) {
@@ -216,7 +233,7 @@ func reflectionResult(name: String) -> String {
         name == "typeArgument" || name == "underlyingType") { return "Type"; }
     if (name == "sizeOf" || name == "alignOf" || name == "bitWidth" ||
         name == "fieldCount" || name == "typeArgumentCount") { return "Int"; }
-    if (name == "sameType" || name == "hasField" || name == "hasMethod" ||
+    if (name == "isEmptyType" || name == "isSubsetType" || name == "containsType" || name == "sameType" || name == "hasField" || name == "hasMethod" ||
         name == "isInteger" || name == "isFloat" || name == "isSigned" ||
         name == "isStruct" || name == "isUnion" || name == "isEnum" ||
         name == "isPointer" || name == "isFunction" || name == "isArray") { return "Bool"; }

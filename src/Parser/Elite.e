@@ -1,6 +1,6 @@
 syntax Elite {
 start Program
-sorts ValueBody ValuePrefix PlusToken MinusToken Program Stmt Expr Scoped MacroName TemplateName ScalarArg TypeArg Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
+sorts StaticElse DomainExclusion WhereGuard DomainUnion DomainIntersection DomainAtom WhereParam WhereRule ValueBody ValuePrefix PlusToken MinusToken Program Stmt Expr Scoped MacroName TemplateName ScalarArg TypeArg Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
 tokens
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -113,6 +113,20 @@ rules
   Stmt.AnnotationDecl = "annotation" "@" Name "=" Name "(" Name ")" ";"
   Stmt.LifecycleDecl = "lifecycle" "@" Name "=" Name "(" Name "," INT ")" ";"
   Modifier = "@" Name
+  WhereGuard.ValueArgument = "&&" Expr
+  WhereRule.Guarded = "in" DomainUnion WhereGuard
+  WhereRule.Domain = "in" DomainUnion
+  DomainUnion = DomainIntersection
+  DomainUnion.SetUnion = DomainUnion "|" DomainIntersection
+  DomainIntersection = DomainAtom
+  DomainIntersection.SetIntersection = DomainIntersection "&" DomainAtom
+  DomainIntersection.SetDifference = DomainIntersection DomainExclusion
+  DomainExclusion.Exclude = "-" DomainAtom
+  DomainAtom = Type
+  DomainAtom.SetComplement = "~" DomainAtom
+  DomainAtom = "(" DomainUnion ")" {bracket}
+  WhereParam.TypeBinding = Name WhereRule
+  Stmt.WhereFunction = Modifier* "func" Name "(" {Param ","}* ")" "->" Type "where" {WhereParam ","}+ Body
   Stmt.FunctionDecl = Modifier* "func" Name "(" {Param ","}* ")" "->" Type Body
   Stmt.VariadicFunction = Modifier* "func" Name "(" {Param ","}+ "," "..." ")" "->" Type ";"
   Stmt.ExternalFunction = Modifier* "func" Name "(" {Param ","}* ")" "->" Type ";"
@@ -160,11 +174,16 @@ rules
   Stmt.DeferStmt = DeferKeyword Stmt
   Stmt.DeleteStmt = DeleteKeyword Expr ";"
   Stmt.DeleteArrayStmt = DeleteKeyword "[" "]" Expr ";"
+  Stmt.ComptimeIf = "@" "comptime" "if" "(" Expr ")" Body StaticElse?
+  StaticElse = ElseKeyword Body
+  Stmt.ComptimeMatch = "@" "comptime" "match" Expr "{" {BlockArm ","}+ "}"
+  Stmt.ComptimeMatchTrailing = "@" "comptime" "match" Expr "{" {BlockArm ","}+ "," "}"
   Stmt.IfStmt = "if" "(" Expr ")" Body Otherwise?
   Otherwise = ElseKeyword Stmt
   Stmt.WhileStmt = "while" "(" Expr ")" Body
   Stmt.DoWhileStmt = "do" Body "while" "(" Expr ")" ";"
   Stmt.DoUntilStmt = "do" Body "until" "(" Expr ")" ";"
+  Stmt.ComptimeFor = "@" "comptime" "for" "(" Name "in" Expr ")" Body
   Stmt.ForEachStmt = "for" "(" Name "in" Expr ")" Body
   Stmt.ForStmt = "for" "(" Stmt Expr ";" Expr ")" Body
   ValuePrefix.Block = Stmt*

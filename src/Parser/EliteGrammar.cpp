@@ -61,11 +61,21 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bindings.constructors["Elite.Scoped.EnumDeclTrailing"] = {"Elite.EnumDecl", {}};
     bindings.constructors["Elite.Expr.MatchExprTrailing"] = {"Elite.MatchExpr", {}};
     bindings.constructors["Elite.Stmt.MatchStmtTrailing"] = {"Elite.MatchStmt", {}};
+    bindings.constructors["Elite.Stmt.ComptimeMatchTrailing"] = {"Elite.ComptimeMatch", {}};
     bindings.constructors["Elite.Stmt.ImportBare"] = {"Elite.ImportDecl", {}};
     bindings.constructors["Elite.Expr.OperatorMember"] = {"Elite.MemberExpr"};
     bindings.constructors["Elite.Stmt.OperatorDecl"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};
     bindings.constructors["Elite.Stmt.VariadicFunction"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 0}, {"body"}};
     bindings.constructors["Elite.Stmt.ExternalFunction"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 0}, {"body"}};
+    bindings.constructors["Elite.DomainIntersection.SetDifference"] = {"Elite.ApplyType", {{"name", "AllOf"}}};
+    bindings.constructors["Elite.DomainExclusion.Exclude"] = {"Elite.ApplyType", {{"name", "Not"}}};
+    bindings.constructors["Elite.DomainUnion.SetUnion"] = {"Elite.ApplyType", {{"name", "AnyOf"}}};
+    bindings.constructors["Elite.DomainIntersection.SetIntersection"] = {"Elite.ApplyType", {{"name", "AllOf"}}};
+    bindings.constructors["Elite.DomainAtom.SetComplement"] = {"Elite.ApplyType", {{"name", "Not"}}};
+    bindings.constructors["Elite.WhereRule.Guarded"] = {"Elite.ApplyType", {{"name", "Type"}}};
+    bindings.constructors["Elite.WhereRule.Domain"] = {"Elite.ApplyType", {{"name", "Type"}}};
+    bindings.constructors["Elite.WhereParam.TypeBinding"] = {"Elite.Parameter", {}, {}, {"modifiers", "defaultValue"}};
+    bindings.constructors["Elite.Stmt.WhereFunction"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};
     bindings.constructors["Elite.Stmt.FunctionDecl"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};
 }
 

@@ -619,3 +619,21 @@ check_case(descriptor_callback "func id(T: Type, x: T) -> T { return x; }
     func f() -> Int { let cb: CFn(Int, Int) = id; return cb(42); }" "C function pointer")
 check_case(dynamic_extent "struct Buffer(T: Type, n: Int) { let data: [T; n]; }
     func f(n: Int) -> Int { let B = Buffer(Int, n); return 0; }" "compile-time argument required")
+
+# Trailing binders share the existing generic signature and overload rules.
+check_case(where_integer "${use} func keep(x: T) -> T where T in Integer { return x; }
+    func test() -> Int { return keep(42); }" ok)
+check_case(where_reject "${use} func keep(x: T) -> T where T in Integer { return x; }
+    func test() -> Bool { return keep(true); }" "No matching overload")
+check_case(where_two "${use} func first(x: T, y: U) -> T where T in Any, U in Integer { return x; }
+    func test() -> Bool { return first(true, 42); }" ok)
+check_case(where_duplicate "${use} ${generic} func id(x: U) -> U where U in Any { return x; }" "Duplicate generic signature")
+check_case(where_rebound "${use} func f(x: T) -> T where T in Any, T in Integer { return x; }" "Duplicate or defaulted generic parameter")
+check_case(where_typo "${use} func f(x: T, y: Strnig) -> T where T in Any { return x; }" "Strnig")
+check_case(where_never "${use} func f(x: T) -> T where T in Never { return x; }
+    func test() -> Bool { return f(true); }" "No matching overload")
+check_case(where_fallback "${use} func f(x: T) -> T where T in Never { return missing(); }
+    func f(x: T) -> T where T in Any { return x; }
+    func test() -> Bool { return f(true); }" ok)
+check_case(where_nested "${use} func f(x: T) -> T where T in AllOf(Any, Not(Never), Integer) { return x; }
+    func test() -> Int { return f(42); }" ok)

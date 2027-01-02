@@ -86,3 +86,36 @@ compare("${use} func id(T:Type,x:T)->T{if(T==Int){return x+1;}return x;}
 compare("${use} import widths; struct Box(T: Type) { let x: T; } specialize I = Box(Int);
     func g(T: Type(widths.FirstInt, widths.Field(x, Int)), v: T) -> Int { return 42; }
     func f() -> Int { return g(I(1)); }" ok)
+
+# Exercise the same trailing binders in both frontends.
+compare("${use} func first(x: T, y: U) -> T where T in Any, U in Integer { return x; }
+    func test() -> Bool { return first(true, 42); }" ok)
+compare("${use} func keep(x: T) -> T where T in Never { return x; }
+    func test() -> Bool { return keep(true); }" "No matching overload")
+compare("${use} func keep(x: T) -> T where T in AllOf(Any, Not(Never), Integer) { return x; }
+    func test() -> Int { return keep(42); }" ok)
+compare("${use} func id(T: Type, x: T) -> T { return x; }
+    func id(x: U) -> U where U in Any { return x; }" "Duplicate generic signature")
+
+# Set operators share the existing predicate evaluator. Bind tighter from | to & to ~.
+compare("func keep(x: T) -> T where T in Bool | Integer & ~Bool { return x; }
+    func test() -> Bool { return keep(true); }" ok)
+compare("func keep(x: T) -> T where T in (Bool | Integer) & ~Bool { return x; }
+    func test() -> Bool { return keep(true); }" "No matching overload")
+compare("func keep(x: T) -> T where T in Int32 & Integer { return x; }
+    func test(x: Int) -> Int { return keep(x); }" ok)
+compare("func keep(x: T) -> T where T in Int32 & Float64 { return x; }
+    func test(x: Int) -> Int { return keep(x); }" "No matching overload")
+compare("func keep(x: T) -> T where T in ~(Int | Bool) { return x; }
+    func test(x: Int32) -> Int { return keep(x); }" "No matching overload")
+set(points "struct Point { let x: Int; } struct Vector { let x: Int; }
+    func keep(x: T) -> T where T in Point | Bool { return x; }")
+compare("${points} func test(x: Point) -> Point { return keep(x); }" ok)
+compare("${points} func test(x: Vector) -> Vector { return keep(x); }" "No matching overload")
+compare("func keep(x: T) -> T where T in Int32 { return x; }
+    func keep(x: U) -> U where U in Int { return x; }" "Duplicate generic signature")
+
+# A common type is chosen from the original bounds independently of order.
+compare("${use} func choose(a: T, b: T, c: T) -> T where T in Numeric { return a; }
+    func first(a: Int, b: UInt32, c: Float) -> Float { return choose(a,b,c); }
+    func second(a: Int, b: UInt32, c: Float) -> Float { return choose(c,b,a); }" ok)

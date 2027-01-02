@@ -96,6 +96,17 @@ void linkExecutable(const fs::path& object, const fs::path& output) {
         }
     } temp{pattern};
     const auto binary = (temp.path / "program").string();
+    if (auto triple = std::getenv("ELITE_TARGET_TRIPLE"); triple && *triple) {
+        if (output.extension() == ".o" || output.extension() == ".obj") {
+            fs::copy_file(object, binary);
+        } else {
+            auto linker = std::getenv("ELITE_TARGET_LINKER");
+            if (!linker || !*linker) throw std::invalid_argument("Set ELITE_TARGET_LINKER or select .o output");
+            runTool({linker, object.string(), "-o", binary});
+        }
+        fs::rename(binary, output);
+        return;
+    }
     runTool({ELITE_CXX, object.string(), "-Wl,--wrap=main", ELITE_RUNTIME, "-pthread",
              "-Wl,--as-needed", ELITE_COMPILER, "-o", binary});
     fs::rename(binary, output);

@@ -8,6 +8,7 @@ import compiler.codegen.llvm.api;
 import std.strings;
 import std.io;
 
+func elite_apply_target(module: *Void) -> Int;
 func elite_build_executable_opt(ir: *Int8, path: String, level: Int) -> Int;
 @private func puts(text: *Int8) -> Int;
 
@@ -344,6 +345,7 @@ func compileScalar(program: ScalarProgram, entry: Int, options: ScalarOptions) -
 }
 
 @private func finishModule(m: *Void, shared: *Void, options: ScalarOptions) -> Int {
+    if (elite_apply_target(m) != 0) { return 1; }
     let message: *Int8 = null;
     let invalid = LLVMVerifyModule(m, 2, &message) != 0;
     if (message != null) { LLVMDisposeMessage(message); }

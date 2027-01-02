@@ -91,10 +91,13 @@ func astSchema(kind: String) -> String {
     if (kind == "TypeLiteral") { return "Expr|type:TypeExpr!|"; }
     if (kind == "ValueArgument") { return "TypeExpr|expression:Expr!|"; }
     if (kind == "TemplateDecl") { return "Decl|name:Identifier!|parameters:Syntax+|body:Block!|"; }
+    if (kind == "ComptimeIf") { return "Stmt|condition:Expr!|thenBranch:Block!|elseBranch:Block?|"; }
+    if (kind == "ComptimeMatch") { return "Stmt|subject:Expr!|arms:MatchStmtArm+|"; }
+    if (kind == "ComptimeFor") { return "Stmt|name:Identifier!|iterable:Expr!|body:Block!|"; }
     return "";
 }
 
-func astKindCount() -> Int { return 90; }
+func astKindCount() -> Int { return 93; }
 
 func astKindAt(index: Int) -> String {
     if (index == 0) { return "Identifier"; }
@@ -187,5 +190,8 @@ func astKindAt(index: Int) -> String {
     if (index == 87) { return "TypeLiteral"; }
     if (index == 88) { return "ValueArgument"; }
     if (index == 89) { return "TemplateDecl"; }
+    if (index == 90) { return "ComptimeIf"; }
+    if (index == 91) { return "ComptimeMatch"; }
+    if (index == 92) { return "ComptimeFor"; }
     return "";
 }

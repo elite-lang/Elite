@@ -56,15 +56,35 @@ struct Predicate { let key: String; let matches: Bool; let error: String; }
     return key + ")";
 }
 
+@private func guardKey(t: AstTree, id: Int) -> String {
+    let node = astNode(t, id);
+    let result = node.kind + "(";
+    for (let i = 0; i < node.count; i++) {
+        let v = astAt(t, id, i);
+        if (v.child != 0) { result = result + guardKey(t, v.child); }
+        else { result = result + toString(len(v.text)) + ":" + v.text + ":" + toString(Int(v.number)); }
+        result = result + ",";
+    }
+    return result + ")";
+}
+
 @private func predicate(t: AstTree, id: Int, actual: String, enclosing: Predicates, lookup: Fn(Int, String, String, String)) -> Predicate {
     let node = astNode(t, id);
     let label = astGet(t, id, "name");
     let op = label.text;
+    // A relation can mention more than one variable. Check it after binding.
+    if (node.kind == "ValueArgument") { return Predicate(guardKey(t, id), true, ""); }
     if (view(op).find(".") >= 0) {
         return Predicate(argumentKey(t, id), actual != "" && lookup(id, "Predicate", op) == "true", "");
     }
     if (node.kind == "NamedType") {
         if (op == "Type") { return Predicate("", true, ""); }
+        let target = canonicalType(op);
+        if (scalarType(target)) { return Predicate(target, canonicalType(actual) == target, ""); }
+        if (actual != "") {
+            let exact = lookup(id, "Singleton", op);
+            if (exact != "") { return Predicate(op, exact == "true", ""); }
+        }
         // The default acceptType policy returns false for an unknown rule.
         return Predicate(op, satisfies(op, actual), "");
     }
@@ -101,6 +121,10 @@ struct Predicate { let key: String; let matches: Bool; let error: String; }
         if (actual != "" && ((op == "AllOf" && !matches) || (op == "AnyOf" && matches))) { break; }
         let value = astAt(t, id, i);
         let child = astGet(t, value.child, "name");
+        if (outer && child.text == "Any") {
+            let domain = astNode(t, value.child);
+            if (domain.kind == "NamedType") { continue; }
+        }
         let flatten = op == "AllOf" && child.text == "AllOf";
         let nested = makePredicates();
         if (flatten) { nested = keys; }
@@ -112,6 +136,7 @@ struct Predicate { let key: String; let matches: Bool; let error: String; }
         else if (op == "AnyOf") { matches = matches || part.matches; }
         else { matches = !part.matches; }
     }
+    if (outer && keys.size() == 0) { return Predicate("", true, ""); }
     let key = op + "(";
     for (let i = 0; i < keys.size(); i++) { key = key + keys.getOr(i, "") + ","; }
     return Predicate(key + ")", matches, "");

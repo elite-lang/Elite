@@ -361,3 +361,17 @@ ELITE_NODE(TemplateDecl, Decl,
     (name, Name, Identifier, One),
     (parameters, Parameters, Syntax, OneOrMore),
     (body, Body, Block, One))
+
+ELITE_NODE(ComptimeIf, Stmt,
+    (condition, Condition, Expr, One),
+    (thenBranch, ThenBranch, Block, One),
+    (elseBranch, ElseBranch, Block, Optional))
+
+ELITE_NODE(ComptimeMatch, Stmt,
+    (subject, Subject, Expr, One),
+    (arms, Arms, MatchStmtArm, OneOrMore))
+
+ELITE_NODE(ComptimeFor, Stmt,
+    (name, Name, Identifier, One),
+    (iterable, Iterable, Expr, One),
+    (body, Body, Block, One))

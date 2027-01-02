@@ -29,3 +29,28 @@ extern "C" void elite_report_jit_error(LLVMErrorRef error) {
     elite_write_error(message, 1);
     LLVMDisposeErrorMessage(message);
 }
+
+#include "../src/CodeGen/CrossTarget.h"
+#include <cstdio>
+
+extern "C" int32_t elite_configure_target() {
+    try {
+        EliteTarget::configure();
+        return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "%s\n", e.what());
+        return 1;
+    }
+}
+
+extern "C" int32_t elite_apply_target(LLVMModuleRef module) {
+    if (!EliteTarget::triple()) return 0;
+    try {
+        LLVMSetTarget(module, EliteTarget::triple());
+        LLVMSetDataLayout(module, EliteTarget::layout().c_str());
+        return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "%s\n", e.what());
+        return 1;
+    }
+}

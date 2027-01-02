@@ -1,3 +1,4 @@
+#include "Parser/BuildSettings.h"
 #include "CompileSession.h"
 #include "ImportPaths.h"
 #include "Translater/SourcePackages.h"
@@ -302,6 +303,11 @@ Snapshot CompileSession::snapshot(const fs::path& entryPath) const {
              << "entry " << snapshot.entry.generic_string() << '\n'
              << "level " << level << '\n';
 
+    for (auto key : Sdf::settingNames) {
+        auto value = Sdf::setting(key);
+        manifest << key << ' ' << value.size() << ':' << value << '\n';
+    }
+
     auto addFile = [&](const fs::path& file) {
         auto canonical = fs::canonical(file);
         if (!seen.insert(canonical).second) return false;
@@ -457,7 +463,10 @@ int CompileSession::build(const fs::path& entry, const fs::path& output, bool* c
         auto stamp = directory / ("output-" + outputKey);
         auto digest = directory / ("digest-" + outputKey);
         auto keyPath = directory / "fingerprint";
-        bool hit = irHit && fs::is_regular_file(object) && fs::is_regular_file(destination) &&
+        // A user-supplied linker can depend on a changing sysroot or runtime.
+        // Reuse the target object, but always relink foreign executables.
+        bool hit = (Sdf::setting("ELITE_TARGET_TRIPLE").empty() || destination.extension() == ".o" ||
+                    destination.extension() == ".obj") && irHit && fs::is_regular_file(object) && fs::is_regular_file(destination) &&
                    cacheKeyMatches(stamp, snap.fingerprint) && cacheKeyMatches(keyPath, snap.fingerprint) &&
                    cacheKeyMatches(digest, sha256File(destination));
         if (hit) {
