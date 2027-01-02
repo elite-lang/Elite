@@ -173,3 +173,14 @@ execute_process(COMMAND "${program}" RESULT_VARIABLE status)
 if(NOT status STREQUAL "42")
     message(FATAL_ERROR "Chunked source with ELP import returned ${status}")
 endif()
+
+# Exercise the same staged definitions through AOT, independent of JIT availability.
+foreach(example materialize fields multiply compose build_loop make_sum)
+    set(input "${CMAKE_CURRENT_LIST_DIR}/../examples/compiler/${example}.e")
+    execute_process(COMMAND "${ELITE}" --build "${input}" -o "${work}/${example}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${work}/${example}" RESULT_VARIABLE status)
+    if(NOT status EQUAL 42)
+        message(FATAL_ERROR "${example} returned ${status}")
+    endif()
+endforeach()

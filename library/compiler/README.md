@@ -52,7 +52,7 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 
 `irOf` 接受能唯一确定的具体运行时函数名，也可使用模块限定名。用 `call.node.sameBinding(irOf(increment))` 比较符号身份，名称只用于显示。用 `sameType` 比较类型。底层 `IRNode` 支持按结构顺序读取 `n[i]`，不沿符号引用递归。返回和调用可能附带其他信息，建议通过 `irReturnValue`、`irArgument` 读取。
 
-`irConstant` 从可折叠的标量表达式构造常量节点。`replaceIR` 按节点身份替换函数内的表达式，检查类型、值类别及完整函数的合法性。副本仅供编译期继续分析，生成机器码时仍使用原函数。节点只在本次编译上下文内有效，不支持检查正在构造的函数。
+`irConstant` 从可折叠的标量表达式构造常量节点。`replaceIR` 按节点身份替换函数内的表达式，检查类型、值类别及完整函数的合法性。副本可继续分析，也可通过 `functionOf(copy)` 生成可调用的新函数，原函数保持不变。见[示例](../../examples/compiler/materialize.e)。节点只在本次编译上下文内有效，不支持检查正在构造的函数。
 
 ### 用 Elite 折叠标量表达式
 
@@ -162,3 +162,21 @@ build/bin/elite --build examples/compiler/link.e -o elite-link
 导入名按点分隔，每一段都必须是 ASCII 标识符。搜索顺序为导入者所在目录、入口包父目录、项目根目录，最后在有标记的项目中尝试 `library`。标准库名称和显式 `library.*` 路径跳过最后一步。每个目录内优先选择 `.e` 文件，然后是包目录、`.elp` 归档。规范路径越界会立即报错。磁盘上没有匹配时，宿主检查内嵌标准库。
 
 [依赖状态表](project.e)在一次同步编译中有效。首次进入模块时标记为访问中，再次进入会报告循环。成功完成后，其余导入者复用该模块。语法分析、作用域内导入的发现、ELP 解码和模板实例化仍在宿主中执行。
+
+### 构造和组合函数
+
+`irNewFunction(Result)` 创建只在本次编译中有效的 `FunctionBuilder`。构造操作在编译时执行，参数和局部变量句柄属于创建它们的函数。表达式句柄描述一次求值，在两个位置使用同一个表达式可能求值两次。需要共享结果时先调用 `local`。
+
+| 操作 | 行为 |
+|---|---|
+| `parameter(T)`、`constant(x)` | 增加一个形参并返回读取表达式，或返回折叠后的常量 |
+| `local(init)`、`store(local, value)` | 声明已初始化的局部变量或写入同一构造器的局部变量 |
+| `unary(op, x)`、`binary(op, x, y)`、`convert(x, T)` | 取负、逻辑非、算术、整数比较或数值转换 |
+| `getField(x, name)`、`index(x, i)` | 读取可寻址操作数的字段或数组元素 |
+| `branch(cond)`、`loop(cond)`、`end()` | 打开条件块或前测循环，关闭最内层块 |
+| `call(f, args...)`、`inline(f, args...)` | 保留直接调用或复制具体函数体，为实参分配独立的局部绑定 |
+| `emit(expr)` | 执行表达式并丢弃结果 |
+| `ret(value)`、`ret()` | 关闭全部块后，添加有值或无值返回并验证定义 |
+| `build()` | 取得完整定义的 IRNode，传给 `irFunction` 检查或传给 `functionOf` 物化 |
+
+[组合](../../examples/compiler/compose.e)与[循环](../../examples/compiler/build_loop.e)展示调用顺序。内联使用独立的退出目标处理提前返回，递归调用保留原调用目标。内联要求具体函数体和完整实参，受生命周期管理的参数与返回值使用普通调用。显式函数物化会复制定义并把递归自调用重定向到新函数。带外部捕获的闭包可通过普通求值生成，不能仅凭函数体恢复捕获值。

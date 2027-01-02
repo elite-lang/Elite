@@ -112,6 +112,7 @@ struct Frame {
     // IR symbols are unique across lexical scopes. Release their values
     // after exit cleanups, including when a jump exits several blocks.
     std::vector<const VariableSymbol*> declarations;
+    const LabelSymbol* pendingBreak = nullptr;
     struct Scope {
         Frame& frame;
         size_t start = frame.declarations.size();
@@ -229,13 +230,14 @@ struct Frame {
             return text.substr(first, last - first);
         }
         if (auto x = dynamic_cast<const StringConstant*>(&e)) return x->value;
-        if (dynamic_cast<const ArrayExpr*>(&e) || dynamic_cast<const TupleExpr*>(&e) || dynamic_cast<const ConstructExpr*>(&e)) {
+        if (dynamic_cast<const ClosureExpr*>(&e) || dynamic_cast<const ArrayExpr*>(&e) || dynamic_cast<const TupleExpr*>(&e) || dynamic_cast<const ConstructExpr*>(&e)) {
             if (auto t = dynamic_cast<const StructType*>(&e.type);
                 t && t->context.definition(t->symbol).isUnion) fail("union construction requires runtime storage");
             auto& args = static_cast<const AggregateExpr&>(e).elements;
             tick(args.size());
             auto data = std::make_shared<CT::Aggregate>();
             data->runtimeType = &e.type;
+            data->closure = dynamic_cast<const ClosureExpr*>(&e);
             data->items.reserve(args.size());
             for (auto arg : args) data->items.push_back(eval(*arg));
             return data;
@@ -349,10 +351,27 @@ struct Frame {
             declare(x->variable, eval(x->initializer));
             return eval(x->body);
         }
-        if (auto x = dynamic_cast<const DirectCallExpr*>(&e)) {
-            auto& fn = resolve(x->function);
+        if (auto ref = dynamic_cast<const FunctionRefExpr*>(&e)) return &ref->function;
+        if (auto x = dynamic_cast<const CallExpr*>(&e)) {
+            const FunctionSymbol* target = nullptr;
+            Aggregate environment;
+            if (auto direct = dynamic_cast<const DirectCallExpr*>(x)) target = &direct->function;
+            if (auto indirect = dynamic_cast<const IndirectCallExpr*>(x)) {
+                auto value = eval(indirect->callee);
+                if (auto symbol = std::get_if<const FunctionSymbol*>(&value)) target = *symbol;
+                if (auto data = std::get_if<Aggregate>(&value); data && (*data)->closure) {
+                    environment = *data;
+                    target = &environment->closure->function;
+                }
+            }
+            if (!target) fail("unsupported compile-time call target");
+            auto& fn = resolve(*target);
             if (!fn.body) fail("external function " + fn.function.name);
             std::map<const VariableSymbol*, CT::Local> parameters;
+            if (fn.captures.size() != (environment ? environment->items.size() : 0))
+                fail("missing closure environment");
+            for (size_t i = 0; i < fn.captures.size(); ++i)
+                parameters.emplace(fn.captures[i], CT::Local(environment->items[i]));
             return CT::call(depth, fn.function.name, fn.parameters, x->arguments.size(),
                 e.type.kind != TypeKind::Void,
                 [&](size_t i) { return eval(*x->arguments[i]); },
@@ -393,13 +412,20 @@ struct Frame {
             if (x->elseBranch) return exec(*x->elseBranch);
         } else if (auto x = dynamic_cast<const JumpStmt*>(&s)) {
             cleanup(x->onExit);
-            return dynamic_cast<const BreakStmt*>(x) ? Flow::Break : Flow::Continue;
+            if (dynamic_cast<const BreakStmt*>(x)) {
+                pendingBreak = &x->target;
+                return Flow::Break;
+            }
+            return Flow::Continue;
         } else if (auto x = dynamic_cast<const WhileStmt*>(&s)) {
             Scope loopScope{*this};
             auto counted = dynamic_cast<const ForStmt*>(x);
             if (counted) exec(counted->init);
-            return executeLoop(x->test, [&] { return std::get<bool>(eval(x->condition)); },
+            auto flow = executeLoop(x->test, [&] { return std::get<bool>(eval(x->condition)); },
                                [&] { Scope iteration{*this}; return exec(x->body); }, [&] { if (counted) eval(counted->step); });
+            if (pendingBreak && pendingBreak != &x->label) return Flow::Break;
+            pendingBreak = nullptr;
+            return flow;
         } else if (!dynamic_cast<const CleanupStmt*>(&s)) fail("unsupported statement");
         return Flow::Next;
     }
@@ -411,10 +437,22 @@ const ValueExpr& constant(IRContext& ctx, Origin origin, const Type& type, const
         if (&(*leaf)->type != &type) fail("constant type mismatch");
         return **leaf;
     }
+    if (!value.index() && type.kind == TypeKind::Void) return ctx.create<VoidExpr>(origin, type);
+    if (auto fn = std::get_if<const FunctionSymbol*>(&value)) {
+        if (&type != &(*fn)->signature) fail("function signature mismatch");
+        return ctx.create<FunctionRefExpr>(origin, **fn);
+    }
     if (!value.index()) fail("uninitialized result");
     if (auto data = std::get_if<Aggregate>(&value)) {
         if ((*data)->runtimeType != &type) fail("metadata has no runtime layout");
         Values items;
+        if (auto closure = (*data)->closure) {
+            for (auto& child : (*data)->items) {
+                auto& target = closure->elements.at(items.size())->type;
+                items.push_back(&constant(ctx, origin, target, child, budget));
+            }
+            return ctx.create<ClosureExpr>(origin, type, closure->function, std::move(items));
+        }
         auto array = dynamic_cast<const ArrayType*>(&type);
         auto record = dynamic_cast<const StructType*>(&type);
         auto tuple = dynamic_cast<const TupleType*>(&type);

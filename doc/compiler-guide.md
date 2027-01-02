@@ -644,7 +644,7 @@ Import [compiler.ir](../library/compiler/README.md#compilerir) and use
 `irFunction(irOf(compute))` for a uniquely named concrete runtime function.
 The [example](../examples/compiler/typed.e) compares a direct call with its
 target by symbol identity and replaces one argument in a verified copy.
-The compiler still emits the original function. Handles belong to the current
+Pass the copy to [functionOf](../examples/compiler/materialize.e) to create a separate callable definition. The original stays unchanged. Handles belong to the current
 compilation and cannot inspect a definition that is still being built.
 
 ### Inspect code through Elite records

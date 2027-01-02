@@ -137,7 +137,7 @@ private:
     using SyntaxValue = CT::Syntax;
     SyntaxValue quote(AST::Syntax);
     SyntaxValue literal(AST::Expr);
-    SyntaxValue splice(AST::SpliceExpr);
+    std::optional<SyntaxValue> splice(AST::SpliceExpr, const IR::ValueExpr*&);
     std::optional<SyntaxValue> syntaxCall(AST::MacroCall);
     template<class F> decltype(auto) withInsertion(const SyntaxValue&, AST::Expr, F);
     const IR::ValueExpr& insert(const SyntaxValue&, AST::Expr);
@@ -173,6 +173,8 @@ private:
     Meta irProperty(CT::Node, const std::string&);
     Meta irMethod(CT::Node, const std::string&, AST::CallExpr);
     void chargeIR();
+    Meta buildOperation(CT::FunctionBuilder&, AST::CallExpr);
+    bool runtimeOnly(const IR::FunctionSymbol&) const;
     bool shadowsBuiltin(const std::string&) const;
     const Meta* constant(const std::string&) const;
     const IR::Type* namedType(const std::string&);

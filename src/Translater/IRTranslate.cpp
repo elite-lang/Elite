@@ -7,6 +7,7 @@
 #include "Namespace.h"
 #include "DefiniteAssignment.h"
 #include "IR/Traversal.h"
+#include "IR/CloneFunction.h"
 #include "IR/Reflection.h"
 #include "Comptime.h"
 #include "Ownership.h"
@@ -178,6 +179,7 @@ struct Translation::Run {
         std::map<std::vector<ScalarKey>, const I::FunctionSymbol*> variants;
     };
     std::map<const I::FunctionSymbol*, Demand> demands;
+    std::set<const I::FunctionSymbol*> runtimeOnly;
     std::set<const I::FunctionSymbol*> residualUses;
     std::map<const I::FunctionSymbol*, const I::FunctionDecl*> interpreted;
     std::set<const I::FunctionSymbol*> interpreterOnly;
@@ -392,7 +394,7 @@ bool Translation::metadata(A::TypeExpr annotation) const {
     if (annotation.is<A::ArrayType>()) return metadata(annotation.as<A::ArrayType>().element());
     if (!annotation.is<A::NamedType>()) return false;
     auto name = annotation.as<A::NamedType>().name();
-    return constraintType(annotation) || constraintType(annotation, true) || name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" || name == "IRNode" || name == "IRFrame" ||
+    return constraintType(annotation) || constraintType(annotation, true) || name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" || name == "IRNode" || name == "IRFrame" || name == "FunctionBuilder" ||
            run.metaRecords.contains(name);
 }
 
@@ -454,7 +456,7 @@ bool Translation::metaCall(A::Expr expr) const {
     if (callee.is<A::Identifier>()) {
         auto name = identifier(callee);
         if (lookup(name)) return false;
-        if ((name == "irOf" || name == "irConstant") && !shadowsBuiltin(name)) return true;
+        if ((name == "irNewFunction" || name == "irOf" || name == "functionOf" || name == "irConstant") && !shadowsBuiltin(name)) return true;
         return run.metaRecords.contains(name) || generator(name, {}, GeneratorKind::Metadata);
     }
     if (!callee.is<A::MemberExpr>()) return false;
@@ -482,7 +484,8 @@ bool Translation::matchesMeta(A::TypeExpr annotation, const Meta& value) {
         auto it = run.metaRecords.find(name);
         return it != run.metaRecords.end() && (*pack)->record == it->second.node();
     }
-    return (std::holds_alternative<CT::FrameRef>(value) && name == "IRFrame") ||
+    return (std::holds_alternative<CT::BuilderRef>(value) && name == "FunctionBuilder") ||
+           (std::holds_alternative<CT::FrameRef>(value) && name == "IRFrame") ||
            (std::holds_alternative<CT::Node>(value) && name == "IRNode") ||
            (std::holds_alternative<const I::Type*>(value) && name == "Type") ||
            (std::holds_alternative<SyntaxValue>(value) && name == "Syntax") ||
@@ -673,8 +676,10 @@ const I::ValueExpr& Translation::lambda(A::LambdaExpr expr, const I::Type* expec
     if (effect) code.push_back(&context.create<I::ExprStmt>(origin, result));
     code.push_back(&context.create<I::ReturnStmt>(origin, *symbol, effect ? nullptr : &result));
     const auto& block = context.create<I::BlockStmt>(origin, std::move(code));
-    run.generated.push_back(&context.create<I::FunctionDecl>(origin, *symbol, std::move(parameters), &block,
-                                                              false, std::move(body.captures)));
+    auto& decl = context.create<I::FunctionDecl>(origin, *symbol, std::move(parameters), &block,
+                                                 false, std::move(body.captures));
+    run.generated.push_back(&decl);
+    run.definitions.emplace(symbol, &decl);
     if (body.snapshots.empty()) return context.create<I::FunctionRefExpr>(origin, *symbol);
     if (signature->convention == I::Convention::CPointer)
         throw std::invalid_argument("C callbacks cannot capture local variables");
@@ -818,6 +823,19 @@ const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& 
 // A metadata frame translates only the selected branch. Scalar expressions
 // still go through the ordinary typed IR evaluator and share its step budget.
 struct Translation::MetaExecution {
+    static bool builderEffect(Translation& frame, A::Expr input) {
+        if (!input.is<A::CallExpr>()) return false;
+        auto callee = input.as<A::CallExpr>().callee();
+        if (!callee.is<A::MemberExpr>()) return false;
+        auto member = callee.as<A::MemberExpr>();
+        static const std::set<std::string> effects{"emit", "store", "branch", "loop", "end", "ret"};
+        if (!effects.contains(member.member().name()) || !member.object().is<A::Identifier>()) return false;
+        auto value = frame.constant(identifier(member.object()));
+        if (!value || !std::holds_alternative<CT::BuilderRef>(*value)) return false;
+        frame.evaluate(input);
+        return true;
+    }
+
     Translation& frame;
     A::FunctionDecl fn;
     const std::vector<Meta>& args;
@@ -1001,10 +1019,13 @@ struct Translation::MetaExecution {
             auto loop = stmt.as<A::ForEachStmt>();
             auto source = frame.evaluate(loop.iterable());
             auto items = source ? std::get_if<ConstraintList>(&*source) : nullptr;
-            if (!items) throw std::invalid_argument("Expected a compile-time Constraint[]");
-            for (const auto& item : *items) {
+            auto fields = source ? std::get_if<Fields>(&*source) : nullptr;
+            if (!items && !fields) throw std::invalid_argument("Expected a compile-time Constraint[] or Fields");
+            auto count = fields ? fields->size() : items->size();
+            for (size_t i = 0; i < count; ++i) {
                 Translation scope(run, &frame);
-                scope.symbols.emplace(loop.name().name(), CT::Local{item});
+                Meta item = fields ? Meta{fields->at(i)} : Meta{items->at(i)};
+                scope.symbols.emplace(loop.name().name(), CT::Local{std::move(item)});
                 MetaExecution child{scope, fn, args, result};
                 auto flow = child.branch(loop.body());
                 if (flow == Flow::Return) return flow;
@@ -1029,7 +1050,8 @@ struct Translation::MetaExecution {
         if (stmt.is<A::DoWhileStmt>()) return repeat(stmt.as<A::DoWhileStmt>(), Test::DoWhile);
         if (stmt.is<A::DoUntilStmt>()) return repeat(stmt.as<A::DoUntilStmt>(), Test::DoUntil);
         if (stmt.is<A::ExprStmt>()) {
-            update(stmt.as<A::ExprStmt>().expression());
+            auto input = stmt.as<A::ExprStmt>().expression();
+            if (!builderEffect(frame, input)) update(input);
             return Flow::Next;
         }
         if (stmt.is<A::ConstDecl>()) {
@@ -1259,18 +1281,26 @@ Translation::Meta Translation::traceGenerator(Run& owner, A::FunctionDecl fn, A:
     }
 }
 
-Translation::SyntaxValue Translation::splice(A::SpliceExpr node) {
+std::optional<Translation::SyntaxValue> Translation::splice(A::SpliceExpr node, const I::ValueExpr*& output) {
     auto expr = node.expression();
     // A generated local with the same name as a generator argument must
     // not shadow that argument inside an antiquotation.
     auto& scope = quoteScope ? *quoteScope : *this;
     if (auto value = scope.evaluate(expr)) {
         if (auto syntax = std::get_if<SyntaxValue>(&*value)) return *syntax;
-    } else if (expr.is<A::Identifier>()) {
-        if (auto arg = std::get_if<Argument>(scope.lookup(identifier(expr))))
-            return arg->caller.quote(arg->syntax);
+        if (auto fn = std::get_if<const I::FunctionSymbol*>(&*value))
+            output = &context.create<I::FunctionRefExpr>(source(node), **fn);
+        else output = scope.runtimeConstant(*value);
+        if (!output) throw std::invalid_argument("Splice result has no runtime layout");
+    } else {
+        if (expr.is<A::Identifier>())
+            if (auto arg = std::get_if<Argument>(scope.lookup(identifier(expr))))
+                return arg->caller.quote(arg->syntax);
+        auto& input = scope.expression(expr);
+        output = dynamic_cast<const I::FunctionRefExpr*>(&input);
+        if (!output) output = &scope.fold(input, true);
     }
-    throw std::invalid_argument("Expected Syntax in splice");
+    return {};
 }
 
 template<class F>
@@ -1369,8 +1399,179 @@ Translation::Fields Translation::appendField(Fields fields, A::CallExpr call) {
     return fields;
 }
 
+bool Translation::runtimeOnly(const I::FunctionSymbol& fn) const {
+    return run.runtimeOnly.contains(&fn) || std::ranges::any_of(visible.units, [&](auto& dep) {
+        return dep.second->runtimeOnly.contains(&fn);
+    });
+}
+
+Translation::Meta Translation::buildOperation(CT::FunctionBuilder& draft, A::CallExpr call) {
+    chargeIR();
+    auto member = call.callee().as<A::MemberExpr>();
+    auto op = member.member().name();
+    auto args = call.arguments();
+    auto at = source(call);
+    auto check = [&](size_t count) {
+        if (args.size() != count) throw std::invalid_argument("Wrong argument count for FunctionBuilder." + op);
+    };
+    auto operand = [&](size_t index) -> const I::ValueExpr& {
+        auto value = evaluate(args.at(index));
+        auto node = value ? std::get_if<CT::Node>(&*value) : nullptr;
+        auto item = node ? dynamic_cast<const I::ValueExpr*>(node->value) : nullptr;
+        if (!item) throw std::invalid_argument("Expected IR value in FunctionBuilder." + op);
+        return *item;
+    };
+    if (op == "build") {
+        check(0);
+        if (!draft.completed) throw std::invalid_argument("FunctionBuilder requires a return");
+        return CT::Node{draft.completed};
+    }
+    if (draft.completed) throw std::invalid_argument("FunctionBuilder already completed");
+    if (op == "parameter") {
+        check(1);
+        auto& type = reflectionTarget(args[0]);
+        auto& param = context.create<I::ParameterSymbol>(at, "arg" + std::to_string(draft.parameters.size()),
+                                                         type, false, draft.scope);
+        draft.parameters.push_back(&param);
+        return CT::Node{&builder.load(context.create<I::ParameterRefExpr>(at, param))};
+    }
+    if (op == "constant") {
+        check(1);
+        return CT::Node{&fold(expression(args[0]))};
+    }
+    if (op == "local") {
+        check(1);
+        auto& init = operand(0);
+        if (managed(init.type)) throw std::invalid_argument("Builder local requires explicit lifecycle support");
+        auto& tmp = context.create<I::LocalSymbol>(at, "$local" + std::to_string(draft.statements.size()),
+                                                  init.type, true, draft.scope);
+        draft.statements.push_back(&context.create<I::VariableDeclStmt>(at, tmp, &init));
+        return CT::Node{&builder.load(builder.local(tmp))};
+    }
+    if (op == "store") {
+        check(2);
+        auto load = dynamic_cast<const I::LoadExpr*>(&operand(0));
+        auto ref = load ? dynamic_cast<const I::LocalRefExpr*>(&load->place) : nullptr;
+        if (!ref || ref->variable.owner != draft.scope)
+            throw std::invalid_argument("Expected local in this FunctionBuilder");
+        auto& stmt = context.create<I::ExprStmt>(at, builder.assign(*ref, operand(1)));
+        draft.statements.push_back(&stmt);
+        return CT::Node{&stmt};
+    }
+    if (op == "loop" || op == "branch") {
+        check(1);
+        auto& condition = operand(0);
+        if (condition.type.kind != I::TypeKind::Bool) throw std::invalid_argument("Expected Bool condition");
+        auto label = op == "loop" ? &context.create<I::LabelSymbol>(at, "$loop", draft.scope) : nullptr;
+        draft.regions.push_back({&condition, label, std::exchange(draft.statements, {})});
+        return CT::Node{&condition};
+    }
+    if (op == "end") {
+        check(0);
+        if (draft.regions.empty()) throw std::invalid_argument("No open FunctionBuilder region");
+        auto region = std::move(draft.regions.back());
+        draft.regions.pop_back();
+        auto& block = context.create<I::BlockStmt>(at, std::move(draft.statements));
+        draft.statements = std::move(region.outer);
+        const I::Stmt* stmt;
+        if (region.loop) stmt = &context.create<I::WhileStmt>(at, *region.loop, *region.condition, block);
+        else stmt = &context.create<I::IfStmt>(at, *region.condition, block, nullptr);
+        draft.statements.push_back(stmt);
+        return CT::Node{stmt};
+    }
+    if (op == "convert") {
+        check(2);
+        auto& value = operand(0);
+        return CT::Node{&builder.numericCast(value, reflectionTarget(args[1]))};
+    }
+    if (op == "getField" || op == "index") {
+        check(2);
+        auto load = dynamic_cast<const I::LoadExpr*>(&operand(0));
+        if (!load) throw std::invalid_argument("Expected an addressable IR operand");
+        if (op == "index") return CT::Node{&builder.load(builder.index(load->place, operand(1)))};
+        auto key = dynamic_cast<const I::StringConstant*>(&fold(expression(args[1])));
+        if (!key) throw std::invalid_argument("Expected field name");
+        return CT::Node{&builder.load(builder.field(load->place, key->value))};
+    }
+    if (op == "unary") {
+        check(2);
+        auto token = dynamic_cast<const I::StringConstant*>(&fold(expression(args[0])));
+        auto& arg = operand(1);
+        if (token && token->value == "!" && arg.type.kind == I::TypeKind::Bool)
+            return CT::Node{&context.create<I::UnaryExpr>(at, arg.type, I::UnaryOp::Not, arg)};
+        if (token && token->value == "-" && (arg.type.kind == I::TypeKind::Integer || arg.type.kind == I::TypeKind::Float))
+            return CT::Node{&context.create<I::UnaryExpr>(at, arg.type, I::UnaryOp::Negate, arg)};
+        throw std::invalid_argument("Unsupported FunctionBuilder unary operation");
+    }
+    if (op == "binary") {
+        check(3);
+        auto token = dynamic_cast<const I::StringConstant*>(&fold(expression(args[0])));
+        if (!token) throw std::invalid_argument("Expected binary operation");
+        auto& lhs = operand(1);
+        auto& rhs = operand(2);
+        if (arithmetic.contains(token->value))
+            return CT::Node{&builder.binary(arithmetic.at(token->value), lhs, rhs)};
+        static const std::map<std::string, I::CompareOp> comparisons{
+            {"<", I::CompareOp::Less}, {">", I::CompareOp::Greater}, {"==", I::CompareOp::Equal},
+            {"<=", I::CompareOp::LessEqual}, {">=", I::CompareOp::GreaterEqual}, {"!=", I::CompareOp::NotEqual}};
+        if (!comparisons.contains(token->value) || &lhs.type != &rhs.type || lhs.type.kind != I::TypeKind::Integer)
+            throw std::invalid_argument("Unsupported FunctionBuilder comparison");
+        return CT::Node{&context.create<I::CompareExpr>(at, builder.types.primitive(I::TypeKind::Bool),
+                                                       comparisons.at(token->value), lhs, rhs)};
+    }
+    if (op == "call" || op == "inline") {
+        if (args.empty()) throw std::invalid_argument("Expected a function target");
+        auto target = irFunction(args[0]);
+        auto& fn = dynamic_cast<const I::FunctionDecl&>(*target.value);
+        I::Values inputs;
+        for (size_t i = 1; i < args.size(); ++i) inputs.push_back(&operand(i));
+        auto& invoke = builder.call(fn.function, inputs);
+        if (op == "call") return CT::Node{&invoke};
+        if (managed(fn.function.signature.result) ||
+            std::ranges::any_of(inputs, [&](auto v) { return managed(v->type); }))
+            throw std::invalid_argument("Managed arguments and results require a normal call");
+        draft.runtimeOnly |= runtimeOnly(fn.function);
+        I::walk(fn, [&](const auto&) { chargeIR(); });
+        return CT::Node{&I::inlineFunction(context, builder, fn, *draft.scope, inputs, at)};
+    }
+    if (op == "emit") {
+        check(1);
+        auto& stmt = context.create<I::ExprStmt>(at, operand(0));
+        draft.statements.push_back(&stmt);
+        return CT::Node{&stmt};
+    }
+    if (op == "ret") {
+        if (!draft.regions.empty()) throw std::invalid_argument("Unclosed FunctionBuilder region");
+        check(draft.result->kind == I::TypeKind::Void ? 0 : 1);
+        auto result = args.empty() ? nullptr : &operand(0);
+        I::Types types;
+        for (auto p : draft.parameters) types.push_back(&p->type);
+        auto cc = aggregate(draft.result) || std::ranges::any_of(types, aggregate)
+            ? I::Convention::Elite : I::Convention::C;
+        auto& sig = builder.types.function(std::move(types), *draft.result, cc);
+        auto& fn = context.create<I::FunctionSymbol>(at, draft.scope->name, sig, run.module, draft.scope);
+        draft.statements.push_back(&context.create<I::ReturnStmt>(at, fn, result));
+        auto& body = context.create<I::BlockStmt>(at, draft.statements);
+        auto& decl = context.create<I::FunctionDecl>(at, fn, draft.parameters, &body, false);
+        I::verify(decl);
+        if (draft.runtimeOnly) run.runtimeOnly.insert(&fn);
+        draft.completed = &decl;
+        return CT::Node{&decl};
+    }
+    throw std::invalid_argument("Unknown FunctionBuilder operation: " + op);
+}
+
 std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
     if (auto reflected = reflect(expr)) return reflected;
+    if (expr.is<A::CallExpr>() && expr.as<A::CallExpr>().callee().is<A::MemberExpr>()) {
+        auto call = expr.as<A::CallExpr>();
+        auto member = call.callee().as<A::MemberExpr>();
+        auto base = member.object();
+        auto binding = base.is<A::Identifier>() ? constant(identifier(base)) : nullptr;
+        if (auto handle = binding ? std::get_if<CT::BuilderRef>(binding) : nullptr) {
+            return buildOperation(**handle, call);
+        }
+    }
     if (expr.is<A::Identifier>()) {
         auto name = identifier(expr);
         if (auto value = constant(name)) {
@@ -1396,10 +1597,35 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
             if (lookup(name)) return {};
             if (auto record = run.metaRecords.find(name); record != run.metaRecords.end())
                 return constructMeta(record->second, call);
-            if ((name == "irOf" || name == "irConstant") && !shadowsBuiltin(name)) {
+            if ((name == "irNewFunction" || name == "irOf" || name == "functionOf" || name == "irConstant") && !shadowsBuiltin(name)) {
                 auto args = call.arguments();
                 if (args.size() != 1) throw std::invalid_argument(name + " expects one argument");
+                if (name == "irNewFunction") {
+                    auto draft = std::make_shared<CT::FunctionBuilder>();
+                    draft->scope = &context.create<I::LambdaScope>(source(call),
+                        "$draft" + std::to_string(run.serial++), run.module);
+                    draft->result = &reflectionTarget(args.front());
+                    return draft;
+                }
                 if (name == "irOf") return irFunction(args.front());
+                if (name == "functionOf") {
+                    auto value = evaluate(args.front());
+                    auto info = value ? std::get_if<Pack>(&*value) : nullptr;
+                    auto node = value ? std::get_if<CT::Node>(&*value) : nullptr;
+                    if (info && (*info)->fields.contains("node"))
+                        node = std::get_if<CT::Node>(&(*info)->items.at((*info)->fields.at("node")));
+                    auto fn = node ? dynamic_cast<const I::FunctionDecl*>(node->value) : nullptr;
+                    if (!fn) throw std::invalid_argument("functionOf expects a function node");
+                    auto& symbol = context.create<I::FunctionSymbol>(source(call),
+                        "$generated" + std::to_string(run.serial++), fn->function.signature, run.module);
+                    I::walk(*fn, [&](const auto&) { chargeIR(); });
+                    auto& decl = I::cloneFunction(context, *fn, symbol);
+                    if (!run.ownershipProvider.empty()) checkOwnership(*decl.body);
+                    run.generated.push_back(&decl);
+                    run.definitions.emplace(&symbol, &decl);
+                    if (runtimeOnly(fn->function)) run.runtimeOnly.insert(&symbol);
+                    return &symbol;
+                }
                 auto& result = fold(expression(args.front()));
                 if (!dynamic_cast<const I::ConstantExpr*>(&result))
                     throw std::invalid_argument("irConstant expects a scalar constant");
@@ -1505,6 +1731,11 @@ void Translation::chargeIR() {
 }
 
 CT::Node Translation::irFunction(A::Expr target) {
+    if (target.is<A::Identifier>()) {
+        if (auto value = constant(identifier(target)))
+            if (auto fn = std::get_if<const I::FunctionSymbol*>(&*value))
+                return CT::Node{&resolveBody(**fn, false)};
+    }
     if (!target.is<A::Identifier>() && !target.is<A::MemberExpr>())
         throw std::invalid_argument("irOf expects a named function");
     auto choices = lookupCallee(target);
@@ -1544,6 +1775,11 @@ const I::ValueExpr& Translation::fold(const I::ValueExpr& expr, bool staged) {
 }
 
 const I::FunctionDecl& Translation::resolveBody(const I::FunctionSymbol& fn, bool interpretingCall) {
+    auto checkStage = [&](const Run& unit) {
+        if (interpretingCall && unit.runtimeOnly.contains(&fn))
+            throw std::invalid_argument("Cannot execute @runtime function at compile time: " + fn.name);
+    };
+    checkStage(run);
     if (auto it = run.definitions.find(&fn); it != run.definitions.end()) {
         if (!it->second) throw std::invalid_argument("Cyclic compile-time dependency: " + fn.name);
         return *it->second;
@@ -1561,6 +1797,7 @@ const I::FunctionDecl& Translation::resolveBody(const I::FunctionSymbol& fn, boo
         return nullptr;
     };
     if (auto found = findOwner(findOwner, visible)) owner = found;
+    checkStage(*owner);
     if (auto found = owner->definitions.find(&fn); found != owner->definitions.end()) {
         if (!found->second) throw std::invalid_argument("Cyclic compile-time dependency: " + fn.name);
         return *found->second;
@@ -1965,7 +2202,7 @@ void Translation::declareType(A::Decl decl) {
     auto name = decl.is<A::EnumDecl>() ? decl.as<A::EnumDecl>().name().name()
                                        : recordName(decl).name();
     if (I::builtinType(builder.types, name) || name == "Type" || name == "Syntax" ||
-        name == "Fn" || name == "CFn" || name == "IRNode" || name == "IRFrame" || run.namedTypes.contains(name))
+        name == "Fn" || name == "CFn" || name == "IRNode" || name == "IRFrame" || name == "FunctionBuilder" || run.namedTypes.contains(name))
         throw std::invalid_argument("Duplicate type: " + name);
     const auto& symbol = context.create<I::TypeSymbol>(source(decl), name, run.module, run.namespaces.scopes.at(decl.node()));
     if (decl.is<A::EnumDecl>()) {
@@ -2126,7 +2363,7 @@ void Translation::prescan(A::Decl decl) {
         auto tag = item.name();
         if (!seen.insert(tag).second)
             throw std::invalid_argument("Duplicate annotation: @" + tag);
-        if (tag == "c" || tag == "$variadic" || tag == "public" || tag == "private" || tag == "comptime") continue;
+        if (tag == "c" || tag == "$variadic" || tag == "public" || tag == "private" || tag == "runtime" || tag == "comptime") continue;
         if (run.lifecycle.declared(tag)) hooks.push_back(tag);
         else if (!run.annotations.contains(tag))
             throw std::invalid_argument("Unsupported modifiers: @" + tag);
@@ -2145,6 +2382,8 @@ void Translation::prescan(A::Decl decl) {
     candidate.module = run.module;
     auto& metadata = candidate.parameters;
     candidate.comptime = seen.contains("comptime");
+    if (candidate.comptime && seen.contains("runtime"))
+        throw std::invalid_argument("Conflicting stages @runtime and @comptime: " + name);
     const bool isPublic = hooks.empty() && !seen.contains("private");
     // The signature determines the ABI. Policy imports only rank conversions
     // and constraints. One direct Type slot can use the erased runtime ABI.
@@ -2178,7 +2417,7 @@ void Translation::prescan(A::Decl decl) {
     if (specializeTypes && declareGeneric(candidate, fn)) {
         std::vector<TypeSystem::Requirements> signature;
         for (const auto& variable : candidate.variables) signature.push_back(signatureRequirements(variable.second));
-        if (!fn.body() || name == "main" || !hooks.empty() || seen.size() > seen.count("public") + seen.count("private"))
+        if (!fn.body() || name == "main" || !hooks.empty() || seen.size() > seen.count("public") + seen.count("private") + seen.count("runtime"))
             throw std::invalid_argument("Invalid generic function: " + name);
         auto duplicate = [&](const Callable& other) {
             if (&other == &candidate || !other.generic || other.parameters.size() != candidate.parameters.size() ||
@@ -2266,6 +2505,7 @@ void Translation::prescan(A::Decl decl) {
         throw std::invalid_argument("Conflicting overload symbol: " + linkName);
     candidate.function = &context.create<I::FunctionSymbol>(source(fn), linkName, sig, run.module,
                                                            nullptr, run.namespaces.scopes.at(fn.node()));
+    if (seen.contains("runtime")) run.runtimeOnly.insert(candidate.function);
     for (const auto& modifier : hooks) {
         auto record = sig.parameters.size() == 1 ? dynamic_cast<const I::StructType*>(sig.parameters[0]) : nullptr;
         if (!record || record->symbol.owner != run.module || !fn.body() ||
@@ -2311,6 +2551,8 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
     auto name = fn.name().name() + "$generic" + std::to_string(unit.serial++);
     const auto& symbol = context.create<I::FunctionSymbol>(source(fn), name, signature, unit.module,
                                                             nullptr, unit.namespaces.scopes.at(fn.node()));
+    if (std::ranges::any_of(fn.modifiers(), [](auto m) { return m.name() == "runtime"; }))
+        unit.runtimeOnly.insert(&symbol);
     functions.emplace(std::move(key), &symbol); // Recursive calls reuse this declaration.
     body.localOwner = body.function = &symbol;
     I::Parameters params;
@@ -2871,7 +3113,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
             located(d, [&] {
                 auto tag = rule.name().name();
                 auto event = rule.event().name();
-                if (tag == "c" || tag == "$variadic" || tag == "public" || tag == "private" || tag == "comptime")
+                if (tag == "c" || tag == "$variadic" || tag == "public" || tag == "private" || tag == "runtime" || tag == "comptime")
                     throw std::invalid_argument("Reserved modifier: @" + tag);
                 if (event != "onEnter" && event != "onExit")
                     throw std::invalid_argument("Unknown function event: " + event);
@@ -3100,7 +3342,7 @@ void Translation::Run::publish(const std::string& name, const I::Module& result,
     // Factory-local nominal records need their declaration/argument key.
     // Until the image carries that key, replay the producer as one unit so
     // imported signatures and new applications resolve to the same record.
-    if (!families.empty() || !instances.records.empty() || !interpreterOnly.empty() || !annotations.empty())
+    if (!runtimeOnly.empty() || !families.empty() || !instances.records.empty() || !interpreterOnly.empty() || !annotations.empty())
         return syntaxOnly();
     // Already materialized specializations may share generated declarations.
     // Preserve their generating unit when that relationship is not portable.
@@ -3965,6 +4207,21 @@ const I::ValueExpr& Translation::genericCall(const I::FunctionSymbol& fn, const 
 
 const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     auto callee = syntax.callee();
+    if (callee.is<A::MemberExpr>()) {
+        auto member = callee.as<A::MemberExpr>();
+        if (member.member().name() == "get" && member.object().is<A::Identifier>()) {
+            auto value = constant(identifier(member.object()));
+            if (auto field = value ? std::get_if<Field>(value) : nullptr) {
+                auto args = syntax.arguments();
+                if (args.size() != 1 || !field->record)
+                    throw std::invalid_argument("Field.get expects a reflected field and one record");
+                auto& base = projectionBase(args.front());
+                if (&base.type != field->record)
+                    throw std::invalid_argument("Field.get receiver does not match reflected record");
+                return builder.load(builder.field(base, field->name));
+            }
+        }
+    }
     std::string family;
     if (callee.is<A::CallExpr>()) {
         auto inner = callee.as<A::CallExpr>();
@@ -4305,6 +4562,7 @@ const I::FunctionSymbol& Translation::specialize(const I::FunctionSymbol& origin
             const auto& sig = builder.types.function(std::move(residual), original.signature.result);
             auto name = original.name + "$specialized" + std::to_string(owner->serial++);
             it->second = &context.create<I::FunctionSymbol>(source(fn), name, sig, owner->module);
+            if (owner->runtimeOnly.contains(&original)) owner->runtimeOnly.insert(it->second);
             if (auto decl = compiler.define(fn, *it->second, known))
                 owner->generated.push_back(decl);
         }
@@ -5162,7 +5420,9 @@ IRTranslate::IRTranslate() {
         return t.expand(e.as<A::MacroCall>());
     });
     onExpr(A::SpliceExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
-        return t.insert(t.splice(e.as<A::SpliceExpr>()), e);
+        const I::ValueExpr* value = nullptr;
+        auto syntax = t.splice(e.as<A::SpliceExpr>(), value);
+        return syntax ? t.insert(*syntax, e) : *value;
     });
     onExpr(A::CallExpr::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         return t.call(e.as<A::CallExpr>());
@@ -5238,8 +5498,11 @@ IRTranslate::IRTranslate() {
     });
     onStmt(A::ExprStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto input = s.as<A::ExprStmt>().expression();
+        if (Translation::MetaExecution::builderEffect(t, input))
+            return t.context.create<I::BlockStmt>(source(s), I::Statements{});
         std::optional<Translation::SyntaxValue> syntax;
-        if (input.is<A::SpliceExpr>()) syntax = t.splice(input.as<A::SpliceExpr>());
+        const I::ValueExpr* value = nullptr;
+        if (input.is<A::SpliceExpr>()) syntax = t.splice(input.as<A::SpliceExpr>(), value);
         if (input.is<A::MacroCall>()) syntax = t.syntaxCall(input.as<A::MacroCall>());
         if (syntax && syntax->fragment.is<A::Block>()) {
             auto& env = *syntax->environment;
@@ -5252,7 +5515,7 @@ IRTranslate::IRTranslate() {
                 return frame.block(syntax->fragment.as<A::Block>().statements());
             });
         }
-        const auto& expr = syntax ? t.insert(*syntax, input) : t.expression(input);
+        const auto& expr = syntax ? t.insert(*syntax, input) : value ? *value : t.expression(input);
         if (t.managed(expr.type, Translation::Event::Exit) && !dynamic_cast<const I::LoadExpr*>(&expr)) {
             const auto& tmp = t.context.create<I::LocalSymbol>(source(s), "discard", expr.type, false, t.localOwner);
             const auto& decl = t.context.create<I::VariableDeclStmt>(source(s), tmp, &expr);
@@ -5504,6 +5767,22 @@ IRTranslate::IRTranslate() {
     registerLoop.operator()<A::WhileStmt>(Test::While);
     registerLoop.operator()<A::DoWhileStmt>(Test::DoWhile);
     registerLoop.operator()<A::DoUntilStmt>(Test::DoUntil);
+    onStmt(A::ForEachStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
+        auto loop = s.as<A::ForEachStmt>();
+        auto value = t.evaluate(loop.iterable());
+        auto fields = value ? std::get_if<Translation::Fields>(&*value) : nullptr;
+        if (!fields) throw std::invalid_argument("Expected compile-time Fields");
+        I::Statements statements;
+        for (size_t i = 0; i < fields->size(); ++i) {
+            t.chargeIR();
+            Translation iteration(t.run, &t);
+            // An expanded body must never jump to an enclosing runtime loop.
+            iteration.loop = nullptr;
+            iteration.symbols.emplace(loop.name().name(), CT::Local{fields->at(i)});
+            statements.push_back(&iteration.branch(loop.body()));
+        }
+        return t.context.create<I::BlockStmt>(source(s), std::move(statements));
+    });
     onStmt(A::ForStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto loop = s.as<A::ForStmt>();
         Translation scope(t.run, &t);
