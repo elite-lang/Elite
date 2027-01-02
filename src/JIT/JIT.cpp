@@ -65,11 +65,12 @@ struct Engine::Impl {
     }
 
     explicit Impl(const IR::Module& source, std::span<const IR::Module* const> dependencies,
-                  std::string_view library) {
+                  std::string_view library, int level) {
         check(LLVMOrcCreateLLJIT(&jit.ref, nullptr));
         auto ctx = std::make_unique<llvm::LLVMContext>();
         llvm::DataLayout layout(LLVMOrcLLJITGetDataLayoutStr(jit.ref));
         auto module = CodeGen::lower(source, *ctx, layout, dependencies);
+        CodeGen::optimize(*module, level);
         if (!library.empty()) {
             LLVMOrcDefinitionGeneratorRef generator = nullptr;
             check(LLVMOrcCreateDynamicLibrarySearchGeneratorForPath(&generator, std::string(library).c_str(),
@@ -116,6 +117,8 @@ struct Engine::Impl {
             if (auto* decl = module->getFunction(name); decl && decl->isDeclaration())
                 symbols.emplace_back(name, reinterpret_cast<uintptr_t>(fn));
         };
+        runtime("elite_bootstrap_concat", &elite_bootstrap_concat);
+        runtime("elite_bootstrap_slice", &elite_bootstrap_slice);
         runtime("elite_string_export", &elite_string_export);
         runtime("elite_string_free", &elite_string_free);
         runtime("elite_string_retain", &elite_string_retain);
@@ -123,8 +126,40 @@ struct Engine::Impl {
         runtime("elite_string_slice", &elite_string_slice);
         runtime("elite_string_concat", &elite_string_concat);
         runtime("elite_format_int", &elite_format_int);
+        runtime("elite_thread_start", &elite_thread_start);
+        runtime("elite_thread_join", &elite_thread_join);
+        runtime("elite_thread_sleep", &elite_thread_sleep);
+        runtime("elite_sync_fail", &elite_sync_fail);
+        runtime("elite_sync_held", &elite_sync_held);
+        runtime("elite_mutex_create", &elite_mutex_create);
+        runtime("elite_mutex_retain", &elite_mutex_retain);
+        runtime("elite_mutex_release", &elite_mutex_release);
+        runtime("elite_mutex_lock", &elite_mutex_lock);
+        runtime("elite_mutex_trylock", &elite_mutex_trylock);
+        runtime("elite_mutex_unlock", &elite_mutex_unlock);
+        runtime("elite_mutex_get", &elite_mutex_get);
+        runtime("elite_mutex_set", &elite_mutex_set);
+        runtime("elite_atomic_create", &elite_atomic_create);
+        runtime("elite_atomic_retain", &elite_atomic_retain);
+        runtime("elite_atomic_release", &elite_atomic_release);
+        runtime("elite_atomic_load", &elite_atomic_load);
+        runtime("elite_atomic_store", &elite_atomic_store);
+        runtime("elite_atomic_fetch_add", &elite_atomic_fetch_add);
+        runtime("elite_cond_create", &elite_cond_create);
+        runtime("elite_cond_retain", &elite_cond_retain);
+        runtime("elite_cond_release", &elite_cond_release);
+        runtime("elite_cond_wait", &elite_cond_wait);
+        runtime("elite_cond_notify", &elite_cond_notify);
+        runtime("elite_cond_notify_all", &elite_cond_notify_all);
+        runtime("elite_channel_create", &elite_channel_create);
+        runtime("elite_channel_retain", &elite_channel_retain);
+        runtime("elite_channel_release", &elite_channel_release);
+        runtime("elite_channel_send", &elite_channel_send);
+        runtime("elite_channel_recv", &elite_channel_recv);
+        runtime("elite_channel_close", &elite_channel_close);
         runtime("elite_arena_epoch", &elite_arena_epoch);
         runtime("elite_compile_project", &elite_compile_project);
+        runtime("elite_build_executable_opt", &elite_build_executable_opt);
         runtime("elite_build_executable", &elite_build_executable);
         runtime("elite_arg_count", &elite_arg_count);
         runtime("elite_arg", &elite_arg);
@@ -142,6 +177,41 @@ struct Engine::Impl {
         runtime("elite_fs_entry", &elite_fs_entry);
         runtime("elite_fs_release", &elite_fs_release);
         runtime("elite_fs_change", &elite_fs_change);
+        runtime("elite_errno", &elite_errno);
+        runtime("elite_io_einval", &elite_io_einval);
+        runtime("elite_io_eio", &elite_io_eio);
+        runtime("elite_io_enomem", &elite_io_enomem);
+        runtime("elite_io_open", &elite_io_open);
+        runtime("elite_io_close", &elite_io_close);
+        runtime("elite_io_read", &elite_io_read);
+        runtime("elite_io_write", &elite_io_write);
+        runtime("elite_io_tell", &elite_io_tell);
+        runtime("elite_io_seek", &elite_io_seek);
+        runtime("elite_io_flush", &elite_io_flush);
+        runtime("elite_fs_walk", &elite_fs_walk);
+        runtime("elite_fs_temp_dir", &elite_fs_temp_dir);
+        runtime("elite_fs_temp_create", &elite_fs_temp_create);
+        runtime("elite_fs_mtime", &elite_fs_mtime);
+        runtime("elite_get_env", &elite_get_env);
+        runtime("elite_command_create", &elite_command_create);
+        runtime("elite_command_arg", &elite_command_arg);
+        runtime("elite_command_cwd", &elite_command_cwd);
+        runtime("elite_command_env", &elite_command_env);
+        runtime("elite_command_unset_env", &elite_command_unset_env);
+        runtime("elite_command_input", &elite_command_input);
+        runtime("elite_command_run", &elite_command_run);
+        runtime("elite_command_capture", &elite_command_capture);
+        runtime("elite_command_stdout", &elite_command_stdout);
+        runtime("elite_command_stdout_size", &elite_command_stdout_size);
+        runtime("elite_command_stderr", &elite_command_stderr);
+        runtime("elite_command_stderr_size", &elite_command_stderr_size);
+        runtime("elite_command_release", &elite_command_release);
+        runtime("elite_parse_float", &elite_parse_float);
+        runtime("elite_float_class", &elite_float_class);
+        runtime("elite_format_float", &elite_format_float);
+        runtime("elite_unix_seconds", &elite_unix_seconds);
+        runtime("elite_unix_millis", &elite_unix_millis);
+        runtime("elite_monotonic_millis", &elite_monotonic_millis);
         if (lifecycleJit) {
             auto& jd = lifecycleJit->getMainJITDylib();
             llvm::orc::SymbolMap defs;
@@ -193,8 +263,8 @@ Engine::Engine(std::string_view assembly) {
 }
 
 Engine::Engine(const IR::Module& source, std::span<const IR::Module* const> dependencies,
-               std::string_view library)
-    : impl(std::make_unique<Impl>(source, dependencies, library)) {}
+               std::string_view library, int level)
+    : impl(std::make_unique<Impl>(source, dependencies, library, level)) {}
 
 Engine::~Engine() = default;
 

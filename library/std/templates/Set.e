@@ -28,4 +28,28 @@ template Set(K: Type) {
         let i = __lower(s, key);
         return __found(s, i, key) && removeAt(s.entries, i);
     }
+
+    func unionWith(a: Self, b: Self) -> Self {
+        let out = clone(a);
+        for (let i = 0; i < size(b); i++) { add(out, b.entries.handle.items.state.slots[i]); }
+        return out;
+    }
+
+    func intersectWith(a: Self, b: Self) -> Self {
+        let out = makeSelf();
+        for (let i = 0; i < size(a); i++) {
+            let key = a.entries.handle.items.state.slots[i];
+            if (contains(b, key)) { add(out, key); }
+        }
+        return out;
+    }
+
+    func differenceWith(a: Self, b: Self) -> Self {
+        let out = makeSelf();
+        for (let i = 0; i < size(a); i++) {
+            let key = a.entries.handle.items.state.slots[i];
+            if (!contains(b, key)) { add(out, key); }
+        }
+        return out;
+    }
 }

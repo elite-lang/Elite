@@ -2,6 +2,7 @@
 #include "Elite/Translater/PassManager.h"
 #include "AST/EliteNodes.h"
 #include "TypeSystem/Requirement.h"
+#include "TypeSystem/Instantiation.h"
 #include "IR/IRBuilder.h"
 #include "Lifecycle.h"
 #include "ComptimeValue.h"
@@ -16,6 +17,7 @@
 namespace Elite {
 namespace Translater {
 
+struct TemplateEvaluation;
 class Translation;
 
 // A pass holds reusable rules only. Symbols and macro definitions belong to one run.
@@ -39,15 +41,22 @@ public:
         // its free names into an independent module.
         using Providers = std::map<std::string, std::set<std::string>>;
         std::function<AST::NodeRef(const std::string&, AST::NodeRef, const Providers&,
-                                   const Providers&)> expand;
+                                   const Providers&, const TemplateEvaluation&)> expand;
         VisitUnit visit;
         std::function<std::string_view(const std::string&)> loadIR;
+        std::function<bool(const std::string&)> archived;
         std::function<bool(const std::string&)> publishing;
         std::function<void(const std::string&, std::string, const std::vector<AST::Decl>&)> publish;
     };
+    struct SemanticRules {
+        bool ownership = false;
+        std::set<std::string> generators;
+        std::set<std::pair<bool, std::string>> checks; // rewrite, function
+    };
+    using SemanticProviders = std::map<std::string, SemanticRules>;
     Modules translateUnits(IR::IRContext&, const Units&, const Loader&, const Resolver&,
                            bool allowScript = false,
-                           const std::set<std::string>& ownershipProviders = {},
+                           const SemanticProviders& providers = {},
                            const UnitIO* io = nullptr) const;
     Modules translatePackage(IR::IRContext&, const std::string& entry, const Loader&) const;
 
@@ -85,7 +94,8 @@ public:
 
 private:
     friend class IRTranslate;
-    friend AST::Program expandEmbedded(const AST::Registry&, AST::Program, AST::Program);
+    friend AST::Syntax invokeEmbedded(const AST::Registry&, AST::Program, const std::string&,
+                                      const std::vector<AST::Syntax>&);
     bool embeddedSyntax() const;
     struct Run;
     Run& run;
@@ -195,6 +205,8 @@ private:
     std::span<const AST::Stmt> currentStatements;
     struct LocalHints { const IR::Type* target = nullptr; IR::Types inputs; };
     LocalHints localHints(AST::VarDecl, size_t arity);
+    const IR::Module& checkSemantics(const IR::Module&);
+    const IR::ValueExpr& contextualExpression(AST::Expr, const IR::Type&);
     const IR::ValueExpr& checkedExpression(AST::Expr, const IR::Type&);
     struct MetaExecution;
     Meta invoke(const std::string&, std::vector<Meta>);
@@ -261,8 +273,8 @@ private:
     static Callable runtimePattern(const Callable&);
     Run* recordFamily(const std::string& name, const std::string& package = {}) const;
     Run* recordFamily(AST::Expr callee, std::string& name) const;
-    using ScalarKey = std::variant<int64_t, uint64_t, bool, std::string>;
-    using InstanceKey = std::pair<AST::NodeRef, std::vector<ScalarKey>>;
+    using InstanceKey = TypeSystem::InstanceKey;
+    using ScalarKey = InstanceKey::Scalar;
     const Callable& materializeRecord(InstanceKey,
         const std::string&, AST::Block, AST::Syntax, const IR::Types&, const IR::Types*, Callable*);
     const Callable& instantiateRecord(Run&, const std::string&, const IR::Types&, AST::Syntax, Callable* = nullptr);
@@ -280,6 +292,8 @@ private:
     bool hasTypePredicate(const std::string&, const std::string&) const;
     TypeSystem::Requirement reflectedRequirement(const std::string&, const std::string&, const std::vector<AST::TypeExpr>&);
     bool satisfies(const IR::Type&, const TypeSystem::Requirement&);
+    Run* recordOwner(const IR::StructType&) const;
+    const IR::FunctionSymbol* exactMethod(const IR::StructType&, const std::string&) const;
     TypeSystem::Requirement requirement(AST::TypeExpr);
     TypeSystem::Requirements requirements(const std::vector<AST::TypeExpr>&);
     const IR::ValueExpr& operatorPolicy(const std::string&, const std::string&, IR::TypeKind);

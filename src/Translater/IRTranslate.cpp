@@ -4,11 +4,15 @@
 #include "Elite/IR/Binary.h"
 #include "SyntaxEditor.h"
 #include "Translater/EmbeddedSyntax.h"
+#include "TemplateEvaluation.h"
+#include "TemplateInference.h"
 #include "Namespace.h"
 #include "DefiniteAssignment.h"
 #include "IR/Traversal.h"
 #include "IR/Reflection.h"
 #include "Comptime.h"
+#include "SemanticContext.h"
+#include "IR/Schema.h"
 #include "Ownership.h"
 #include "Overload.h"
 #include <set>
@@ -18,12 +22,17 @@
 #include <charconv>
 #include <cmath>
 #include <algorithm>
+#include <string_view>
 
 namespace Elite {
 namespace Translater {
 
 namespace A = AST;
 namespace I = IR;
+
+// Exact-class dispatch entries live on the defining unit. Comptime helpers
+// such as inference.hasMethod share the IR context but not that unit's tables.
+std::map<const I::IRContext*, std::map<std::pair<const I::ModuleSymbol*, std::string>, const I::FunctionSymbol*>> exactDispatch;
 
 
 // A syntax value can outlive the generator call. Share its history across
@@ -115,22 +124,17 @@ struct Translation::Run {
     // Generated declarations are rebased to a single request range by SyntaxEditor.
     std::map<size_t, std::shared_ptr<const Generation>> expansionSites;
     std::map<std::string, Meta> globals;
+    // The expansion frame and the defining unit share IRContext-owned values.
+    // A nested template can read earlier bindings before lowering starts.
+    std::shared_ptr<I::Values> templateValues;
     Imports fileImports;
     std::function<void(Imports&, const std::string&)> addImport;
     std::map<std::string, A::StructDecl> metaRecords;
     std::map<std::string, A::GenericStructDecl> families;
     // A context belongs to exactly one defining unit. The declaration, not
     // its spelling, distinguishes otherwise identical nominal families.
-    struct InstantiationContext {
-        std::map<InstanceKey, const Callable*> records;
-        std::map<InstanceKey, Callable*> building;
-        std::map<InstanceKey, const I::FunctionSymbol*> functions;
-        static InstanceKey key(A::NodeRef declaration, const I::Types& bindings) {
-            InstanceKey result{declaration, {}};
-            for (auto type : bindings) result.second.emplace_back(type->id);
-            return result;
-        }
-    } instances;
+    TypeSystem::InstanceCache<const Callable*> records;
+    TypeSystem::InstanceCache<const I::FunctionSymbol*> functionInstances;
     // Shape identity is local to the module that evaluates recordOf.
     using ShapeKey = std::vector<std::pair<std::string, uint64_t>>;
     std::map<ShapeKey, const I::StructType*> shapes;
@@ -163,6 +167,7 @@ struct Translation::Run {
         auto key = [](const I::ConstantExpr& c) -> ScalarKey {
             if (auto e = dynamic_cast<const I::EnumConstant*>(&c)) return uint64_t(e->tag);
             if (auto i = dynamic_cast<const I::IntegerConstant*>(&c)) return i->value;
+            if (auto u = dynamic_cast<const I::UnsignedConstant*>(&c)) return std::bit_cast<int64_t>(u->value);
             if (auto f = dynamic_cast<const I::FloatConstant*>(&c)) return std::bit_cast<uint64_t>(f->value);
             if (auto b = dynamic_cast<const I::BoolConstant*>(&c)) return b->value;
             if (auto s = dynamic_cast<const I::StringConstant*>(&c)) return s->value;
@@ -186,6 +191,23 @@ struct Translation::Run {
     Ownership ownership;
     std::map<std::tuple<uint64_t, uint64_t, uint64_t>, int> conversionCosts;
     std::string ownershipProvider;
+    // File imports only. A provider package can span several source units.
+    std::map<std::tuple<bool, std::string, std::string>, std::set<std::string>> checks;
+    std::set<std::pair<std::string, std::string>> moduleGenerators;
+    std::vector<A::NodeRef> checkedBodies;
+    SemanticContext semantic;
+    A::NodeRef root;
+    void note(A::Expr e, const I::ValueExpr& result) {
+        if (checks.empty()) return;
+        semantic.types[e.node()] = &result.type;
+        semantic.values[e.node()] = &result;
+        if (auto load = dynamic_cast<const I::LoadExpr*>(&result)) {
+            const I::Symbol* symbol = nullptr;
+            if (auto local = dynamic_cast<const I::LocalRefExpr*>(&load->place)) symbol = &local->variable;
+            if (auto param = dynamic_cast<const I::ParameterRefExpr*>(&load->place)) symbol = &param->variable;
+            if (semantic.declarations.contains(symbol)) semantic.binding[e.node()] = semantic.declarations.at(symbol);
+        }
+    }
     unsigned serial = 0;
     unsigned depth = 0;
     bool embedded = false;
@@ -213,7 +235,8 @@ struct Translation::Run {
 
 bool Translation::embeddedSyntax() const { return run.embedded; }
 
-A::Program expandEmbedded(const A::Registry& target, A::Program rules, A::Program source) {
+A::Syntax invokeEmbedded(const A::Registry& target, A::Program rules, const std::string& entry,
+                         const std::vector<A::Syntax>& inputs) {
     I::IRContext context;
     IRTranslate pass;
     Translation::Run run(pass, context);
@@ -226,10 +249,17 @@ A::Program expandEmbedded(const A::Registry& target, A::Program rules, A::Progra
     Translation t(run);
     SyntaxEditor edit{target}, input;
     input.restore = &edit;
-    auto value = t.generate(run, run.generators.at("expand"), {A::Syntax(input.adopt(source.node()))}, true);
+    std::vector<Translation::Meta> args;
+    for (auto fragment : inputs) args.emplace_back(t.quote(A::Syntax(input.adopt(fragment.node()))));
+    auto value = t.invokeGenerator(run, entry, std::move(args), {});
     auto output = std::get<Translation::SyntaxValue>(value).fragment;
-    if (output.is<A::Block>()) output = A::Program(input.registry(), output.as<A::Block>().statements());
-    return A::Program(edit.adopt(output.node()));
+    return A::Syntax(edit.adopt(output.node()));
+}
+
+A::Program expandEmbedded(const A::Registry& target, A::Program rules, A::Program source) {
+    auto output = invokeEmbedded(target, rules, "expand", {source});
+    if (output.is<A::Block>()) return A::Program(target, output.as<A::Block>().statements());
+    return output.as<A::Program>();
 }
 
 // Check access again at the import boundary, including for ASTs constructed
@@ -409,6 +439,7 @@ static std::pair<std::string, std::string> qualifiedName(A::MemberExpr);
 // Disambiguate a type application from a value constructor without
 // evaluating operands or allocating a second set of IR nodes.
 bool Translation::denotesType(A::Expr expr) {
+    if (expr.is<A::TypeLiteral>()) return true;
     if (expr.is<A::Identifier>()) {
         auto name = identifier(expr);
         if (auto c = constant(name)) return std::holds_alternative<const I::Type*>(*c);
@@ -455,6 +486,12 @@ bool Translation::metaCall(A::Expr expr) const {
         auto name = identifier(callee);
         if (lookup(name)) return false;
         if ((name == "irOf" || name == "irConstant") && !shadowsBuiltin(name)) return true;
+        static const std::set<std::string> catalogs{
+            "syntaxKindCount", "syntaxKind", "syntaxHasKind", "syntaxFieldCount", "syntaxFieldName",
+            "syntaxFieldType", "syntaxFieldCard", "syntaxFieldTarget", "syntaxFieldMatch",
+            "irKindCount", "irKind", "irHasKind", "irFieldCount", "irFieldName"
+        };
+        if (catalogs.contains(name) && !shadowsBuiltin(name)) return true;
         return run.metaRecords.contains(name) || generator(name, {}, GeneratorKind::Metadata);
     }
     if (!callee.is<A::MemberExpr>()) return false;
@@ -755,6 +792,12 @@ std::string Translation::referenceName(A::Expr expr) {
 }
 
 const I::ValueExpr& Translation::checkedExpression(A::Expr expr, const I::Type& expected) {
+    const auto& result = contextualExpression(expr, expected);
+    run.note(expr, result);
+    return result;
+}
+
+const I::ValueExpr& Translation::contextualExpression(A::Expr expr, const I::Type& expected) {
     if (expr.is<A::BlockExpr>()) return blockValue(expr, &expected);
     if (expr.is<A::IfExpr>()) return conditional(expr.as<A::IfExpr>(), &expected);
     if (expr.is<A::LambdaExpr>())
@@ -1060,20 +1103,22 @@ struct Translation::MetaExecution {
             auto decl = stmt.as<A::StructDecl>();
             auto local = decl.name().name();
             if (!decl.body()) throw std::invalid_argument("Missing struct body: " + local);
-            InstanceKey key{stmt.node(), {}};
+            InstanceKey key(stmt.node());
             I::Types arguments;
             for (auto& arg : args) {
                 if (auto t = std::get_if<const I::Type*>(&arg)) {
                     arguments.push_back(*t);
-                    key.second.emplace_back((*t)->id);
-                }
-                else if (auto v = frame.runtimeConstant(arg)) Run::appendKey(key.second, *v);
-                else throw std::invalid_argument("Expected type or constant for record generation");
+                    key.bind(**t);
+                } else if (auto v = frame.runtimeConstant(arg)) {
+                    std::vector<ScalarKey> leaves;
+                    Run::appendKey(leaves, *v);
+                    key.arguments.emplace_back(std::move(leaves));
+                } else throw std::invalid_argument("Expected type or constant for record generation");
             }
             // The same declaration may run several times with different
             // field types or array extents supplied by the loop body.
             auto types = frame.fieldTypes(decl.body().value());
-            for (auto type : types) key.second.push_back(type->id);
+            for (auto type : types) key.bind(*type);
             auto& ctor = frame.materializeRecord(std::move(key), name + "$" + local,
                 decl.body().value(), stmt, arguments, &types, nullptr);
             if (!frame.symbols.emplace(local, Meta{static_cast<const I::Type*>(ctor.record)}).second)
@@ -1153,28 +1198,32 @@ Translation::SyntaxValue Translation::quote(A::Syntax fragment) {
     return {fragment, std::move(env)};
 }
 
-Translation::SyntaxValue Translation::literal(A::Expr expr) {
-    const auto& value = expression(expr);
-    if (interpreting) {
-        auto syntax = quote(expr);
-        syntax.literal = &value;
-        return syntax;
-    }
-    const auto& scalar = fold(value, true);
-    static const auto registry = [] {
-        A::Registry r;
-        A::registerEliteNodes(r);
-        return r;
-    }();
+static A::Expr constantSyntax(const A::Registry& registry, A::Expr expr, const I::ValueExpr& scalar) {
     auto make = [&](const char* kind, A::Value value) {
         auto node = registry.make(kind, {{std::move(value)}}, expr.node()->source);
-        return SyntaxValue{A::Syntax(node), {}, &scalar};
+        return A::Expr(node);
     };
+    if (auto array = dynamic_cast<const I::ArrayExpr*>(&scalar)) {
+        const auto& shape = static_cast<const I::ArrayType&>(array->type).shape;
+        size_t index = 0;
+        auto list = [&](auto& self, size_t axis) -> A::Expr {
+            std::vector<A::Syntax> items;
+            for (size_t n = 0; n < shape.at(axis); ++n)
+                items.push_back(axis + 1 < shape.size() ? self(self, axis + 1)
+                    : constantSyntax(registry, expr, *array->elements.at(index++)));
+            return A::ListNode(registry, items);
+        };
+        return list(list, 0);
+    }
     if (auto i = dynamic_cast<const I::IntegerConstant*>(&scalar)) {
         if (i->value < 0 && !static_cast<const I::IntegerType&>(i->type).isSigned)
             return make(A::WideIntLiteral::kindName(), A::Value(std::to_string(static_cast<uint64_t>(i->value))));
         return make(A::IntLiteral::kindName(), A::Value(i->value));
     }
+    if (auto u = dynamic_cast<const I::UnsignedConstant*>(&scalar))
+        return make(A::WideIntLiteral::kindName(), A::Value(std::to_string(u->value)));
+    if (auto str = dynamic_cast<const I::StringConstant*>(&scalar))
+        return make(A::StringLiteral::kindName(), A::Value(str->value));
     if (auto b = dynamic_cast<const I::BoolConstant*>(&scalar))
         return make(A::BoolLiteral::kindName(), A::Value(int64_t(b->value)));
     if (auto f = dynamic_cast<const I::FloatConstant*>(&scalar)) {
@@ -1183,6 +1232,17 @@ Translation::SyntaxValue Translation::literal(A::Expr expr) {
         if (ec == std::errc{}) return make(A::FloatLiteral::kindName(), A::Value(std::string(buf, end)));
     }
     throw std::invalid_argument("literal expects a compile-time scalar");
+}
+
+Translation::SyntaxValue Translation::literal(A::Expr expr) {
+    const auto& value = expression(expr);
+    if (interpreting) {
+        auto syntax = quote(expr);
+        syntax.literal = &value;
+        return syntax;
+    }
+    const auto& scalar = fold(value, true);
+    return {constantSyntax(SyntaxEditor::registry(), expr, scalar), {}, &scalar};
 }
 
 // Resolve the formal slot without changing the caller's evaluation order.
@@ -1370,6 +1430,7 @@ Translation::Fields Translation::appendField(Fields fields, A::CallExpr call) {
 }
 
 std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
+    if (expr.is<A::TypeLiteral>()) return &type(expr.as<A::TypeLiteral>().type());
     if (auto reflected = reflect(expr)) return reflected;
     if (expr.is<A::Identifier>()) {
         auto name = identifier(expr);
@@ -1662,9 +1723,10 @@ const I::Type& Translation::completeType(A::TypeExpr syntax, const I::Type* evid
                 auto dims = rect.remaining();
                 dims.insert(dims.begin(), rect.first());
                 if (dims.size() != array->shape.size()) throw mismatch();
-                for (size_t i = 0; i < dims.size(); ++i)
-                    if (!dims[i].is<A::IntLiteral>() || dims[i].as<A::IntLiteral>().value() < 0 ||
-                        uint64_t(dims[i].as<A::IntLiteral>().value()) != array->shape[i]) throw mismatch();
+                for (size_t i = 0; i < dims.size(); ++i) {
+                    auto length = dynamic_cast<const I::IntegerConstant*>(&fold(expression(dims[i])));
+                    if (!length || length->value < 0 || uint64_t(length->value) != array->shape[i]) throw mismatch();
+                }
                 completeType(rect.element(), &array->element);
             }
         }
@@ -1710,9 +1772,10 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
         dimensions.insert(dimensions.begin(), array.first());
         I::Shape shape;
         for (auto dim : dimensions) {
-            if (!dim.is<A::IntLiteral>() || dim.as<A::IntLiteral>().value() < 0)
+            auto length = dynamic_cast<const I::IntegerConstant*>(&fold(expression(dim)));
+            if (!length || length->value < 0)
                 throw std::invalid_argument("Expected a non-negative fixed array length");
-            shape.push_back(dim.as<A::IntLiteral>().value());
+            shape.push_back(length->value);
         }
         return builder.types.array(type(array.element()), std::move(shape));
     }
@@ -1743,6 +1806,10 @@ const I::Type& Translation::type(A::TypeExpr syntax) {
         }
         std::vector<Meta> args;
         for (auto arg : call.arguments()) {
+            if (arg.is<A::ValueArgument>()) {
+                args.emplace_back(&fold(expression(arg.as<A::ValueArgument>().expression())));
+                continue;
+            }
             if (arg.is<A::NamedType>()) {
                 auto token = arg.as<A::NamedType>().name();
                 if (!token.empty() && token.front() >= '0' && token.front() <= '9') {
@@ -1821,7 +1888,7 @@ const Translation::Callable& Translation::instantiateRecord(Run& unit, const std
     frame.layoutOwner = layoutOwner ? layoutOwner : this;
     for (size_t i = 0; i < args.size(); ++i)
         frame.symbols.emplace(params[i].name(), Meta{args[i]});
-    auto& result = frame.materializeRecord(Run::InstantiationContext::key(decl.node(), args),
+    auto& result = frame.materializeRecord(InstanceKey(decl.node(), args),
         name, decl.body(), site, args, nullptr, named);
     if (!layoutOwner && run.layoutsReady) {
         for (auto& [at, record] : run.pendingLayouts)
@@ -1833,10 +1900,9 @@ const Translation::Callable& Translation::instantiateRecord(Run& unit, const std
 
 const Translation::Callable& Translation::materializeRecord(InstanceKey key, const std::string& name,
         A::Block body, A::Syntax site, const I::Types& args, const I::Types* fields, Callable* named) {
-    auto& cache = run.instances;
+    auto& cache = run.records;
     if (!named) {
-        if (auto it = cache.building.find(key); it != cache.building.end()) return *it->second;
-        if (auto it = cache.records.find(key); it != cache.records.end()) return *it->second;
+        if (auto found = cache.find(key)) return **found;
     }
     Run::Expansion guard(run);
     Callable shell;
@@ -1848,13 +1914,7 @@ const Translation::Callable& Translation::materializeRecord(InstanceKey key, con
     }
     // Only a pointer to the in-progress shell is visible during recursion.
     // Never leave a partial layout in the completed instance cache.
-    auto [it, fresh] = cache.building.emplace(key, &ctor);
-    if (!fresh) throw std::invalid_argument("Recursive named specialization: " + name);
-    struct Remove {
-        decltype(cache.building)& active;
-        decltype(it) cursor;
-        ~Remove() { active.erase(cursor); }
-    } remove{cache.building, it};
+    auto pending = cache.begin(std::move(key), &ctor, name);
     auto& layout = defineRecord(body, fields ? *fields : fieldTypes(body), source(site), ctor, false, args);
     if (named) return *named;
     run.generated.push_back(&layout);
@@ -1864,7 +1924,7 @@ const Translation::Callable& Translation::materializeRecord(InstanceKey key, con
     }
     auto record = ctor.record;
     auto& completed = run.constructors.emplace(record, std::move(shell)).first->second;
-    cache.records.emplace(std::move(key), &completed);
+    pending.publish(&completed);
     return completed;
 }
 
@@ -2284,6 +2344,8 @@ void Translation::prescan(A::Decl decl) {
         throw std::invalid_argument("Conflicting overload symbol: " + linkName);
     candidate.function = &context.create<I::FunctionSymbol>(source(fn), linkName, sig, run.module,
                                                            nullptr, run.namespaces.scopes.at(fn.node()));
+    if (linkName.starts_with("$call$"))
+        exactDispatch[&context][{run.module, linkName}] = candidate.function;
     for (const auto& modifier : hooks) {
         auto record = sig.parameters.size() == 1 ? dynamic_cast<const I::StructType*>(sig.parameters[0]) : nullptr;
         if (!record || record->symbol.owner != run.module || !fn.body() ||
@@ -2312,9 +2374,9 @@ const I::Type& Translation::placeholder(size_t index) {
 const I::FunctionSymbol& Translation::specialize(const Callable& candidate, const I::Types& bindings) {
     auto& unit = *candidate.definingUnit;
     auto fn = *candidate.generic;
-    auto key = Run::InstantiationContext::key(fn.node(), bindings);
-    auto& functions = unit.instances.functions;
-    if (auto it = functions.find(key); it != functions.end()) return *it->second;
+    auto key = InstanceKey(fn.node(), bindings);
+    auto& functions = unit.functionInstances;
+    if (auto found = functions.find(key)) return **found;
     Run::Expansion guard(unit);
     Translation body(unit);
     for (size_t i = 0; i < bindings.size(); ++i)
@@ -2330,7 +2392,7 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
     auto name = fn.name().name() + "$generic" + std::to_string(unit.serial++);
     const auto& symbol = context.create<I::FunctionSymbol>(source(fn), name, signature, unit.module,
                                                             nullptr, unit.namespaces.scopes.at(fn.node()));
-    functions.emplace(std::move(key), &symbol); // Recursive calls reuse this declaration.
+    auto pending = functions.begin(std::move(key), &symbol, name);
     body.localOwner = body.function = &symbol;
     I::Parameters params;
     for (auto& p : candidate.parameters) {
@@ -2346,6 +2408,7 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
     auto& decl = context.create<I::FunctionDecl>(source(fn), symbol, std::move(params), &code, false);
     unit.definitions.emplace(&symbol, &decl);
     unit.generated.push_back(&decl);
+    pending.publish(&symbol);
     return symbol;
 }
 
@@ -2444,6 +2507,33 @@ void Translation::constraintPolicy() {
     visible.qualifiers.emplace("inference", visible.qualifiers.at("$constraints"));
 }
 
+Translation::Run* Translation::recordOwner(const I::StructType& record) const {
+    if (!record.symbol.owner || record.symbol.owner == run.module) return &run;
+    auto it = visible.units.find(record.symbol.owner->name);
+    return it == visible.units.end() ? nullptr : it->second;
+}
+
+// Exact class views store $instance and omit $method$ slots. Each method has
+// one $call$Class$Method entry that forwards to the leaf implementation.
+const I::FunctionSymbol* Translation::exactMethod(const I::StructType& record, const std::string& method) const {
+    auto key = "$call$" + record.symbol.name + "$" + method;
+    auto find = [&](Run* unit) -> const I::FunctionSymbol* {
+        if (!unit) return nullptr;
+        auto it = unit->callables.find(key);
+        if (it == unit->callables.end() || it->second.size() != 1) return nullptr;
+        return it->second.front().function;
+    };
+    if (auto* found = find(recordOwner(record))) return found;
+    if (auto it = exactDispatch.find(&context); it != exactDispatch.end()) {
+        auto owner = dynamic_cast<const I::ModuleSymbol*>(record.symbol.owner);
+        if (auto found = it->second.find({owner, key}); found != it->second.end()) return found->second;
+    }
+    if (auto* found = find(&run)) return found;
+    for (auto& [_, unit] : visible.units)
+        if (auto* found = find(unit)) return found;
+    return nullptr;
+}
+
 bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rule) {
     if (!inference() && run.addImport) {
         Translation scope(run, this);
@@ -2512,9 +2602,24 @@ bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rul
             return target == record || owner->callables.contains("$as$" + record->symbol.name + "$" + target->symbol.name);
         }
         auto key = rule.kind == Kind::Method ? "$method$" + rule.name : rule.name;
-        return std::ranges::any_of(fields, [&](auto field) {
-            return field->name == key && (!rule.expected || &field->type == rule.expected);
-        });
+        if (std::ranges::any_of(fields, [&](auto field) {
+                return field->name == key && (!rule.expected || &field->type == rule.expected);
+            }))
+            return true;
+        if (rule.kind != Kind::Method || fields.empty() || fields.front()->name != "$owner" ||
+            std::ranges::none_of(fields, [](auto field) { return field->name == "$instance"; }))
+            return false;
+        auto* impl = exactMethod(*record, rule.name);
+        if (!impl) return false;
+        if (!rule.expected) return true;
+        auto expected = dynamic_cast<const I::FunctionType*>(rule.expected);
+        auto& actual = impl->signature;
+        if (!expected || actual.parameters.size() != expected->parameters.size() + 1 ||
+            &actual.result != &expected->result)
+            return false;
+        for (size_t i = 0; i < expected->parameters.size(); ++i)
+            if (actual.parameters[i + 1] != expected->parameters[i]) return false;
+        return true;
     }
     auto& constraint = rule.name;
     auto fn = rule.predicate;
@@ -2686,6 +2791,10 @@ const I::FunctionDecl* Translation::define(A::FunctionDecl fn, const I::Function
         if (p.type().is<A::RefType>()) run.ownership.references.insert(&sym);
         params.push_back(&sym);
         positions.emplace(&sym, position);
+        if (!run.checks.empty()) {
+            run.semantic.declarations[&sym] = p.node();
+            run.semantic.types[p.node()] = &type;
+        }
     }
     const I::BlockStmt* code = nullptr;
     if (fn.body()) {
@@ -2778,10 +2887,10 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
     // symbols so a generated type can occur even in an earlier signature.
     auto& expanded = run.expanded;
     expanded.reserve(input.size());
-    auto expand = [&](A::ExpansionDecl request, const A::Block* module) {
+    auto expand = [&](A::ExpansionDecl request, const A::Block* module, const std::string& package = "") {
         located(request, [&] {
             auto name = request.callee().name();
-            auto& owner = visible.imported(name, &Run::syntaxExports, "declaration generator");
+            auto& owner = visible.imported(name, &Run::syntaxExports, "declaration generator", package);
             auto fn = owner.generators.at(name);
             if (!metaType(fn.result(), true) || !std::ranges::all_of(fn.parameters(),
                     [](auto param) { return metaType(param.type(), true); }))
@@ -2824,13 +2933,25 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
     }
     // All module generators see the same snapshot, including ordinary
     // expansions but excluding imports, requests and one another's output.
-    if (!deferred.empty()) {
+    if (!deferred.empty() || !run.moduleGenerators.empty()) {
         SyntaxEditor edit;
         std::vector<A::Stmt> items;
         for (auto d : expanded)
             if (!d.is<A::ImportDecl>()) items.emplace_back(edit.adopt(d.node()));
         A::Block snapshot(edit.registry(), items);
         for (auto request : deferred) expand(request, &snapshot);
+        for (const auto& [package, name] : run.moduleGenerators) {
+            auto callee = A::Identifier(edit.registry(), name);
+            expand(A::ExpansionDecl(edit.registry(), "module", callee, {}), &snapshot, package);
+        }
+        if (!run.moduleGenerators.empty()) {
+            std::vector<A::Stmt> all;
+            for (auto& d : expanded) {
+                d = A::Decl(edit.adopt(d.node()));
+                all.emplace_back(d.node());
+            }
+            run.root = A::Program(edit.registry(), all).node();
+        }
     }
     auto declarations = run.namespaces.bind(context, *run.module, expanded);
     // Propagate compile-time-only layout through nested records before
@@ -3006,6 +3127,10 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
             }
         }
         located(d, [&] { t.prescan(d); });
+        if (!run.checks.empty() && d.is<A::FunctionDecl>()) {
+            auto body = d.as<A::FunctionDecl>().body();
+            if (body) run.checkedBodies.push_back(body.value().node());
+        }
     }
 
     for (auto& [tag, rule] : run.annotations) {
@@ -3041,8 +3166,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
             const auto& layout = builder.types.definition(builder.types.record(record));
             if (layout.isUnion) {
                 auto check = [&](auto& self, const I::Type& type) -> void {
-                    if (type.kind == I::TypeKind::Function || type.kind == I::TypeKind::String ||
-                        type.kind == I::TypeKind::Slice || t.managed(type))
+                    if (type.kind == I::TypeKind::Function)
                         throw std::invalid_argument("Union requires trivial fields: " + record.name);
                     if (auto array = dynamic_cast<const I::ArrayType*>(&type)) self(self, array->element);
                     if (auto nested = dynamic_cast<const I::StructType*>(&type))
@@ -3121,7 +3245,7 @@ void Translation::Run::publish(const std::string& name, const I::Module& result,
     // Factory-local nominal records need their declaration/argument key.
     // Until the image carries that key, replay the producer as one unit so
     // imported signatures and new applications resolve to the same record.
-    if (!families.empty() || !instances.records.empty() || !interpreterOnly.empty() || !annotations.empty())
+    if (!families.empty() || records.size() != 0 || !interpreterOnly.empty() || !annotations.empty())
         return syntaxOnly();
     // Already materialized specializations may share generated declarations.
     // Preserve their generating unit when that relationship is not portable.
@@ -3212,9 +3336,130 @@ void Translation::Run::install(const I::Binary::Image& image) {
     }
 }
 
+const I::Module& Translation::checkSemantics(const I::Module& module) {
+    auto& view = run.semantic;
+    std::set<Run*> visited;
+    std::function<void(Run&)> registerUnit = [&](Run& unit) {
+        if (!unit.root || !visited.insert(&unit).second) return;
+        view.index(unit.root);
+        view.files[unit.root] = unit.module->name;
+        for (auto& [_, dep] : unit.fileImports.units) {
+            if (dep->root) view.imports[unit.root].push_back(dep->root);
+            registerUnit(*dep);
+        }
+        for (auto& [symbol, fn] : unit.sources) {
+            view.declarations[symbol] = fn.node();
+            view.types[fn.node()] = &symbol->signature.result;
+        }
+    };
+    registerUnit(run);
+    std::map<std::pair<std::string, std::string>, A::NodeRef> records;
+    for (auto& [n, _] : view.ids) {
+        if (n->schema().kind != A::StructDecl::kindName()) continue;
+        auto root = view.enclosing(n, "root");
+        records.emplace(std::pair{view.files[root], A::StructDecl(n).name().name()}, n);
+    }
+    for (auto& [site, ty] : view.types) {
+        auto record = dynamic_cast<const I::StructType*>(ty);
+        if (!record || !record->symbol.owner) continue;
+        auto found = records.find({record->symbol.owner->name, record->symbol.name});
+        if (found != records.end()) view.typeDecl[site] = found->second;
+    }
+    for (auto& [node, value] : view.values) {
+        if (auto call = dynamic_cast<const I::DirectCallExpr*>(value); call && view.declarations.contains(&call->function)) {
+            auto target = view.declarations.at(&call->function);
+            view.binding[node] = target;
+            if (node->schema().kind == A::CallExpr::kindName())
+                view.binding[A::CallExpr(node).callee().node()] = target;
+        }
+    }
+    using Id = SemanticContext::Id;
+    const auto& integer = builder.types.integer(32);
+    std::map<const I::IRNode*, std::pair<SemanticBuilder, Id>> edits;
+    const auto& text = builder.types.primitive(I::TypeKind::String);
+    const auto& boolean = builder.types.primitive(I::TypeKind::Bool);
+    for (const auto& [key, units] : run.checks) {
+        const auto& [rewrite, package, predicate] = key;
+        const Callable* rule = nullptr;
+        for (const auto& id : units) {
+            const auto& functions = run.fileImports.units.at(id)->callables;
+            auto found = functions.find(predicate);
+            if (found == functions.end()) continue;
+            for (auto& candidate : found->second) {
+                if (candidate.record) continue;
+                if (rule) throw std::invalid_argument("ambiguous semantic predicate " + predicate);
+                rule = &candidate;
+            }
+        }
+        if (!rule) throw std::invalid_argument("missing semantic predicate " + predicate);
+        auto fn = rule->function;
+        bool contextual = fn && fn->signature.parameters == I::Types{&integer};
+        if (contextual && !rule->comptime)
+            throw std::invalid_argument("Contextual semantic rule requires @comptime: " + predicate);
+        if (!rule->exported || !fn || (rewrite && !contextual) ||
+            (!contextual && fn->signature.parameters != I::Types{&text, &text}) ||
+            &fn->signature.result != (rewrite ? static_cast<const I::Type*>(&integer) : &boolean))
+            throw std::invalid_argument("expected public " + predicate +
+                (rewrite ? "(Int) -> Int" : "(String, String) -> Bool or (Int) -> Bool"));
+
+        std::function<void(A::NodeRef)> inspect = [&](A::NodeRef node) {
+            const auto& schema = node->schema();
+            auto kind = view.kind(node);
+            auto type = view.type(node);
+            auto id = view.index(node);
+            SemanticBuilder plan{id, type, {}, 0, 0, {}};
+            if (rewrite && kind == "BinaryExpr" && view.values.contains(node) &&
+                dynamic_cast<const I::BinaryExpr*>(view.values.at(node))) {
+                auto binary = A::BinaryExpr(node);
+                plan.left = view.index(binary.left().node());
+                plan.right = view.index(binary.right().node());
+            }
+            SemanticQuery query = [&](const std::string& method, const std::vector<CT::Value>& args) -> CT::Value {
+                if (method != "semanticBuild") return view.query(method, args);
+                if (!rewrite) throw LocatedError(node->source, "Read-only semantic check");
+                return plan.build(args);
+            };
+            I::Values args;
+            if (contextual) args.push_back(&builder.integer(integer, id));
+            else for (auto& str : {kind, type})
+                args.push_back(&context.create<I::StringConstant>(source(A::Syntax(node)), text, str));
+            located(A::Syntax(node), [&] {
+                auto result = evaluateValue(builder.call(*fn, args),
+                    [&](const I::FunctionSymbol& f) -> const I::FunctionDecl& { return resolveBody(f, true); },
+                    run.steps, run.depth, false, contextual ? &query : nullptr);
+                if (!rewrite) {
+                    if (!std::get<bool>(result)) throw LocatedError(node->source, predicate + " rejected " + kind);
+                    return;
+                }
+                auto out = std::get<Id>(result);
+                if (out == id) return;
+                if (!plan.uses(out) && kind != "IntLiteral" && kind != "BoolLiteral")
+                    throw std::invalid_argument("Dropped semantic IR input");
+                if (!view.values.contains(node)) throw std::invalid_argument("Expected semantic IR value");
+                if (!edits.try_emplace(view.values.at(node), std::move(plan), out).second)
+                    throw std::invalid_argument("Conflicting semantic rewrites");
+            });
+            for (auto& field : schema.fields)
+                if (field.type == A::Type::Child)
+                    for (auto& v : node->get(field.name)) inspect(v.asChild());
+        };
+        for (auto& body : run.checkedBodies) inspect(body);
+    }
+    if (edits.empty()) return module;
+    auto& changed = I::rewriteWithOriginal(context, module, [&](const I::IRNode& old, const I::IRNode& next) -> const I::IRNode& {
+        auto it = edits.find(&old);
+        if (it == edits.end()) return next;
+        auto& result = it->second.first.emit(context, dynamic_cast<const I::ValueExpr&>(next), it->second.second);
+        edits.erase(it);
+        return result;
+    });
+    if (!edits.empty()) throw std::invalid_argument("Semantic rewrite target absent from runtime IR");
+    return dynamic_cast<const I::Module&>(changed);
+}
+
 IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units& entries,
                                                const Loader& load, const Resolver& resolve,
-                                               bool allowScript, const std::set<std::string>& ownershipProviders,
+                                               bool allowScript, const SemanticProviders& providers,
                                                const UnitIO* io) const {
     Modules modules;
     std::map<std::string, Translation::Run> scopes;
@@ -3250,10 +3495,17 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
             if (scope.qualifiers.contains(path)) return;
             auto& targets = scope.qualifiers[path];
             for (const auto& unit : resolve(name, path)) {
-                if (&scope == &run.fileImports && ownershipProviders.contains(unit)) {
-                    if (!run.ownershipProvider.empty() && run.ownershipProvider != path)
-                        throw std::invalid_argument("Conflicting ownership providers");
-                    run.ownershipProvider = path;
+                if (auto it = providers.find(unit); &scope == &run.fileImports && it != providers.end() &&
+                    directory(name) != directory(unit)) {
+                    if (it->second.ownership) {
+                        if (!run.ownershipProvider.empty() && run.ownershipProvider != path)
+                            throw std::invalid_argument("Conflicting ownership providers");
+                        run.ownershipProvider = path;
+                    }
+                    for (auto& generator : it->second.generators)
+                        run.moduleGenerators.emplace(path, generator);
+                    for (const auto& [rewrite, predicate] : it->second.checks)
+                        run.checks[{rewrite, directory(unit), predicate}].insert(unit);
                 }
                 visit(unit);
                 targets.insert(unit);
@@ -3278,8 +3530,95 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
                 for (auto& [key, _] : dep->namedTypes)
                     if (run.fileImports.accessible(*dep, key)) types[key].insert(id);
             }
-            root = A::Syntax(io->expand(name, root.node(), functions, types));
+            // Expansion precedes declaration lowering. Evaluate only on demand,
+            // in a separate scope with the same type context and resolved imports.
+            // Its provisional declarations must never become module exports.
+            std::unique_ptr<Translation::Run> early;
+            auto environment = [&]() -> Translation::Run& {
+                if (early) return *early;
+                early = std::make_unique<Translation::Run>(*this, ctx, &symbol);
+                early->fileImports = run.fileImports;
+                early->templateValues = run.templateValues = std::make_shared<I::Values>();
+                Translation t(*early);
+                std::vector<A::FunctionDecl> helpers;
+                auto scalar = [&](A::TypeExpr type) {
+                    return type.is<A::NamedType>() &&
+                        I::builtinType(t.builder.types, type.as<A::NamedType>().name());
+                };
+                for (auto item : root.as<A::Program>().statements()) {
+                    if (item.is<A::ConstDecl>()) {
+                        auto d = item.as<A::ConstDecl>();
+                        early->pending.emplace(d.name().name(), d);
+                    }
+                    if (!item.is<A::FunctionDecl>()) continue;
+                    auto fn = item.as<A::FunctionDecl>();
+                    if (!fn.body()) continue;
+                    auto id = fn.name().name();
+                    if (metaType(fn.result(), false)) early->generators.emplace(id, fn);
+                    else if (std::ranges::any_of(fn.modifiers(), [](auto m) { return m.name() == "comptime"; }) &&
+                             scalar(fn.result()) && std::ranges::all_of(fn.parameters(), [&](auto p) {
+                                 return scalar(p.type()) && p.modifiers().empty();
+                             })) {
+                        ++early->counts[id];
+                        early->namespaces.scopes.try_emplace(fn.node());
+                        helpers.push_back(fn);
+                    }
+                }
+                for (auto fn : helpers) t.prescan(fn);
+                return *early;
+            };
+            TemplateEvaluation evaluation;
+            evaluation.infer = [&](const A::Registry& registry, const std::vector<A::Syntax>& params,
+                                   size_t missing, const std::function<A::Expr(size_t)>& argument) {
+                Translation t(environment());
+                t.interpreting = true;
+                return inferTemplatePrefix(registry, params, missing, t.builder.types,
+                    [&](size_t i) -> const I::Type& { return t.placeholder(i); },
+                    [&](size_t i) -> const I::Type& { return t.expression(argument(i)).type; });
+            };
+            evaluation.value = [&](const A::Registry& registry, A::Expr expr, A::TypeExpr annotation, TypeSystem::InstanceKey& key) {
+                Translation t(environment());
+                t.interpreting = true;
+                const auto& target = t.type(annotation);
+                const auto& input = t.checkedExpression(expr, target);
+                if (&input.type != &target)
+                    throw std::invalid_argument("Expected " + (annotation.is<A::NamedType>()
+                                                ? annotation.as<A::NamedType>().name() : I::typeName(target)) +
+                                                ", got " + I::typeName(input.type));
+                const auto& value = t.fold(input);
+                if (!dynamic_cast<const I::ConstantExpr*>(&value) && !dynamic_cast<const I::ArrayExpr*>(&value))
+                    throw std::invalid_argument("Expected a scalar or fixed array template constant");
+                std::vector<TypeSystem::InstanceKey::Scalar> leaves;
+                Translation::Run::appendKey(leaves, value);
+                key.arguments.emplace_back(std::move(leaves));
+                // Published syntax may be replayed in another IR context.
+                // Only that path needs a portable, explicitly typed literal.
+                if (io->publishing(name))
+                    return A::Expr(A::TypedConstant(registry, annotation, constantSyntax(registry, expr, value)));
+                auto& bindings = *run.templateValues;
+                bindings.push_back(&value);
+                return A::Expr(A::BoundConstant(registry, bindings.size() - 1));
+            };
+            evaluation.type = [&](A::TypeExpr syntax) -> const I::Type* {
+                Translation t(environment());
+                if (syntax.is<A::NamedType>()) {
+                    auto id = syntax.as<A::NamedType>().name();
+                    if (auto type = t.namedType(id)) return type;
+                    if (!types.contains(id) && id.find('.') == std::string::npos) return nullptr;
+                } else if (syntax.is<A::ApplyType>()) {
+                    auto path = syntax.as<A::ApplyType>().name();
+                    auto dot = path.rfind('.');
+                    if (!t.generator(path.substr(dot + 1), dot == std::string::npos ? "" : path.substr(0, dot),
+                                     Translation::GeneratorKind::Type)) return nullptr;
+                } else return nullptr;
+                // Local records and generated layouts may not exist until the
+                // resulting declarations are lowered. Defer those to that pass.
+                try { return &t.type(syntax); }
+                catch (const std::invalid_argument&) { return nullptr; }
+            };
+            root = A::Syntax(io->expand(name, root.node(), functions, types, evaluation));
         }
+        run.root = root.node();
         std::vector<A::Decl> declarations;
         bool script = false;
         if (root.is<A::Module>()) declarations = root.as<A::Module>().declarations();
@@ -3311,6 +3650,9 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
                 run.install(image);
                 restored = image.runtime;
             }
+            // An archive already includes its generated declarations.
+            if (restored || (io && io->archived && io->archived(name)))
+                run.moduleGenerators.clear();
             Translation t(run);
             auto result = restored;
             if (!restored || !declarations.empty()) {
@@ -3322,7 +3664,9 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
                 }
             }
             modules.emplace(name, result);
-            if (io && io->publishing(name)) run.publish(name, *result, run.expanded, modules, *io);
+            // A checked client may still replace values after late specializations.
+            if (io && io->publishing(name) && run.checks.empty())
+                run.publish(name, *result, run.expanded, modules, *io);
         } catch (LocatedError& error) {
             if (!error.unit.empty()) throw;
             if (error.sourceUnit.empty() || error.sourceUnit == name) {
@@ -3411,6 +3755,19 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
         }
         analyze(pipeline);
     }
+    // As in the bootstrap driver, finish core analysis before invoking policies.
+    for (auto& [name, unit] : scopes) {
+        if (unit.checks.empty()) continue;
+        try {
+            modules.at(name) = &Translation(unit).checkSemantics(*modules.at(name));
+            if (io && io->publishing(name))
+                unit.publish(name, *modules.at(name), unit.expanded, modules, *io);
+        } catch (const LocatedError& error) {
+            throw LocatedError(name, error);
+        } catch (const std::invalid_argument& error) {
+            throw std::invalid_argument(name + ": " + error.what());
+        }
+    }
     return modules;
 }
 
@@ -3477,17 +3834,26 @@ static decltype(auto) dispatch(Translation& t, const RuleMap& rules, Node node) 
 }
 
 const I::ValueExpr& Translation::expression(A::Expr e) {
-    return located(e, [&]() -> const I::ValueExpr& {
+    const auto& result = located(e, [&]() -> const I::ValueExpr& {
         if (auto value = reflect(e)) {
             if (auto constant = runtimeConstant(*value)) return *constant;
             throw std::invalid_argument("Reflection result requires a compile-time context");
         }
         return dispatch(*this, run.pass.expressions, e);
     });
+    run.note(e, result);
+    return result;
 }
 
 const I::Stmt& Translation::statement(A::Stmt s) {
-    return dispatch(*this, run.pass.statements, s);
+    const auto& result = dispatch(*this, run.pass.statements, s);
+    if (!run.checks.empty()) {
+        if (auto local = dynamic_cast<const I::VariableDeclStmt*>(&result)) {
+            run.semantic.types[s.node()] = &local->variable.type;
+            run.semantic.declarations[&local->variable] = s.node();
+        }
+    }
+    return result;
 }
 
 // The defining module supplies operations. Imported copies of a rule retain
@@ -3500,6 +3866,18 @@ bool Translation::managed(const I::Type& type, std::optional<Event> event) const
         for (auto field : context.definition(record->symbol).fields)
             if (managed(field->type, event)) return true;
     return false;
+}
+
+namespace {
+bool endsWith(std::string_view name, std::string_view suffix) {
+    return name.size() >= suffix.size() && name.substr(name.size() - suffix.size()) == suffix;
+}
+
+const I::FieldSymbol* fieldEnding(const I::StructDecl& layout, std::string_view suffix) {
+    for (auto field : layout.fields)
+        if (endsWith(field->name, suffix)) return field;
+    return nullptr;
+}
 }
 
 const I::Stmt& Translation::lifetime(const I::PlaceExpr& place, Event event) {
@@ -3532,34 +3910,86 @@ const I::Stmt& Translation::lifetime(const I::PlaceExpr& place, Event event) {
             return context.create<I::ExprStmt>(origin, builder.assign(place, copy));
         }
     }
+    const auto& layout = context.definition(record.symbol);
     I::Statements actions;
+    auto appendHandlers = [&] {
+        for (auto& [priority, fn] : run.lifecycle.handlers(place.type, event)) {
+            const auto& load = builder.load(place);
+            // Compiler-generated guarded drops are not user reads of moved storage.
+            if (event == Event::Exit && !run.ownershipProvider.empty()) run.ownership.implicitDrops.insert(&load);
+            const auto& call = builder.call(*fn, {&load});
+            actions.push_back(&context.create<I::ExprStmt>(origin, call));
+        }
+    };
+    // Overlapping union fields are inactive unless a tagged owner selects one.
+    if (layout.isUnion) {
+        if (managed(place.type, event) && run.lifecycle.handlers(place.type, event).empty())
+            throw std::invalid_argument("Managed union requires a tagged owner: " + record.symbol.name);
+        appendHandlers();
+        if (actions.size() == 1) return *actions.front();
+        return context.create<I::BlockStmt>(origin, std::move(actions));
+    }
     // Reverse the field order on exit, never the declared handler priorities.
-    auto fields = context.definition(record.symbol).fields;
+    auto fields = layout.fields;
     if (event == Event::Exit) std::reverse(fields.begin(), fields.end());
+    const I::FieldSymbol* tag = fieldEnding(layout, "$present");
+    bool resultTag = false;
+    if (!tag) {
+        tag = fieldEnding(layout, "$ok");
+        resultTag = tag != nullptr;
+    }
+    const auto* payload = fieldEnding(layout, "$payload");
+    const bool tagged = tag && payload && dynamic_cast<const I::StructType*>(&payload->type) &&
+        context.definition(static_cast<const I::StructType&>(payload->type).symbol).isUnion;
     auto appendFields = [&] {
-        for (auto field : fields)
+        for (auto field : fields) {
+            if (tagged && field == payload) continue;
             if (managed(field->type, event))
                 actions.push_back(&lifetime(builder.field(place, field->name), event));
+        }
     };
-    // Initialize const fields through the containing constructor. Taking a
-    // writable pointer to such a field would violate the IR's access rules.
-    if (event == Event::Copied && std::any_of(fields.begin(), fields.end(), [&](auto field) {
-            return !field->writable && managed(field->type, event);
-        })) {
-        I::Values values;
-        for (auto field : fields)
-            values.push_back(&own(builder.load(builder.field(place, field->name))));
-        auto& init = builder.construct(record, std::move(values));
-        actions.push_back(&context.create<I::ExprStmt>(origin, builder.assign(place, init)));
-    } else if (event != Event::Exit) appendFields();
-    for (auto& [priority, fn] : handlers) {
-        const auto& load = builder.load(place);
-        // Compiler-generated guarded drops are not user reads of moved storage.
-        if (event == Event::Exit && !run.ownershipProvider.empty()) run.ownership.implicitDrops.insert(&load);
-        const auto& call = builder.call(*fn, {&load});
-        actions.push_back(&context.create<I::ExprStmt>(origin, call));
+    auto appendPayload = [&] {
+        if (!tagged || !managed(payload->type, event)) return;
+        const auto& data = builder.field(place, payload->name);
+        const auto& storage = context.definition(static_cast<const I::StructType&>(payload->type).symbol);
+        auto payloadAction = [&](std::string_view suffix) -> const I::Stmt* {
+            auto field = fieldEnding(storage, suffix);
+            if (!field || !managed(field->type, event)) return nullptr;
+            return &lifetime(builder.field(data, field->name), event);
+        };
+        const auto& cond = builder.load(builder.field(place, tag->name));
+        if (resultTag) {
+            auto yes = payloadAction("$value");
+            auto no = payloadAction("$error");
+            if (yes && no) actions.push_back(&context.create<I::IfStmt>(origin, cond, *yes, no));
+            else if (yes) actions.push_back(&context.create<I::IfStmt>(origin, cond, *yes));
+            else if (no) {
+                const auto& missing = context.create<I::UnaryExpr>(
+                    origin, builder.types.primitive(I::TypeKind::Bool), I::UnaryOp::Not, cond);
+                actions.push_back(&context.create<I::IfStmt>(origin, missing, *no));
+            }
+            return;
+        }
+        if (auto yes = payloadAction("$some"))
+            actions.push_back(&context.create<I::IfStmt>(origin, cond, *yes));
+    };
+    if (event != Event::Exit) {
+        if (event == Event::Copied && !tagged && std::any_of(fields.begin(), fields.end(), [&](auto field) {
+                return !field->writable && managed(field->type, event);
+            })) {
+            I::Values values;
+            for (auto field : fields)
+                values.push_back(&own(builder.load(builder.field(place, field->name))));
+            auto& init = builder.construct(record, std::move(values));
+            actions.push_back(&context.create<I::ExprStmt>(origin, builder.assign(place, init)));
+        } else appendFields();
+        appendPayload();
     }
-    if (event == Event::Exit) appendFields();
+    appendHandlers();
+    if (event == Event::Exit) {
+        appendPayload();
+        appendFields();
+    }
     if (actions.size() == 1) return *actions.front();
     return context.create<I::BlockStmt>(origin, std::move(actions));
 }
@@ -4211,13 +4641,32 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
             if (record) {
                 auto& fields = context.definition(record->symbol).fields;
                 if (!fields.empty() && fields.front()->name == "$owner") {
-                    auto key = "$method$" + member.member().name();
-                    if (std::ranges::none_of(fields, [&](auto f) { return f->name == key; }))
-                        throw std::invalid_argument("Unknown method: " + record->symbol.name + "." + member.member().name());
-                    // A temporary receiver must stay alive through the indirect call.
+                    auto method = member.member().name();
+                    auto key = "$method$" + method;
+                    bool slot = std::ranges::any_of(fields, [&](auto f) { return f->name == key; });
+                    bool exact = std::ranges::any_of(fields, [](auto f) { return f->name == "$instance"; });
+                    if (!slot && !exact)
+                        throw std::invalid_argument("Unknown method: " + record->symbol.name + "." + method);
+                    // A temporary receiver must stay alive through the call.
                     return bindArguments({&value}, {0}, nullptr, [&](I::Values args) -> const I::ValueExpr& {
                         auto& load = dynamic_cast<const I::LoadExpr&>(*args.front());
-                        return invoke(builder.load(builder.field(load.place, key)));
+                        if (slot) return invoke(builder.load(builder.field(load.place, key)));
+                        auto* impl = exactMethod(*record, method);
+                        if (!impl)
+                            throw std::invalid_argument("Unknown method: " + record->symbol.name + "." + method);
+                        auto actual = syntax.arguments();
+                        auto& signature = impl->signature;
+                        if (actual.size() + 1 != signature.parameters.size())
+                            throw std::invalid_argument("Wrong argument count");
+                        I::Values bound{&builder.load(builder.field(load.place, "$instance"))};
+                        std::vector<size_t> order{0};
+                        for (size_t i = 0; i < actual.size(); ++i) {
+                            bound.push_back(&checkedExpression(actual[i], *signature.parameters[i + 1]));
+                            order.push_back(i + 1);
+                        }
+                        return bindArguments(std::move(bound), order, nullptr, [&](I::Values ready) -> const I::ValueExpr& {
+                            return builder.call(*impl, std::move(ready));
+                        });
                     });
                 }
             }
@@ -4389,7 +4838,9 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
         const auto& temp = context.create<I::LocalSymbol>(origin, "$union", *target.record, true, localOwner);
         const auto& place = builder.local(temp);
         const auto& field = builder.field(place, arg.name());
-        const auto& value = checkedExpression(arg.value(), field.type);
+        // A tagged owner later copies or drops this field, so the stored value
+        // must already be an independent owner.
+        const auto& value = own(checkedExpression(arg.value(), field.type));
         const auto& decl = context.create<I::VariableDeclStmt>(origin, temp, nullptr);
         const auto& store = context.create<I::ExprStmt>(origin, builder.assign(field, value));
         const auto& body = context.create<I::BlockStmt>(origin, I::Statements{&decl, &store});
@@ -5127,6 +5578,17 @@ IRTranslate::IRTranslate() {
             return t.operatorCall(op, {unary.operand()}, {&value});
         throw std::invalid_argument("Unsupported unary operation or operand type: " + op);
     });
+    onExpr(A::BoundConstant::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        auto slot = e.as<A::BoundConstant>().slot();
+        const auto& bindings = t.run.templateValues;
+        if (!bindings || slot < 0 || static_cast<size_t>(slot) >= bindings->size())
+            throw std::invalid_argument("Invalid template constant binding");
+        return *bindings->at(slot);
+    });
+    onExpr(A::TypedConstant::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
+        auto literal = e.as<A::TypedConstant>();
+        return t.checkedExpression(literal.value(), t.type(literal.type()));
+    });
     onExpr(A::IntLiteral::kindName(), [](Translation& t, A::Expr e) -> const I::ValueExpr& {
         auto n = e.as<A::IntLiteral>().value();
         auto bits = t.inference() && (n < INT32_MIN || n > INT32_MAX) ? 64 : 32;
@@ -5296,7 +5758,7 @@ IRTranslate::IRTranslate() {
         if (input.is<A::CallExpr>() && input.as<A::CallExpr>().callee().is<A::Identifier>()) {
             auto call = input.as<A::CallExpr>();
             auto name = identifier(call.callee());
-            if (name.starts_with("$storage.")) {
+            if (name.starts_with("$storage_")) {
                 auto args = call.arguments();
                 auto at = source(s);
                 auto& dst = t.place(args.at(0));
@@ -5310,23 +5772,23 @@ IRTranslate::IRTranslate() {
                     if (slot.type.kind == I::TypeKind::String)
                         store(slot, t.context.create<I::StringConstant>(at, slot.type, ""));
                 };
-                if (name == "$storage.drop") {
+                if (name == "$storage_drop") {
                     if (t.managed(dst.type, Translation::Event::Exit))
                         steps.push_back(&t.lifetime(dst, Translation::Event::Exit));
                     clearText(dst);
-                } else if (name == "$storage.replace") {
+                } else if (name == "$storage_replace") {
                     auto& update = t.replace(dst, t.expression(args.at(1)), false);
                     steps.push_back(&t.context.create<I::ExprStmt>(at, update));
-                } else if (name == "$storage.init") {
+                } else if (name == "$storage_init") {
                     store(dst, t.own(t.expression(args.at(1))));
                 } else {
                     auto& src = t.place(args.at(1));
-                    if (name == "$storage.swap") {
+                    if (name == "$storage_swap") {
                         auto& tmp = t.context.create<I::LocalSymbol>(at, "swap", dst.type, false, t.localOwner);
                         steps.push_back(&t.context.create<I::VariableDeclStmt>(at, tmp, &t.builder.load(dst)));
                         store(dst, t.builder.load(src));
                         store(src, t.builder.load(t.builder.local(tmp)));
-                    } else if (name == "$storage.move") {
+                    } else if (name == "$storage_move") {
                         store(dst, t.builder.load(src));
                         clearText(src);
                     } else throw std::invalid_argument("Unknown storage operation");
@@ -5436,6 +5898,10 @@ IRTranslate::IRTranslate() {
         const auto& decl = t.context.create<I::VariableDeclStmt>(t.builder.source(), v, value);
         if (reference) t.run.ownership.references.insert(&v);
         t.symbols.emplace(name, &v);
+        if (!t.run.checks.empty() && managed) {
+            t.run.semantic.declarations[&v] = s.node();
+            t.run.semantic.types[s.node()] = &type;
+        }
         if (managed) return t.registerOwner(decl);
         return decl;
     };

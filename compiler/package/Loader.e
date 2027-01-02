@@ -1,26 +1,21 @@
 import compiler.elp.Manifest;
+import compiler.package.Standard;
+import library.compiler.loader;
+import compiler.package.Archive;
 import compiler.package.Sources;
 import compiler.package.Imports;
 import compiler.source;
 import std.fs;
 import std.strings;
 
-struct Project { let root: String; let parent: String; let marked: Bool; let archives: ElpArchives; }
+struct Project { let entry: String; let root: String; let parent: String; let archives: ArchiveUnits; let manifests: ElpArchives; let semantic: Bool; }
 
-@private func projectFor(entry: String) -> Project {
+@private func projectFor(entry: String, semantic: Bool) -> Project {
     let dir = entry;
     if (!isDirectory(entry)) { dir = parentPath(entry); }
-    let base = dir;
-    while (true) {
-        if (isFile(joinPath(base, ".elite-root"))) {
-            if (base == dir) { return Project(base, base, true, makeElpArchives()); }
-            return Project(base, parentPath(dir), true, makeElpArchives());
-        }
-        let up = parentPath(base);
-        if (up == base) { break; }
-        base = up;
-    }
-    return Project(parentPath(dir), parentPath(dir), false, makeElpArchives());
+    let root = projectRoot(entry);
+    if (root == dir) { return Project(entry, root, root, makeArchiveUnits(), makeElpArchives(), semantic); }
+    return Project(entry, root, parentPath(dir), makeArchiveUnits(), makeElpArchives(), semantic);
 }
 
 @private func relative(root: String, path: String) -> String {
@@ -30,37 +25,47 @@ struct Project { let root: String; let parent: String; let marked: Bool; let arc
     return path[start:len(path)];
 }
 
-// Match the embedded module names from library/std/modules. Templates are
-// instantiated later and are not source imports.
-@private func standard(name: String, units: SourceNames) -> Bool {
-    let modules = ["std.bitset", "std.errors", "std.fs", "std.hash", "std.io", "std.map",
-                   "std.math", "std.memory", "std.process", "std.records", "std.strings", "std.vector"];
-    for (let i = 0; i < len(modules); i++) {
-        if (name == "std" || name == modules[i]) {
-            if (!units.push("@" + modules[i])) { return false; }
+func lessUnit(a: String, b: String) -> Bool { return a < b; }
+
+@private func archiveMembers(project: Project, path: String, units: SourceNames) -> String {
+    let prefix = relative(project.root, path);
+    let archives = project.archives;
+    let first = 0;
+    for (let i = 0; i < archives.size(); i++) {
+        let item = archives.getOr(i, ArchiveUnit("", makeSourceNames(), makeSourceNames()));
+        if (parentPath(item.name) == prefix) { units.push(item.name); }
+    }
+    if (units.size() == 0) {
+        first = archives.size();
+        let manifest = manifestFor(path);
+        let problem = loadManifest(manifest);
+        if (problem != "") {
+            if (project.semantic) { return "invalid or unsupported binary package: " + path + ": " + problem; }
+            return "invalid binary package: " + path + ": " + problem;
+        }
+        let manifests = project.manifests;
+        if (!manifests.push(manifest)) { return "too many packages"; }
+        if (!readArchive(path, prefix, archives, project.semantic)) {
+            if (project.semantic) { return "invalid or unsupported binary package: " + path; }
+            // Opaque payloads still expose package dependencies via the manifest.
+            while (archives.size() > first) { archives.removeAt(archives.size() - 1); }
+            for (let i = 0; i < manifest.members.size(); i++) {
+                let member = joinPath(prefix, manifest.members.getOr(i, ""));
+                if (!archives.push(ArchiveUnit(member, makeSourceNames(), makeSourceNames()))) { return "too many units"; }
+            }
+        }
+        for (let i = first; i < archives.size(); i++) {
+            let item = archives.getOr(i, ArchiveUnit("", makeSourceNames(), makeSourceNames()));
+            units.push(item.name);
         }
     }
-    return units.size() > 0;
+    units.sortBy(lessUnit);
+    return "";
 }
 
 @private func expand(project: Project, path: String, units: SourceNames) -> String {
     if (!isDirectory(path)) {
-        if (extension(path) == ".elp") {
-            let archives = project.archives;
-            let index = archiveIndex(archives, path);
-            let item = manifestFor(path);
-            if (index < 0) {
-                let problem = loadManifest(item);
-                if (problem != "") { return path + ": ELP: " + problem; }
-                if (!archives.push(item)) { return "too many archives"; }
-            } else { item = archives.getOr(index, item); }
-            let prefix = relative(project.root, path) + "/";
-            let members = item.members;
-            for (let i = 0; i < members.size(); i++) {
-                if (!units.push(prefix + members.getOr(i, ""))) { return "too many sources"; }
-            }
-            return "";
-        }
+        if (extension(path) == ".elp") { return archiveMembers(project, path, units); }
         if (extension(path) != ".e" || !isFile(path)) { return "expected a directory or .e file: " + path; }
         if (!units.push(relative(project.root, path))) { return "too many sources"; }
         return "";
@@ -77,32 +82,18 @@ struct Project { let root: String; let parent: String; let marked: Bool; let arc
 @private func lookup(project: Project, unit: String, name: String, units: SourceNames) -> String {
     let root = project.root;
     let local = parentPath(joinPath(root, unit));
-    let bases = makeSourceNames();
-    bases.push(local);
-    if (project.parent != local && project.parent != root) { bases.push(project.parent); }
-    if (root != local) { bases.push(root); }
-    if (project.marked && name != "std" && !startsWith(name, "std.") && !startsWith(name, "library.")) {
-        bases.push(joinPath(root, "library"));
-    }
-    let path = std.Vector(UInt8)();
-    let text = view(name);
-    for (let i = 0; i < text.size(); i++) {
-        let c = text.byteAt(i);
-        if (c == 46) { c = 47; }
-        if (!path.appendByte(c)) { return "invalid import"; }
-    }
-    let suffixes = [".e", "", ".elp"];
-    for (let i = 0; i < bases.size(); i++) {
-        let base = bases.getOr(i, "");
-        for (let j = 0; j < len(suffixes); j++) {
-            let candidate = joinPath(base, toString(path) + suffixes[j]);
-            if (j == 1 && !isDirectory(candidate)) { continue; }
-            if (j != 1 && !isFile(candidate)) { continue; }
-            let found = resolveWithin(root, relative(root, candidate));
-            if (!found.ok) { return "Package outside import root: " + name; }
-            return expand(project, found.path, units);
+    if (archiveUnitIndex(project.archives, unit) >= 0) {
+        let sibling = joinPath(parentPath(unit), name + ".e");
+        if (archiveUnitIndex(project.archives, sibling) >= 0) {
+            units.push(sibling);
+            return "";
         }
+        local = parentPath(local);
     }
+    let file = locateImport(root, local, project.parent, name);
+    if (file == "!invalid") { return "invalid import"; }
+    if (file == "!outside") { return "Package outside import root: " + name; }
+    if (file != "") { return expand(project, file, units); }
     if (standard(name, units)) { return ""; }
     return "package or file not found: " + name;
 }
@@ -116,7 +107,7 @@ struct Project { let root: String; let parent: String; let marked: Bool; let arc
 
 struct Dependency { let unit: String; let origin: String; let qualifier: String; }
 specialize Dependencies = std.SharedVector(Dependency);
-// File ID zero denotes an embedded module and -1 denotes a binary unit.
+// File ID zero denotes an embedded module.
 struct PackageUnit { let name: String; let fileId: Int; let imports: Dependencies; }
 specialize PackageGraph = std.SharedVector(PackageUnit);
 
@@ -133,20 +124,15 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
     if (unitIndex(graph, unit) >= 0) { return ""; }
     let imports = makeDependencies();
     let fileId = 0;
-    let archive = parentPath(unit);
-    let index = -1;
-    if (extension(archive) == ".elp") {
-        index = archiveIndex(project.archives, joinPath(project.root, archive));
-    }
+    let index = archiveUnitIndex(project.archives, unit);
     if (index >= 0) {
-        // External imports belong to the archive. Resolve relative to its
-        // containing directory, never to the synthetic member path.
+        let item = project.archives.getOr(index, ArchiveUnit("", makeSourceNames(), makeSourceNames()));
         fileId = -1;
-        let archives = project.archives;
-        let item = archives.getOr(index, manifestFor(""));
-        let names = item.imports;
-        for (let i = 0; i < names.size(); i++) {
-            let name = names.getOr(i, "");
+        let archive = parentPath(unit);
+        let manifestId = archiveIndex(project.manifests, joinPath(project.root, archive));
+        let manifest = project.manifests.getOr(manifestId, manifestFor(""));
+        for (let i = 0; i < manifest.imports.size(); i++) {
+            let name = manifest.imports.getOr(i, "");
             let origin = archive + ": import/" + name + ": ";
             let targets = makeSourceNames();
             let error = lookup(project, archive, name, targets);
@@ -155,9 +141,29 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
                 if (!imports.push(Dependency(targets.getOr(j, ""), origin, name))) { return "too many imports"; }
             }
         }
+        if (project.semantic) {
+            let source = std.Vector(UInt8)();
+            for (let j = 0; j < item.declarations.size(); j++) {
+                if (!source.append(item.declarations.getOr(j, ""))) { return "too many declarations"; }
+            }
+            fileId = addSource(files, indexSource(unit, source.toString()));
+            if (fileId == 0) { return "too many sources"; }
+        }
+        for (let i = 0; i < item.imports.size(); i++) {
+            let name = item.imports.getOr(i, "");
+            if (!validImportName(name)) { return unit + ": invalid import"; }
+            let units = makeSourceNames();
+            let error = lookup(project, unit, name, units);
+            if (error != "") { return unit + ": " + error; }
+            for (let j = 0; j < units.size(); j++) {
+                if (!imports.push(Dependency(units.getOr(j, ""), unit + ": ", name))) { return "too many imports"; }
+            }
+        }
     } else if (startsWith(unit, "@std.")) {
-        if (unit == "@std.map" || unit == "@std.strings" || unit == "@std.vector") {
-            if (!imports.push(Dependency("@std.records", "", ""))) { return "too many imports"; }
+        let names = makeSourceNames();
+        if (!standardImports(unit, names)) { return "too many imports"; }
+        for (let i = 0; i < names.size(); i++) {
+            if (!imports.push(Dependency(names.getOr(i, ""), "", ""))) { return "too many imports"; }
         }
     } else {
         let file = loadSource(joinPath(project.root, unit));
@@ -165,21 +171,34 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
         if (fileId == 0) { return unit + ": cannot read source"; }
         let text = view(file.text);
         let names = makeSourceNames();
-        let cursor = 0;
-        while (cursor < text.size()) {
-            let dep = nextImport(text, cursor);
-            if (dep.start < 0) { break; }
-            cursor = dep.next;
+        let packages = makeSourceImports();
+        let bad = scanImports(text, packages, makeSyntaxSites(), project.entry, file.path, project.semantic);
+        if (bad >= 0) {
+            let at = locate(file, bad);
+            return unit + ":" + toString(at.line) + ":" + toString(at.column) + ": invalid import";
+        }
+        for (let j = 0; j < packages.size(); j++) {
+            let dep = packages.getOr(j, SourceImport("", 0, false));
             if (seen(names, dep.name)) { continue; }
+            let qualifier = dep.name;
+            if (dep.local) {
+                // A later file-level import supersedes a block-only one.
+                let global = false;
+                for (let k = j + 1; k < packages.size(); k++) {
+                    let other = packages.getOr(k, SourceImport("", 0, false));
+                    if (other.name == dep.name && !other.local) { global = true; break; }
+                }
+                if (global) { continue; }
+                qualifier = "$block:" + dep.name;
+            }
             if (!names.push(dep.name)) { return "too many imports"; }
             let pos = locate(file, dep.start);
             let origin = unit + ":" + toString(pos.line) + ":" + toString(pos.column) + ": ";
-            if (dep.name == "") { return origin + "invalid import"; }
             let units = makeSourceNames();
             let error = lookup(project, unit, dep.name, units);
             if (error != "") { return origin + error; }
             for (let i = 0; i < units.size(); i++) {
-                if (!imports.push(Dependency(units.getOr(i, ""), origin, dep.name))) { return "too many imports"; }
+                if (!imports.push(Dependency(units.getOr(i, ""), origin, qualifier))) { return "too many imports"; }
             }
         }
     }
@@ -215,10 +234,10 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
     return "";
 }
 
-func loadPackage(entry: String, files: SourceFiles, graph: PackageGraph, order: SourceNames) -> String {
+func loadPackage(entry: String, files: SourceFiles, graph: PackageGraph, order: SourceNames, semantic: Bool = false) -> String {
     let path = canonicalPath(entry);
     if (!path.ok) { return entry + ": cannot resolve entry"; }
-    let project = projectFor(path.path);
+    let project = projectFor(path.path, semantic);
     let entries = makeSourceNames();
     let error = expand(project, path.path, entries);
     if (error != "") { return error; }

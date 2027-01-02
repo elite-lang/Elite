@@ -10,10 +10,36 @@ function(elite expected)
     set(log "${error}${output}" PARENT_SCOPE)
 endfunction()
 
+# One import brings the code and syntax of a module into scope together.
+file(READ "${root}/test/fixtures/Power.e" power)
+file(WRITE "${work}/combined/Power.e" "struct Number { let value: Int; }\n${power}\nfunc base() -> Int { return Number(2).value; }")
+elite(0 --check combined/Power.e)
+file(WRITE "${work}/combined/mixed.e" "import Power; func main() -> Int { return base() ** 5; }")
+elite(32 --run combined/mixed.e)
+file(APPEND "${work}/combined/Power.e" [=[
+
+func local() -> Int { return base() ** 3; }
+// syntax Ignored { }
+syntax Twice {
+    use Elite
+    bind ir Twice call twice
+    rules
+        Expr.Twice = "twice!" "(" Expr ")" {group Call}
+}
+func twice(x: Int) -> Int { return x + x; }
+]=])
+elite(0 --lib combined/Power.e -o packed.elp)
+file(WRITE "${work}/client/usePacked.e" "import packed; func main() -> Int { return twice!(base() ** 4) + local(); }")
+elite(40 --run client/usePacked.e)
+file(WRITE "${work}/combined/Old.sdf3" "syntax Old\nuse Elite\n")
+elite(1 --check combined/Old.sdf3)
+file(WRITE "${work}/combined/legacy.e" "import Old; func main() -> Int { return 0; }")
+elite(1 --check combined/legacy.e)
+
 # The consumer's import root has no source copy of any published module.
 elite(0 --lib "${root}/library/ownership" -o loans.elp)
 elite(0 --inspect loans.elp)
-foreach(key ir/check.e grammar/Ownership.sdf3 semantic/ownership)
+foreach(key ir/check.e grammar/Ownership.e semantic/ownership)
     if(NOT log MATCHES "${key}")
         message(FATAL_ERROR "Missing record ${key}: ${log}")
     endif()
@@ -34,11 +60,12 @@ elite(0 --check client/main.e)
 
 # A new spelling and its runtime implementation both come from this package.
 file(WRITE "${work}/extension/demo.e" "func twice(x: Int) -> Int { return x + x; }")
-file(WRITE "${work}/extension/Double.sdf3" [=[module Double
-imports Elite
-// @ir Twice call twice
-context-free syntax
+file(WRITE "${work}/extension/Double.e" [=[syntax Double {
+use Elite
+bind ir Twice call twice
+rules
   Expr.Twice = "twice!" "(" Expr ")" {group Call}
+}
 ]=])
 elite(0 --lib extension -o extra.elp)
 file(WRITE "${work}/client/custom.e" "import extra; func main() -> Int { return twice!(21); }")
@@ -93,11 +120,12 @@ if(NOT log MATCHES "Unknown getter field: Answer.other")
 endif()
 # Invalid generator output must fail at expansion, before ordinary translation.
 file(MAKE_DIRECTORY "${work}/invalidGenerator")
-file(WRITE "${work}/invalidGenerator/Bad.sdf3" [=[module Bad
-imports Elite
-// @ir BadDecl declarations badDecl
-context-free syntax
+file(WRITE "${work}/invalidGenerator/Notation.e" [=[syntax Bad {
+use Elite
+bind ir BadDecl declarations badDecl
+rules
   Stmt.BadDecl = "badDecl!" Name ";"
+}
 ]=])
 file(WRITE "${work}/invalidGenerator/bad.e" [=[
 func badDecl(n: Syntax) -> Syntax { return quote { 1; }; }
@@ -258,9 +286,10 @@ foreach(fragment "BoundGenericExpr" "TypeViewExpr" "CompareExpr : Bool Equal"
 endforeach()
 string(REGEX MATCH "FunctionDecl [^\n]*operations[.]elp/operations[.]e::@combine#[0-9]+" decl "${graph}")
 string(REPLACE "FunctionDecl " "" symbol "${decl}")
-string(FIND "${graph}" "GenericCallExpr : Int32 ${symbol} " call_pos)
-if(NOT decl OR call_pos EQUAL -1)
-    message(FATAL_ERROR "Generic call does not identify the imported definition")
+string(FIND "${graph}" "BoundGenericExpr : c[Int32, Int32] -> Int32 ${symbol} " bound_pos)
+string(FIND "${graph}" "IntegerConstant : Int32 12" folded_pos)
+if(NOT decl OR bound_pos EQUAL -1 OR folded_pos EQUAL -1)
+    message(FATAL_ERROR "Imported combine is missing its shared entry or known-call specialization")
 endif()
 elite(0 --emit-ir client/generic.e)
 if(NOT graph STREQUAL log)
@@ -298,11 +327,72 @@ if(NOT log MATCHES "ast/stack.e")
     message(FATAL_ERROR "Missing template syntax in archive: ${log}")
 endif()
 foreach(dir template-source template-bin)
+    # Qualified and unqualified references to the same declaration share
+    # its instance, even if the builtin type argument uses another spelling.
+    file(WRITE "${work}/${dir}/identity.e" [=[
+import stack;
+func read(s: Stack(Int)) -> Int { return s.topOr(0); }
+func main() -> Int {
+    let s = stack.Stack(Int32)();
+    s.push(42);
+    return read(s);
+}
+]=])
+    elite(0 --check ${dir}/identity.e)
+    if(jit)
+        elite(42 --run ${dir}/identity.e)
+    endif()
     elite(0 --check ${dir}/templates.e)
     if(jit)
         elite(42 --run ${dir}/templates.e)
     endif()
 endforeach()
+
+file(WRITE "${work}/producer/fixed.e" [=[
+template Fixed(T: Type, n: Int, enabled: Bool, tag: String, gain: Float32) {
+    struct Self { let values: [T; n]; }
+    func last(x: Self) -> T {
+        if (enabled && tag == "ok" && gain == 0.5) { return x.values[n - 1]; }
+        return x.values[0];
+    }
+}
+]=])
+elite(0 --lib producer/fixed.e -o fixed.elp)
+file(WRITE "${work}/client/fixed_values.e" [=[
+import fixed;
+func read(b: Fixed(Int, 2, true, "ok", 0.5)) -> Int { return b.last(); }
+func main() -> Int {
+    const n = 1 + 1;
+    return read(fixed.Fixed(Int32, n, true, "o" + "k", 0.5)([0,42]));
+}
+]=])
+elite(0 --check client/fixed_values.e)
+if(jit)
+    elite(42 --run client/fixed_values.e)
+endif()
+
+# A generated method must retain its array even if the producer is replayed.
+file(WRITE "${work}/producer/table.e" [=[
+template Table(T: Type, rows: Int, values: [T; rows, rows]) {
+    struct Self { let index: Int; }
+    func get(t: Self) -> Int { return values[t.index, 0]; }
+}
+specialize Answer = Table(Int, 1 + 1, [[0, 1], [6 * 7, 2]]);
+func answer() -> Int { return Answer(1).get(); }
+]=])
+elite(0 --lib producer/table.e -o table.elp)
+file(WRITE "${work}/client/table_values.e" [=[
+import table;
+func main() -> Int {
+    let x = table.Table([[0, 1], [42, 2]])(1);
+    if (x.get() != table.answer()) { return 0; }
+    return x.get();
+}
+]=])
+elite(0 --check client/table_values.e)
+if(jit)
+    elite(42 --run client/table_values.e)
+endif()
 
 file(WRITE "${work}/producer/cells.e" [=[
 template Cell(T: Type) { struct Self { let value: T; } }
@@ -341,6 +431,16 @@ specialize Bad = Cell(Int);
 elite(1 --check client/ambiguous_template.e)
 if(NOT log MATCHES "Ambiguous template: Cell")
     message(FATAL_ERROR "Missing template ambiguity diagnostic: ${log}")
+endif()
+file(WRITE "${work}/client/distinct_templates.e" [=[
+import cells;
+import other;
+func read(x: cells.Cell(Int)) -> Int { return x.value; }
+func bad(x: other.Cell(Int32)) -> Int { return read(x); }
+]=])
+elite(1 --check client/distinct_templates.e)
+if(NOT log MATCHES "Argument type mismatch")
+    message(FATAL_ERROR "Different template declarations must stay distinct: ${log}")
 endif()
 file(WRITE "${work}/client/qualified_template.e" [=[
 import cells;
@@ -481,6 +581,8 @@ reject_type("recordOf(fields().append(\"n\", Int)[0].offset)" "Field offset requ
 # survive publication even though they have no runtime StructDecl.
 elite(0 --check "${root}/examples/compiler/inspect.e")
 elite(0 --check "${root}/examples/compiler/imports.e")
+elite(0 --check "${root}/examples/compiler/schema.e")
+elite(0 --check "${root}/examples/compiler/typed.e")
 file(MAKE_DIRECTORY "${work}/compiler")
 elite(0 --lib "${root}/library/compiler/model.e" -o compiler/model.elp)
 configure_file("${root}/examples/compiler/inspect.e" "${work}/client/inspect_code.e" COPYONLY)
@@ -577,10 +679,12 @@ endif()
 
 # Inspect bound code through an Elite library with no source on the import path.
 elite(0 --lib "${root}/library/compiler/ir.e" -o compiler/ir.elp)
-# The source examples qualify library.compiler.ir to avoid the compiler/ir directory.
+# Nested compiler/ir directories are namespaces, so compiler.ir resolves to the library.
 configure_file("${work}/compiler/ir.elp" "${work}/library/compiler/ir.elp" COPYONLY)
 # Ordinary eval opts in through a direct import, including from binary packages.
 elite(0 --lib "${root}/library/compiler/evaluator.e" -o library/compiler/evaluator.elp)
+# Both public and qualified imports must resolve without a source checkout.
+configure_file("${work}/library/compiler/evaluator.elp" "${work}/compiler/evaluator.elp" COPYONLY)
 configure_file("${root}/examples/compiler/eval.e" "${work}/client/eval.e" COPYONLY)
 elite(0 --emit-ir client/eval.e)
 if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "DirectCallExpr")
@@ -720,7 +824,7 @@ elite(0 --emit-ir client/fold.e)
 if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRInt#")
     message(FATAL_ERROR "Expected a folded Int from packaged compiler.ir: ${log}")
 endif()
-configure_file("${root}/test/fixtures/Power.sdf3" "${work}/Power.sdf3" COPYONLY)
+configure_file("${root}/test/fixtures/Power.e" "${work}/Power.e" COPYONLY)
 configure_file("${root}/examples/compiler/fold_match.e" "${work}/client/fold_match.e" COPYONLY)
 file(WRITE "${work}/client/fold_once.e" [=[import compiler.ir;
 func f() -> Int {
@@ -897,7 +1001,7 @@ if(NOT log MATCHES "FloatConstant : Float64 42")
     message(FATAL_ERROR "Expected a Float64 result from String and UInt16 operands: ${log}")
 endif()
 file(WRITE "${work}/client/fold_widths.e" [=[import compiler.ir;
-import syntax Power;
+import Power;
 func bump(x: UInt64) -> UInt64 {
     let i = x;
     i++;
@@ -961,7 +1065,7 @@ if(NOT log MATCHES "numeric conversion out of range")
     message(FATAL_ERROR "Expected a numeric conversion diagnostic: ${log}")
 endif()
 file(WRITE "${work}/client/fold_power.e" [=[import compiler.ir;
-import syntax Power;
+import Power;
 func power() -> Int { return 3 ** 20; }
 func main() -> Int {
     let fn = irFunction(irOf(power));
@@ -1192,6 +1296,52 @@ func main() -> Int {
     return foldIRInt(irReturnValue(irBody(fn)[0])).value;
 }
 ]=])
+# Compare host eval with the packaged Elite evaluator on the same function.
+# Neither the source expression nor its callees contain the expected literal.
+file(WRITE "${work}/client/fold_parity.e" [=[import compiler.ir;
+func check(x: Int) -> Bool { return x > 0; }
+func parity(on: Bool, n: Int) -> Bool {
+    let own = !on;
+    if (n == 0) { return own; }
+    let child = parity(own, n - 1);
+    return own != child;
+}
+func pair(a: Int, b: Int) -> Int { return a * 10 + b; }
+func run() -> Int {
+    let i = 3;
+    let j = 0;
+    pair(0, i++);
+    // Left-to-right arguments must pass the old 4 and assigned 2.
+    let value = pair(i--, (j = (i = i - 1)));
+    let gate = true;
+    // Both skipped operands would change the final check.
+    if (gate || check(i++)) {
+        if (!gate && check(j++)) { return 1; }
+    }
+    for (let k = 0; k < 3; k++) {
+        if (k == 1) { continue; }
+        i++;
+    }
+    if (!parity(false, 2) && gate && i == 4 && j == 2) { return value; }
+    return 0;
+}
+func compute() -> Int { return run(); }
+func host() -> Int { return eval(compute()); }
+func main() -> Int {
+    let fn = irFunction(irOf(compute));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+elite(0 --emit-ir client/fold_parity.e)
+foreach(entry host main)
+    if(NOT log MATCHES "ReturnStmt [^\r\n]*::@${entry}#[0-9]+ (%[0-9]+) ")
+        message(FATAL_ERROR "Missing ${entry} return: ${log}")
+    endif()
+    set(value "${CMAKE_MATCH_1}")
+    if(NOT log MATCHES "${value} = IntegerConstant : Int32 42( |\n)")
+        message(FATAL_ERROR "${entry} did not fold to 42: ${log}")
+    endif()
+endforeach()
 file(WRITE "${work}/client/fold_discard.e" [=[import compiler.ir;
 func divide(x: Int) -> Int { return 1 / x; }
 func run() -> Int { divide(0); return 1; }

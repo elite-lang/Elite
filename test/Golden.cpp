@@ -12,6 +12,7 @@
 
 #ifdef GOLDEN_COMMANDS
 #include "GoldenCommand.h"
+#include <llvm/Support/JSON.h>
 #endif
 
 namespace {
@@ -31,7 +32,7 @@ struct Case {
     std::vector<Output> outputs;
 };
 
-std::vector<Case> readCases(std::istream& file)
+std::vector<Case> readCases(std::istream& file, bool bootstrap)
 {
     std::vector<Case> cases;
     std::set<std::string> names;
@@ -107,8 +108,9 @@ std::vector<Case> readCases(std::istream& file)
                 if (id.empty())
                     id = last;
                 require(current->inputs.contains(id), "unknown input " + id);
-                require(kind == "ast" || kind == "ir" || kind == "typed-ir" || kind == "error" || kind == "command",
-                        "expected ast, ir, typed-ir, error or command");
+                require(bootstrap ? kind == "bootstrap" :
+                        kind == "ast" || kind == "ir" || kind == "typed-ir" || kind == "error" || kind == "command",
+                        bootstrap ? "expected bootstrap" : "expected ast, ir, typed-ir, error or command");
                 current->outputs.push_back({kind, id, {}, number + 1, command});
                 body = &current->outputs.back().expected;
             }
@@ -121,6 +123,30 @@ std::vector<Case> readCases(std::istream& file)
     require(!file.bad(), "read failure");
     require(!current && !cases.empty(), "expected #case end");
     return cases;
+}
+
+void writeFile(const std::string& path, const std::string& text)
+{
+    std::ofstream file(path, std::ios::binary);
+    file.exceptions(std::ios::failbit | std::ios::badbit);
+    file << text;
+    file.close();
+}
+
+void exportBootstrap(const Case& test, const std::filesystem::path& directory)
+{
+    constexpr auto allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+    if (test.name.find_first_not_of(allowed) != std::string::npos)
+        throw std::runtime_error(test.name + ": expected a simple case name");
+    for (const auto& output : test.outputs) {
+        const auto& input = test.inputs.at(output.input);
+        if (input.power || output.input.find_first_not_of(allowed) != std::string::npos)
+            throw std::runtime_error(test.name + ": expected a simple Elite input ID");
+        auto prefix = directory / std::to_string(output.line);
+        writeFile(prefix.string() + ".e", input.source);
+        writeFile(prefix.string() + ".expected", output.expected);
+        std::cout << output.line << ' ' << test.name << ' ' << output.input << '\n';
+    }
 }
 
 // Export only AST cases, preserving the same input bytes and grammar
@@ -137,14 +163,8 @@ void exportAsts(const Case& test, const std::filesystem::path& directory)
         if (actual != output.expected)
             throw std::runtime_error(test.name + ": C++ AST differs from golden");
         auto prefix = directory / (std::to_string(output.line) + (input.power ? ".Power" : ".Elite"));
-        auto write = [&](const char* suffix, const std::string& text) {
-            std::ofstream file(prefix.string() + suffix, std::ios::binary);
-            file.exceptions(std::ios::failbit | std::ios::badbit);
-            file << text;
-            file.close();
-        };
-        write(".e", input.source);
-        write(".ast", actual);
+        writeFile(prefix.string() + ".e", input.source);
+        writeFile(prefix.string() + ".ast", actual);
     }
 }
 
@@ -213,9 +233,15 @@ bool check(const Case& test, bool dump)
 
 int main(int argc, char** argv)
 {
+#ifdef GOLDEN_COMMANDS
+    bool json = argc == 3 && std::string_view(argv[2]) == "--json";
+#else
+    bool json = false;
+#endif
     bool exporting = argc == 4 && std::string_view(argv[2]) == "--export-ast";
-    if (!exporting && argc != 2 && !(argc == 3 && std::string_view(argv[2]) == "--dump")) {
-        std::cerr << "usage: golden_test FILE [--dump | --export-ast DIRECTORY]\n";
+    bool bootstrap = argc == 4 && std::string_view(argv[2]) == "--export-bootstrap";
+    if (!json && !bootstrap && !exporting && argc != 2 && !(argc == 3 && std::string_view(argv[2]) == "--dump")) {
+        std::cerr << "usage: golden_test FILE [--dump | --json | --export-ast DIRECTORY | --export-bootstrap DIRECTORY]\n";
         return 2;
     }
     try {
@@ -223,7 +249,27 @@ int main(int argc, char** argv)
         if (!file)
             throw std::runtime_error("cannot open golden file");
         bool passed = true;
-        for (const auto& test : readCases(file)) {
+        for (const auto& test : readCases(file, bootstrap)) {
+            if (bootstrap) {
+                exportBootstrap(test, argv[3]);
+                continue;
+            }
+#ifdef GOLDEN_COMMANDS
+            if (json) {
+                llvm::json::Object inputs;
+                for (const auto& [id, input] : test.inputs)
+                    inputs[id] = input.source;
+                llvm::json::Array outputs;
+                for (const auto& out : test.outputs)
+                    outputs.push_back(llvm::json::Object{
+                        {"input", out.input}, {"kind", out.kind}, {"command", out.command},
+                        {"line", out.line}, {"expected", out.expected}});
+                llvm::outs() << llvm::json::Value(llvm::json::Object{
+                    {"name", test.name}, {"inputs", std::move(inputs)},
+                    {"outputs", std::move(outputs)}}) << '\n';
+                continue;
+            }
+#endif
             if (exporting) {
                 exportAsts(test, argv[3]);
                 continue;

@@ -1,6 +1,0 @@
-module Power
-// @ir Pow binary **
-imports Elite
-context-free start-symbols Program
-context-free syntax
-  Expr.Pow = Expr "**" Expr {group Power, right}

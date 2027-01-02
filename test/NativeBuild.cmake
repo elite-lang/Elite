@@ -40,7 +40,9 @@ endif()
 
 execute_process(COMMAND "${ELITE}" --build "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/process.e"
     -o "${app}" COMMAND_ERROR_IS_FATAL ANY)
-set(program "${app}")
+set(program "${CMAKE_COMMAND}" -E env
+    "ELITE_STDLIB_HOST_ENV=host-ok" "ELITE_STDLIB_EMPTY_ENV="
+    "${app}")
 include("${CMAKE_CURRENT_LIST_DIR}/ProcessArgs.cmake")
 
 execute_process(COMMAND "${ELITE}" --build "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/arena.e"
@@ -82,9 +84,13 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${work}/stage A" "$
 execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${work}/stage B" "${work}/stage C"
     COMMAND_ERROR_IS_FATAL ANY)
 set(input "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/process.e")
-set(program "${work}/final app")
-execute_process(COMMAND "${work}/stage C" "${input}" "${program}" COMMAND_ERROR_IS_FATAL ANY)
+set(built "${work}/final app")
+execute_process(COMMAND "${work}/stage C" "${input}" "${built}" COMMAND_ERROR_IS_FATAL ANY)
+set(program "${CMAKE_COMMAND}" -E env
+    "ELITE_STDLIB_HOST_ENV=host-ok" "ELITE_STDLIB_EMPTY_ENV="
+    "${built}")
 include("${CMAKE_CURRENT_LIST_DIR}/ProcessArgs.cmake")
+set(program "${built}")
 
 file(SHA256 "${program}" before)
 file(WRITE "${work}/bad.ll" "invalid IR")
@@ -103,7 +109,11 @@ endforeach()
 execute_process(COMMAND "${ELITE}" --emit-llvm "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/process.e"
     OUTPUT_FILE "${work}/process.ll" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${work}/stage C" "${work}/process.ll" "${program}" COMMAND_ERROR_IS_FATAL ANY)
+set(program "${CMAKE_COMMAND}" -E env
+    "ELITE_STDLIB_HOST_ENV=host-ok" "ELITE_STDLIB_EMPTY_ENV="
+    "${program}")
 include("${CMAKE_CURRENT_LIST_DIR}/ProcessArgs.cmake")
+set(program "${work}/final app")
 execute_process(COMMAND "${work}/stage C" "${CMAKE_CURRENT_LIST_DIR}/fixtures/packages/app"
     "${program}" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${program}" RESULT_VARIABLE status)
@@ -185,4 +195,20 @@ else()
 endif()
 if(NOT status STREQUAL "42")
     message(FATAL_ERROR "String lifetime test returned ${status}")
+endif()
+
+execute_process(COMMAND "${ELITE}" --build
+    "${CMAKE_CURRENT_LIST_DIR}/../examples/stdlib/threads.e" -o "${work}/threads"
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${work}/threads" RESULT_VARIABLE status TIMEOUT 10)
+if(NOT status STREQUAL "42")
+    message(FATAL_ERROR "Thread example returned ${status}")
+endif()
+
+execute_process(COMMAND "${ELITE}" --build
+    "${CMAKE_CURRENT_LIST_DIR}/../examples/stdlib/sync.e" -o "${work}/sync"
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${work}/sync" RESULT_VARIABLE status TIMEOUT 10)
+if(NOT status STREQUAL "42")
+    message(FATAL_ERROR "Sync example returned ${status}")
 endif()

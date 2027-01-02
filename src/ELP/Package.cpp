@@ -195,6 +195,7 @@ void Package::checkCompatibility() const {
             ir(key.substr(3));
             continue;
         }
+        if (key.starts_with("grammar/") && !unitName(key.substr(8))) invalid("invalid syntax unit name");
         if (key.starts_with("ast/") && !unitName(key.substr(4))) invalid("invalid unit name");
         if (key.starts_with("ast/") || key.starts_with("grammar/") || key.starts_with("import/") ||
             key == "semantic/ownership") {

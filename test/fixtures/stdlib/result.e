@@ -1,4 +1,4 @@
-import syntax library.result;
+import library.result;
 specialize Number = std.Result(Int, String);
 specialize Flag = std.Result(Bool, String);
 

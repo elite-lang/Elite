@@ -140,6 +140,7 @@ public:
     // during the call. Imports are resolved when compiling a selected root.
     std::string loadSource(SourceView source);
     std::string loadFile(const std::filesystem::path& path);
+    const Module& declaration(const std::string& name) const { return *modules.at(name); }
     std::vector<std::string> extensionImports(const std::string& module) const;
     Parser compile(const std::string& module, std::string start = {}, AstBindings bindings = {}) const;
 

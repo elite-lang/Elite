@@ -102,9 +102,9 @@ Elite 可以学习它如何组织语言扩展，同时探索静态类型、原�
 例如，假设 Elite 支持以下代码：
 
 ```elite
-import syntax sql
-import syntax regex
-import syntax matrix
+import sql
+import regex
+import matrix
 ```
 
 那么当前模块就能够使用这些库提供的语法。
@@ -287,9 +287,9 @@ Machine Code
 
 ```elite
 import std.memory
-import syntax std.match
-import syntax database.sql
-import syntax graphics.shader
+import std.match
+import database.sql
+import graphics.shader
 ```
 
 然后便可以使用相应的语法。

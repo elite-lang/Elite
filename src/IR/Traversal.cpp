@@ -1,5 +1,6 @@
 #include "Traversal.h"
 #include "Schema.h"
+#include <optional>
 #include <typeindex>
 #include <algorithm>
 #include <unordered_set>
@@ -140,6 +141,41 @@ std::string_view nodeName(NodeKind kind) {
 #define ELITE_IR_NODE(T, ...) case NodeKind::T: return #T;
 #include "Nodes.def"
 #undef ELITE_IR_NODE
+    }
+    throw std::invalid_argument("Unknown IR node kind");
+}
+
+std::size_t kindCount() {
+    std::size_t count = 0;
+#define ELITE_IR_NODE(T, ...) ++count;
+#include "Nodes.def"
+#undef ELITE_IR_NODE
+    return count;
+}
+
+NodeKind kindAt(std::size_t index) {
+    std::size_t current = 0;
+#define ELITE_IR_NODE(T, ...) if (current++ == index) return NodeKind::T;
+#include "Nodes.def"
+#undef ELITE_IR_NODE
+    throw std::invalid_argument("IR kind index out of bounds");
+}
+
+std::optional<NodeKind> findKind(std::string_view name) {
+#define ELITE_IR_NODE(T, ...) if (name == #T) return NodeKind::T;
+#include "Nodes.def"
+#undef ELITE_IR_NODE
+    return {};
+}
+
+std::span<const std::string_view> fieldsOf(NodeKind kind) {
+    switch (kind) {
+#define ELITE_IR_FIELDS(T, ...) case NodeKind::T: { \
+    static constexpr std::string_view fields[] = { __VA_ARGS__ }; \
+    return fields; \
+}
+#include "Fields.def"
+#undef ELITE_IR_FIELDS
     }
     throw std::invalid_argument("Unknown IR node kind");
 }

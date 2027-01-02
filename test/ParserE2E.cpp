@@ -145,8 +145,8 @@ TEST_CASE("Transitive grammar imports preserve Elite import paths and statement 
     Sdf::Grammar grammar;
     Sdf::AstBindings bindings;
     Sdf::loadElite(grammar, bindings);
-    grammar.loadSource({"Middle.sdf3", "module Middle\nimports Elite\n"});
-    grammar.loadSource({"App.sdf3", "module App\nimports Middle\n"});
+    grammar.loadSource({"Middle.e", "syntax Middle\nuse Elite\n"});
+    grammar.loadSource({"App.e", "syntax App\nuse Middle\n"});
     auto parser = grammar.compile("App", "Program", bindings);
     AST::Program program(parser.parse(
         "import std.io_v2.reader // no semicolon\n"
@@ -164,7 +164,7 @@ TEST_CASE("Repeated grammar imports stay unambiguous and reject malformed Elite 
     Sdf::Grammar grammar;
     Sdf::AstBindings bindings;
     Sdf::loadElite(grammar, bindings);
-    grammar.loadSource({"App.sdf3", "module App\nimports Elite\nimports Elite\n"});
+    grammar.loadSource({"App.e", "syntax App\nuse Elite\nuse Elite\n"});
     auto parser = grammar.compile("App", "Program", bindings);
     auto valid = parser.parseForest("import std.io;");
     REQUIRE(valid.accepted());
@@ -247,7 +247,7 @@ TEST_CASE("Directory compilation isolates symbols and single-file compilation sk
     CHECK_EQ(compilePath("units/missing/helper.e").size(), 1u);
     CHECK_THROWS(compilePath("units/missing/main.e"));
     CHECK_THROWS(compilePath("units/missing"));
-    CHECK_THROWS(compilePath("Power.sdf3"));
+    CHECK_EQ(compilePath("Power.e").size(), 1u);
     auto imported = compilePath("packages/std/math/api.e");
     REQUIRE_EQ(imported.size(), 2u);
     CHECK(imported.contains("std/math/helpers.e"));
@@ -323,7 +323,7 @@ TEST_CASE("Source syntax rules apply only in the importing lexical region")
     auto parse = [&](std::string source) {
         return AST::Program(Sdf::parseSource(parser, std::move(source), directory, directory / "scoped/main.e"));
     };
-    auto tree = parse("// import syntax Missing; {\nimport syntax MathSyntax;\n"
+    auto tree = parse("// import Missing; {\nimport MathSyntax;\n"
                       "return twice!(2 ** 3 ** 2);");
     auto result = tree.statements().at(0).as<AST::ReturnStmt>().value().value().as<AST::CallExpr>();
     CHECK_EQ(result.node()->source.line, 3u);
@@ -331,13 +331,29 @@ TEST_CASE("Source syntax rules apply only in the importing lexical region")
     auto power = result.arguments().at(0).as<AST::BinaryExpr>();
     CHECK_EQ(power.op(), "**");
     CHECK_EQ(power.right().as<AST::BinaryExpr>().op(), "**");
-    CHECK_EQ(parse("{ import syntax Power; { return 2 ** 3; } }").statements().size(), 1u);
-    CHECK_EQ(parse("let s = \"import syntax Missing\";").statements().size(), 1u);
-    CHECK_THROWS(parse("return 2 ** 3; import syntax Power;"));
-    CHECK_THROWS(parse("{ import syntax Power; } return 2 ** 3;"));
-    CHECK_THROWS(parse("{ import syntax MathSyntax; } { return twice!(1); }"));
-    CHECK_THROWS(parse("import syntax Missing; return 0;"));
-    CHECK_THROWS(parse("import syntax Power return 1;"));
+    CHECK_EQ(parse("{ import Power; { return 2 ** 3; } }").statements().size(), 1u);
+    CHECK_EQ(parse("let s = \"import Missing\";").statements().size(), 1u);
+    CHECK_THROWS(parse("return 2 ** 3; import Power;"));
+    CHECK_THROWS(parse("{ import Power; } return 2 ** 3;"));
+    CHECK_THROWS(parse("{ import MathSyntax; } { return twice!(1); }"));
+    const std::string declaration = R"(
+syntax Local {
+    use Elite
+    bind ir Pow binary **
+    rules
+        Expr.Pow = Expr "**" Expr {group Power, right}
+}
+)";
+    auto mixed = parse("let marker = \"syntax Fake {\";" + declaration + "return 2 ** 3;");
+    REQUIRE_EQ(mixed.statements().size(), 2u);
+    auto expr = mixed.statements().at(1).as<AST::ReturnStmt>().value().value().as<AST::BinaryExpr>();
+    CHECK_EQ(expr.op(), "**");
+    CHECK_EQ(expr.node()->source.line, 8u);
+    CHECK_THROWS(parse("return 2 ** 3;" + declaration));
+    CHECK_THROWS(parse("syntax Broken {\nuse Elite\n"));
+    CHECK_THROWS(parse(declaration + declaration));
+    CHECK_THROWS(parse("import syntax Power; return 0;"));
+    CHECK_THROWS(parse("import Power return 1;"));
     CHECK_THROWS(parser.parse("return 2 ** 3;"));
 }
 

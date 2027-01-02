@@ -1,15 +1,18 @@
+import compiler.translater.Extensions;
+import compiler.ir.typed.Model;
+import compiler.driver.CHeader;
+import compiler.codegen.llvm.Native;
 import compiler.elp.AstCodec;
 import compiler.package;
 import compiler.driver.SSA;
 import compiler.elp.Package;
-import compiler.sema.Project;
-import compiler.sema.Elite;
+import compiler.translater.Project;
 import std.fs;
-import compiler.implode;
+import compiler.parser.implode;
 import compiler.ast;
 import std.bitset;
-import compiler.parser;
-import compiler.grammar;
+import compiler.parser.sglr;
+import compiler.parser.grammar;
 import compiler.source;
 import std.io;
 import std.process;
@@ -21,7 +24,7 @@ import std.strings;
 }
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
+    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | [--diagnostics=plain|pretty] --check <entry> | --emit-c-header <entry> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | [-O|-O0|-O1|-O2|-O3] --run [--load library] <input> [-- args...] | --typed-ir <grammar> <entry> | --ssa <grammar> <entry> | [-O|-O0|-O1|-O2|-O3] --emit-llvm <grammar> <entry> | [-O|-O0|-O1|-O2|-O3] --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> [-- <file>...] | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --syntax <file> | --syntax-imports <file> | --link-syntax <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]... [-- <file>...]";
 }
 
 @private func sources(root: String) -> Int {
@@ -63,10 +66,20 @@ import std.strings;
     return 0;
 }
 
-@private func parseFile(table: SdfTable, path: String, budget: Int, tree: Bool, ast: Bool, bindings: Bindings, ranges: SyntaxScopes, repairsOnly: Bool) -> Int {
+@private func parseFile(table: LR, path: String, budget: Int, tree: Bool, ast: Bool, bindings: Bindings, ranges: SyntaxScopes, repairsOnly: Bool, base: String) -> Int {
     let file = loadSource(path);
     if (!file.ok) { return failure(path, "cannot read source"); }
-    let parsed = parseScoped(buildLR(table, bitSet(0)), file.text, budget, ranges);
+    if (ast && base != "" && find(view(file.text), "import") >= 0) {
+        let sites = makeSyntaxSites();
+        if (scanImports(view(file.text), makeSourceImports(), sites, path, file.path) < 0 && sites.size() > 0) {
+            let a = analysis(astTree());
+            let result = loadExtended(a, indexSource("Elite.e", base), makeSdfNames(), file, 0, sites, "", makeSyntaxExtensions(), path, makeSourceFiles());
+            if (result.error != "") { return failure(path, result.error); }
+            if (!println(astPrint(a.tree, result.id))) { return 1; }
+            return 0;
+        }
+    }
+    let parsed = parseScoped(table, file.text, budget, ranges);
     if (parsed.roots.size() == 0) {
         return failure(formatLocation(file, locate(file, parsed.offset)), "unexpected input");
     }
@@ -98,28 +111,80 @@ import std.strings;
 func runDriver() -> Int {
     let count = argCount();
     let cmd = argument(0).text;
-    let build = count == 5 && cmd == "--build" && argument(3).text == "-o" && argument(4).text != "";
-    let implicit = cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types"));
-    if (build || implicit || (count == 3 && (cmd == "--ssa" || cmd == "--emit-llvm" || cmd == "--types"
+    let firstArg = count;
+    let level = -1;
+    let args = makeSourceNames();
+    if (cmd == "--run" || cmd == "--build" || cmd == "--emit-llvm" || startsWith(cmd, "-O")) {
+        for (let i = 0; i < count; i++) {
+            let arg = argument(i).text;
+            if (arg == "--" && args.getOr(0, "") == "--run") { firstArg = i + 1; break; }
+            if (arg == "-O0") { level = 0; }
+            else if (arg == "-O" || arg == "-O1") { level = 1; }
+            else if (arg == "-O2") { level = 2; }
+            else if (arg == "-O3") { level = 3; }
+            else if (startsWith(arg, "-O")) {
+                eprintln("expected -O or -O0 through -O3");
+                return 2;
+            } else {
+                args.push(arg);
+                if ((arg == "-o" || arg == "--load") && i + 1 < count) {
+                    i++;
+                    args.push(argument(i).text);
+                }
+            }
+        }
+        count = args.size();
+        cmd = args.getOr(0, "");
+        if (cmd != "--run" && cmd != "--build" && cmd != "--emit-llvm") { eprintln(usage()); return 2; }
+    }
+    let build = count == 5 && cmd == "--build" && args.getOr(3, "") == "-o" && args.getOr(4, "") != "";
+    let run = cmd == "--run";
+    let input = 1;
+    let style = "";
+    if (cmd == "--diagnostics=pretty" || cmd == "--diagnostics=plain") {
+        if (count != 3 || argument(1).text != "--check") { eprintln(usage()); return 2; }
+        style = "plain";
+        if (cmd == "--diagnostics=pretty") { style = "pretty"; }
+        cmd = "--check";
+        input = 2;
+    }
+    let library = "";
+    if (run) {
+        if (args.getOr(1, "") == "--load") {
+            library = args.getOr(2, "");
+            input = 3;
+        }
+        if (count != input + 1) {
+            eprintln(usage());
+            return 2;
+        }
+    }
+    let implicit = run || style != "" || (cmd == "--emit-c-header" && count == 2) || (cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types")));
+    if (build || implicit || (count == 3 && (cmd == "--typed-ir" || cmd == "--ssa" || cmd == "--emit-llvm" || cmd == "--types"
         || (cmd == "--check" && !startsWith(argument(2).text, "--"))))) {
-        let grammar = indexSource("Elite.sdf3", "");
-        let entry = argument(1).text;
-        if (implicit) { grammar = indexSource("Elite.sdf3", eliteGrammar()); }
+        let grammar = indexSource("Elite.e", "");
+        let entry = args.getOr(input, argument(input).text);
+        if (implicit) { grammar = indexSource("Elite.e", eliteGrammar()); }
         else {
+            if (extension(entry) != ".e") { return failure(entry, "expected .e syntax source"); }
             grammar = loadSource(entry);
             if (!grammar.ok) { return failure(entry, "cannot read grammar"); }
-            entry = argument(2).text;
+            entry = args.getOr(2, argument(2).text);
         }
         let table = makeSdfTable();
         let bindings = builtinBindings();
         let error = loadSyntax(grammar, table, bindings);
         if (error != "") { return failure(grammar.path, error); }
         let lr = buildLR(table, bitSet(0));
-        if (build) { return processSSA(lr, bindings, entry, cmd, argument(4).text); }
-        if (cmd == "--ssa" || cmd == "--emit-llvm") {
-            return processSSA(lr, bindings, entry, cmd, "");
+        if (run || build || cmd == "--typed-ir" || cmd == "--ssa" || cmd == "--emit-llvm") {
+            let output = "";
+            if (build) { output = args.getOr(4, ""); }
+            return processSSA(lr, bindings, entry, ScalarOptions(cmd, output, library, firstArg, level), grammar);
         }
-        return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3));
+        if (cmd == "--emit-c-header") { return emitCHeader(lr, bindings, entry, grammar); }
+        let dump = cmd == "--types" || (implicit && input == 1 && count == 3);
+        if (style == "" && implicit && !dump) { style = "plain"; }
+        return analyzeEntry(lr, bindings, entry, dump, grammar, style);
     }
     if (count == 1 && cmd == "--help") {
         if (!println(usage())) { return 1; }
@@ -161,15 +226,18 @@ func runDriver() -> Int {
         if (error != "") { return failure(output, "ELP: " + error); }
         return 0;
     }
-    let standalone = count == 3 && (cmd == "--tree" || cmd == "--ast" || cmd == "--recover");
-    if (standalone || (count >= 2 && (cmd == "--link-sdf" || cmd == "--lr")) || (count >= 3 && cmd == "--parse")) {
+    let standalone = (count == 3 && (cmd == "--tree" || cmd == "--recover")) ||
+        (cmd == "--ast" && (count == 3 || (count > 3 && argument(3).text == "--")));
+    if (standalone || (count >= 2 && (cmd == "--link-syntax" || cmd == "--lr")) || (count >= 3 && cmd == "--parse")) {
         let scope = makeScope();
+        if (extension(argument(1).text) != ".e") { return failure(argument(1).text, "expected .e syntax source"); }
         let rootFile = loadSource(argument(1).text);
         if (!rootFile.ok) { return failure(rootFile.path, "cannot read grammar"); }
         let root = readSdf(rootFile);
         let error = registerSdf(scope, root);
         let start = "";
         let first = 2;
+        let extra = count;
         let budget = 0;
         let tree = cmd == "--tree";
         let ast = cmd == "--ast";
@@ -181,6 +249,11 @@ func runDriver() -> Int {
         }
         for (let i = first; i < count && error == ""; i++) {
             let path = argument(i).text;
+            if (path == "--" && ast) {
+                extra = i + 1;
+                if (extra == count || ranges.size() > 0) { eprintln(usage()); return 2; }
+                break;
+            }
             if (path == "--scope" && cmd == "--parse") {
                 if (i + 3 >= count) { eprintln(usage()); return 2; }
                 let begin = parseInt(argument(i + 2).text);
@@ -206,6 +279,7 @@ func runDriver() -> Int {
                 }
                 continue;
             }
+            if (extension(path) != ".e") { return failure(path, "expected .e syntax source"); }
             let file = loadSource(path);
             if (!file.ok) { return failure(path, "cannot read grammar"); }
             error = registerSdf(scope, readSdf(file));
@@ -221,7 +295,14 @@ func runDriver() -> Int {
                 error = extensionBindings(bindings, scope, root, table, standalone);
                 if (error != "") { eprintln(error); return 1; }
             }
-            return parseFile(table, argument(2).text, budget, tree, ast, bindings, ranges, cmd == "--recover");
+            let base = "";
+            if (standalone && root.name == "Elite") { base = rootFile.text; }
+            let lr = buildLR(table, bitSet(0));
+            let status = parseFile(lr, argument(2).text, budget, tree, ast, bindings, ranges, cmd == "--recover", base);
+            for (let i = extra; i < count && status == 0; i++) {
+                status = parseFile(lr, argument(i).text, 0, false, true, bindings, ranges, false, base);
+            }
+            return status;
         }
         if (cmd == "--lr") {
             if (!println(dumpLR(buildLR(table, bitSet(0))))) { return 1; }
@@ -230,12 +311,13 @@ func runDriver() -> Int {
         if (!println(dumpTable(table))) { return 1; }
         return 0;
     }
-    if (count == 2 && (cmd == "--sdf" || cmd == "--sdf-imports")) {
+    if (count == 2 && (cmd == "--syntax" || cmd == "--syntax-imports")) {
         let path = argument(1).text;
+        if (extension(path) != ".e") { return failure(path, "expected .e syntax source"); }
         let file = loadSource(path);
         if (!file.ok) { return failure(path, "cannot read grammar"); }
         let grammar = readSdf(file);
-        if (cmd == "--sdf-imports") {
+        if (cmd == "--syntax-imports") {
             let imports = makeSdfWords();
             let issue = extensionImports(grammar, imports);
             if (issue != "") { eprintln(issue); return 1; }

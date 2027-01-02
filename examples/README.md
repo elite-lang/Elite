@@ -22,13 +22,14 @@ echo $?
 | 编译期求值 | [用独立调用帧执行循环和嵌套调用](compiler/fold_loop.e) | 返回 42 |
 | 已绑定代码 | [核对调用目标并替换副本中的实参](compiler/typed.e) | 返回 42 |
 | 代码描述 | [检查函数、表达式和字段](compiler/inspect.e) | 返回 42 |
+| 代码描述 | [读取语法和 IR 模式目录](compiler/schema.e) | 返回 42 |
 | 基础语法 | [循环求和](basics/sum.e) · [切片](basics/slices.e) · [变体](basics/variant.e) | 各返回 42 |
 | 字符串 | [拼接与字节访问](basics/strings.e) | 返回 69 |
 | 声明与模块生成 | [调用方](syntax/declarations.e) · [记录包](syntax/records) | 生成结构体、工厂函数和字段读取函数，运行返回 42 |
 | 编译期语法转换 | [调用方](syntax/rewrite.e) · [文法与生成器](syntax/transform) | 编译期删除嵌套调用的多余参数，运行返回 42 |
 | 运行时泛型 | [调用方](generics/main.e) · [独立库](generics/operations.e) | 运行 main.e 返回 42 |
 | 多库链接 | [共享依赖](elp/diamond/main.e) · [跨库宏与编译期函数](elp/macros/main.e) · [构建步骤](elp/README.md) | 分别输出 `result = 42` 和 `results = 41, 43` |
-| 标准库 | [模块与容器](stdlib/stdlib.e) · [集合快照](stdlib/snapshots.e) | 前者输出 `sum = 42`，后者返回 42 |
+| 标准库 | [模块与容器](stdlib/stdlib.e) · [集合快照](stdlib/snapshots.e) · [线程](stdlib/threads.e) · [同步](stdlib/sync.e) | 前者输出 `sum = 42`，其余返回 42 |
 | 文件系统 | [枚举模块](stdlib/sources.e) | 按名称列出 [modules](../library/std/modules) 中的源码 |
 | C 互操作 | [标量](interop/interop.e) · [结构体与回调](interop/c_abi.e) | 需要 C 宿主，运行 `ctest --test-dir build -R CInterop --output-on-failure` |
 | 对象 | [接口与继承](oo/interfaces.e) · [生命周期](oo/objects.e) | 返回 42，后者需加载 OO 动态库 |

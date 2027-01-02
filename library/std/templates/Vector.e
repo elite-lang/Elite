@@ -25,7 +25,7 @@ template Vector(T: Type) {
         let p = v.state;
         while (p.used > 0) {
             p.used -= 1;
-            storage__drop(p.slots[p.used]);
+            shared__storage_drop(p.slots[p.used]);
         }
     }
 
@@ -34,7 +34,7 @@ template Vector(T: Type) {
         if (n <= capacity(v)) { return true; }
         let p = v.state;
         let next = new T[n];
-        for (let i = 0; i < p.used; i++) { storage__move(next[i], p.slots[i]); }
+        for (let i = 0; i < p.used; i++) { shared__storage_move(next[i], p.slots[i]); }
         let oldSlots = p.slots;
         delete[] oldSlots;
         p.slots = next;
@@ -50,10 +50,10 @@ template Vector(T: Type) {
         }
         let i = p.used;
         while (i > index) {
-            storage__move(p.slots[i], p.slots[i - 1]);
+            shared__storage_move(p.slots[i], p.slots[i - 1]);
             i--;
         }
-        storage__init(p.slots[index], value);
+        shared__storage_init(p.slots[index], value);
         p.used += 1;
         return true;
     }
@@ -64,21 +64,25 @@ template Vector(T: Type) {
         if (index < 0 || index >= size(v)) { return fallback; }
         return v.state.slots[index];
     }
+    func frontOr(v: Self, fallback: T) -> T { return getOr(v, 0, fallback); }
+    func backOr(v: Self, fallback: T) -> T { return getOr(v, size(v) - 1, fallback); }
 
     func set(v: Self, index: Int, value: T) -> Bool {
         if (index < 0 || index >= size(v)) { return false; }
-        storage__replace(v.state.slots[index], value);
+        shared__storage_replace(v.state.slots[index], value);
         return true;
     }
 
     func removeAt(v: Self, index: Int) -> Bool {
         let p = v.state;
         if (index < 0 || index >= p.used) { return false; }
-        storage__drop(p.slots[index]);
+        shared__storage_drop(p.slots[index]);
         p.used -= 1;
-        for (let i = index; i < p.used; i++) { storage__move(p.slots[i], p.slots[i + 1]); }
+        for (let i = index; i < p.used; i++) { shared__storage_move(p.slots[i], p.slots[i + 1]); }
         return true;
     }
+
+    func pop(v: Self) -> Bool { return removeAt(v, size(v) - 1); }
 
     func clone(v: Self) -> Self {
         let copy = makeSelf();
@@ -100,7 +104,7 @@ template Vector(T: Type) {
     // Algorithms operate on occupied slots. Predicates must not mutate the vector.
     @private func __swap(v: Self, i: Int, j: Int) -> Void {
         let p = v.state;
-        storage__swap(p.slots[i], p.slots[j]);
+        shared__storage_swap(p.slots[i], p.slots[j]);
     }
 
     func reverse(v: Self) -> Void {
@@ -120,6 +124,41 @@ template Vector(T: Type) {
             if (predicate(v.state.slots[i])) { n++; }
         }
         return n;
+    }
+
+    // Compact through a temporary so ownership stays consistent across branches.
+    // The predicate must not mutate the vector.
+    func any(v: Self, predicate: Fn(T, Bool)) -> Bool {
+        return findIf(v, predicate) >= 0;
+    }
+
+    func all(v: Self, predicate: Fn(T, Bool)) -> Bool {
+        for (let i = 0; i < size(v); i++) {
+            if (!predicate(v.state.slots[i])) { return false; }
+        }
+        return true;
+    }
+
+    func filter(v: Self, predicate: Fn(T, Bool)) -> Self {
+        let kept = makeSelf();
+        reserve(kept, size(v));
+        for (let i = 0; i < size(v); i++) {
+            if (predicate(v.state.slots[i])) { push(kept, v.state.slots[i]); }
+        }
+        return kept;
+    }
+
+    func eraseIf(v: Self, predicate: Fn(T, Bool)) -> Int {
+        let kept = makeSelf();
+        reserve(kept, size(v));
+        let removed = 0;
+        for (let i = 0; i < size(v); i++) {
+            if (predicate(v.state.slots[i])) { removed++; }
+            else { push(kept, v.state.slots[i]); }
+        }
+        clear(v);
+        for (let i = 0; i < size(kept); i++) { push(v, kept.state.slots[i]); }
+        return removed;
     }
 
     @private func __sift(v: Self, start: Int, n: Int, less: Fn(T, T, Bool)) -> Void {

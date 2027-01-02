@@ -17,6 +17,7 @@ template SharedVector(T: Type) {
     func clear(v: Self) -> Void { clear(v.handle.items); }
     func clone(v: Self) -> Self { return Self(new __Handle(1, clone(v.handle.items))); }
     func push(v: Self, value: T) -> Bool { return push(v.handle.items, value); }
+    func pop(v: Self) -> Bool { return pop(v.handle.items); }
     func insert(v: Self, i: Int, value: T) -> Bool { return insert(v.handle.items, i, value); }
     func set(v: Self, i: Int, value: T) -> Bool { return set(v.handle.items, i, value); }
     func getOr(v: Self, i: Int, fallback: T) -> T { return getOr(v.handle.items, i, fallback); }

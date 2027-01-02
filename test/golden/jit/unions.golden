@@ -71,7 +71,7 @@ exit 42
 #case end
 #case statement match evaluates its subject once
 <<< once
-import syntax library.variant;
+import library.variant;
 variant Choice { None, Pair(left: Int, right: Int), }
 func main() -> Int {
     let n = 40;
@@ -87,7 +87,7 @@ exit 42
 #case end
 #case missing case rejected
 <<< missing
-import syntax library.variant;
+import library.variant;
 variant Choice { None, Some(value: Int) }
 func get(x: Choice) -> Int {
     return match x { Choice.Some(n) => n };
@@ -99,7 +99,7 @@ stderr:
 #case end
 #case wrong arity rejected
 <<< arity
-import syntax library.variant;
+import library.variant;
 variant Choice { None, Some(value: Int) }
 func get(x: Choice) -> Int {
     return match x { Choice.Some(a, b) => a, _ => 0 };
@@ -124,7 +124,7 @@ exit 42
 #case end
 #case variants nest in records and preserve distinct case data
 <<< nested
-import syntax library.variant;
+import library.variant;
 variant Choice { None, Some(value: Int) }
 struct Box { let value: Choice; }
 func main() -> Int {
@@ -136,7 +136,7 @@ exit 42
 #case end
 #case copying preserves payload before changing the active case
 <<< copy
-import syntax library.variant;
+import library.variant;
 variant Number { Real(n: Float64), Byte(n: UInt8), No }
 func get(v: Number) -> Int {
     return match v {
@@ -164,7 +164,7 @@ exit 42
 #case end
 #case generated payload bindings retain positions after ignored fields
 <<< payloadSlots
-import syntax library.variant;
+import library.variant;
 variant Packet { Missing, Key(first: Int, middle: Int, last: Int) }
 func main() -> Int {
     let p = Packet.Key(11, 40, 2);
@@ -175,7 +175,7 @@ exit 42
 #case end
 #case nested construction leaves the two levels of patterns intact
 <<< nestedConstruction
-import syntax library.variant;
+import library.variant;
 variant Inner { Zero, Number(n: Int) }
 variant Outer { Empty, Box(value: Inner) }
 func main() -> Int {
@@ -190,7 +190,7 @@ exit 42
 #case end
 #case unknown constructor rejected by the shared case lookup
 <<< unknownConstructor
-import syntax library.variant;
+import library.variant;
 variant V { A }
 func main() -> Int { let x = V.Missing; return 0; }
 >>> --check
@@ -200,7 +200,7 @@ stderr:
 #case end
 #case unknown pattern rejected by the shared case lookup
 <<< unknownPattern
-import syntax library.variant;
+import library.variant;
 variant V { A }
 func read(x: V) -> Int { return match x { V.Missing => 0, _ => 1 }; }
 >>> --check
@@ -210,7 +210,7 @@ stderr:
 #case end
 #case duplicate case rejected before generating storage
 <<< duplicateCase
-import syntax library.variant;
+import library.variant;
 variant V { A, A(n: Int) }
 >>> --check
 exit 1
@@ -219,7 +219,7 @@ stderr:
 #case end
 #case nested matches isolate temporaries and evaluate each subject once
 <<< nestedMatch
-import syntax library.variant;
+import library.variant;
 variant Box { Item(n: Int) }
 func next(p: *Int) -> Box { *p = *p + 1; return Box.Item(*p); }
 func main() -> Int {
