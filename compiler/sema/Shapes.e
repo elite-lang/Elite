@@ -13,6 +13,21 @@ func arrayElement(name: String) -> String {
     return name[1:end];
 }
 
+// Input is a canonical fixed array type. Saturate beyond the SSA leaf
+// limit so malformed or very large dimensions cannot overflow a counter.
+func arrayLength(name: String) -> Int {
+    let element = arrayElement(name);
+    if (element == "") { return -1; }
+    let result = 0;
+    for (let i = len(element) + 2; i < len(name) - 1; i++) {
+        let digit = Int(view(name).byteAt(i)) - 48;
+        if (digit < 0 || digit > 9) { return -1; }
+        result = result * 10 + digit;
+        if (result > 1024) { return 1025; }
+    }
+    return result;
+}
+
 func pointerBase(name: String) -> String {
     if (startsWith(name, "*const ")) { return name[7:len(name)]; }
     if (startsWith(name, "*")) { return name[1:len(name)]; }

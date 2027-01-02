@@ -1,3 +1,4 @@
+import compiler.sema.Shapes;
 import compiler.ast.Tree;
 import compiler.sema.Model;
 
@@ -46,7 +47,7 @@ import compiler.sema.Model;
     let t = a.tree;
     let kind = kindOf(t, id);
     let ty = a.types.getOr(id, "");
-    if (ty != "Int" && ty != "Bool") {
+    if (ty != "Int" && ty != "Bool" && arrayElement(ty) == "") {
         let supported = false;
         for (let i = 0; i < a.records.size(); i++) {
             if (declName(t, a.records.getOr(i, 0)) == ty) { supported = true; break; }
@@ -57,11 +58,26 @@ import compiler.sema.Model;
         let literal = astGet(t, id, "value");
         return Int(literal.number);
     }
-    if (kind == "MemberExpr") {
+    if (kind == "ListNode") {
+        let list = astNode(t, id);
+        let fields = makeNodeRefs();
+        for (let i = 0; i < list.count; i++) {
+            let item = astAt(t, id, i);
+            let value = stagedValue(a, item.child, env, fuel, depth + 1);
+            if (a.issues.size() > 0) { return 0; }
+            fields.put(-1 - i, value);
+        }
+        return saveRecord(a, id, id, fields);
+    }
+    if (kind == "PostfixExpr") {
+        return stagedUpdate(a, id, env, fuel, depth + 1);
+    }
+    if (kind == "MemberExpr" || kind == "IndexExpr") {
         let parent = stagedValue(a, childOf(t, id, "object"), env, fuel, depth + 1);
         if (a.issues.size() > 0) { return 0; }
         let record = a.stages.records.getOr(parent - 1, StageRecord(0, makeNodeRefs()));
-        let field = a.bindings.getOr(childOf(t, id, "member"), 0);
+        let field = stageKey(a, id, record, env, fuel, depth);
+        if (a.issues.size() > 0) { return 0; }
         if (!record.fields.contains(field)) { report(a, id, "Missing compile-time field"); return 0; }
         return record.fields.getOr(field, 0);
     }
@@ -109,6 +125,16 @@ import compiler.sema.Model;
     }
     if (kind == "CallExpr") {
         let fn = a.bindings.getOr(childOf(t, id, "callee"), 0);
+        if (fn == 0 && textOf(t, childOf(t, id, "callee"), "name") == "len") {
+            let arg = childOf(t, id, "arguments");
+            if (arrayElement(a.types.getOr(arg, "")) != "") {
+                let index = stagedValue(a, arg, env, fuel, depth + 1);
+                if (a.issues.size() > 0) { return 0; }
+                let record = a.stages.records.getOr(index - 1, StageRecord(0, makeNodeRefs()));
+                let layout = astNode(t, record.body);
+                return layout.count;
+            }
+        }
         if (kindOf(t, fn) == "StructDecl") {
             return stagedRecord(a, id, fn, env, fuel, depth);
         }
@@ -142,45 +168,44 @@ import compiler.sema.Model;
 
 @private struct StageFlow { let action: String; let value: Int; }
 
-// Rebuild only the changed path. A second local or parameter can still
-// refer to the earlier snapshot, including any untouched subrecords.
-@private func stagedStore(a: Analysis, target: Int, value: Int, env: NodeRefs, fuel: Symbols, depth: Int) -> Void {
+// Positive keys are field declarations. Negative keys encode array slots.
+@private func stageKey(a: Analysis, id: Int, record: StageRecord, env: NodeRefs, fuel: Symbols, depth: Int) -> Int {
     let t = a.tree;
-    if (a.issues.size() > 0) { return; }
-    if (kindOf(t, target) == "Identifier") {
-        let key = a.bindings.getOr(target, 0);
-        if (!env.contains(key)) { report(a, target, "Expected a compile-time local"); return; }
-        env.put(key, value);
-        return;
-    }
-    if (kindOf(t, target) != "MemberExpr") { report(a, target, "Expected a compile-time local"); return; }
-    let parent = childOf(t, target, "object");
-    let index = stagedValue(a, parent, env, fuel, depth + 1);
-    if (a.issues.size() > 0) { return; }
-    let record = a.stages.records.getOr(index - 1, StageRecord(0, makeNodeRefs()));
-    let field = a.bindings.getOr(childOf(t, target, "member"), 0);
-    if (!record.fields.contains(field)) { report(a, target, "Missing compile-time field"); return; }
+    if (kindOf(t, id) == "MemberExpr") { return a.bindings.getOr(childOf(t, id, "member"), 0); }
+    let index = stagedValue(a, childOf(t, id, "indices"), env, fuel, depth + 1);
     let layout = astNode(t, record.body);
-    let fields = makeNodeRefs();
-    for (let i = 0; i < layout.count; i++) {
-        if (fuel.size() >= 4096) { report(a, target, "Compile-time evaluation limit exceeded"); return; }
-        fuel.push(target);
-        let slot = astAt(t, record.body, i);
-        fields.put(slot.child, record.fields.getOr(slot.child, 0));
-    }
-    fields.put(field, value);
-    let result = saveRecord(a, target, record.body, fields);
-    stagedStore(a, parent, result, env, fuel, depth + 1);
+    if (index < 0 || index >= layout.count) { report(a, id, "Array index out of bounds"); return 0; }
+    return -1 - index;
 }
 
-@private func stagedUpdate(a: Analysis, id: Int, env: NodeRefs, fuel: Symbols, depth: Int) -> Void {
+// Resolve indices once before evaluating the RHS. Preserve the original
+// snapshots by rebuilding only the containers along this path.
+@private func stagedUpdate(a: Analysis, id: Int, env: NodeRefs, fuel: Symbols, depth: Int) -> Int {
     let t = a.tree;
     let kind = kindOf(t, id);
     let op = textOf(t, id, "op");
     let target = childOf(t, id, "target");
     if (kind == "PostfixExpr") { target = childOf(t, id, "operand"); }
-    let old = 0;
-    if (op != "=") { old = stagedValue(a, target, env, fuel, depth + 1); }
+    let path = makeSymbols();
+    while (kindOf(t, target) == "MemberExpr" || kindOf(t, target) == "IndexExpr") {
+        if (depth + path.size() >= 64) { report(a, target, "Compile-time evaluation limit exceeded"); return 0; }
+        path.push(target);
+        target = childOf(t, target, "object");
+    }
+    let key = a.bindings.getOr(target, 0);
+    if (kindOf(t, target) != "Identifier" || !env.contains(key)) {
+        report(a, target, "Expected a compile-time local");
+        return 0;
+    }
+    let old = env.getOr(key, 0);
+    for (let i = path.size() - 1; i >= 0; i--) {
+        let record = a.stages.records.getOr(old - 1, StageRecord(0, makeNodeRefs()));
+        let field = stageKey(a, path.getOr(i, 0), record, env, fuel, depth + 1);
+        if (a.issues.size() > 0) { return 0; }
+        if (!record.fields.contains(field)) { report(a, id, "Missing compile-time field"); return 0; }
+        path.set(i, field);
+        old = record.fields.getOr(field, 0);
+    }
     let result = 0;
     if (kind == "PostfixExpr" && op == "++") { result = old + 1; }
     else if (kind == "PostfixExpr" && op == "--") { result = old - 1; }
@@ -190,9 +215,34 @@ import compiler.sema.Model;
         else if (op == "+=") { result = old + rhs; }
         else if (op == "-=") { result = old - rhs; }
         else if (op == "*=") { result = old * rhs; }
-        else { report(a, id, "Unsupported compile-time update"); return; }
-    } else { report(a, id, "Unsupported compile-time update"); return; }
-    stagedStore(a, target, result, env, fuel, depth);
+        else { report(a, id, "Unsupported compile-time update"); return 0; }
+    } else { report(a, id, "Unsupported compile-time update"); return 0; }
+    if (a.issues.size() > 0) { return 0; }
+    let parents = makeSymbols();
+    let root = env.getOr(key, 0);
+    for (let i = path.size() - 1; i >= 0; i--) {
+        parents.push(root);
+        let record = a.stages.records.getOr(root - 1, StageRecord(0, makeNodeRefs()));
+        root = record.fields.getOr(path.getOr(i, 0), 0);
+    }
+    for (let i = 0; i < path.size(); i++) {
+        let parent = parents.getOr(path.size() - 1 - i, 0);
+        let record = a.stages.records.getOr(parent - 1, StageRecord(0, makeNodeRefs()));
+        let layout = astNode(t, record.body);
+        let fields = makeNodeRefs();
+        for (let j = 0; j < layout.count; j++) {
+            if (fuel.size() >= 4096) { report(a, id, "Compile-time evaluation limit exceeded"); return 0; }
+            fuel.push(id);
+            let slot = astAt(t, record.body, j);
+            let field = slot.child;
+            if (layout.kind == "ListNode") { field = -1 - j; }
+            fields.put(field, record.fields.getOr(field, 0));
+        }
+        fields.put(path.getOr(i, 0), result);
+        result = saveRecord(a, id, record.body, fields);
+    }
+    env.put(key, result);
+    return old;
 }
 
 @private func stagedStatement(a: Analysis, id: Int, env: NodeRefs, fuel: Symbols, depth: Int) -> StageFlow {

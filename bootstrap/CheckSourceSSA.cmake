@@ -300,3 +300,34 @@ func main()->Int {
     return p.left * 2;
 }
 ]=] 42)
+
+file(READ "${root}/examples/compiler/staged_array.e" staged_array)
+compare("${staged_array}" 42 "Int = int 41" "Int = int 1" "Bool = bool 1")
+compare([=[
+@comptime func compute()->Int {
+    let items = [40, 0];
+    let i = 0;
+    items[i++] += 1;
+    return items[0]+i;
+}
+func main()->Int {return eval(compute());}
+]=] 42 "Int = int 42")
+compare([=[
+@comptime func data(n:Int)->[Int;2] {return [n,2];}
+func main()->Int{let a=data(40);let b=a;b[0]+=b[1];return b[0]+a[1]-2;}
+]=] 42 "Int = int 40")
+compare([=[
+struct Pair { let n: Int; let ok: Bool; }
+@comptime func select()->[Pair;2] {
+    let rows = [Pair(20,true), Pair(21,false)];
+    let copy = rows;
+    copy[1].n += 1;
+    if (rows[1].n != 21) { return rows; }
+    return copy;
+}
+func main()->Int {
+    let a = select();
+    if (a[0].ok) { return a[0].n + a[1].n; }
+    return 0;
+}
+]=] 42 "Int = int 22" "Bool = bool 0")

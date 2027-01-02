@@ -691,12 +691,17 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     let target = childOf(t, id, "target");
     let op = textOf(t, id, "op");
     let value = childOf(t, id, "value");
-    if (kindOf(t, target) == "MemberExpr") {
+    if (kindOf(t, target) == "MemberExpr" || kindOf(t, target) == "IndexExpr") {
         // Reading the base checks definite initialization. A field store
         // cannot initialize an otherwise unassigned record.
         let fieldTypeName = inferExpr(s, target);
         let base = target;
-        while (kindOf(t, base) == "MemberExpr") {
+        while (kindOf(t, base) == "MemberExpr" || kindOf(t, base) == "IndexExpr") {
+            if (kindOf(t, base) == "IndexExpr") {
+                base = childOf(t, base, "object");
+                if (arrayElement(a.types.getOr(base, "")) == "") { return reject(s, base, "Expected mutable array"); }
+                continue;
+            }
             let member = childOf(t, base, "member");
             let field = a.bindings.getOr(member, 0);
             if (field == 0 || kindOf(t, childOf(t, field, "type")) == "ConstType") {

@@ -23,6 +23,7 @@ echo $?
 | 函数生成 | [按字段类型选择分支，再内联闭包](compiler/staged_control.e) | 返回 42 |
 | 函数生成 | [复用同一份函数定义](compiler/reuse.e) | 返回 42 |
 | 函数生成 | [编译时生成嵌套结构体，运行时读取](compiler/staged_record.e) | 返回 42 |
+| 函数生成 | [编译时循环修改定长数组副本](compiler/staged_array.e) | 返回 42 |
 | 函数生成 | [遍历类型字段生成求和函数](compiler/make_sum.e) | 返回 42 |
 | 函数生成 | [从已验证副本生成新函数](compiler/materialize.e) | 返回 42 |
 | 函数生成 | [逐字段选择重载](compiler/fields.e) | 返回 42 |

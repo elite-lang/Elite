@@ -1,3 +1,4 @@
+import compiler.sema.Shapes;
 import compiler.ast.Tree;
 import compiler.sema.Model;
 import compiler.source;
@@ -77,21 +78,36 @@ struct Projection {
         else if (op != "width") { emit(p, id, op, slot); }
         return 1;
     }
-    let body = recordBody(a, id, ty);
-    if (a.issues.size() != 0) { return 0; }
-    if (depth >= a.records.size() || depth >= 64) {
+    let element = arrayElement(ty);
+    let body = 0;
+    let dimension = arrayLength(ty);
+    if (element == "") {
+        body = recordBody(a, id, ty);
+        if (a.issues.size() != 0) { return 0; }
+        let node = astNode(a.tree, body);
+        dimension = node.count;
+    } else if (dimension <= 0 || dimension > 1024) {
+        report(a, id, "Expected a fixed array of 1 to 1024 elements");
+        return 0;
+    }
+    if (depth >= 64) {
         report(a, id, "Recursive or unsupported record layout: " + ty);
         return 0;
     }
-    let node = astNode(a.tree, body);
     let count = 0;
-    for (let i = 0; i < node.count && a.issues.size() == 0; i++) {
+    for (let i = 0; i < dimension && a.issues.size() == 0; i++) {
         let index = i;
-        if (op == "write") { index = node.count - 1 - i; }
-        let field = astAt(a.tree, body, index).child;
+        if (op == "write") { index = dimension - 1 - i; }
+        let field = -1 - index;
+        let childType = element;
+        if (body != 0) {
+            let item = astAt(a.tree, body, index);
+            field = item.child;
+            childType = a.types.getOr(field, "");
+        }
         let child = 0;
         if (op != "width" && op != "discard" && op != "layout") { child = fieldSlot(p, slot, field); }
-        count += transfer(p, id, child, a.types.getOr(field, ""), op, depth + 1);
+        count += transfer(p, id, child, childType, op, depth + 1);
         if (count > 1024) { report(a, id, "Record exceeds 1024 scalar fields"); }
     }
     return count;
@@ -109,6 +125,22 @@ struct Projection {
     let t = a.tree;
     let kind = kindOf(t, id);
     if (kind == "Identifier") { return a.bindings.getOr(id, 0); }
+    if (kind == "IndexExpr") {
+        let object = childOf(t, id, "object");
+        let parent = place(p, object);
+        let arg = childOf(t, id, "indices");
+        let index = 0;
+        if (a.stages.values.contains(arg)) { index = a.stages.values.getOr(arg, 0); }
+        else if (kindOf(t, arg) == "IntLiteral") {
+            let literal = astGet(t, arg, "value");
+            index = Int(literal.number);
+        } else { report(a, arg, "SSA requires a constant array index"); return 0; }
+        if (index < 0 || index >= arrayLength(a.types.getOr(object, ""))) {
+            report(a, arg, "Array index out of bounds");
+            return 0;
+        }
+        return fieldSlot(p, parent, -1 - index);
+    }
     if (kind == "MemberExpr") {
         let parent = place(p, childOf(t, id, "object"));
         let field = a.bindings.getOr(childOf(t, id, "member"), 0);
@@ -134,17 +166,29 @@ struct Projection {
         else { emit(p, id, "int", value); }
         return remaining - 1;
     }
-    let body = recordBody(a, id, ty);
-    if (a.issues.size() > 0) { return 0; }
     let record = a.stages.records.getOr(value - 1, StageRecord(0, makeNodeRefs()));
-    if (record.body != body) { report(a, id, "Mismatched compile-time record layout"); return 0; }
-    let layout = astNode(a.tree, body);
+    let layout = astNode(a.tree, record.body);
+    let element = arrayElement(ty);
+    if (element != "") {
+        if (layout.kind != "ListNode" || layout.count != arrayLength(ty) || layout.count == 0) {
+            report(a, id, "Mismatched compile-time array layout");
+            return 0;
+        }
+    } else if (record.body != recordBody(a, id, ty)) {
+        report(a, id, "Mismatched compile-time record layout");
+        return 0;
+    }
     let left = remaining;
     for (let i = 0; i < layout.count && a.issues.size() == 0; i++) {
-        let slot = astAt(a.tree, body, i);
-        let field = slot.child;
+        let field = -1 - i;
+        let childType = element;
+        if (element == "") {
+            let slot = astAt(a.tree, record.body, i);
+            field = slot.child;
+            childType = a.types.getOr(field, "");
+        }
         if (!record.fields.contains(field)) { report(a, id, "Missing compile-time field"); return 0; }
-        left = emitStaged(p, id, a.types.getOr(field, ""), record.fields.getOr(field, 0), left, depth + 1);
+        left = emitStaged(p, id, childType, record.fields.getOr(field, 0), left, depth + 1);
     }
     return left;
 }
@@ -156,7 +200,7 @@ struct Projection {
     let node = astNode(t, id);
     let kind = node.kind;
     let ty = a.types.getOr(id, "");
-    if (ty != "Int" && ty != "Bool") {
+    if (ty != "Int" && ty != "Bool" && arrayElement(ty) == "") {
         if (recordBody(a, id, ty) == 0) { return; }
     }
     if (a.stages.values.contains(id)) {
@@ -169,13 +213,31 @@ struct Projection {
         else { emit(p, id, "bool", Int(literal.number)); }
         return;
     }
-    if (kind == "Identifier" || kind == "MemberExpr") {
+    if (kind == "ListNode") {
+        if (node.count == 0 || node.count > 1024) { report(a, id, "Unsupported array size"); return; }
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(t, id, i);
+            expression(p, item.child);
+        }
+        return;
+    }
+    if (kind == "Identifier" || kind == "MemberExpr" || kind == "IndexExpr") {
         transfer(p, id, place(p, id), ty, "read");
         return;
     }
     if (kind == "CallExpr") {
         let callee = childOf(t, id, "callee");
         let fn = a.bindings.getOr(callee, 0);
+        if (fn == 0 && textOf(t, callee, "name") == "len") {
+            let arg = childOf(t, id, "arguments");
+            let array = a.types.getOr(arg, "");
+            if (arrayElement(array) != "") {
+                expression(p, arg);
+                transfer(p, arg, 0, array, "discard");
+                emit(p, id, "int", arrayLength(array));
+                return;
+            }
+        }
         let constructor = kindOf(t, fn) == "StructDecl";
         if (fn == 0 || (!constructor && kindOf(t, fn) != "FunctionDecl")) {
             report(a, id, "Expected a direct call or plain record constructor");

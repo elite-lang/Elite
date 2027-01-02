@@ -175,7 +175,7 @@ if(NOT status STREQUAL "42")
 endif()
 
 # Exercise the same staged definitions through AOT, independent of JIT availability.
-foreach(example materialize fields multiply compose build_loop make_sum staged_control reuse staged_record)
+foreach(example materialize fields multiply compose build_loop make_sum staged_control reuse staged_record staged_array)
     set(input "${CMAKE_CURRENT_LIST_DIR}/../examples/compiler/${example}.e")
     execute_process(COMMAND "${ELITE}" --build "${input}" -o "${work}/${example}"
         COMMAND_ERROR_IS_FATAL ANY)

@@ -469,3 +469,4 @@ set(short_circuit "@runtime func read()->Int{return 9;} @comptime func choose(n:
 compare("${short_circuit} func main()->Int{return choose(1);}" ok)
 compare("${short_circuit} func main()->Int{return choose(0);}" "Cannot execute @runtime")
 compare("func forever()->Int{while(true){}return 0;}func main()->Int{return eval(forever());}" "step limit exceeded" "evaluation limit exceeded")
+compare("@comptime func read(n:Int)->Int {let a=[1,2];return a[n];} func main()->Int{return read(2);}" "array index out of bounds" "Array index out of bounds")

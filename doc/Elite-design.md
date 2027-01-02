@@ -250,7 +250,7 @@ run(Package, Entry, Arguments, Host)   → Value
 
 ### 2.2　阶段与平台
 
-执行阶段由使用点决定，函数上的 `@comptime`、`@runtime` 限制实际执行阶段。自举编译器可在求值期间执行分支与循环，并将[嵌套结构体](../examples/compiler/staged_record.e)展开为运行时标量。[字段筛选示例](../examples/compiler/staged_control.e)在编译时选择字段类型，在运行时检查字段值。详见[阶段规则](design/stages.md)与[函数物化](design/code-generation.md#typed-functions)。
+执行阶段由使用点决定，函数上的 `@comptime`、`@runtime` 限制实际执行阶段。自举编译器可在求值期间执行分支与循环，并将[嵌套结构体](../examples/compiler/staged_record.e)和[定长数组](../examples/compiler/staged_array.e)展开为运行时标量。[字段筛选示例](../examples/compiler/staged_control.e)在编译时选择字段类型，在运行时检查字段值。详见[阶段规则](design/stages.md)与[函数物化](design/code-generation.md#typed-functions)。
 
 [讨论 03 · 语言如何描述编译时和运行时](design/stages.md)从同一函数的不同调用出发，讨论阶段要求如何表达与推断。[03.2 的指针表示例](design/stages.md#stage-target)将立即求值、构造目标代码和查询平台布局分开。宿主执行的生成器可以同时计算宿主与目标的布局，目标设备访问则保留到生成的程序中。
 
@@ -1805,6 +1805,8 @@ entry func main() { print("math") }
 **D14 匿名实例身份**　第 10.3 节补充跨模块参数传递的实现范围。嵌套容器递归引用子实例，包名相同但解析目标不同的用户类型保持独立。由共享模块统一持有实例和生命周期函数，避免同一容器产生多份互不兼容的声明。
 
 **修订条目模板**　编号、状态、适用范围、候选、最小反例、选择理由、代价、受影响章节、正反测试、重审条件。后续若推翻已采纳决议，保留旧理由并记录触发变化的证据。
+
+**D02　定长数组**　记录自举端编译时下标求值、路径复制与运行时常量下标的限制。
 
 **D02　聚合值跨阶段传递**　补充自举普通结构体按值复制、字段更新和 SSA 展开规则。
 
