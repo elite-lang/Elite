@@ -1,0 +1,46 @@
+cmake_minimum_required(VERSION 3.20)
+include("${CMAKE_CURRENT_LIST_DIR}/Golden.cmake")
+set(root "${CMAKE_CURRENT_BINARY_DIR}/semantic checks")
+file(MAKE_DIRECTORY "${root}/app" "${root}/lib" "${root}/inference")
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/../fixtures/bootstrap/lr-sema/" DESTINATION "${root}")
+file(WRITE "${root}/.elite-root" "")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/../../library/inference/rules.e" "${root}/inference/rules.e" COPYONLY)
+function(run_case name source diagnostic)
+    if(NOT ARGC EQUAL 3)
+        message(FATAL_ERROR "Expected one diagnostic for ${name}")
+    endif()
+    set(entry "${root}/app/${name}.e")
+    file(WRITE "${entry}" "${source}")
+    set(expected 1)
+    if(diagnostic STREQUAL "ok")
+        set(expected 0)
+    endif()
+    foreach(tool IN ITEMS ELITE DRIVER)
+        execute_process(COMMAND "${${tool}}" --check "${entry}" WORKING_DIRECTORY "/"
+            RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 20)
+        if(NOT status STREQUAL expected OR (expected AND NOT error MATCHES "${diagnostic}"))
+            message(FATAL_ERROR "${tool} ${name}: expected ${diagnostic}, got ${status} ${error}")
+        endif()
+    endforeach()
+endfunction()
+
+run_goldens(lr-sema)
+execute_process(COMMAND "${DRIVER}" --check "${root}/app/cross.e" --types WORKING_DIRECTORY "/"
+    RESULT_VARIABLE status OUTPUT_VARIABLE dump ERROR_VARIABLE error)
+if(NOT status STREQUAL "0" OR NOT dump MATCHES "CallExpr lib.choose : Int -> lib/api.e:2:1")
+    message(FATAL_ERROR "Wrong overload target: ${dump}${error}")
+endif()
+
+# Changing how the same grammar is supplied must not change resolution,
+# selected declarations, source locations or diagnostics.
+set(grammar "${CMAKE_CURRENT_LIST_DIR}/../../src/Parser/Elite.e")
+foreach(name IN ITEMS cross qualified_private package_namespace shared_instance partial)
+    set(entry "${root}/app/${name}.e")
+    execute_process(COMMAND "${DRIVER}" --check "${entry}" --types WORKING_DIRECTORY "/"
+        RESULT_VARIABLE status OUTPUT_VARIABLE types ERROR_VARIABLE error)
+    execute_process(COMMAND "${DRIVER}" --types "${grammar}" "${entry}" WORKING_DIRECTORY "/"
+        RESULT_VARIABLE explicitStatus OUTPUT_VARIABLE explicitTypes ERROR_VARIABLE explicitError)
+    if(NOT status STREQUAL explicitStatus OR NOT types STREQUAL explicitTypes OR NOT error STREQUAL explicitError)
+        message(FATAL_ERROR "Grammar entry points disagree on ${name}: ${types}${error} vs ${explicitTypes}${explicitError}")
+    endif()
+endforeach()

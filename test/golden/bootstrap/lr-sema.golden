@@ -1,0 +1,264 @@
+#case lr-sema
+<<< cross
+import lib; func main() -> Int { return lib.choose(true); }
+>>> bootstrap
+ok
+<<< plain
+import lib; func main() -> Bool { return choose(1); }
+>>> bootstrap
+ok
+<<< private
+import lib; func main() -> Int { return hidden(); }
+>>> bootstrap
+Unknown function
+<<< qualified
+import lib; func main() -> Int { return tools.twice(2); }
+>>> bootstrap
+ok
+<<< indirect
+import bridge; func main() -> Int { return choose(true); }
+>>> bootstrap
+Unknown function
+<<< unknown
+func f() -> Int { return x; }
+>>> bootstrap
+Unbound variable
+<<< duplicate
+func f() -> Int { let x = 1; let x = 2; return x; }
+>>> bootstrap
+Duplicate variable
+<<< shadow
+func f() -> Int { let x = 1; if (true) { let x = false; } return x; }
+>>> bootstrap
+ok
+<<< no_match
+import lib; func f() -> Int { return choose(1.5); }
+>>> bootstrap
+No matching overload
+<<< overload
+func f(x: Int) -> Int { return x; } func f(y: Int) -> Bool { return true; }
+>>> bootstrap
+Duplicate overload
+<<< forward
+func f() -> Int { return g(2); } func g(x: Int) -> Int { return x; }
+>>> bootstrap
+ok
+<<< recursive
+func f(n: Int) -> Int { if (n == 0) { return 0; } return f(n-1); }
+>>> bootstrap
+ok
+<<< unknown_type
+func f(x: Missing) -> Int { return 42; }
+>>> bootstrap
+Unknown type
+<<< result
+func f(x: Int) -> Bool { return x; }
+>>> bootstrap
+Return type mismatch
+<<< initializer
+func f() -> Int { let x: Int = false; return x; }
+>>> bootstrap
+Initializer mismatch
+<<< assign
+func f() -> Int { let x = 1; x = true; return x; }
+>>> bootstrap
+Invalid assignment
+<<< partial
+func f(flag: Bool) -> Int { let x: Int; if (flag) { x = 1; } return x; }
+>>> bootstrap
+uninitialized
+<<< join
+func f(flag: Bool) -> Int { let x: Int; if (flag) { x = 1; } else { x = 2; } return x; }
+>>> bootstrap
+ok
+<<< structure
+struct Box { let value: Int; } func f() -> Int { let x = Box(42); return x.value; }
+>>> bootstrap
+ok
+<<< strict
+func f(n: Int) -> Int64 { return n; }
+>>> bootstrap
+Return type mismatch
+<<< widen
+import inference; func f(n: Int) -> Int64 { return n; }
+>>> bootstrap
+ok
+<<< narrow
+import inference; func f(n: Int64) -> Int { return n; }
+>>> bootstrap
+No implicit conversion
+<<< mixed
+import inference; func f(x: Int16, y: UInt16) -> Int { return x+y; }
+>>> bootstrap
+ok
+<<< hole
+import inference; func f() -> Int { let x: _; x = 42; return x; }
+>>> bootstrap
+ok
+<<< flow
+import inference; func f(b: Bool) -> Int { let x: _; if (b) { x = true; } else { x = 1; } return x; }
+>>> bootstrap
+Cannot infer type
+<<< integer
+func id(T: Type(Integer), x: T) -> T { return x; } func f() -> Int { return id(42); }
+>>> bootstrap
+ok
+<<< rejected
+func id(T: Type(Integer), x: T) -> T { return x; } func f() -> Bool { return id(true); }
+>>> bootstrap
+No matching overload
+<<< explicit
+func id(T: Type(Integer), x: T) -> T { return x; } func f() -> Bool { return id(Bool,true); }
+>>> bootstrap
+Unsatisfied constraint
+<<< unused
+func id(T: Type, x: Int) -> Int { return x; }
+>>> bootstrap
+Cannot infer unused
+<<< deferred
+import inference; func seed(T: Type(Integer)) -> T { return 0; }
+    func id(T: Type, x: T) -> T { return x; } func f() -> Int16 { return id(seed()); }
+>>> bootstrap
+ok
+<<< callback
+import inference; func apply(f: Fn(Int, Int), n: Int) -> Int { return f(n); }
+    func f() -> Int { return apply((x: _) => x+1, 41); }
+>>> bootstrap
+ok
+<<< ambiguous
+import inference; func use(f: Fn(Int, Int)) -> Int { return f(1); }
+    func use(f: Fn(Bool, Bool)) -> Int { return 0; }
+    func f() -> Int { return use((x: _) => x); }
+>>> bootstrap
+Ambiguous overload
+<<< member
+import inference; struct Box { let value: Int; }
+    func get(T: Type(Member(value, Int)), x: T) -> Int { return x.value; }
+    func f() -> Int { return get(Box(42)); }
+>>> bootstrap
+ok
+<<< operator
+import inference; struct Box { let value: Int; }
+    operator +(x: Box, y: Box) -> Int { return x.value+y.value; }
+    func sum(T: Type(Operator(Add, Int)), x: T) -> Int { return x+x; }
+    func f() -> Int { return sum(Box(21)); }
+>>> bootstrap
+ok
+<<< fn_result
+import inference; func f() -> Bool {
+    let g: Fn(Int, _) = (n: _) => n == 42; return g(42); }
+>>> bootstrap
+ok
+<<< loop
+import inference; func f(b: Bool, v: Int64) -> Int64 {
+    let x: _; x = 1; while (b) { x = v; break; } return x; }
+>>> bootstrap
+ok
+<<< nested_pair
+import inference; struct Pair(A: Type, B: Type) { let left: A; let right: B; }
+    func f() -> Int16 { let p: Pair(_, Pair(Int16, _)) = Pair(true, Pair(42, 1));
+    return p.right.left; }
+>>> bootstrap
+ok
+<<< duplicate_constraint
+import inference;
+    func g(T: Type(Integer, AllOf(Signed, Integer)), v: T) -> T { return v; }
+>>> bootstrap
+Duplicate generic constraint
+<<< equivalent_constraints
+import inference;
+    func g(T: Type(Integer, Signed), v: T) -> T { return v; }
+    func g(T: Type(AllOf(Integer, Signed)), v: T) -> T { return v; }
+>>> bootstrap
+Duplicate generic signature
+<<< local_alias
+import inference; func zero(T: Type(Integer)) -> T { return 0; }
+    func f() -> Int { let n = zero(); let a = n; let b: Int16 = a; return b; }
+>>> bootstrap
+ok
+<<< local_nested
+import inference; func id(T: Type, x: T) -> T { return x; }
+    func zero(T: Type(Integer)) -> T { return 0; }
+    func f() -> Int { let n = id(zero()); return n; }
+>>> bootstrap
+ok
+<<< local_lambda
+import inference; func f() -> Int {
+    let g = (x: _) => x; let h = g; let n: Int = 42; return h(n); }
+>>> bootstrap
+ok
+<<< partial_lambda
+import inference; func f() -> Int {
+    let g: Fn(_, Int) = (n: _) => n + 1; return g(42); }
+>>> bootstrap
+ok
+<<< no_evidence
+import inference;
+    func relay(A: Type, B: Type, C: Type, f: Fn(A, B), g: Fn(B, C)) -> C { return g(f(42)); }
+    func test() -> Int { let v = relay((a: _) => a, (b: _) => b); return v; }
+>>> bootstrap
+No matching overload
+<<< promote_generic
+import inference; func pick(T: Type, a: T, b: T) -> T { return a; }
+    func f(x: UInt16, y: Int16) -> Int { return pick(x,y); }
+>>> bootstrap
+ok
+<<< partial_const
+import inference; struct Pair(A: Type, B: Type) { let left: A; let right: B; }
+    func f() -> Int { let p: const Pair(Int, _) = Pair(42, true); return p.left; }
+>>> bootstrap
+ok
+<<< flow_return
+import inference; func zero(T: Type(Integer)) -> T { return 0; }
+    func f(b: Bool) -> Int { let x = zero(); if (b) { return x; } return 42; }
+>>> bootstrap
+ok
+<<< flow_lambda
+import inference; func f(b: Bool, v: Int64) -> Int64 {
+    let g = (x: _) => x; if (b) { return g(1); } else { return g(v); } }
+>>> bootstrap
+ok
+<<< multi
+import inference; func f(v: Int64) -> Int64 {
+    let g = (x: _) => x; return g(1) + g(v); }
+>>> bootstrap
+ok
+<<< closure
+import inference; func f() -> Int {
+    let g = (x: _) => x + 1; let a: _; let b: _; b = 41; a = b; return g(a); }
+>>> bootstrap
+ok
+<<< match
+import inference; func f(b: Bool) -> Int {
+    let x: _; match b { true => { x = 42; }, false => { x = 1; } } return x; }
+>>> bootstrap
+ok
+<<< missing_arm
+func f(b: Bool) -> Int {
+    let x: Int; match b { true => { x = 42; } } return x; }
+>>> bootstrap
+Non-exhaustive match
+<<< duplicate_arm
+func f(b: Bool) -> Int {
+    match b { true => { return 1; }, true => { return 2; } } }
+>>> bootstrap
+Duplicate match pattern
+<<< package_namespace
+import lib; func f() -> Int { return lib.tools.twice(1); }
+>>> bootstrap
+ok
+<<< namespace_visibility
+import lib; func f() -> Int { return twice(1); }
+>>> bootstrap
+Unknown function
+<<< qualified_private
+import lib; func f() -> Int { return lib.hidden(); }
+>>> bootstrap
+Unknown function
+<<< shared_instance
+import inference;
+    func id(T: Type, x: T) -> T { if (T == Int) { return x + 1; } return x; }
+    func main() -> Int { return id(20) + id(Int, 20); }
+>>> bootstrap
+ok
+#case end

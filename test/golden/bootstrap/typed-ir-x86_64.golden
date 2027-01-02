@@ -1,0 +1,69 @@
+#case typed-ir-x86_64
+<<< large_callback
+struct Big { let x: Int; let y: Int; let z: Int; let w: Int; let n: Int; }
+@c func change(b: Big, flag: Bool) -> Big {
+    let c = b;
+    if (flag) { c.n = c.n + c.x; }
+    return c;
+}
+func invoke(f: CFn(Big, Bool, Big), b: Big) -> Big { return f(b, true); }
+func main() -> Int { return invoke(change, Big(2, 0, 0, 0, 40)).n; }
+>>> bootstrap
+42
+<<< record_abi
+struct Flag { let ready: Bool; let value: Int; }
+struct Pair { let x: Int; let y: Int; }
+struct Bits { let x: Bool; let y: Bool; let z: Bool; }
+@c func change(p: Bits) -> Bits { return Bits(p.z, !p.y, p.x); }
+@c func toggle(p: Flag, n: Int) -> Flag { return Flag(!p.ready, p.value + n); }
+@c func step(p: *Pair, n: Int, action: CFn(*Pair, Int)) -> Int {
+    let q = p + n;
+    return action(q) + Int(q - p);
+}
+@c func transform(f: CFn(Pair, *Int, Pair), p: Pair, n: *Int) -> Pair {
+    if (f == null || n == null) { return p; }
+    return f(p, n);
+}
+@c func swap(p: Pair) -> Pair { return Pair(p.y, p.x); }
+func main() -> Int {
+    let f = toggle(Flag(false, 37), 3);
+    let bits = change(Bits(true, false, false));
+    if (!f.ready || bits.x || !bits.y || !bits.z) { return 0; }
+    return f.value + swap(Pair(1, 2)).x;
+}
+>>> bootstrap
+42
+<<< wide_abi
+struct Triple { let a: Int; let b: Int; let c: Int; }
+struct Quad { let a: Int; let b: Int; let c: Int; let d: Int; }
+struct Large { let left: Triple; let right: Triple; }
+
+@c func rotate(p: Triple, yes: Bool) -> Triple {
+    return if (yes) { Triple(p.c, p.a, p.b) } else { p };
+}
+@c func reverse(q: Quad) -> Quad { return Quad(q.d, q.c, q.b, q.a); }
+@c func big(p: Large, add: Int) -> Large {
+    let copy = p;
+    copy.left.a = copy.left.a + add;
+    copy.right = rotate(p.right, true);
+    return copy;
+}
+@c func spill(a: Int, b: Int, c: Int, d: Int, e: Int, p: Triple, tail: Int) -> Int {
+    return a + b + c + d + e + p.a + p.b + p.c + tail;
+}
+@c func hidden(a: Int, b: Int, c: Int, d: Int, p: Triple, tail: Int) -> Large {
+    return Large(p, Triple(a + b, c + d, tail));
+}
+func main() -> Int {
+    let t = Triple(2, 3, 4);
+    let r = rotate(t, true);
+    let x = hidden(1, 2, 3, 4, t, 7);
+    let y = big(x, 9);
+    let q = reverse(Quad(1, 2, 3, 4));
+    if (r.a != 4 || r.b != 2 || r.c != 3 || q.a != 4 || q.d != 1) { return 1; }
+    if (y.left.a != 11 || x.left.a != 2 || y.right.a != 7 || y.right.b != 3) { return 2; }
+    return spill(1, 2, 3, 4, 5, t, 18);
+}
+>>> bootstrap
+42
+#case end

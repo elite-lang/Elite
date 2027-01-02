@@ -83,7 +83,10 @@ struct RequiredParameter : std::invalid_argument {
                                 ": cannot access runtime storage"), parameter(p) {}
 };
 using ResolveBody = std::function<const IR::FunctionDecl&(const IR::FunctionSymbol&)>;
-CT::Value evaluateValue(const IR::ValueExpr&, const ResolveBody&, unsigned& budget, unsigned& depth, bool staged);
+// Supplied only for the dynamic extent of an imported semantic rule.
+using SemanticQuery = std::function<CT::Value(const std::string&, const std::vector<CT::Value>&)>;
+CT::Value evaluateValue(const IR::ValueExpr&, const ResolveBody&, unsigned& budget, unsigned& depth, bool staged,
+                        const SemanticQuery* query = nullptr);
 const IR::ValueExpr& emitConstant(IR::IRContext&, IR::Origin, const IR::Type&, const CT::Value&, unsigned& budget);
 inline const IR::ValueExpr& foldValue(IR::IRContext& ctx, IR::Origin origin, const IR::ValueExpr& expr,
                                       const ResolveBody& resolve, unsigned& budget, bool staged = false) {
