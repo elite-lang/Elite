@@ -52,6 +52,9 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         if (unit.fileId < 0) { eprintln("Unsupported binary module: " + name); return 1; }
         if (unit.fileId == 0) { eprintln("Unsupported embedded module: " + name); return 1; }
         let file = snapshot(files, unit.fileId);
+        // The standard IR module is implemented by the bound-node intrinsics.
+        // Its host-only IRNode and IRFrame declarations have no runtime ABI.
+        if (name == "library/compiler/ir.e" && file.path != canonicalPath(entry).path) { continue; }
         // The built-in inference policy uses compile-time Type reflection.
         // Its scalar conversion rules run in the bootstrap type checker.
         if (endsWith(file.path, "/inference/rules.e") && file.path != canonicalPath(entry).path) {

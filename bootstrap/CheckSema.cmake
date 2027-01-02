@@ -470,3 +470,22 @@ compare("${short_circuit} func main()->Int{return choose(1);}" ok)
 compare("${short_circuit} func main()->Int{return choose(0);}" "Cannot execute @runtime")
 compare("func forever()->Int{while(true){}return 0;}func main()->Int{return eval(forever());}" "step limit exceeded" "evaluation limit exceeded")
 compare("@comptime func read(n:Int)->Int {let a=[1,2];return a[n];} func main()->Int{return read(2);}" "array index out of bounds" "Array index out of bounds")
+
+# Builder handles cannot be transferred to a different definition, and
+# finalization must check scope, arguments and the return type before SSA.
+compare("func main()->Int{let a=irNewFunction(Int);let b=irNewFunction(Int);let x=a.parameter(Int);b.ret(x);return 0;}"
+    "binding outside its scope" "expression from this FunctionBuilder")
+compare("func main()->Int{let a=irNewFunction(Int);a.branch(a.constant(true));a.ret(a.constant(1));return 0;}"
+    "Unclosed FunctionBuilder region")
+compare("func main()->Int{let a=irNewFunction(Int);a.ret(a.constant(false));return 0;}"
+    "Return type mismatch" "IR return type mismatch")
+compare("func f(n:Int)->Int{return n;}func main()->Int{let b=irNewFunction(Int);b.ret(b.inline(f));return 0;}"
+    "Wrong argument count" "Wrong IR argument count")
+compare("func main()->Int{let b=irNewFunction(Int);let f=b.build();return 0;}"
+    "requires a return" "Incomplete FunctionBuilder")
+compare("func main()->Int{let b=irNewFunction(Int);b.ret(b.constant(1));let x=b.parameter(Int);return 0;}"
+    "already completed" "FunctionBuilder is closed")
+compare("func main()->Int{let b=irNewFunction(Int);b.end();return 0;}" "No open FunctionBuilder region")
+compare("@runtime func offset(n:Int)->Fn(Int,Int){return (x:Int)=>x+n;}
+    func main()->Int {let b=irNewFunction(Int);let x=b.parameter(Int);b.ret(b.inline(offset(2),x));return 0;}"
+    "Cannot execute @runtime")

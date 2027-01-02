@@ -376,3 +376,110 @@ func sum(n:Int)->Int {
 }
 func main()->Int { return sum(3); }
 ]=] 42 "trap" "phi")
+
+# Use the original project paths so reflection imports resolve exactly as
+# they do in Stage 0. Inspect the generated body as well as the exit code.
+foreach(example compose build_loop reuse inline_return typed materialize make_sum reflect_branch inspect_generated)
+    set(entry "${root}/examples/compiler/${example}.e")
+    execute_process(COMMAND "${DRIVER}" --ssa "${grammar}" "${entry}"
+        OUTPUT_VARIABLE ir COMMAND_ERROR_IS_FATAL ANY)
+    if(example STREQUAL "compose")
+        string(REGEX MATCHALL "DirectCall" calls "${ir}")
+        list(LENGTH calls count)
+        if(NOT count EQUAL 2 OR NOT ir MATCHES "generated -> Int")
+            message(FATAL_ERROR "Expected only main's call and the non-inlined call: ${ir}")
+        endif()
+    elseif(example STREQUAL "reuse")
+        string(REGEX MATCHALL "generated -> Int" definitions "${ir}")
+        list(LENGTH definitions count)
+        if(NOT count EQUAL 1)
+            message(FATAL_ERROR "Duplicate materialization: ${ir}")
+        endif()
+    elseif(example STREQUAL "inline_return")
+        string(REGEX MATCH "generated -> Int.*" generated "${ir}")
+        if(NOT generated MATCHES "phi" OR generated MATCHES "DirectCall")
+            message(FATAL_ERROR "Expected a local exit join and no residual call: ${ir}")
+        endif()
+    endif()
+    check_llvm("${entry}" 42)
+    execute_process(COMMAND "${ELITE}" --run "${entry}" RESULT_VARIABLE reference)
+    execute_process(COMMAND "${runner}" "${grammar}" "${entry}" RESULT_VARIABLE actual)
+    if(NOT reference STREQUAL "42" OR NOT actual STREQUAL "42")
+        message(FATAL_ERROR "${example}: Stage 0 ${reference}, SSA ${actual}")
+    endif()
+endforeach()
+compare([=[
+func count(n: Int) -> Int {
+    if (n == 0) { return 40; }
+    return count(n - 1) + 1;
+}
+func main() -> Int {
+    let clone = functionOf(irOf(count));
+    if (irOf(clone).sameBinding(irOf(count))) { return 0; }
+    return clone(2);
+}
+]=] 42 "generated -> Int")
+compare([=[
+func affine(a: Int, b: Int) -> Fn(Int, Int) {
+    return (x: Int) => x * a + b;
+}
+func main() -> Int {
+    let fn = irNewFunction(Int);
+    let x = fn.parameter(Int);
+    const twicePlusOne = affine(2, 1);
+    let y = fn.inline(twicePlusOne, x);
+    fn.ret(fn.inline(affine(1, 1), y));
+    let generated = functionOf(fn.build());
+    return generated(20);
+}
+]=] 42 "Multiply")
+compare([=[
+struct Item { let data: [Int;2]; }
+func main()->Int {
+    let b=irNewFunction(Int);
+    let item=b.parameter(Item);
+    let i=b.parameter(Int);
+    let data=b.getField(item,"data");
+    b.ret(b.index(data,i));
+    let read=functionOf(b.build());
+    return read(Item([0,42]),1);
+}
+]=] 42 "trap")
+compare([=[
+struct Triple { let x: Int; let y: Int; let z: Int; }
+struct Pair { let a: Int; let b: Int; }
+func makeSum(T: Type) -> Fn(T, Int) {
+    let fn = irNewFunction(Int);
+    let x = fn.parameter(T);
+    let sum = fn.local(fn.constant(0));
+    for (field in fields(T)) {
+        let term = fn.getField(x, field.name);
+        fn.store(sum, fn.binary("+", sum, term));
+    }
+    fn.ret(sum);
+    return functionOf(fn.build());
+}
+func main() -> Int {
+    let sum = makeSum(Pair);
+    let other = makeSum(Triple);
+    return sum(Pair(10, 11)) + other(Triple(6, 7, 8));
+}
+]=] 42 "Add")
+
+# An inline argument is evaluated once even if the callee reads it twice.
+compare([=[
+func input() -> Int { return 21; }
+func twice(n: Int) -> Int { return n + n; }
+func main() -> Int {
+    let fn = irNewFunction(Int);
+    fn.ret(fn.inline(twice, fn.call(input)));
+    let generated = functionOf(fn.build());
+    return generated();
+}
+]=] 42 "generated -> Int")
+execute_process(COMMAND "${DRIVER}" --ssa "${grammar}" "${path}" OUTPUT_VARIABLE ir COMMAND_ERROR_IS_FATAL ANY)
+string(REGEX MATCHALL "DirectCall" calls "${ir}")
+list(LENGTH calls count)
+if(NOT count EQUAL 2)
+    message(FATAL_ERROR "Expected one input call and one generated call: ${ir}")
+endif()

@@ -162,4 +162,8 @@ func squareExpr(e: Expr) -> Expr {
 
 [由类型生成函数](../../examples/compiler/make_sum.e)展示另一种用法。生成器接收 T，遍历 `fields(T)`，按字段名构造访问和累加操作，最后返回 `Fn(T, Int)`。这条路径由生成器显式指定目标，适用于字段类型都能与 Int 相加的记录。
 
-**验证**　[阶段回归](../../test/golden/jit/staged_codegen.golden)覆盖实参求值次数与嵌套循环提前返回。[构造循环](../../examples/compiler/build_loop.e)组合了局部存储、循环和分支。跨编译缓存和自举前端的完整行为对齐仍待实现。
+**自举实现**　自举前端在绑定和类型检查后提供 [TypedIR 视图](../../examples/compiler/typed.e)。视图记录所属定义和所选节点。查询调用目标使用已经选择的声明身份。[生成函数检查](../../examples/compiler/inspect_generated.e)沿构造器的操作和参数句柄读取返回表达式。[分支检查](../../examples/compiler/reflect_branch.e)展示了从函数体到条件分支、返回值和二元运算数的路径。改写副本保存同类型标量常量的替换关系，物化时只在该副本内应用，递归调用也重定向到副本。
+
+构造器的操作按源码顺序登记。参数和局部变量属于一个草稿，未闭合的控制流区域、跨函数引用和参数或返回类型不匹配都会阻止物化。类型工厂的每个实例独立保存操作和字段绑定。内联时，实参先在调用者中求值，再绑定到单独的局部变量表。每个返回点跳到本次内联的出口，多条路径用 SSA 的 phi 指令合并。即使返回发生在[循环内部](../../examples/compiler/inline_return.e)，后续计算也在调用者中继续。
+
+**验证**　[阶段回归](../../test/golden/jit/staged_codegen.golden)覆盖实参求值次数与嵌套循环提前返回。[构造循环](../../examples/compiler/build_loop.e)组合了局部存储、循环和分支。[自举对照测试](../../bootstrap/CheckSourceSSA.cmake)对比同一源码的执行结果，并检查保留调用数量和返回合并。当前自举范围限于能展开成 Int、Bool 的布局。完整的托管清理、数值转换、Void 调用及通用 IR 改写仍待实现。

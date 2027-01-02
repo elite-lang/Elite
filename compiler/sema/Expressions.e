@@ -1,3 +1,4 @@
+import compiler.sema.Builders;
 import compiler.sema.Reflection;
 import compiler.sema.Constraints;
 import compiler.sema.Shapes;
@@ -665,21 +666,23 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         if (kindOf(t, arg) == "LambdaExpr" || pendingCall(a, arg)) { inferExpected(s, arg, applyTypes(instance, formal)); }
         used++;
     }
-    return bindFunction(s, callee, selected, instance, result);
+    return bindFunction(s, callee, selected, instance, result, id);
 }
 
-@private func bindFunction(s: Scope, id: Int, selected: Int, instance: TypeArgs, result: String) -> String {
+@private func bindFunction(s: Scope, id: Int, selected: Int, instance: TypeArgs, result: String, call: Int = 0) -> String {
     let a = s.analysis;
     if (instance.size() > 0 && s.checking) {
         let seen = false;
+        let index = a.instances.size();
         for (let i = 0; i < a.instances.size(); i++) {
             let old = a.instances.getOr(i, Instance(0, makeTypeArgs()));
-            if (old.fn == selected && sameTypes(old.actual, instance)) { seen = true; break; }
+            if (old.fn == selected && sameTypes(old.actual, instance)) { index = i; seen = true; break; }
         }
         if (!seen) {
             if (a.instances.size() >= 1024) { return reject(s, id, "Generic specialization limit exceeded"); }
             a.instances.push(Instance(selected, instance));
         }
+        if (call != 0 && fnParts(result).size() > 0) { a.stages.ir.factoryCalls.put(call, index); }
     }
     a.bindings.put(id, selected);
     return result;
@@ -759,7 +762,36 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
     return expected;
 }
 
+// Bind factory calls normally before requesting a compile-time closure.
+@private func inlineTargets(s: Scope, id: Int) -> Void {
+    let a = s.analysis;
+    let t = a.tree;
+    if (kindOf(t, id) != "CallExpr") { return; }
+    let callee = childOf(t, id, "callee");
+    if (kindOf(t, callee) != "MemberExpr") { return; }
+    let base = childOf(t, callee, "object");
+    let decl = localId(s, callName(t, base), 0);
+    if (a.types.getOr(decl, "") != "FunctionBuilder") { return; }
+    let op = textOf(t, childOf(t, callee, "member"), "name");
+    let node = astNode(t, id);
+    for (let i = 0; i < node.count; i++) {
+        let arg = astAt(t, id, i);
+        if (arg.field != "arguments") { continue; }
+        if (op == "inline" && arg.child == childOf(t, id, "arguments") && kindOf(t, arg.child) == "CallExpr") {
+            inferExpr(s, arg.child);
+        } else { inlineTargets(s, arg.child); }
+    }
+}
+
 @private func expressionType(s: Scope, id: Int, expected: String) -> String {
+    if (s.checking) {
+        let nodeKind = kindOf(s.analysis.tree, id);
+        if (nodeKind == "CallExpr" || nodeKind == "MemberExpr" || nodeKind == "IndexExpr") {
+            inlineTargets(s, id);
+            let meta = builderType(s, id);
+            if (meta != "" || s.analysis.issues.size() > 0) { return meta; }
+        }
+    }
     let t = s.analysis.tree;
     let kind = kindOf(t, id);
     if (kind == "SpliceExpr") {

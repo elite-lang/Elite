@@ -32,13 +32,42 @@ struct Names {
 // have been checked so calls to later definitions use the selected overload.
 struct StageRecord { let body: Int; let fields: NodeRefs; }
 specialize StageRecords = std.Vector(StageRecord);
+// Handles use declaration IDs in the bound tree. A draft owns its
+// parameter/local slots and an ordered sequence of closed operations.
+struct IRHandle {
+    let op: String;
+    let ty: String;
+    let owner: Int;
+    let target: Int;
+    let args: Symbols;
+}
+specialize IRHandles = std.Map(Int, IRHandle);
+func emptyHandle() -> IRHandle { return IRHandle("", "", 0, 0, makeSymbols()); }
+struct Generation {
+    let control: Symbols;
+    let fieldBindings: NodeRefs;
+    let latest: NodeRefs;
+    let factoryCalls: NodeRefs;
+    let frozenTargets: Assigned;
+    let nodes: IRHandles;
+    let functions: Symbols;
+    let materialized: NodeRefs;
+    let closed: Assigned;
+    let regions: NodeRefs;
+}
+func generation() -> Generation {
+    return Generation(makeSymbols(), makeNodeRefs(), makeNodeRefs(), makeNodeRefs(), makeAssigned(), makeIRHandles(), makeSymbols(), makeNodeRefs(), makeAssigned(), makeNodeRefs());
+}
+specialize FactoryPlans = std.Map(Int, Generation);
 struct Stages {
+    let plans: FactoryPlans;
+    let ir: Generation;
     let closures: Symbols;
     let records: StageRecords;
     let inputs: NodeRefs;
     let values: NodeRefs;
 }
-func makeStages() -> Stages { return Stages(makeSymbols(), makeStageRecords(), makeNodeRefs(), makeNodeRefs()); }
+func makeStages() -> Stages { return Stages(makeFactoryPlans(), generation(), makeSymbols(), makeStageRecords(), makeNodeRefs(), makeNodeRefs()); }
 
 struct Analysis {
     let stages: Stages;

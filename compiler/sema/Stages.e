@@ -331,6 +331,7 @@ func checkStages(a: Analysis) -> Void {
 
 @private func checkStageUse(a: Analysis, id: Int) -> Bool {
     let operand = a.stages.inputs.getOr(id, 0);
+    if (operand == 0 && a.stages.ir.frozenTargets.contains(id)) { operand = id; }
     if (operand == 0 && kindOf(a.tree, id) == "CallExpr") {
         let fn = a.bindings.getOr(childOf(a.tree, id, "callee"), 0);
         if (fn != 0 && hasModifier(a.tree, fn, "comptime")) { operand = id; }

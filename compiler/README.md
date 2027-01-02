@@ -386,4 +386,12 @@ let check = lowerProgram(sources, program);
 
 [动态下标](../examples/compiler/dynamic_index.e)在求值右侧前检查上下界。越界分支以 trap 结束，两套 LLVM 后端都调用 llvm.trap。对有效下标，SSA 按候选位置二分选择，读写复用同一个下标值。生成的分支数随候选数线性增加。
 
-[编译时闭包](../examples/compiler/staged_closure.e)按使用点生成独立 SSA 函数，支持直接调用或通过初始化时绑定的局部名字调用。表达式体引用的标量、普通结构体与定长数组按值写入生成函数。运行时传递闭包、函数构造器和通用部分特化仍待补齐。
+[编译时闭包](../examples/compiler/staged_closure.e)按使用点生成独立 SSA 函数，支持直接调用或通过初始化时绑定的局部名字调用。表达式体引用的标量、普通结构体与定长数组按值写入生成函数。运行时传递闭包和通用部分特化仍待补齐。
+
+### 自举 TypedIR 与函数生成
+
+[构造器检查](sema/Builders.e)使用本次分析中的声明身份、类型和操作句柄。[反射示例](../examples/compiler/typed.e)检查调用目标、参数和实参。[物化示例](../examples/compiler/materialize.e)在独立副本上替换常量。自举前端将标准库 compiler.ir 的受支持操作作为内建操作处理，尚不能执行该库的完整 IRFrame 解释器。
+
+[组合示例](../examples/compiler/compose.e)同时使用 call 和 inline。[字段求和](../examples/compiler/make_sum.e)由只接收类型参数的工厂生成。构造器支持参数、标量常量、函数级局部变量、读写、字段与数组访问、加减乘、比较、一元负号、逻辑非、条件、循环和有值返回。构造结果通过 functionOf 显式物化。[反向检查生成结果](../examples/compiler/inspect_generated.e)演示了物化之前如何读取参数、返回表达式与常量。自举端拒绝在普通运行时分支或循环内修改外层构造器。需要生成条件和循环时，在同一构造器上调用 branch、loop 和 end。
+
+[SSA 降低](ir/lowering/Scalar.e)在独立的内联区域绑定实参。区域中的分支和循环共享本次调用的返回边集合。多个返回值按标量位置合并，出口仍需通过常规 SSA 验证。[提前返回示例](../examples/compiler/inline_return.e)分别覆盖循环中途返回和正常结束。当前只支持可展开为 Int、Bool 的有值函数，尚不支持托管析构、通用数值转换和任意节点替换。

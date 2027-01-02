@@ -96,6 +96,10 @@ struct Project { let root: String; let parent: String; let marked: Bool; let arc
         let base = bases.getOr(i, "");
         for (let j = 0; j < len(suffixes); j++) {
             let candidate = joinPath(base, toString(path) + suffixes[j]);
+            // compiler/ir is a directory of compiler implementation packages;
+            // the public compiler.ir module lives under library/.
+            if (project.marked && name == "compiler.ir" && base == root && j == 1 &&
+                isFile(joinPath(root, "library/compiler/ir.e"))) { continue; }
             if (j == 1 && !isDirectory(candidate)) { continue; }
             if (j != 1 && !isFile(candidate)) { continue; }
             let found = resolveWithin(root, relative(root, candidate));

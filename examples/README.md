@@ -33,6 +33,9 @@ echo $?
 | 函数生成 | [组合内联表达式和普通调用](compiler/compose.e) | 返回 42 |
 | 函数生成 | [构造循环和分支](compiler/build_loop.e) | 返回 42 |
 | 已绑定代码 | [核对调用目标并替换副本中的实参](compiler/typed.e) | 返回 42 |
+| 已绑定代码 | [检查条件分支和二元表达式](compiler/reflect_branch.e) | 返回 42 |
+| 已绑定代码 | [反射刚刚构造的函数](compiler/inspect_generated.e) | 返回 42 |
+| 函数生成 | [内联循环并保留提前返回](compiler/inline_return.e) | 返回 42 |
 | 代码描述 | [检查函数、表达式和字段](compiler/inspect.e) | 返回 42 |
 | 基础语法 | [循环求和](basics/sum.e) · [切片](basics/slices.e) · [变体](basics/variant.e) | 各返回 42 |
 | 字符串 | [拼接与字节访问](basics/strings.e) | 返回 69 |

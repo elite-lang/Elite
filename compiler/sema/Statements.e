@@ -101,9 +101,12 @@ import std.strings;
     let no = s.assigned.clone();
     let left = nested(s, yes, s.inference, s.loops);
     let right = nested(s, no, s.inference, s.loops);
+    let control = s.analysis.stages.ir.control;
+    control.push(test);
     let thenStops = statement(left, first, s.locals.size());
     let elseStops = false;
     if (other != 0) { elseStops = statement(right, other, s.locals.size()); }
+    control.removeAt(control.size() - 1);
     if (kindOf(t, test) == "BoolLiteral") {
         let value = astGet(t, test, "value");
         if (value.number == Int64(0)) { thenStops = true; } else { elseStops = true; }
@@ -131,6 +134,29 @@ import std.strings;
         }
         return true;
     }
+    if (kind == "ForEachStmt") {
+        if (!s.checking) { return false; }
+        let range = childOf(t, id, "iterable");
+        let typeArg = childOf(t, range, "arguments");
+        let record = recordFor(s, substitute(s, callName(t, typeArg)));
+        if (callName(t, childOf(t, range, "callee")) != "fields" || record == 0) {
+            reject(s, id, "Expected fields of a known record");
+            return false;
+        }
+        let layout = childOf(t, record, "body");
+        let fields = astNode(t, layout);
+        let base = s.locals.size();
+        declareLocal(s, base, id, "Field", true);
+        let bindings = s.analysis.stages.ir.fieldBindings;
+        for (let i = 0; i < fields.count && s.analysis.issues.size() == 0; i++) {
+            let item = astAt(t, layout, i);
+            bindings.put(id, item.child);
+            statement(s, childOf(t, id, "body"), base + 1);
+        }
+        bindings.erase(id);
+        popLocals(s, base);
+        return false;
+    }
     if (kind == "MatchStmt") { return booleanMatch(s, id); }
     if (kind == "IfStmt") { return branch(s, id); }
     if (kind == "WhileStmt" || kind == "ForStmt") {
@@ -138,7 +164,10 @@ import std.strings;
         if (kind == "ForStmt") { statement(s, childOf(t, id, "init"), base); }
         condition(s, childOf(t, id, "condition"));
         let body = nested(s, s.assigned.clone(), s.inference, s.loops + 1);
+        let control = s.analysis.stages.ir.control;
+        control.push(id);
         statement(body, childOf(t, id, "body"), s.locals.size());
+        control.removeAt(control.size() - 1);
         if (kind == "ForStmt") { inferExpr(body, childOf(t, id, "step")); }
         popLocals(s, base);
         return false;
@@ -337,6 +366,40 @@ func checkInstances(a: Analysis) -> Void {
         let isolated = Analysis(local.stages, a.names, a.rules, a.instances, a.imports, a.policies, a.tree, local.types, local.bindings,
                                 a.functions, a.records, a.constants, a.issues);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
+        let plan = isolated.stages.ir;
+        if (a.issues.size() == 0 && plan.functions.size() != 0) {
+            // Publish only a direct return of a completed definition from
+            // a type-only factory. Each instance owns its own handle arena.
+            let t = a.tree;
+            let params = parameters(t, instance.fn);
+            for (let j = 0; j < params.size(); j++) {
+                if (annotation(t, params.getOr(j, 0), "type") != "Type") {
+                    report(a, instance.fn, "Builder factory requires type arguments only");
+                    return;
+                }
+            }
+            let body = childOf(t, instance.fn, "body");
+            let block = astNode(t, body);
+            let last = astAt(t, body, block.count - 1);
+            let returned = childOf(t, last.child, "value");
+            let result = plan.nodes.getOr(returned, emptyHandle());
+            if (kindOf(t, last.child) != "ReturnStmt" || result.op != "function") {
+                report(a, instance.fn, "Expected a direct generated function return");
+                return;
+            }
+            let calls = a.stages.ir.factoryCalls;
+            let site = 0;
+            for (let j = 0; j < calls.size(); j++) {
+                let call = calls.keyOr(j, 0);
+                if (calls.getOr(call, -1) != i) { continue; }
+                if (site == 0) {
+                    site = call;
+                    a.stages.plans.put(site, plan);
+                    a.stages.ir.functions.push(site);
+                }
+                a.stages.ir.nodes.put(call, IRHandle("function", result.ty, result.owner, site, makeSymbols()));
+            }
+        }
         if (a.issues.size() > 0) { return; }
     }
 }

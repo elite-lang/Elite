@@ -78,7 +78,9 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, outp
         if (kindOf(a.tree, id) == "FunctionDecl") {
             println("func @" + toString(id) + " " + declName(a.tree, id) + " -> " + annotation(a.tree, id, "result"));
         } else {
-            println("func @" + toString(id) + " $closure -> " + sig.result);
+            let label = "$closure";
+            if (a.stages.ir.nodes.contains(id)) { label = "$generated"; }
+            println("func @" + toString(id) + " " + label + " -> " + sig.result);
         }
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
