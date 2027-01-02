@@ -1383,7 +1383,7 @@ func foldBody(s: Scope, body: Int) -> Void {
 @private func foldBodyAt(s: Scope, id: Int) -> Bool {
     let a = s.analysis;
     // Reflected properties were resolved against the bound definition.
-    if (a.meta.ir.values.contains(id)) { return true; }
+    if (a.meta.ir.values.contains(id) || a.meta.ir.nodes.contains(id)) { return true; }
     let t = a.tree;
     let kind = kindOf(t, id);
     let ty = a.types.getOr(id, "");
@@ -1414,6 +1414,8 @@ func foldBody(s: Scope, body: Int) -> Void {
         }
     }
     if ((kind == "VarDecl" || kind == "ConstDecl") && metadataType(s, ty, makeAssigned())) {
+        // Typed IR handles belong to the IR builder, not the source interpreter.
+        if (metadataType(s, ty, makeAssigned(), true) || a.meta.ir.nodes.contains(childOf(t, id, "initializer"))) { return true; }
         let init = childOf(t, id, "initializer");
         if (init != 0) { a.meta.folded.put(id, evaluateConstant(s, init)); }
     }
