@@ -179,6 +179,9 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         set_tests_properties(BootstrapLrGrammar BootstrapParser BootstrapLrSema
             PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bootstrap-ownership")
+        add_test(NAME BootstrapPolicies COMMAND ${CMAKE_COMMAND} -DDRIVER=$<TARGET_FILE:elite_bootstrap>
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/BootstrapPolicies.cmake")
+        set_tests_properties(BootstrapPolicies PROPERTIES LABELS "bootstrap" TIMEOUT 180)
         add_test(NAME BootstrapOwnership COMMAND ${CMAKE_COMMAND}
             -DELITE=$<TARGET_FILE:elite_bootstrap> -DPACKAGE=${PROJECT_SOURCE_DIR}/library/ownership
             -P "${CMAKE_CURRENT_SOURCE_DIR}/Ownership.cmake")
@@ -339,7 +342,10 @@ add_test(NAME ObjectValidation COMMAND ${CMAKE_COMMAND}
 set_tests_properties(ObjectValidation PROPERTIES LABELS "integration" TIMEOUT 90)
 
 if(TARGET EliteJIT)
-    add_test(NAME PublicDataflow COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+    if(TARGET elite_bootstrap)
+        set(flow_driver "-DDRIVER=$<TARGET_FILE:elite_bootstrap>")
+    endif()
+    add_test(NAME PublicDataflow COMMAND ${CMAKE_COMMAND} ${flow_driver} -DELITE=$<TARGET_FILE:elite_cli>
         -P "${CMAKE_CURRENT_SOURCE_DIR}/PublicDataflow.cmake")
     add_test(NAME ObjectInterfaces COMMAND ${CMAKE_COMMAND}
         -DELITE=$<TARGET_FILE:elite_cli> -DSOURCE=${PROJECT_SOURCE_DIR}

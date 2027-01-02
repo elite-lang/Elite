@@ -1,3 +1,4 @@
+import compiler.propagation;
 // Dense zero-based program points. The caller owns transfer and join.
 // A changed state schedules the point once, including on back edges.
 specialize Points = std.Vector(Int);
@@ -37,24 +38,7 @@ func reverseEdges(edges: Edges) -> Edges {
 // and signals a change. State representation belongs to the caller.
 func propagate(edges: Edges, entry: Int, budget: Int, transferPoint: Fn(Int, Bool),
                mergeEdge: Fn(Int, Int, Bool, Bool)) -> Bool {
-    if (entry < 0 || entry >= edges.size()) { return false; }
-    let work = worklist();
-    let seen = makePending();
-    schedule(work, entry);
-    seen.add(entry);
-    let steps = 0;
-    while (work.stack.size() > 0) {
-        if (steps >= budget) { return false; }
-        steps++;
-        let point = takePoint(work);
-        if (!transferPoint(point)) { return false; }
-        let targets = edges.getOr(point, makePoints());
-        for (let i = 0; i < targets.size(); i++) {
-            let next = targets.getOr(i, -1);
-            if (next < 0 || next >= edges.size()) { return false; }
-            let first = seen.add(next);
-            if (mergeEdge(point, next, first) || first) { schedule(work, next); }
-        }
-    }
-    return true;
+    let degree: Fn(Int, Int) = (point: Int) => edges.getOr(point, makePoints()).size();
+    let target: Fn(Int, Int, Int) = (point: Int, index: Int) => edges.getOr(point, makePoints()).getOr(index, -1);
+    return propagatePoints(edges.size(), entry, budget, degree, target, transferPoint, mergeEdge);
 }

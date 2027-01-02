@@ -178,3 +178,9 @@ build/bin/elite --build examples/compiler/link.e -o elite-link
 - 成功收敛时返回 true。入口或边越界、超出访问预算、调用方中止都会返回 false。调用方负责诊断，不能将未收敛的结果当成检查通过。
 
 [所有权分析](../../compiler/translater/ownership/Check.e)使用同一套接口。活跃性计算沿反向边调度，资源状态沿正向边传播，具体的转移与合并由规则包提供。
+
+## compiler.propagation
+
+[独立的传播内核](propagation.e)只依赖定长工作空间和回调。`propagatePoints` 先接收点数、入口和访问预算，再接收后继数量、后继查询、访问与合并函数。图结构由调用方保存。`compiler.flow` 的 `propagate` 使用同一内核，提供基于向量的图适配。
+
+运行 `elite-bootstrap --run examples/compiler/propagation/main.e` 可验证分支汇合、自环收敛和预算耗尽。Stage 0 与自举驱动都应返回 42。
