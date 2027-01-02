@@ -20,7 +20,10 @@ struct Row {
 specialize Rows = std.Vector(Row);
 
 func rowAt(rows: Rows, i: Int) -> Row {
-    return rows.getOr(i, Row(makeIntMap(), makeIntMap(), makeIds(), false));
+    if (i < 0 || i >= rows.size()) {
+        return Row(makeIntMap(), makeIntMap(), makeIds(), false);
+    }
+    return rows.state.slots[i].box.value;
 }
 
 struct LR {

@@ -21,6 +21,35 @@ func main() -> Int {
 
 可用 `import std;` 一次导入全部模块。命名冲突时可写 `std.math.min(a, b)` 等限定名。编译器先搜索源文件附近和项目根目录，随后查找内置模块。本地同名包优先，已有的 `std` 目录会整体接管 `import std;`。标准库的 [Elite 源码](../library/std) 在构建时嵌入编译器，修改后需重新构建。JIT 自动提供运行时函数。自行链接 LLVM 生成的目标文件时，使用 C++ 链接器并在目标文件后加上 `build/lib/libruntime.a`。
 
+## 多线程原型
+
+[可运行示例](../examples/stdlib/threads.e)使用两条导入语句。第一条启用语法，第二条提供启动记录和运行时封装。
+
+```elite
+import syntax library.thread;
+import std.thread;
+
+func square(x: Int) -> Int { return x * x; }
+
+func main() -> Int {
+    parallel {
+        let a = square(3);
+        let b = square(4);
+    }
+    let worker = spawn square(5) else { return 1; };
+    let local = a + b;
+    let remote = join worker;
+    return local + remote;
+}
+```
+
+这段程序成功时返回 50。仓库示例另有第三个分支，返回 42。用 `build/bin/elite --run examples/stdlib/threads.e` 验证。原生链接时加 `-pthread`。
+
+- parallel 只接受带初始化的 let。父线程依次准备实参，最后一支由自己执行。其他分支启动失败时就地执行。所有输入准备完毕后依次等待，块后的代码能使用全部结果。
+- spawn 的实参在父线程求值一次。创建失败时目标函数未执行，else 必须只含一条 return。成功后可在同一块中用 `let value = join worker;` 或 `return join worker;` 等待一次。未等待的任务在退出作用域时自动等待，结果丢弃。
+- [展开规则](../library/thread/src/rules.e)首版只接受同文件唯一的 Int 到 Int 具名函数，函数体限一条 return，表达式只含形参、整数常量和加减乘。避免同名遮蔽。检查发生在名字解析前，尚无完整的并发效果和别名检查。
+- [底层模块](../library/std/modules/thread.e)中的 ThreadJob 和辅助函数供展开使用。直接复制记录、手动改写指针或提前释放记录会破坏线程安全。不要把它们作为公开句柄使用。
+
 ## 数字与字符串
 
 | 模块 | API | 约定 |

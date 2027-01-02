@@ -6,7 +6,6 @@ import compiler.translater.declarations.RuleEval;
 import compiler.translater.Script;
 import compiler.translater.VariantRules;
 import compiler.translater.ResultRules;
-import compiler.translater.Templates;
 import compiler.parser.grammar;
 import std.bitset;
 import compiler.translater.declarations.Syntax;
@@ -21,12 +20,59 @@ import compiler.source;
 import compiler.ir.typed.Model;
 import compiler.translater.declarations.Scope;
 import compiler.translater.statements.Statements;
+import compiler.translater.declarations.Generics;
+import compiler.translater.declarations.StdExpand;
+import compiler.translater.ownership.Check;
+import compiler.package.Standard;
 import std.io;
 import std.fs;
 import std.strings;
 
 @private func snapshot(files: SourceFiles, id: Int) -> SourceFile {
     return files.getOr(id - 1, SourceFile("", "", 0, makeLineStarts(), false));
+}
+
+@private func rememberImport(a: Analysis, unit: Int, imported: Int, qualifier: String) -> Void {
+    a.names.imports.put(toString(unit) + ":" + toString(imported), qualifier);
+    let list = a.names.importQualifiers.getOr(unit, makeQualifierList());
+    if (!a.names.importQualifiers.contains(unit)) { a.names.importQualifiers.put(unit, list); }
+    for (let i = 0; i < list.size(); i++) {
+        if (list.getOr(i, "") == qualifier) { return; }
+    }
+    list.push(qualifier);
+}
+
+// Template bodies import providers such as std.records. Those modules must
+// become direct dependencies before visibility is computed.
+@private func attachTemplateImports(graph: PackageGraph, order: SourceNames, name: String, needed: SourceNames) -> String {
+    let empty = PackageUnit("", 0, makeDependencies());
+    let unit = graph.getOr(unitIndex(graph, name), empty);
+    for (let j = 0; j < needed.size(); j++) {
+        let path = needed.getOr(j, "");
+        let target = path;
+        if (startsWith(path, "std.")) { target = "@" + path; }
+        if (unitIndex(graph, target) < 0) {
+            if (!startsWith(target, "@std.") || standardSource(target) == "") {
+                return path + ": unknown template import";
+            }
+            let imports = makeDependencies();
+            let deps = makeSourceNames();
+            if (!standardImports(target, deps)) { return "too many imports"; }
+            for (let k = 0; k < deps.size(); k++) {
+                if (!imports.push(Dependency(deps.getOr(k, ""), "", ""))) { return "too many imports"; }
+            }
+            if (!graph.push(PackageUnit(target, 0, imports)) || !order.push(target)) { return "too many imports"; }
+        }
+        let imports = unit.imports.clone();
+        let present = false;
+        for (let k = 0; k < imports.size(); k++) {
+            if (imports.getOr(k, Dependency("", "", "")).unit == target) { present = true; }
+        }
+        if (!present && !imports.push(Dependency(target, "", path))) { return "too many imports"; }
+        unit = PackageUnit(unit.name, unit.fileId, imports);
+        if (!graph.set(unitIndex(graph, name), unit)) { return "too many imports"; }
+    }
+    return "";
 }
 
 func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
@@ -146,7 +192,6 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
                 eprintln(file.path + ": unsupported custom inference policy");
                 return 1;
             }
-            continue;
         }
         // The generated retain/release operations implement the standard view hooks.
         if (endsWith(file.path, "/library/oo/views.e") && file.path != canonicalPath(entry).path) {
@@ -165,7 +210,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
                 a.names.imports.put("$block:" + key, dep.qualifier[7:]);
                 continue;
             }
-            a.names.imports.put(key, dep.qualifier);
+            rememberImport(a, unit.fileId, imported.fileId, dep.qualifier);
             let source = snapshot(files, imported.fileId);
             let folder = parentPath(source.path);
             if (folder == parentPath(file.path) || imported.fileId <= 0) { continue; }
@@ -228,8 +273,6 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             result = expandRules(a, result.id, rules.id, files);
         }
         if (result.error != "") { eprintln(result.error); return 1; }
-        result = expandTemplates(a, result.id, files, grammar, bindings, entry);
-        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
         result = expandSyntax(a, result.id, files);
         if (result.error != "") { eprintln(result.error); return 1; }
         if (!embedded && file.path == canonicalPath(entry).path) {
@@ -245,10 +288,84 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
         result = normalizeReturns(a.tree, result.id, firstNode);
         if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
-        registerUnit(a, result.id);
         // Only register declarations for trusted modules containing native intrinsics.
         roots.put(unit.fileId, result.id);
         if (embedded) { trusted.add(unit.fileId); }
+    }
+    for (let i = 0; i < order.size(); i++) {
+        let name = order.getOr(i, "");
+        let unit = graph.getOr(unitIndex(graph, name), empty);
+        let root = roots.getOr(unit.fileId, 0);
+        if (root == 0) { continue; }
+        let needed = makeSourceNames();
+        let expanded = expandTemplates(a, grammar, bindings, files, root, needed);
+        if (expanded.error != "") { eprintln(expanded.error); return 1; }
+        roots.put(unit.fileId, expanded.id);
+        let attached = attachTemplateImports(graph, order, name, needed);
+        if (attached != "") { eprintln(attached); return 1; }
+    }
+    for (let i = 0; i < order.size(); i++) {
+        let name = order.getOr(i, "");
+        let unit = graph.getOr(unitIndex(graph, name), empty);
+        if (roots.getOr(unit.fileId, 0) != 0 && unit.fileId > 0) { continue; }
+        let embedded = unit.fileId == 0 && startsWith(name, "@std.");
+        if (embedded) {
+            let source = standardSource(name);
+            if (source == "") { eprintln("Missing standard module: " + name); return 1; }
+            let id = addSource(files, indexSource(name, source));
+            unit = PackageUnit(name, id, unit.imports);
+            if (id == 0 || !graph.set(unitIndex(graph, name), unit)) { return 1; }
+        }
+        if (unit.fileId <= 0) { eprintln("Unsupported binary module: " + name); return 1; }
+        let file = snapshot(files, unit.fileId);
+        // Inference rules stay loaded so operatorToken and the conversion
+        // policy resolve. Typed IR and object lowering omit these functions.
+        if (endsWith(file.path, "/inference/rules.e") && file.path != canonicalPath(entry).path) {
+            if (policy != file.text) {
+                eprintln(file.path + ": unsupported custom inference policy");
+                return 1;
+            }
+        }
+        if (endsWith(file.path, "/library/oo/views.e") && file.path != canonicalPath(entry).path) { continue; }
+        for (let j = 0; j < unit.imports.size(); j++) {
+            let dep = unit.imports.getOr(j, Dependency("", "", ""));
+            let imported = graph.getOr(unitIndex(graph, dep.unit), empty);
+            let key = toString(unit.fileId) + ":" + toString(imported.fileId);
+            if (startsWith(dep.qualifier, "$block:")) {
+                a.names.imports.put("$block:" + key, dep.qualifier[7:]);
+                continue;
+            }
+            rememberImport(a, unit.fileId, imported.fileId, dep.qualifier);
+        }
+        let firstNode = a.tree.nodes.size() + 1;
+        let result = loadAst(a, grammar, bindings, file, unit.fileId, makeSyntaxScopes(), style);
+        if (result.error != "") { eprintln(result.error); return 1; }
+        result = expandSyntax(a, result.id, files);
+        if (result.error != "") { eprintln(result.error); return 1; }
+        result = expandNamespaces(a, result.id, namespaceExports, firstNode);
+        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
+        result = expandMacros(a, result.id, macros);
+        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
+        result = expandAnnotations(a.tree, result.id);
+        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
+        result = normalizeReturns(a.tree, result.id, firstNode);
+        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
+        let needed = makeSourceNames();
+        let expanded = expandTemplates(a, grammar, bindings, files, result.id, needed);
+        if (expanded.error != "") { eprintln(expanded.error); return 1; }
+        let attached = attachTemplateImports(graph, order, name, needed);
+        if (attached != "") { eprintln(attached); return 1; }
+        a.names.files.put(unit.fileId, name);
+        roots.put(unit.fileId, expanded.id);
+        if (embedded) { trusted.add(unit.fileId); }
+    }
+    for (let i = 0; i < order.size(); i++) {
+        let name = order.getOr(i, "");
+        let unit = graph.getOr(unitIndex(graph, name), empty);
+        let root = roots.getOr(unit.fileId, 0);
+        if (root == 0) { continue; }
+        registerUnit(a, root);
+        if (a.issues.size() > 0) { break; }
     }
     for (let i = 0; i < order.size(); i++) {
         let name = order.getOr(i, "");
@@ -275,6 +392,9 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
     }
     if (a.issues.size() == 0) { checkInstances(a); }
     if (a.issues.size() == 0) { checkLiteralDemands(a); }
+    if (a.issues.size() == 0) { internRecords(a); }
+    if (a.issues.size() == 0) { specializeInstances(a); }
+    if (a.issues.size() == 0) { checkOwnership(a); }
     if (a.issues.size() > 0) {
         let issue = a.issues.getOr(0, Issue(0, ""));
         let span = astNode(a.tree, issue.node).span;

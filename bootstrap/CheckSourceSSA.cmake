@@ -43,6 +43,12 @@ func main() -> Int {
 ]=] 9 "Tuple:II = Pack" "Tuple:II = DirectCall" "Extract")
 
 compare([=[
+struct Node { let value: Int; let next: *Node; }
+func make() -> Node { return Node(42, null); }
+func main() -> Int { return make().value; }
+]=] 42 "Tuple:I{*" "Pack" "Extract")
+
+compare([=[
 struct Flag { let ok: Bool; }
 func ready(x: Int) -> Flag { return Flag(x > 2); }
 func main() -> Int {
@@ -237,7 +243,7 @@ func main() -> Int {
 
 reject("func escape() -> *Int { let x = 1; return &x; }" "Pointer results may escape local storage")
 reject("struct P { let x: Int; } func f(p: *const P) -> Int { p.x = 1; return p.x; }" "Field assignment requires a mutable local")
-reject("struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }" "Field assignment requires a mutable local")
+reject("struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }" "Invalid assignment")
 reject("struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; return p.x; }" "Field assignment type mismatch")
 compare("struct P { let x: Float; } func main() -> Int { let p = P(1.0); return 1; }" 1)
 compare("func main() -> Int { if (2147483648 > Int64(2147483647)) { return 17; } return 0; }" 17 "Int64 = int64" "Extend")

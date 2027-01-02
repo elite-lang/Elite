@@ -14,7 +14,10 @@ func partAt(parts: Parts, index: Int) -> Part {
     return parts.getOr(index, Part(0, "", "", AstSpan(0, 0, 0)));
 }
 
-func slotAt(slots: AstSlots, index: Int) -> Parts { return slots.getOr(index, makeParts()); }
+func slotAt(slots: AstSlots, index: Int) -> Parts {
+    if (index < 0 || index >= slots.size()) { return makeParts(); }
+    return slots.state.slots[index].box.value;
+}
 
 func nodeSlot(id: Int, span: AstSpan) -> Parts {
     let slot = makeParts();

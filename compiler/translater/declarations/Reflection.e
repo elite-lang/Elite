@@ -22,7 +22,7 @@ import std.strings;
         imported = true;
         for (let j = 0; j < a.functions.size(); j++) {
             let fn = a.functions.getOr(j, 0);
-            if (fileOf(t, fn) != owner.fileId || privateDecl(t, fn) ||
+            if (fileOf(t, fn) != owner.fileId || privateDecl(a, fn) ||
                 dep.qualifier + "." + declName(t, fn) != name) { continue; }
             if (found != 0) { report(a, id, "Ambiguous type predicate: " + name); return 0; }
             found = fn;
@@ -161,11 +161,12 @@ func bindRequirements(a: Analysis, root: Int, unit: PackageUnit, graph: PackageG
     let node = astNode(t, root);
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
-        if (kindOf(t, item.child) == "NamespaceDecl") {
-            bindRequirements(a, childOf(t, item.child, "body"), unit, graph);
+        let decl = bareDecl(t, item.child);
+        if (kindOf(t, decl) == "NamespaceDecl") {
+            bindRequirements(a, childOf(t, decl, "body"), unit, graph);
         }
-        if (kindOf(t, item.child) != "FunctionDecl") { continue; }
-        let params = parameters(t, item.child);
+        if (kindOf(t, decl) != "FunctionDecl") { continue; }
+        let params = parameters(t, decl);
         for (let j = 0; j < params.size(); j++) {
             let p = params.getOr(j, 0);
             if (annotation(t, p, "type") == "Type") { bindTree(a, childOf(t, p, "type"), unit, graph); }
@@ -185,11 +186,12 @@ func metadataType(s: Scope, ty: String, seen: Assigned) -> Bool {
     if (record == 0 || seen.contains(record)) { return false; }
     seen.add(record);
     let t = s.analysis.tree;
-    let body = childOf(t, record, "body");
+    let layout = recordLayout(s.analysis, record);
+    let body = layout.body;
     let node = astNode(t, body);
     for (let i = 0; i < node.count; i++) {
         let field = astAt(t, body, i);
-        if (metadataType(s, annotation(t, field.child, "type"), seen)) { return true; }
+        if (metadataType(s, recordField(t, layout, field.child), seen)) { return true; }
     }
     return false;
 }

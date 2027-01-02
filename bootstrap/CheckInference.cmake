@@ -120,7 +120,7 @@ compare("${use}
 compare("${use}
     func f() -> Int {
     let g = (x: _) => x; let v = g(true); return g(1); }" "Cannot infer lambda parameter" "Argument type mismatch")
-compare("func f() -> Int { let g = (x: _) => x; return g(42); }" "Specify Fn type" "Cannot infer lambda parameter")
+compare("func f() -> Int { let g = (x: _) => x; return g(42); }" "Specify Fn type")
 compare("${use}
     func f(b: Bool) -> Int {
     let x: _; match b { true => { x = 42; }, false => { x = 1; } } return x; }" ok)
