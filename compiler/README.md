@@ -45,7 +45,7 @@ echo "$?"  # 42
 
 ## B9 基于 Stage 0 类型化 IR 的代码生成实验
 
-在启用测试和 LLVM 23 的 Linux 本机构建中，[Elite 翻译器](codegen/Lower.e)通过[只读适配器](../bootstrap/TypedIR.cpp)读取 Stage 0 的类型化 IR，使用 [LLVM C API](llvm/Core.e) 生成代码。独立入口接受一个源文件，入口函数为 `func main() -> Int`。其他公开函数的参数和返回值支持 Int、Bool、裸指针、`CFn` 函数指针以及由它们组成的非空嵌套结构体。支持结构体构造、按值复制、字段读写、局部变量、赋值、整数后缀自增自减、加减乘、整数比较、布尔取反和短路求值、直接调用、递归及条件表达式。语句支持 if、for、while、do-while、do-until、break、continue、return 和 defer。清理动作只能使用已支持的语句和表达式。失败时向标准错误报告原因，不输出部分 IR。
+在启用测试和 LLVM 23 的 Linux 本机构建中，[Elite 翻译器](codegen/Lower.e)通过[只读适配器](../test/bootstrap/TypedIR.cpp)读取 Stage 0 的类型化 IR，使用 [LLVM C API](llvm/Core.e) 生成代码。独立入口接受一个源文件，入口函数为 `func main() -> Int`。其他公开函数的参数和返回值支持 Int、Bool、裸指针、`CFn` 函数指针以及由它们组成的非空嵌套结构体。支持结构体构造、按值复制、字段读写、局部变量、赋值、整数后缀自增自减、加减乘、整数比较、布尔取反和短路求值、直接调用、递归及条件表达式。语句支持 if、for、while、do-while、do-until、break、continue、return 和 defer。清理动作只能使用已支持的语句和表达式。失败时向标准错误报告原因，不输出部分 IR。
 
 支持取地址、解引用、通过指针读写结构体字段和空指针比较。`CFn` 可保存匹配 C 调用约定的函数引用。间接调用先求值一次被调表达式，再按声明的 C 签名传参。解引用空指针或调用空回调会触发 `llvm.trap`。带环境的 `Fn` 和闭包尚未接入。
 
@@ -74,7 +74,7 @@ ctest --test-dir build -R '^Bootstrap(LLVM|TypedIR)$' --output-on-failure
 
 使用 `makeSourceFiles()` 建立一组文件快照。通过 `addSource(files, loadSource(path))` 追加文件，或用 `indexSource(path, text)` 接收内存文本。编号从 1 开始，0 表示失败。编号仅在同一集合内有效，保留快照期间不要删除或重排元素。每个快照记录字节长度和各行起点，定位时二分查找行号。CRLF 中的 CR 仍计入前一行。
 
-`resolveSpan(files, SourceSpan(id, start, end))` 返回路径、起止位置和片段。检查 `ok` 后再调用 `formatSpan`。参见[跨文件测试](../bootstrap/SourceTest.e)。
+`resolveSpan(files, SourceSpan(id, start, end))` 返回路径、起止位置和片段。检查 `ok` 后再调用 `formatSpan`。参见[跨文件测试](../test/fixtures/bootstrap/SourceTest.e)。
 
 ## ELP 容器
 
@@ -87,7 +87,7 @@ build/bin/elite --inspect copy.elp
 ctest --test-dir build -R '^BootstrapELP$' --output-on-failure
 ```
 
-[容器实现](elp/Package.e)读取 ELP v1 和 v2，按键的字节序列排序，写出 v2。大小上限为 128 MiB，记录数上限为 65,536，键长为 1 到 1,024 字节。包整体读入内存，记录使用起始偏移和长度引用[二进制缓冲区](elp/Binary.e)。`readElp(path)` 的返回值有非空 `error` 时不可消费。`writeElp(path, data, directory)` 也可从独立的字节数组和记录表创建包，见[写入示例](../bootstrap/ElpWriter.e)。
+[容器实现](elp/Package.e)读取 ELP v1 和 v2，按键的字节序列排序，写出 v2。大小上限为 128 MiB，记录数上限为 65,536，键长为 1 到 1,024 字节。包整体读入内存，记录使用起始偏移和长度引用[二进制缓冲区](elp/Binary.e)。`readElp(path)` 的返回值有非空 `error` 时不可消费。`writeElp(path, data, directory)` 也可从独立的字节数组和记录表创建包，见[写入示例](../test/fixtures/bootstrap/ElpWriter.e)。
 
 `--inspect` 只检查容器结构并输出目录。`--repack` 保留未知记录和原始载荷，支持原地重写。输出路径须以 `.elp` 结尾。先独占创建同目录的 `<output>.tmp`，写入并关闭成功后替换目标。临时文件已存在时操作失败，已有文件保持不变。构建自举驱动需要含 `std.io.openExclusive` 的种子。
 
@@ -113,7 +113,7 @@ ctest --test-dir build -R '^BootstrapElpAst$' --output-on-failure
 
 调用 `loadPackage(entry, files, graph, order)` 时分别传入新建的 `makeSourceFiles()`、`makePackageGraph()`、`makeSourceNames()`。空串表示成功，此时可按 `order` 消费依赖。图节点保留直接导入、导入位置及对应的文件编号，内置模块编号为 0，二进制模块编号为 -1。失败时丢弃这三组输出。
 
-[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。它不执行宏和模板，也不负责完整语法检查。[ELP 清单](elp/Manifest.e)按规范路径缓存，合并同名 `ir/` 和 `ast/` 记录，输出如 `lib.elp/util.e` 的虚拟模块名。包级 `import/` 记录对所有成员可见，从归档所在目录开始解析。未知必需记录和不支持的核心版本在此阶段拒绝。依赖图不解码载荷，因此无法恢复仅存在于 IR 或延迟语法中的逐文件导入。内置模块名和依赖目前在加载器中显式列出，增改标准库时需同步维护。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
+[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。它不执行宏和模板，也不负责完整语法检查。[ELP 清单](elp/Manifest.e)按规范路径缓存，合并同名 `ir/` 和 `ast/` 记录，输出如 `lib.elp/util.e` 的虚拟模块名。包级 `import/` 记录对所有成员可见，从归档所在目录开始解析。未知必需记录和不支持的核心版本在此阶段拒绝。依赖图不解码载荷，因此无法恢复仅存在于 IR 或延迟语法中的逐文件导入。内置模块名和依赖目前在加载器中显式列出，增改标准库时需同步维护。运行[对照测试](../test/bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
 
 ## B6 语义检查
 
@@ -127,9 +127,9 @@ ctest --test-dir build -R 'Bootstrap(LrSema|GrammarSource)' --output-on-failure
 
 目前不支持内置标准库模块、二进制包和自定义推断策略。跨语句推断和复杂控制流仍有差异。修改 `src/Parser/Elite.sdf3` 或 `library/inference/rules.e` 后运行 `python3 tools/bootstrap_grammar.py` 更新内置文法和策略文本。策略文本仅用于识别标准版本，检查器不执行策略脚本。
 
-[差分测试](../bootstrap/LrCheckSema.cmake)对同一份源码分别运行 Stage 0 和自举驱动，检查退出状态及关键诊断，并通过声明位置验证跨包重载选择。
+[差分测试](../test/bootstrap/LrCheckSema.cmake)对同一份源码分别运行 Stage 0 和自举驱动，检查退出状态及关键诊断，并通过声明位置验证跨包重载选择。
 
-可在 `TypeInference` 测试结束后运行 `python3 bootstrap/CompareInference.py build`，检查生成的源码快照。脚本逐文件比较两个驱动的退出状态，任何差异、超时或异常退出都会使检查失败。它只使用测试结束时的推断策略，不复现测试过程中切换的策略或参数。请勿与 `TypeInference` 并行运行。
+可在 `TypeInference` 测试结束后运行 `python3 test/bootstrap/CompareInference.py build`，检查生成的源码快照。脚本逐文件比较两个驱动的退出状态，任何差异、超时或异常退出都会使检查失败。它只使用测试结束时的推断策略，不复现测试过程中切换的策略或参数。请勿与 `TypeInference` 并行运行。
 
 ### 指定文法的语义检查
 
@@ -147,7 +147,7 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 - [Reflection.e](sema/Reflection.e) 按声明文件的直接导入解析公开谓词。支持单条返回语句包装的 `hasField`、`sameType`，以及旧式 `(Int, Int, String) -> Bool` 谓词对类型类别、位宽和名称的字面量比较。暂不支持读取类型实参或自定义约束组合器。
 - 仅含类型参数的结构体支持推导构造、具名字段、嵌套字段访问和部分类型标注。显式构造支持 `Pair(Int, Bool)(42, true)` 这类使用简单类型名的调用。
 - [Statements.e](sema/Statements.e) 从返回类型、带标注的别名和调用实参反推局部变量与 Lambda 参数类型，并反复传播直到稳定。`if` 和布尔 `match` 分支共享类型约束，各自记录确定赋值的变量。合流只保留每条可继续执行路径都已写入的变量。循环体可能执行零次。
-- [BootstrapSema](../bootstrap/CheckSema.cmake) 用相同输入对照 Stage 0 的接受与拒绝、错误类别、部分位置以及类型化 IR 中的局部引用类型。
+- [BootstrapSema](../test/bootstrap/CheckSema.cmake) 用相同输入对照 Stage 0 的接受与拒绝、错误类别、部分位置以及类型化 IR 中的局部引用类型。
 
 当前范围不含嵌入式标准库、ELP、用户自定义推导策略、带值参数的结构体和通用编译期函数求值。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
 
@@ -157,9 +157,9 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 
 [读取器](grammar/Reader.e) 的 `readSdf(file)` 返回 `SdfModule`。每条 `SdfLine` 持有源码范围 `[start, end)` 和模块词元池中的范围 `[first, limit)`。调用 [validateSdf](grammar/Validate.e) 检查读取错误、产生式结构、属性、分隔列表、优先级链和字符范围。返回空串才可继续处理。[链接器](grammar/Link.e) 从入口文法所在目录按 `模块名.sdf3` 加载传递依赖。共享依赖只加载一次。导入环、缺失模块、模块名不符、重复构造器和优先级环均会导致链接失败。不同模块声明同名符号时用 `模块名.符号` 限定。
 
-[BootstrapGrammar](../bootstrap/CheckGrammar.cmake) 从仓库外启动原生驱动，与直接调用 Stage 0 读取器的 `sdf_reference` 对比输出和诊断。该对照程序只用于测试，独立驱动运行时无需加载它。
+[BootstrapGrammar](../test/bootstrap/CheckGrammar.cmake) 从仓库外启动原生驱动，与直接调用 Stage 0 读取器的 `sdf_reference` 对比输出和诊断。该对照程序只用于测试，独立驱动运行时无需加载它。
 
-[BootstrapGoldenAst](../bootstrap/CheckGoldenAst.cmake) 复用 `golden_test` 读取每个 AST 用例，包括显式指定 Power 的输入。先比较 Stage 0 的打印结果和黄金文件，再用相同的输入逐字比较自举驱动的 `--ast` 输出。失败时保留输入和预期结果，文件名中的数字为黄金文件中预期输出的行号。运行 `ctest --test-dir build -R '^BootstrapGoldenAst$' -V` 可查看对照数量。
+[BootstrapGoldenAst](../test/bootstrap/CheckGoldenAst.cmake) 复用 `golden_test` 读取每个 AST 用例，包括显式指定 Power 的输入。先比较 Stage 0 的打印结果和黄金文件，再用相同的输入逐字比较自举驱动的 `--ast` 输出。失败时保留输入和预期结果，文件名中的数字为黄金文件中预期输出的行号。运行 `ctest --test-dir build -R '^BootstrapGoldenAst$' -V` 可查看对照数量。
 
 ## SDF3 文法链接
 
@@ -169,7 +169,7 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 
 在 Elite 中用 `makeScope()` 创建模块表，逐个调用 [registerSdf](grammar/Link.e) 注册读取结果。将根模块、起始符号（空串表示默认值）和新的 `makeSdfTable()` 传入 [compileSdf(scope, root, start, table)](grammar/Compile.e)。检查每次返回的错误串，失败时丢弃结果。链接器只处理根模块可达的声明，先[展开产生式](grammar/Lower.e)，再解析构造器引用和优先级，检查未定义符号和零宽递归。生成的 `SdfTable` 是 B4 建立 LR 状态前的输入。
 
-[BootstrapLrGrammar](../bootstrap/LrCheckGrammar.cmake) 从仓库外启动原生驱动，与直接调用 Stage 0 读取器的 `lr_reference` 对比输出和诊断。该对照程序只用于测试，独立驱动运行时无需加载它。
+[BootstrapLrGrammar](../test/bootstrap/LrCheckGrammar.cmake) 从仓库外启动原生驱动，与直接调用 Stage 0 读取器的 `lr_reference` 对比输出和诊断。该对照程序只用于测试，独立驱动运行时无需加载它。
 
 ## SGLR
 
@@ -196,7 +196,7 @@ build/bin/elite-bootstrap --parse test/fixtures/Power.sdf3 build/expr.txt src/Pa
 
 [ParseResult](parser/Forest.e) 的 `roots` 为空表示失败，`offset` 是失败偏移。成功时从根索引调用 `nodeAt(result.forest, id)` 读取产生式编号、半开区间和各候选的子节点索引。根节点的 `cost` 大于 0 表示经过修复。严格结果调用 `ambiguityOffset(result)`，返回 -1 时可调用 `printTree(result, text)`。输出为语法构造器树。选用 `--ast` 时，驱动调用 [implode](implode/Implode.e)，按 Schema 构造 AST。该选项与 `--tree` 和正数恢复预算互斥。
 
-[BootstrapParser](../bootstrap/CheckParser.cmake) 对照 Stage 0 的完整状态表、语法树、拒绝与歧义位置、局部扩展和修复区间。运行 `ctest --test-dir build -R BootstrapParser --output-on-failure` 可单独验证。
+[BootstrapParser](../test/bootstrap/CheckParser.cmake) 对照 Stage 0 的完整状态表、语法树、拒绝与歧义位置、局部扩展和修复区间。运行 `ctest --test-dir build -R BootstrapParser --output-on-failure` 可单独验证。
 
 ### 最小文法示例
 
@@ -257,7 +257,7 @@ func main() -> Int {
 
 [verifyFlow](analysis/Flow.e) 成功时返回可达块数。失败时查看 `message` 和 `block`，初始化错误另有 `slot`，无对应编号时为 -1。所有块都要通过结构检查，只有可达的读取需要证明已经初始化。两条分支均参与检查，不做常量传播。
 
-运行 `ctest --test-dir build -R '^BootstrapFlow$' --output-on-failure`，通过 JIT 和原生可执行文件运行[同一组用例](../bootstrap/Flow.e)。当前由测试直接构造图，驱动尚未从源码生成该表示。
+运行 `ctest --test-dir build -R '^BootstrapFlow$' --output-on-failure`，通过 JIT 和原生可执行文件运行[同一组用例](../test/fixtures/bootstrap/Flow.e)。当前由测试直接构造图，驱动尚未从源码生成该表示。
 
 ### SSA 值和汇合
 
@@ -326,11 +326,11 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](ir/frontend/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、数组、闭包和清理动作。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0、SSA 测试解释器、LLVM JIT 和原生程序的执行结果。
+当前支持 Int 和 Bool、带初值的局部变量、加减乘、比较、短路逻辑、赋值、后缀自增自减、if、while、for、break、continue 和按位置传入全部参数的直接调用。支持重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化、数组、闭包和清理动作。[对照测试](../test/bootstrap/CheckSourceSSA.cmake)比较 Stage 0、SSA 测试解释器、LLVM JIT 和原生程序的执行结果。
 
 ### 从已绑定的函数生成 SSA
 
-[TypedFlow.e](../bootstrap/TypedFlow.e) 演示如何在 Stage 0 反射函数体，再交给 Elite 实现的 CFG 和 SSA 构造器。
+[TypedFlow.e](../test/fixtures/bootstrap/TypedFlow.e) 演示如何在 Stage 0 反射函数体，再交给 Elite 实现的 CFG 和 SSA 构造器。
 
 ```elite
 let projected = projectFlow(irOf(score));
@@ -348,7 +348,7 @@ let check = lowerScalar(projected.text, f);
 
 ### 直接调用和递归
 
-[FlowClosure.e](../bootstrap/FlowClosure.e) 从一个入口自动收集直接调用的函数，包含嵌套实参、跨模块调用和私有依赖。入口始终位于下标 0。每个绑定只投影一次，递归和相互递归无需指定依赖顺序。
+[FlowClosure.e](../test/fixtures/bootstrap/FlowClosure.e) 从一个入口自动收集直接调用的函数，包含嵌套实参、跨模块调用和私有依赖。入口始终位于下标 0。每个绑定只投影一次，递归和相互递归无需指定依赖顺序。
 
 ```elite
 let projected = projectProgram(irOf(entry));
@@ -358,7 +358,7 @@ let check = lowerProjected(projected.text, program);
 
 `projected.count` 包含入口本身。编译期按结构遍历所有分支，即使某个调用在运行时未执行，也必须能解析到受支持的函数体。单个函数仍使用原有的逐行事件格式，函数之间以空行分隔。只有在 `check.ok` 为真时才能使用结果。
 
-如需显式控制输入，[FlowCalls.e](../bootstrap/FlowCalls.e) 将入口和所有被调函数的投影显式放入同一组。函数可以按任意顺序提供。缺少目标或重复定义会导致验证失败。
+如需显式控制输入，[FlowCalls.e](../test/fixtures/bootstrap/FlowCalls.e) 将入口和所有被调函数的投影显式放入同一组。函数可以按任意顺序提供。缺少目标或重复定义会导致验证失败。
 
 ```elite
 let entry = projectFlow(irOf(caller));
@@ -372,4 +372,4 @@ let check = lowerProgram(sources, program);
 
 `lowerProgram` 先收集签名，再生成并验证各函数体。`program.bodies` 和 `program.signatures` 的下标与输入顺序一致。仅在 `check.ok` 时使用结果。调用目标按函数绑定编号解析，允许前向引用、自递归和相互递归。单函数的 `lowerScalar` 也可以解析自身。
 
-`DirectCall` 指令的 `left` 保存目标绑定编号，`arguments` 按从左到右的求值顺序保存实参值编号。反射入口的参数和返回值限于 Int 和 Bool。源码入口还支持上文的结构体拆分和元组返回。验证器检查每个实参在调用点是否可用、参数数量与类型以及结果类型。[FlowRecursion.e](../bootstrap/FlowRecursion.e) 和调用测试分别通过 JIT 和原生执行，对照源函数和独立 SSA 解释器的结果。
+`DirectCall` 指令的 `left` 保存目标绑定编号，`arguments` 按从左到右的求值顺序保存实参值编号。反射入口的参数和返回值限于 Int 和 Bool。源码入口还支持上文的结构体拆分和元组返回。验证器检查每个实参在调用点是否可用、参数数量与类型以及结果类型。[FlowRecursion.e](../test/fixtures/bootstrap/FlowRecursion.e) 和调用测试分别通过 JIT 和原生执行，对照源函数和独立 SSA 解释器的结果。

@@ -1,0 +1,10 @@
+module Reverse
+context-free sorts S
+context-free start-symbols S
+context-free syntax
+  S.Skip = "x"
+  S.If = S "i"
+  S.IfElse = S "e" S "i"
+  S.While = S "w"
+context-free priorities
+  {S.IfElse} > {S.If}

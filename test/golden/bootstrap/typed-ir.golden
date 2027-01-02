@@ -1,0 +1,234 @@
+#case typed-ir
+<<< nested
+func main() -> Int { return pick(3) + pick(9) + pick(1); }
+func pick(x: Int) -> Int {
+    return if (x < 4) { if (x == 3) { x * 5 } else { x + 2 } } else { x * 3 - 3 };
+}
+>>> bootstrap
+42
+<<< signed
+func negative() -> Int { return 2 - 9; }
+func main() -> Int { return if (negative() < 0) { 17 } else { 4 }; }
+>>> bootstrap
+17
+<<< signature
+func unsupported(x: Float) -> Float { return x; }
+func main() -> Int { return 1; }
+>>> bootstrap
+Unsupported function signature
+<<< operation
+func half(x: Int) -> Int { return x / 2; }
+func main() -> Int { return half(84); }
+>>> bootstrap
+Unsupported function body
+<<< cleanup_edges
+func main() -> Int {
+    let x = 0;
+    for (let i = 0; i < 5; i++) {
+        defer x = x + 1;
+        if (i == 2) { continue; }
+        if (i == 4) { break; }
+        x = x + i;
+    }
+    return x;
+}
+>>> bootstrap
+9
+<<< cleanup_order
+func main() -> Int {
+    let x = 0;
+    if (x == 0) {
+        defer x = x * 10 + 1;
+        defer x = x * 10 + 2;
+    }
+    defer x = 99;
+    return x;
+}
+>>> bootstrap
+21
+<<< nested_loops
+func main() -> Int {
+    let x = 0;
+    let outer = 0;
+    while (outer < 3) {
+        outer++;
+        let inner = 0;
+        while (inner < 8) {
+            inner++;
+            if (inner == 2) { continue; }
+            if (inner == 4) { break; }
+            x = x + inner;
+        }
+    }
+    return x;
+}
+>>> bootstrap
+12
+<<< post_test
+func main() -> Int {
+    let i = 0;
+    do { i++; } while (i < 3);
+    do { i++; } until (i >= 7);
+    return i;
+}
+>>> bootstrap
+7
+<<< returns
+func pick(n: Int) -> Int {
+    let x = n;
+    if (x > 0) { return x--; } else { return 7; }
+}
+func main() -> Int { return pick(35) + pick(0); }
+>>> bootstrap
+42
+<<< no_fallthrough
+func first() -> Int { do { return 20; } while (false); }
+func main() -> Int { while (true) { return first() + 22; } }
+>>> bootstrap
+42
+<<< shadow
+func main() -> Int {
+    let x = 7;
+    if (x == 7) { let x = 1; x++; }
+    return x;
+}
+>>> bootstrap
+7
+<<< cleanup
+func main() -> Int {
+    let x = 2;
+    defer x = 84 / x;
+    return x;
+}
+>>> bootstrap
+Unsupported function body
+<<< arguments
+func main() -> Int {
+    let x = 1;
+    return digits(x++, identity(x++), x++);
+}
+func identity(n: Int) -> Int { return n; }
+func digits(a: Int, b: Int, c: Int) -> Int { return a * 100 + b * 10 + c; }
+>>> bootstrap
+123
+<<< recursive
+func sum(n: Int, acc: Int) -> Int {
+    if (n == 0) { return acc; }
+    return sum(n - 1, acc + n);
+}
+func main() -> Int { return sum(10, 0); }
+>>> bootstrap
+55
+<<< wide
+func total(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int {
+    return a + b + c + d + e + f + g + h;
+}
+func main() -> Int { return total(1, 2, 3, 4, 5, 6, 7, 8); }
+>>> bootstrap
+36
+<<< logical
+func gate(ok: Bool, n: Int, flip: Bool) -> Bool {
+    return if (flip) { !ok } else { ok && n == 2 };
+}
+func main() -> Int {
+    let i = 0;
+    let skip = i == 1 && i++ == 0;
+    let ok = !skip || i++ == 0;
+    ok = (ok && i++ == 0) && (skip || i++ == 1);
+    if (gate(ok, i, false) && gate(skip, i, true)) { return 40 + i; }
+    return 0;
+}
+>>> bootstrap
+42
+<<< argument
+func sum(x: Int, y: Int) -> Int { return x + y; }
+func main() -> Int { return sum(10, 64 / 2); }
+>>> bootstrap
+Unsupported function body
+<<< records
+struct Pair { let x: Int; let y: Int; }
+struct Box { let active: Bool; let pair: Pair; let bias: Int; }
+func update(b: Box, n: Int) -> Box {
+    let copy = b;
+    copy.pair.x++;
+    copy.pair.y = copy.pair.y + n;
+    copy.active = !copy.active;
+    return copy;
+}
+func main() -> Int {
+    let original = Box(false, Pair(1, 2), 5);
+    let next = update(original, 30);
+    if (original.active || !next.active) { return 0; }
+    return original.pair.x + original.pair.y + next.pair.x + next.pair.y + next.bias;
+}
+>>> bootstrap
+42
+<<< record_choice
+struct Pair { let x: Int; let y: Int; }
+func choose(flag: Bool, p: Pair, q: Pair) -> Pair {
+    return if (flag) { p } else { q };
+}
+func main() -> Int {
+    let x = 20;
+    let p = Pair(x++, x++);
+    return choose(false, p, Pair(p.y, x)).x + p.y;
+}
+>>> bootstrap
+42
+<<< pointer_callback
+struct Pair { let x: Int; let y: Int; }
+struct Task { let pair: *Pair; let run: CFn(*Int, Int); }
+func bump(p: *Int) -> Int { *p = *p + 1; return *p; }
+func apply(t: Task) -> Int {
+    let f = t.run;
+    if (f == null) { return 0; }
+    return f(&t.pair.x) + t.pair.y;
+}
+func main() -> Int {
+    let p = Pair(19, 22);
+    let t = Task(&p, bump);
+    return apply(t);
+}
+>>> bootstrap
+42
+<<< pointer_cursor
+struct Pair { let x: Int; let y: Int; }
+struct Cursor { let pos: *Pair; }
+func locate(c: *Cursor, count: *Int) -> *Cursor {
+    *count = *count + 1;
+    return c;
+}
+func main() -> Int {
+    let p = Pair(20, 22);
+    let start = &p;
+    let c = Cursor(start);
+    let calls = 0;
+    let after = (locate(&c, &calls).pos += 1);
+    if (calls != 1 || after != c.pos || Int(start - after) != 0 - 1) { return 1; }
+    let end = c.pos--;
+    if (end != after || c.pos != start) { return 2; }
+    let old = c.pos++;
+    let reset = (c.pos -= Int64(1));
+    if (old != start || reset != start || c.pos != start) { return 3; }
+    let q = 1 + start;
+    let back = q - 1;
+    return back.x + (q + (0 - 1)).y;
+}
+>>> bootstrap
+42
+<<< unsupported_stride
+func shift(p: *Float) -> *Float { return p + 1; }
+func main() -> Int { return 0; }
+>>> bootstrap
+Unsupported function body
+<<< closure_signature
+func invoke(f: Fn(Int, Int)) -> Int { return f(1); }
+func main() -> Int { return 0; }
+>>> bootstrap
+Unsupported function signature
+<<< layout
+struct Bad { let n: Float; }
+func main() -> Int { return 0; }
+>>> bootstrap
+Unsupported record layout
+#case end

@@ -1,0 +1,11 @@
+module Statements
+context-free sorts S
+context-free start-symbols S
+context-free syntax
+  S.Skip = "x"
+  S.If = "i" S
+  S.IfElse = "i" S "e" S
+  S.While = "w" S
+  S.Block = "{" S "}" {bracket}
+context-free priorities
+  {S.IfElse} > {S.If}

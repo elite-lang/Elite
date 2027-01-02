@@ -1,0 +1,220 @@
+#case ssa
+<<< 1
+struct Point { let x: Int; let y: Int; }
+struct Item { let pt: Point; let active: Bool; }
+func make(n: Int) -> Item {
+    if (n < 0) { return Item(Point(1, 2), false); }
+    return Item(Point(n, n + 2), true);
+}
+func relay(n: Int) -> Item {
+    if (n == 20) { return make(n); }
+    return relay(n + 1);
+}
+func total(p: Item) -> Int {
+    if (p.active) { return p.pt.x + p.pt.y; }
+    return 0;
+}
+func main() -> Int { return total(relay(17)) + total(make(-1)); }
+>>> bootstrap
+42
+Tuple:IIB = Pack
+Tuple:IIB = DirectCall
+Extract
+<<< 2
+struct Pair { let x: Int; let y: Int; }
+func pair(n: Int) -> Pair { return Pair(n, n + 1); }
+func main() -> Int {
+    let n = 1;
+    let a = pair(n++);
+    let b = pair(n++).y;
+    return a.x + a.y + b + n;
+}
+>>> bootstrap
+9
+Tuple:II = Pack
+Tuple:II = DirectCall
+Extract
+<<< 3
+struct Flag { let ok: Bool; }
+func ready(x: Int) -> Flag { return Flag(x > 2); }
+func main() -> Int {
+    let f = ready(0);
+    let n = 0;
+    while (!f.ok) {
+        n++;
+        f = ready(n);
+    }
+    return n;
+}
+>>> bootstrap
+3
+Tuple:B = Pack
+Tuple:B = DirectCall
+Extract
+<<< 4
+struct Pair { let x: Int; let y: Int; }
+struct Item { let pair: Pair; let active: Bool; }
+func sum(a: Item, b: Int) -> Int {
+    if (a.active) { return a.pair.x + a.pair.y + b; }
+    return b;
+}
+func main() -> Int {
+    let a = Item(Pair(10, 20), true);
+    let copy = a;
+    a.pair.x += 2;
+    return sum(copy, a.pair.x);
+}
+>>> bootstrap
+42
+Bool = parameter
+<<< 5
+struct Point { let x: Int; let y: Int; }
+func main() -> Int {
+    let p = Point(1, 2);
+    if (p.x < p.y) { p.x = 40; } else { p.y = 20; }
+    return p.x + p.y;
+}
+>>> bootstrap
+42
+phi
+<<< 6
+struct Pair { let x: Int; let y: Int; }
+func main() -> Int {
+    let p = Pair(1, 2);
+    for (let i = 0; i < 5; i++) { p = Pair(p.y, p.x + p.y); }
+    return p.x + p.y;
+}
+>>> bootstrap
+34
+phi
+<<< 7
+struct Pair { let x: Int; let y: Int; }
+func sub(p: Pair) -> Int { return p.y - p.x; }
+func main() -> Int {
+    let n = 0;
+    let v = Pair(n++, n++).x;
+    return n * 10 + sub(Pair(n++, n++)) + v;
+}
+>>> bootstrap
+21
+DirectCall
+<<< 8
+func main() -> Int {
+    let total = 0;
+    for (let i = 0; i < 7; i++) {
+        if (i == 0) { continue; }
+        total += twice(i);
+    }
+    return total;
+}
+func twice(x: Int) -> Int { return x * 2; }
+>>> bootstrap
+42
+phi
+branch
+DirectCall
+Multiply
+<<< 9
+func main() -> Int { return sum(6, true); }
+func sum(x: Int, active: Bool) -> Int {
+    if (active && x > 0) { return x + sum(x - 1, active); }
+    return 0;
+}
+>>> bootstrap
+21
+Bool = parameter
+DirectCall
+<<< 10
+func main() -> Int {
+    let x = 0;
+    let n = 0;
+    while (true) {
+        x++;
+        if (x > 6) { break; }
+        n = n + x;
+    }
+    return n;
+}
+>>> bootstrap
+21
+phi
+<<< 11
+import lib.helper;
+func main() -> Int {
+    let n = 0;
+    if (true || n++ > 0) { n += pick(false); }
+    return pick(n);
+}
+>>> bootstrap
+13
+DirectCall
+Bool = bool
+<<< 12
+func same(a: Bool, b: Bool) -> Bool { return !a != b; }
+func main() -> Int {
+    let n = 5;
+    if (same(false, false)) { n = -n; } else { n = 0; }
+    return 9 - n;
+}
+>>> bootstrap
+14
+Bool = Equal
+Bool = NotEqual
+phi
+<<< 13
+func main() -> Int {
+    let n = -7;
+    if (n <= -1 && n >= -8 && n < 0 && 0 > n) { return -n * 6; }
+    return 0;
+}
+>>> bootstrap
+42
+LessEqual
+<<< 14
+func odd(x: Int) -> Bool { if (x == 0) { return false; } return even(x - 1); }
+func even(x: Int) -> Bool { if (x == 0) { return true; } return odd(x - 1); }
+func main() -> Int { if (odd(7)) { return 23; } return 0; }
+>>> bootstrap
+23
+DirectCall
+<<< 15
+import lib.series;
+func main() -> Int {
+    let n = 0;
+    for (let i = 0; i < 2; i++) { n += sum(6); }
+    return n;
+}
+>>> bootstrap
+42
+phi
+DirectCall
+LessEqual
+<<< 16
+struct P { let x: Int; } func f(p: P) -> Int { p.x = 4; return p.x; }
+>>> bootstrap
+Field assignment requires a mutable local
+<<< 17
+struct P { let x: Int; } func main() -> Int { let p = P(3); p.x = true; return p.x; }
+>>> bootstrap
+Field assignment type mismatch
+<<< 18
+struct P { let x: Int64; } func main() -> Int { let p = P(1); return 1; }
+>>> bootstrap
+Expected Int, Bool or nonempty plain record
+<<< 19
+func main() -> Int { if (2147483648 > 2147483647) { return 1; } return 0; }
+>>> bootstrap
+Expected Int, Bool or nonempty plain record
+<<< 20
+func main() -> Int { return true; }
+>>> bootstrap
+Return type mismatch
+<<< 21
+func main() -> Int { return 12 / 2; }
+>>> bootstrap
+Unsupported scalar operator
+<<< 22
+func main() -> Int { let x: Int; x = 7; return x; }
+>>> bootstrap
+Scalar locals require
+#case end

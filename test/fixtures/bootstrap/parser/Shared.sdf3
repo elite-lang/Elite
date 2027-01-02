@@ -1,0 +1,9 @@
+module Shared
+context-free sorts S A
+context-free start-symbols S
+context-free syntax
+  S.Many = "!" A
+  S.Dead = "!" A "?"
+  S.Unique = "!xxx."
+  A.Pair = A A
+  A.X = "x"

@@ -1,0 +1,15 @@
+module Prefix
+context-free sorts E
+context-free start-symbols E
+lexical syntax Name = [a-z]
+context-free syntax
+  E = Name
+  E.Pow = E "^" E {right}
+  E.Neg = "-" E
+  E.Mark = E "!"
+  E.Wrap = "~" E
+  E.End = E "?"
+  E = "(" E ")" {bracket}
+context-free priorities
+  {E.Pow} > {E.Neg}
+  {E.Pow} > {E.Mark}
