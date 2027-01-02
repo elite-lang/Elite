@@ -1,8 +1,35 @@
+// A class with no subclass is an exact receiver. Its view stores the instance
+// pointer and omits method slots so calls can name the final implementation.
+func exactClass(types: Syntax, name: Syntax) -> Bool {
+    let todo = types;
+    while (todo.childCount > 0) {
+        let decl = todo[0];
+        if (decl.kind == "Elite.OOClassDecl") {
+            if (decl.fieldSize("parent") > 0) {
+                if (decl.child("parent").text("name") == name.text("name")) {
+                    return false;
+                }
+            }
+        }
+        todo = todo.withoutChild("statements", 0);
+    }
+    return true;
+}
+
 // Methods arrive in the resolved order shared by views and constructors.
-func makeView(name: Syntax, methods: Syntax) -> Syntax {
+// Exact classes keep $owner and $instance. Interfaces and base classes keep
+// one bound Fn per method so a projected receiver can still dispatch.
+func makeView(name: Syntax, methods: Syntax, exact: Bool) -> Syntax {
     let pattern = quote { struct View { let Owner: library.oo.views.OOOwner; } };
     pattern = pattern.instantiate("View", name, "Owner", syntaxIdentifier("$owner"));
     let fields = pattern[0].child("body");
+    if (exact) {
+        let slot = quote { let Instance: *State; };
+        slot = slot.instantiate("Instance", syntaxIdentifier("$instance"),
+            "State", syntaxIdentifier("$state$" + name.text("name")));
+        fields = fields.appendChild("statements", slot[0]);
+        return pattern.withChild("statements", pattern[0].withChild("body", fields));
+    }
     let todo = methods;
     while (todo.childCount > 0) {
         let method = todo[0];
@@ -21,25 +48,6 @@ func makeView(name: Syntax, methods: Syntax) -> Syntax {
     return pattern.withChild("statements", pattern[0].withChild("body", fields));
 }
 
-func projectView(source: Syntax, target: Syntax, methods: Syntax, projection: Syntax) -> Syntax {
-    let pattern = quote {
-        @private func Project(self: Source) -> Target { return Build(self.Owner); }
-    };
-    pattern = pattern.instantiate("Project", projection, "Source", source, "Target", target,
-        "Build", syntaxIdentifier("$view$" + target.text("name")), "Owner", syntaxIdentifier("$owner"));
-    let body = pattern[0].child("body");
-    let value = body[0].child("value");
-    let todo = methods;
-    while (todo.childCount > 0) {
-        let field = quote { self.Slot };
-        let key = syntaxIdentifier("$method$" + todo[0].child("name").text("name"));
-        value = value.appendChild("arguments", field.instantiate("Slot", key));
-        todo = todo.withoutChild("statements", 0);
-    }
-    body = body.withChild("statements", body[0].withChild("value", value));
-    return pattern.withChild("statements", pattern[0].withChild("body", body));
-}
-
 // A body is specialized for the concrete state, even when inherited.
 func implementationName(leaf: Syntax, owner: Syntax, key: Syntax) -> Syntax {
     return syntaxIdentifier("$impl$" + leaf.text("name") + "$" + owner.text("name") + "$" + key.text("name"));
@@ -56,6 +64,54 @@ func methodTarget(classes: Syntax, leaf: Syntax, start: Syntax, key: Syntax) -> 
         current = classes.symbol("Elite.OOClassDecl", current.child("parent").text("name"));
     }
     return implementationName(leaf, current.child("name"), key);
+}
+
+func bindMethod(method: Syntax, target: Syntax, instance: Syntax) -> Syntax {
+    let closure = quote { () => Target(Instance) };
+    closure = closure.instantiate("Target", target, "Instance", instance);
+    let call = closure.child("body");
+    while (closure.fieldSize("parameters") < method.fieldSize("parameters")) {
+        let param = method.child("parameters", closure.fieldSize("parameters"));
+        closure = closure.appendChild("parameters", param);
+        call = call.appendChild("arguments", param.child("name"));
+    }
+    return closure.withChild("body", call);
+}
+
+func projectView(source: Syntax, target: Syntax, methods: Syntax, projection: Syntax,
+    types: Syntax, exact: Bool) -> Syntax {
+    let pattern = quote {
+        @private func Project(self: Source) -> Target { return Build(self.Owner); }
+    };
+    if (exact) {
+        pattern = quote {
+            @private func Project(self: Source) -> Target {
+                let Instance: *State = self.Receiver;
+                return Build(self.Owner);
+            }
+        };
+        pattern = pattern.instantiate("State", syntaxIdentifier("$state$" + source.text("name")),
+            "Instance", syntaxIdentifier("$instance"), "Receiver", syntaxIdentifier("$instance"));
+    }
+    pattern = pattern.instantiate("Project", projection, "Source", source, "Target", target,
+        "Build", syntaxIdentifier("$view$" + target.text("name")), "Owner", syntaxIdentifier("$owner"));
+    let body = pattern[0].child("body");
+    let ret = body[body.childCount - 1];
+    let value = ret.child("value");
+    let todo = methods;
+    while (todo.childCount > 0) {
+        if (exact) {
+            let impl = methodTarget(types, source, source, todo[0].child("name"));
+            value = value.appendChild("arguments", bindMethod(todo[0], impl, syntaxIdentifier("$instance")));
+        } else {
+            let field = quote { self.Slot };
+            let key = syntaxIdentifier("$method$" + todo[0].child("name").text("name"));
+            value = value.appendChild("arguments", field.instantiate("Slot", key));
+        }
+        todo = todo.withoutChild("statements", 0);
+    }
+    body = body.withChild("statements", ret.withChild("value", value), body.childCount - 1);
+    return pattern.withChild("statements", pattern[0].withChild("body", body));
 }
 
 // self dispatches from the concrete class. super starts above the lexical owner.
@@ -278,21 +334,9 @@ func methodsOf(decl: Syntax) -> Syntax {
     return methods.sortedByName("statements");
 }
 
-func bindMethod(method: Syntax, target: Syntax, instance: Syntax) -> Syntax {
-    let closure = quote { () => Target(Instance) };
-    closure = closure.instantiate("Target", target, "Instance", instance);
-    let call = closure.child("body");
-    while (closure.fieldSize("parameters") < method.fieldSize("parameters")) {
-        let param = method.child("parameters", closure.fieldSize("parameters"));
-        closure = closure.appendChild("parameters", param);
-        call = call.appendChild("arguments", param.child("name"));
-    }
-    return closure.withChild("body", call);
-}
-
 // The state and constructor have identical field order, including defaults.
 // Only the owner closure deletes the instance. Method closures borrow it.
-func makeInstance(types: Syntax, decl: Syntax, methods: Syntax) -> Syntax {
+func makeInstance(types: Syntax, decl: Syntax, methods: Syntax, exact: Bool) -> Syntax {
     let name = decl.child("name");
     let state = syntaxIdentifier("$state$" + name.text("name"));
     let instance = syntaxIdentifier("$instance");
@@ -328,12 +372,16 @@ func makeInstance(types: Syntax, decl: Syntax, methods: Syntax) -> Syntax {
         todo = todo.withoutChild("statements", 0);
     }
     let view = body[1].child("value");
-    todo = methods;
-    while (todo.childCount > 0) {
-        let method = todo[0];
-        let target = methodTarget(types, name, name, method.child("name"));
-        view = view.appendChild("arguments", bindMethod(method, target, instance));
-        todo = todo.withoutChild("statements", 0);
+    if (exact) {
+        view = view.appendChild("arguments", instance);
+    } else {
+        todo = methods;
+        while (todo.childCount > 0) {
+            let method = todo[0];
+            let target = methodTarget(types, name, name, method.child("name"));
+            view = view.appendChild("arguments", bindMethod(method, target, instance));
+            todo = todo.withoutChild("statements", 0);
+        }
     }
     body = body.withChild("statements", body[0].withChild("initializer", allocation), 0);
     body = body.withChild("statements", body[1].withChild("value", view), 1);
@@ -378,12 +426,50 @@ func specializeMethod(method: Syntax, types: Syntax, leaf: Syntax, owner: Syntax
     return fn.withChild("body", body);
 }
 
+// Exact receivers call one stable entry. The leaf may inherit the body from
+// an ancestor, so the translator cannot recover the owner from the class name.
+func dispatchMethod(method: Syntax, types: Syntax, leaf: Syntax) -> Syntax {
+    let target = syntaxIdentifier("$call$" + leaf.text("name") + "$" + method.child("name").text("name"));
+    let impl = methodTarget(types, leaf, leaf, method.child("name"));
+    let result = method.child("result");
+    let voidResult = result.kind == "Elite.NamedType" && result.text("name") == "Void";
+    let skeleton = quote { @private func Target(self: *State) -> Result { return Impl(self); } };
+    if (voidResult) {
+        skeleton = quote { @private func Target(self: *State) -> Result { Impl(self); } };
+    }
+    skeleton = skeleton.instantiate("Target", target, "State", syntaxIdentifier("$state$" + leaf.text("name")),
+        "Result", result, "Impl", impl);
+    let fn = skeleton[0];
+    let body = fn.child("body");
+    if (voidResult) {
+        let call = body[0].child("expression");
+        while (fn.fieldSize("parameters") <= method.fieldSize("parameters")) {
+            let index = fn.fieldSize("parameters") - 1;
+            let param = method.child("parameters", index);
+            fn = fn.appendChild("parameters", param);
+            call = call.appendChild("arguments", param.child("name"));
+        }
+        body = body.withChild("statements", body[0].withChild("expression", call), 0);
+        return fn.withChild("body", body);
+    }
+    let call = body[0].child("value");
+    while (fn.fieldSize("parameters") <= method.fieldSize("parameters")) {
+        let index = fn.fieldSize("parameters") - 1;
+        let param = method.child("parameters", index);
+        fn = fn.appendChild("parameters", param);
+        call = call.appendChild("arguments", param.child("name"));
+    }
+    body = body.withChild("statements", body[0].withChild("value", call), 0);
+    return fn.withChild("body", body);
+}
+
 func emitType(decl: Syntax, types: Syntax, layouts: Syntax) -> Syntax {
     let leaf = decl.child("name");
     let methods = methodsOf(decl);
-    let output = makeView(leaf, methods);
+    let exact = decl.kind == "Elite.OOClassDecl" && exactClass(types, leaf);
+    let output = makeView(leaf, methods, exact);
     if (decl.kind == "Elite.OOInterfaceDecl") { return output; }
-    let instance = makeInstance(types, decl, methods);
+    let instance = makeInstance(types, decl, methods, exact);
     while (instance.childCount > 0) {
         output = output.appendChild("statements", instance[0]);
         instance = instance.withoutChild("statements", 0);
@@ -415,10 +501,18 @@ func emitType(decl: Syntax, types: Syntax, layouts: Syntax) -> Syntax {
         }
     }
 
+    if (exact) {
+        let local = methods;
+        while (local.childCount > 0) {
+            output = output.appendChild("statements", dispatchMethod(local[0], types, leaf));
+            local = local.withoutChild("statements", 0);
+        }
+    }
+
     while (views.childCount > 0) {
         let target = views[0].child("name");
         let projection = syntaxIdentifier("$as$" + leaf.text("name") + "$" + target.text("name"));
-        let conversion = projectView(leaf, target, methodsOf(views[0]), projection);
+        let conversion = projectView(leaf, target, methodsOf(views[0]), projection, types, exact);
         output = output.appendChild("statements", conversion[0]);
         views = views.withoutChild("statements", 0);
     }
