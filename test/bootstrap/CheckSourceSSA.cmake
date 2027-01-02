@@ -64,7 +64,8 @@ func main() -> Int {
 compare("${types}\n${entry}" 64 "Strings" "Count" "Index" "Int64 = phi" "Int64 = Multiply")
 
 # Keep the original paths so the public compiler.ir import is resolved.
-foreach(example compose build_loop inline_return typed materialize reflect_branch inspect_generated builder_void inline_cleanup reuse staged_record dynamic_index)
+foreach(example compose build_loop inline_return typed materialize reflect_branch inspect_generated builder_void inline_cleanup reuse staged_record dynamic_index
+        staged_array staged_closure multiply fields make_sum staged_control)
     set(entry "${root}/examples/compiler/${example}.e")
     execute_process(COMMAND "${DRIVER}" --typed-ir "${grammar}" "${entry}"
         OUTPUT_VARIABLE typed COMMAND_ERROR_IS_FATAL ANY)
@@ -75,6 +76,21 @@ foreach(example compose build_loop inline_return typed materialize reflect_branc
         list(LENGTH calls count)
         if(NOT count EQUAL 2 OR NOT typed MATCHES "inline")
             message(FATAL_ERROR "Expected typed inline and two remaining direct calls: ${typed} ${ir}")
+        endif()
+    elseif(example STREQUAL "staged_closure" OR example STREQUAL "multiply")
+        if(typed MATCHES " = call @" AND example STREQUAL "multiply")
+            message(FATAL_ERROR "Closure factory survived explicit evaluation: ${typed}")
+        endif()
+        if(NOT typed MATCHES "closure @" OR NOT typed MATCHES "literal 3")
+            message(FATAL_ERROR "Missing materialized captures: ${typed}")
+        endif()
+    elseif(example STREQUAL "staged_control")
+        if(NOT typed MATCHES " = inline @" OR typed MATCHES "inlineClosure")
+            message(FATAL_ERROR "Closure was not resolved before inlining: ${typed}")
+        endif()
+    elseif(example STREQUAL "staged_array")
+        if(typed MATCHES " = evaluate" OR NOT typed MATCHES "literal 41")
+            message(FATAL_ERROR "Missing evaluated array copy: ${typed}")
         endif()
     elseif(example STREQUAL "reuse")
         string(REGEX MATCHALL "generated -> Int" defs "${ir}")
@@ -100,3 +116,42 @@ foreach(example compose build_loop inline_return typed materialize reflect_branc
         message(FATAL_ERROR "${example}: Stage 0 [${expected}] (${reference}), bootstrap [${output}] (${actual})")
     endif()
 endforeach()
+
+# Errors must stop projection before any target code is printed.
+reject("func f(n:Int)->Int{return n+1;} func g(x:Int)->Int{return $(f(x));} func main()->Int{return g(41);}"
+    "Compile-time evaluation: cannot access runtime storage")
+reject("@runtime func r()->Int{return 1;} func f()->Int{return r();} func main()->Int{return $(f());}"
+    "Cannot execute @runtime")
+reject("func f(n:Int)->Int{return 42/n;} func main()->Int{return eval(f(0));}"
+    "Compile-time evaluation: division by zero")
+reject("func f(n:Int)->Int{let a=[1,2];return a[n];} func main()->Int{return $(f(2));}"
+    "Compile-time index out of bounds")
+
+# A compound update evaluates the place once, including its dynamic index.
+compare([=[
+func add(n:Int)->Int {
+    let a = [0, 1];
+    let i = 0;
+    a[i++] += n;
+    return a[0] + i;
+}
+func main()->Int{return $(add(41));}
+]=] 42 "Int = int 42")
+
+# Recursion and captured calls each need their own frame. The selected
+# expression must be a constant in main even when the callee calls a closure.
+file(WRITE "${path}" [=[
+func plus(n:Int)->Fn(Int,Int){return (x:Int)=>x+n;}
+func sum(n:Int)->Int {
+    if (n == 0) { return 0; }
+    let inc = plus(n);
+    return inc(sum(n-1));
+}
+func main()->Int {return $(sum(8))+6;}
+]=])
+execute_process(COMMAND "${DRIVER}" --typed-ir "${grammar}" "${path}"
+    OUTPUT_VARIABLE frame_ir COMMAND_ERROR_IS_FATAL ANY)
+if(NOT frame_ir MATCHES "main\\(\\) -> t[0-9]+[ \n]+%[0-9]+:t[0-9]+ = literal 36")
+    message(FATAL_ERROR "Missing evaluated recursive call: ${frame_ir}")
+endif()
+check_llvm("${path}" 42)

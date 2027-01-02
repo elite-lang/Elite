@@ -1,3 +1,4 @@
+import compiler.translater.typed.Frame;
 import std.strings;
 import compiler.ir.typed.Module;
 import compiler.translater.typed.Types;
@@ -682,6 +683,20 @@ specialize BlockStack = std.SharedVector(IRIds);
 }
 
 @private func expression(b: Builder, id: Int) -> Int {
+    if (b.a.meta.ir.nodes.contains(id)) {
+        let handle = b.a.meta.ir.nodes.getOr(id, emptyHandle());
+        if (handle.op == "function") {
+            return emit(b, id, "closure", resolveType(b.m, b.a, id, handle.ty), handle.target, makeIRIds());
+        }
+    }
+    if (b.a.meta.ir.evaluations.contains(id)) {
+        let input = expression(b, b.a.meta.ir.evaluations.getOr(id, 0));
+        if (input == 0) { return 0; }
+        let args = makeIRIds();
+        args.push(input);
+        let operandValue = valueAt(b.m, input);
+        return emit(b, id, "evaluate", operandValue.ty, 0, args);
+    }
     if (b.a.meta.ir.values.contains(id) || b.patches.contains(id)) {
         let number = Int64(b.a.meta.ir.values.getOr(id, 0));
         if (b.patches.contains(id)) {
@@ -1054,6 +1069,11 @@ specialize BlockStack = std.SharedVector(IRIds);
     let t = b.a.tree;
     let kind = kindOf(t, id);
     let args = makeIRIds();
+    if (kind == "ForEachStmt") {
+        let expanded = b.a.meta.ir.fieldLoops.getOr(id, 0);
+        if (expanded == 0) { return fail(b, id, "Missing field specialization"); }
+        return statement(b, fn, expanded);
+    }
     let initId = childOf(t, id, "initializer");
     if (kind == "ExprStmt") { initId = childOf(t, id, "expression"); }
     if (initId != 0 && b.a.meta.ir.nodes.contains(initId)) {
@@ -1251,6 +1271,11 @@ specialize BlockStack = std.SharedVector(IRIds);
     let h = b.a.meta.ir.nodes.getOr(id, emptyHandle());
     let ty = resolveType(b.m, b.a, id, h.ty);
     let args = makeIRIds();
+    if (h.op == "inlineClosure") {
+        let factory = expression(b, h.target);
+        if (factory == 0) { return 0; }
+        args.push(factory);
+    }
     if (h.op == "constant") {
         let literal = astGet(b.a.tree, h.target, "value");
         return emit(b, id, "literal", ty, 0, args, 0, literal.number);
@@ -1281,6 +1306,7 @@ specialize BlockStack = std.SharedVector(IRIds);
         return emit(b, id, "load", ty, 0, makeIRIds(), p);
     }
     let op = h.op;
+    if (op == "inlineClosure") { return emit(b, id, op, ty, 0, args); }
     if (op == "call" || op == "inline") {
         if (!b.signatures.contains(h.target)) { return fail(b, id, "Missing generated call target"); }
     } else if (args.size() == 1) { op = "unary" + op; }
@@ -1407,5 +1433,5 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
             if (terminates(b, v)) { break; }
         }
     }
-    return a.issues.size() == 0 && checkHeapViews(b);
+    return a.issues.size() == 0 && evaluateFrames(a, m) && checkHeapViews(b);
 }

@@ -93,7 +93,7 @@ ctest --test-dir build -R '^BootstrapRecordIR$' --output-on-failure
 
 [构造器与反射](translater/typed/Builders.e)按已绑定的声明检查函数草稿。使用 `functionOf` 后，[构造阶段](translater/typed/Build.e)把生成定义加入同一个 TypedModule。用 `elite-bootstrap --typed-ir src/Parser/Elite.e examples/compiler/compose.e` 可查看 `inline` 和普通 `call`，用 `--ssa` 检查内联后的调用数量。[内联区域](ir/ssa/Scalar.e)隔离局部绑定和返回边。[作用域清理](translater/Source.e)按登记顺序统一记录延迟表达式和托管局部变量，在每条退出边逆序执行。
 
-自举端支持具体函数的直接调用和内联、标量常量替换、分支和循环构造。带捕获闭包的编译期物化、构造器数值转换和字段循环仍需迁移。显式求值复用现有常量检查，完整 IRFrame 解释器尚未接入。
+自举端支持具体函数的直接调用和内联、标量常量替换、分支和循环构造。[IRFrame](translater/typed/Frame.e) 在函数体绑定完成后执行显式求值的普通函数调用，支持整型与布尔运算、分支、循环、记录和固定数组，以及按值捕获的闭包。字段循环按具体类型展开，随后分别检查重载和构造器操作。类型谓词、元数据和部分常量表达式仍走 RuleEval，构造器数值转换尚未迁移。
 
 ## 构建与运行
 

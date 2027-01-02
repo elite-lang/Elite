@@ -1135,8 +1135,7 @@ func typeOperand(s: Scope, id: Int) -> String {
             if (args.size() != 1 || kindOf(t, arg) == "NamedArg") { return reject(s, id, "Expected eval(expression)"); }
             let result = inferExpr(s, arg);
             if (s.checking && result != "") {
-                checkConstant(s, arg);
-                if (a.meta.folded.contains(arg)) { a.meta.folded.put(id, a.meta.folded.getOr(arg, RuleValue("", "", 0))); }
+                stageExpression(s, id, arg, result);
             }
             return result;
         }
@@ -1722,7 +1721,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         return itemType;
     }
     let projection = target;
-    let indexed = kindOf(t, target) == "IndexExpr" && op == "=";
+    let indexed = kindOf(t, target) == "IndexExpr";
     if (indexed) { projection = childOf(t, target, "object"); }
     if (kindOf(t, projection) == "MemberExpr") {
         // A direct union store initializes the shared slot after checking the RHS.
@@ -2224,6 +2223,31 @@ func typeOperand(s: Scope, id: Int) -> String {
     return reject(s, id, "Unsupported expression: " + kind);
 }
 
+@private func stageExpression(s: Scope, site: Int, arg: Int, ty: String) -> Void {
+    let a = s.analysis;
+    let fn = a.bindings.getOr(childOf(a.tree, arg, "callee"), 0);
+    if (kindOf(a.tree, fn) == "FunctionDecl" && !a.names.metadata.contains(fn) && !hasModifier(a.tree, fn, "runtime") &&
+        (ty == "Int" || ty == "Bool" || startsWith(ty, "Fn(") || arrayElement(ty) != "" || recordFor(s, ty) != 0)) {
+        // --check runs before TypedIR construction. Reject explicit reads
+        // of runtime parameters here as well as at the frame boundary.
+        let call = astNode(a.tree, arg);
+        for (let i = 0; i < call.count; i++) {
+            let item = astAt(a.tree, arg, i);
+            if (item.field != "arguments") { continue; }
+            let decl = a.bindings.getOr(item.child, 0);
+            if (kindOf(a.tree, decl) == "Parameter" && !hasModifier(a.tree, decl, "comptime") &&
+                annotation(a.tree, decl, "type") != "Type" && !a.meta.folded.contains(item.child)) {
+                reject(s, item.child, "Compile-time evaluation: cannot access runtime storage");
+                return;
+            }
+        }
+        a.meta.ir.evaluations.put(site, arg);
+        return;
+    }
+    checkConstant(s, arg);
+    if (a.meta.folded.contains(arg)) { a.meta.folded.put(site, a.meta.folded.getOr(arg, RuleValue("", "", 0))); }
+}
+
 func inferExpr(s: Scope, id: Int) -> String {
     return inferExpected(s, id, "");
 }
@@ -2235,13 +2259,11 @@ func inferExpected(s: Scope, id: Int, expected: String, initializerOwner: Int = 
         let arg = childOf(s.analysis.tree, id, "expression");
         result = inferExpr(s, arg);
         if (s.checking && result != "") {
-            checkConstant(s, arg);
-            let folded = s.analysis.meta.folded.getOr(arg, RuleValue("", "", 0));
-            s.analysis.meta.folded.put(id, folded);
+            stageExpression(s, id, arg, result);
         }
     }
     if (nodeKind == "CallExpr" || ((nodeKind == "MemberExpr" || nodeKind == "IndexExpr") && s.analysis.meta.ir.nodes.size() > 0)) {
-        result = builderType(s, id);
+        result = builderType(s, inferExpr, id);
     }
     if (result == "") { result = expressionType(s, id, expected, initializerOwner); }
     if (sliceElement(result) != "") {

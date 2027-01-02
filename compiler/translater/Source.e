@@ -203,6 +203,21 @@ struct Projection {
     return count;
 }
 
+// Match the flattened parameter order used by transfer for direct calls.
+@private func functionFields(p: Projection, id: Int, info: TypeInfo, parts: TypeParts, depth: Int) -> Void {
+    if (depth >= 64 || info.fields.size() == 0) { report(p.model, id, "Invalid function parameter layout"); return; }
+    for (let i = 0; i < info.fields.size(); i++) {
+        let field = info.fields.getOr(i, IRField(0, "", 0));
+        let ty = typeAt(p.module, field.ty);
+        if (ty.kind == "record") { functionFields(p, id, ty, parts, depth + 1); }
+        else {
+            let scalar = storage(p, id, ty.name, field.ty);
+            if (!flowValueType(scalar)) { report(p.model, id, "Unsupported function parameter field"); return; }
+            parts.push(scalar);
+        }
+    }
+}
+
 @private func storage(p: Projection, id: Int, ty: String, known: Int = 0) -> String {
     let a = p.model;
     if (startsWith(ty, "Fn(") || startsWith(ty, "CFn(")) {
@@ -215,6 +230,13 @@ struct Projection {
             if (pointerBase(part) != "") {
                 if (pointerBase(part) == "Void") { part = "*P"; }
                 else { part = "*" + tupleLayout(p, id, pointerBase(part)); }
+            }
+            else if (family == "Fn" && i + 1 < parts.size() && !flowValueType(part)) {
+                let info = typeAt(p.module, resolveType(p.module, a, id, part));
+                if (info.kind == "record") {
+                    functionFields(p, id, info, lowered, 0);
+                    continue;
+                }
             }
             lowered.push(part);
         }
@@ -1288,7 +1310,9 @@ struct ArrayPlace {
     }
     if (op == "store" || op == "postStore") {
         let loc = placeAt(p.module, v.place);
-        if (loc.kind == "index" && placeAt(p.module, loc.base).kind == "field") {
+        let object = placeAt(p.module, loc.base);
+        let owner = typeAt(p.module, placeAt(p.module, object.base).ty);
+        if (loc.kind == "index" && object.kind == "field" && owner.kind == "union") {
             if (ty == "String") { report(a, id, "Unsupported array element update"); return; }
             indexedAccess(p, loc, first);
             return;
@@ -1865,6 +1889,13 @@ struct ArrayPlace {
         let inner = Projection(width, p.model, m, p.file, p.events, makeSymbols(), makeFieldSlots(), p.memory,
             std.Vector(UInt8)(), p.literals, p.ids, Payloads(makePayloadViews(), makePayloadLayouts(), makeTypeIndex()), makeAssigned());
         emit(p, id, "inlineBegin", arity);
+        let captures = p.model.captures.getOr(fn.decl, makeSymbols());
+        for (let j = captures.size() - 1; j >= 0; j--) {
+            let slot = captures.getOr(j, 0);
+            let typeId = m.symbols.getOr(slot, 0);
+            let info = typeAt(m, typeId);
+            transfer(inner, slot, slot, info.name, "write", 0, typeId);
+        }
         for (let j = fn.params.size() - 1; j >= 0; j--) {
             let param = fn.params.getOr(j, IRField(0, "", 0));
             let ty = typeAt(m, param.ty);

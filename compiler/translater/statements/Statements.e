@@ -302,6 +302,92 @@ import std.strings;
     }
 }
 
+// Instantiate each field in its own scope before overload resolution. Keep
+// declaration spans and give each iteration independent bindings and places.
+@private func fieldBody(s: Scope, id: Int, name: String, field: Int, jumps: Symbols) -> Int {
+    let t = s.analysis.tree;
+    let node = astNode(t, id);
+    let data = makeAstValues();
+    if (node.kind == "ContinueStmt") { jumps.push(id); }
+    if (node.kind == "BreakStmt") { reject(s, id, "break in a field loop is unsupported"); return id; }
+    if ((node.kind == "VarDecl" || node.kind == "ConstDecl" || node.kind == "Parameter" || node.kind == "ForEachStmt") && declName(t, id) == name) {
+        reject(s, id, "Cannot shadow the field binding"); return id;
+    }
+    if (node.kind == "IfStmt") {
+        let test = childOf(t, id, "condition");
+        if (callName(t, childOf(t, test, "callee")) == "sameType" &&
+            callName(t, childOf(t, test, "arguments")) == name + ".type") {
+            let other = 0;
+            let count = 0;
+            let call = astNode(t, test);
+            for (let i = 0; i < call.count; i++) {
+                let item = astAt(t, test, i);
+                if (item.field == "arguments") { other = item.child; count++; }
+            }
+            let ty = substitute(s, callName(t, other));
+            if (count != 2 || !knownType(s, ty)) { reject(s, test, "Expected a known field type"); return id; }
+            let block = childOf(t, id, "elseBranch");
+            if (substitute(s, annotation(t, field, "type")) == ty) { block = childOf(t, id, "thenBranch"); }
+            if (block == 0) { return astMake(t, "Block", node.span, data).id; }
+            return fieldBody(s, block, name, field, jumps);
+        }
+    }
+    if (node.kind == "MemberExpr" && callName(t, id) == name + ".name") {
+        data.push(astText("value", declName(t, field)));
+        return astMake(t, "StringLiteral", node.span, data).id;
+    }
+    if (node.kind == "CallExpr" && callName(t, childOf(t, id, "callee")) == name + ".get") {
+        let arg = childOf(t, id, "arguments");
+        let count = 0;
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(t, id, i);
+            if (item.field == "arguments") { count++; }
+        }
+        if (count != 1) { reject(s, id, "Expected one field receiver"); return id; }
+        data.push(astChild("object", fieldBody(s, arg, name, field, jumps)));
+        data.push(astChild("member", childOf(t, field, "name")));
+        return astMake(t, "MemberExpr", node.span, data).id;
+    }
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.tag == "Child") {
+            data.push(astChild(item.field, fieldBody(s, item.child, name, field, jumps)));
+        } else { data.push(item); }
+    }
+    return astMake(t, node.kind, node.span, data).id;
+}
+
+@private func expandFields(s: Scope, id: Int) -> Int {
+    let t = s.analysis.tree;
+    let range = childOf(t, id, "iterable");
+    let ty = substitute(s, callName(t, childOf(t, range, "arguments")));
+    let record = recordFor(s, ty);
+    if (callName(t, childOf(t, range, "callee")) != "fields" || record == 0) {
+        reject(s, id, "Expected fields of a known record"); return 0;
+    }
+    let layout = childOf(t, record, "body");
+    let fields = astNode(t, layout);
+    let loop = astNode(t, id);
+    let body = makeAstValues();
+    for (let i = 0; i < fields.count && s.analysis.issues.size() == 0; i++) {
+        let item = astAt(t, layout, i);
+        if (item.tag != "Child") { continue; }
+        let jumps = makeSymbols();
+        let block = fieldBody(s, childOf(t, id, "body"), declName(t, id), item.child, jumps);
+        if (jumps.size() > 0) {
+            // A continue exits only this iteration, even under a runtime if.
+            let literal = makeAstValues();
+            literal.push(astInteger("value", Int64(0)));
+            let once = makeAstValues();
+            once.push(astChild("body", block));
+            once.push(astChild("condition", astMake(t, "BoolLiteral", loop.span, literal).id));
+            block = astMake(t, "DoWhileStmt", loop.span, once).id;
+        }
+        body.push(astChild("statements", block));
+    }
+    return astMake(t, "Block", loop.span, body).id;
+}
+
 @private func statement(s: Scope, id: Int, start: Int) -> Bool {
     let t = s.analysis.tree;
     let kind = kindOf(t, id);
@@ -367,6 +453,18 @@ import std.strings;
             requireType(s, value, actual, expected, "Return type mismatch");
         }
         return true;
+    }
+    if (kind == "ForEachStmt") {
+        let key = callName(t, childOf(t, childOf(t, id, "iterable"), "arguments"));
+        if (s.arguments.getOr(key, "") == key && key != "") { return false; }
+        let loops = s.analysis.meta.ir.fieldLoops;
+        let expanded = loops.getOr(id, 0);
+        if (expanded == 0) {
+            expanded = expandFields(s, id);
+            if (expanded == 0 || s.analysis.issues.size() > 0) { return false; }
+            loops.put(id, expanded);
+        }
+        return statement(s, expanded, start);
     }
     if (kind == "MatchStmt") { return checkMatch(s, id); }
     if (kind == "IfStmt") {
@@ -887,7 +985,10 @@ func checkInstances(a: Analysis) -> Void {
             let target = a.bindings.getOr(id, 0);
             if (objectKind(kindOf(a.tree, target))) { instance.bindings.put(id, target); }
         }
-        let isolated = Analysis(local.cells, local.captures, a.meta, a.names, a.rules, a.instances, instance.calls, a.imports, a.policies, a.tree, instance.types, instance.bindings,
+        let shared = a.meta;
+        let meta = MetaStore(local.meta.ir, shared.parents, shared.roots, shared.edits, shared.operations, shared.unsigneds,
+            shared.floats, shared.arguments, shared.deferred, shared.folded, shared.objects, shared.typeOnly, shared.lists, shared.owners, shared.shapes);
+        let isolated = Analysis(local.cells, local.captures, meta, a.names, a.rules, a.instances, instance.calls, a.imports, a.policies, a.tree, instance.types, instance.bindings,
                                 a.functions, a.records, a.layouts, a.constants, a.issues, a.clones, a.owners, a.providers, a.lives, makeRevisions(), a.templates);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }

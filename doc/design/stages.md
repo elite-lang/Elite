@@ -45,7 +45,7 @@ let b = square(readSensor())
 
 [动态下标](../../examples/compiler/dynamic_index.e)演示了自举端如何将已知数组交给运行时使用。[定长数组示例](../../examples/compiler/staged_array.e)中编译期修改嵌套数组元素的操作目前仅在主编译器验证。
 
-[闭包工厂](../../examples/compiler/staged_closure.e)在编译时计算捕获值，在运行时接收调用参数。下列阶段规则以主编译器为准，自举端仍需接入编译期闭包及字段循环。
+[闭包工厂](../../examples/compiler/staged_closure.e)在编译时计算捕获值，在运行时接收调用参数。下列阶段规则以主编译器为准。自举端通过 [IRFrame](../../compiler/translater/typed/Frame.e) 在 TypedIR 上求值普通函数调用，按值保存闭包捕获。字段循环在具体类型确定后展开，运行时条件保留在各次迭代中。类型谓词和元数据暂由 RuleEval 处理。
 
 普通函数可以在两个阶段使用。`@comptime` 和 `@runtime` 分别限制允许执行的阶段。编译时可以选择并传递运行时函数。即使实参全为常量，强制求值也不能越过运行时限制。包中含运行时限制时，主编译器通过重放声明保留限制。
 
