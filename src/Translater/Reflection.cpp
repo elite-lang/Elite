@@ -756,7 +756,8 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         if (args.size() == 2) domain = CT::TypeDomain::combine("-", domain, operand(args.back()));
         return boolean(domain->empty(builder.types));
     }
-    if ((name == "functionsOf" || name == "isEmptyFunction" || name == "isSubsetFunction" ||
+    bool policy = name == "ownershipConstraint" || name == "readConstraint";
+    if ((policy || name == "functionsOf" || name == "isEmptyFunction" || name == "isSubsetFunction" ||
          name == "containsFunction" || name == "liveConstraint" || name == "nestedCallConstraint" || name == "disjointConstraint")
         && !shadowsBuiltin(name)) {
         auto args = call.arguments();
@@ -771,11 +772,13 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                                          A::print(*target.node()), sig, true);
             return Safety::Domain{{&fn}};
         }
-        bool unary = name == "functionsOf" || name == "isEmptyFunction" || name == "disjointConstraint";
+        bool unary = policy || name == "functionsOf" || name == "isEmptyFunction" || name == "disjointConstraint";
         if (args.size() != (unary ? 1u : 2u)) throw std::invalid_argument("Wrong argument count: " + name);
         auto a = functionDomain(args.front());
         if (name == "functionsOf") return a;
         if (name == "isEmptyFunction") return boolean(a.empty());
+        if (name == "ownershipConstraint") return Safety::Contract{Safety::Contract::Ownership, a, {}};
+        if (name == "readConstraint") return Safety::Contract{Safety::Contract::Reads, a, {}};
         if (name == "disjointConstraint") return Safety::Contract{Safety::Contract::Disjoint, a, {}};
         auto b = functionDomain(args.back());
         if (name == "liveConstraint") return Safety::Contract{Safety::Contract::WhileLive, a, b};

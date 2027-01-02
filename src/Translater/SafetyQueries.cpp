@@ -108,8 +108,17 @@ Region Regions::describe(const Expr& e) const {
     if (auto slice = dynamic_cast<const SliceExpr*>(&e)) {
         auto base = get(slice->object);
         if (!base.root) return {};
-        if (slice->upper) base.last = plus(base.first, endpoint(slice->upper));
-        if (slice->lower) base.first = plus(base.first, endpoint(slice->lower));
+        // Overflow invalidates the whole projection. Keeping just one
+        // endpoint could still prove disjointness in the opposite direction.
+        auto project = [&](const ValueExpr* expr, Bound& out) {
+            if (!expr) return true;
+            auto delta = endpoint(expr);
+            auto sum = plus(base.first, delta);
+            if (base.first.constant && delta.constant && !sum.constant) return false;
+            out = sum;
+            return true;
+        };
+        if (!project(slice->upper, base.last) || !project(slice->lower, base.first)) return {};
         return base;
     }
     if (auto load = dynamic_cast<const LoadExpr*>(&e)) {

@@ -434,6 +434,9 @@ add_test(NAME NamespaceVisibility COMMAND ${CMAKE_COMMAND}
 
 add_executable(call_safety_bench EXCLUDE_FROM_ALL ../tools/CallSafetyBench.cpp)
 target_link_libraries(call_safety_bench PRIVATE Elite)
+add_test(NAME ResourceContracts COMMAND ${CMAKE_COMMAND}
+    -DELITE=$<TARGET_FILE:elite_cli> -DSOURCE=${PROJECT_SOURCE_DIR}
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/ResourceContracts.cmake")
 add_test(NAME CallConstraints COMMAND ${CMAKE_COMMAND}
     -DELITE=$<TARGET_FILE:elite_cli> -DSOURCE=${PROJECT_SOURCE_DIR}
     -P "${CMAKE_CURRENT_SOURCE_DIR}/CallConstraints.cmake")

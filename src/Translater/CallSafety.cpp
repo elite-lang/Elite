@@ -1,5 +1,6 @@
 #include "FunctionDomain.h"
 #include "SafetyQueries.h"
+#include "ResourceChecks.h"
 #include "Diagnostic.h"
 #include "IR/Extension.h"
 #include "IR/Traversal.h"
@@ -68,7 +69,6 @@ Verdict disjoint(const ValueExpr& a, const ValueExpr& b) {
     return Regions{}.alias(a, b);
 }
 
-namespace {
 Binding root(const Expr& e) {
     if (auto p = dynamic_cast<const ParameterRefExpr*>(&e)) return &p->variable;
     if (auto p = dynamic_cast<const LocalRefExpr*>(&e)) return &p->variable;
@@ -85,6 +85,7 @@ Binding root(const Expr& e) {
     return nullptr;
 }
 
+namespace {
 bool mayAlias(const ValueExpr& value) {
     switch (value.type.kind) {
     case TypeKind::Void: case TypeKind::Bool: case TypeKind::Integer:
@@ -802,6 +803,8 @@ void inferForwarding(std::span<const Module* const> modules, Obligations& requir
     }
 }
 
+}
+
 // A CFG vertex contains only its own evaluation. Branch bodies and loop steps
 // have separate vertices, and must not lengthen a loan on a sibling path.
 const IRNode* evaluation(const IRNode* n) {
@@ -813,8 +816,8 @@ const IRNode* evaluation(const IRNode* n) {
     return n;
 }
 
+namespace {
 using LiveRules = std::map<Function, FunctionSet>;
-using Declarations = std::map<Function, const FunctionDecl*>;
 using Bindings = std::set<Binding>;
 
 void verifyHandles(const FunctionDecl& fn, const LiveRules& rules, const Results& facts,
@@ -955,13 +958,16 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
     Bounds bounds, initialized;
     LiveRules live;
     bool nested = false;
-    FunctionSet active, invalidators;
+    FunctionSet active, invalidators, owners, readers;
     for (auto& contract : contracts) {
         if (!contract.targets.bound.empty() || (contract.kind != Contract::Member && !contract.forbidden.bound.empty()))
             throw std::invalid_argument("Effect rules cannot distinguish erased generic instances");
         if (contract.targets.inverted || (contract.kind != Contract::Member && contract.forbidden.inverted))
             throw std::invalid_argument("Call constraint requires a finite domain");
-        if (contract.kind == Contract::WhileLive) {
+        if (contract.kind == Contract::Ownership || contract.kind == Contract::Reads) {
+            auto& set = contract.kind == Contract::Ownership ? owners : readers;
+            set = set | contract.targets.finite;
+        } else if (contract.kind == Contract::WhileLive) {
             for (auto f : contract.forbidden.finite)
                 if (f->signature.parameters.empty()) throw std::invalid_argument("Missing modified resource");
             for (auto f : contract.targets.finite) {
@@ -1014,9 +1020,10 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
     if (nested) for (auto& [fn, slots] : domains)
         for (auto& [slot, allowed] : slots)
             members.push_back({Contract::Member, {{fn}}, allowed, slot});
-    auto facts = (nested || !initialized.empty()) ? analyzeImpl(modules, 4096, members, invalidators) : Results{};
+    bool resources = !owners.empty() || !readers.empty();
+    auto facts = (nested || resources || !initialized.empty()) ? analyzeImpl(modules, 4096, members, invalidators) : Results{};
     Declarations declarations;
-    if (!live.empty()) for (auto m : modules) for (auto d : m->members)
+    if (resources || !live.empty()) for (auto m : modules) for (auto d : m->members)
         if (auto fn = dynamic_cast<const FunctionDecl*>(d); fn && fn->body)
             declarations[&fn->function] = fn;
     for (auto m : modules) {
@@ -1025,6 +1032,11 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
         for (auto d : m->members) {
             auto fn = dynamic_cast<const FunctionDecl*>(d);
             if (!fn) continue;
+            bool ownership = owners.contains(&fn->function), reads = readers.contains(&fn->function);
+            if (ownership || reads) {
+                if (!fn->body) throw LocatedError(*fn, "Resource checks require a function body");
+                verifyResources(*fn, facts, declarations, ownership, reads);
+            }
             if (auto it = initialized.find(&fn->function); it != initialized.end()) {
                 auto& summary = facts.functions.at(&fn->function);
                 if (summary.initialized.empty())

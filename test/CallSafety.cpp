@@ -2,6 +2,7 @@
 #include "Translater/CallSafety.h"
 #include "Parser/EliteGrammar.h"
 #include "IR/Traversal.h"
+#include "IR/IRBuilder.h"
 #include "Translater/SourcePackages.h"
 #include "AstTestSupport.h"
 #include <zeroerr.h>
@@ -83,6 +84,22 @@ TEST_CASE("CallSafety.TypedSource") {
     CHECK(regions("twoBases") == Verdict::Unknown);
     CHECK(regions("shifted") == Verdict::Proven);
     CHECK(regions("shiftedOverlap") == Verdict::Conflict);
+
+    // Construct UInt64 endpoints directly so front-end literal inference
+    // cannot turn the overflow test into an unrelated parse error.
+    IR::IRBuilder builder(ctx);
+    auto& input = *decls.at("copy")->parameters[0];
+    auto& base = builder.load(ctx.create<IR::ParameterRefExpr>({}, input));
+    auto& u64 = builder.types.integer(64, false);
+    auto& start = ctx.create<IR::UnsignedConstant>({}, u64, UINT64_MAX - 1);
+    auto& one = ctx.create<IR::UnsignedConstant>({}, u64, 1);
+    auto& two = ctx.create<IR::UnsignedConstant>({}, u64, 2);
+    auto& tail = ctx.create<IR::SliceExpr>({}, input.type, base, &start, nullptr);
+    auto& ok = ctx.create<IR::SliceExpr>({}, input.type, tail, nullptr, &one);
+    auto& overflow = ctx.create<IR::SliceExpr>({}, input.type, tail, nullptr, &two);
+    auto& head = ctx.create<IR::SliceExpr>({}, input.type, base, nullptr, &one);
+    CHECK(disjoint(ok, head) == Verdict::Proven);
+    CHECK(disjoint(overflow, head) == Verdict::Unknown);
 
     auto a = decls.at("bad")->parameters[0];
     auto b = decls.at("bad")->parameters[1];
