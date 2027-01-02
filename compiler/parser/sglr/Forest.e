@@ -26,7 +26,10 @@ struct ParseResult {
 }
 
 func nodeAt(forest: Forest, id: Int) -> Packed {
-    return forest.getOr(id, Packed(-1, 0, 0, makeIdSet(), makeIdSet(), 0, 0, makePaths()));
+    if (id < 0 || id >= forest.size()) {
+        return Packed(-1, 0, 0, makeIdSet(), makeIdSet(), 0, 0, makePaths());
+    }
+    return forest.state.slots[id].box.value;
 }
 
 @private func mergeBoundary(target: IdSet, source: IdSet) -> Void {
@@ -45,10 +48,12 @@ func nodeAt(forest: Forest, id: Int) -> Packed {
     return false;
 }
 
-@private func boundaryKey(set: IdSet) -> String {
-    let out = stringBuilder();
-    for (let i = 0; i < set.size(); i++) { out.append(" " + toString(set.getOr(i, -1))); }
-    return out.toString();
+@private func sameBoundary(a: IdSet, b: IdSet) -> Bool {
+    if (a.size() != b.size()) { return false; }
+    for (let i = 0; i < a.size(); i++) {
+        if (a.getOr(i, -1) != b.getOr(i, -1)) { return false; }
+    }
+    return true;
 }
 
 @private func samePath(a: Ids, b: Ids) -> Bool {
@@ -59,10 +64,53 @@ func nodeAt(forest: Forest, id: Int) -> Packed {
     return true;
 }
 
+specialize PackNodes = std.Vector(Int);
+specialize PackBegins = std.Map(Int, PackNodes);
+specialize PackRules = std.Map(Int, PackBegins);
+
 struct Frontier {
     let pos: Int;
     let stacks: IntMap;
-    let packed: NamesToId;
+    let packed: PackRules;
+    let spareBegins: PackBegins;
+    let spareNodes: PackNodes;
+    let scratchLeft: IdSet;
+    let scratchRight: IdSet;
+    let scratchEmpty: IdSet;
+    let scratchChildren: Ids;
+}
+
+func makeFrontier(pos: Int) -> Frontier {
+    return Frontier(pos, makeIntMap(), makePackRules(), makePackBegins(), makePackNodes(),
+                    makeIdSet(), makeIdSet(), makeIdSet(), makeIds());
+}
+
+@private func packedBucket(front: Frontier, id: Int, begin: Int) -> PackNodes {
+    if (!front.packed.contains(id)) { return front.spareNodes; }
+    let begins = front.packed.getOr(id, front.spareBegins);
+    if (!begins.contains(begin)) { return front.spareNodes; }
+    return begins.getOr(begin, front.spareNodes);
+}
+
+@private func findPacked(forest: Forest, front: Frontier, id: Int, begin: Int,
+                         cost: Int, skipped: Int, left: IdSet, right: IdSet) -> Int {
+    let nodes = packedBucket(front, id, begin);
+    for (let i = 0; i < nodes.size(); i++) {
+        let known = nodes.getOr(i, -1);
+        let node = forest.state.slots[known].box.value;
+        if (node.cost == cost && node.skipped == skipped &&
+            sameBoundary(node.left, left) && sameBoundary(node.right, right)) {
+            return known;
+        }
+    }
+    return -1;
+}
+
+@private func rememberPacked(front: Frontier, id: Int, begin: Int, node: Int) -> Void {
+    if (!front.packed.contains(id)) { front.packed.put(id, makePackBegins()); }
+    let begins = front.packed.getOr(id, front.spareBegins);
+    if (!begins.contains(begin)) { begins.put(begin, makePackNodes()); }
+    begins.getOr(begin, front.spareNodes).push(node);
 }
 
 // Paths run backwards along GSS edges. Boundaries must be part of the
@@ -77,10 +125,14 @@ func pack(t: LR, filters: Filters, forest: Forest, front: Frontier, id: Int, beg
         cost = 1;
         if (path.size() > 0) { skipped = 1; }
     }
-    let left = makeIdSet();
-    let right = makeIdSet();
+    let left = front.scratchLeft;
+    let right = front.scratchRight;
+    let empty = front.scratchEmpty;
+    left.clear();
+    right.clear();
+    front.scratchChildren.clear();
     let open = !r.lexical && !r.bracket && r.sort != "#root";
-    let children = makeIds();
+    let children = front.scratchChildren;
     for (let i = 0; i < path.size(); i++) {
         let index = path.getOr(path.size() - 1 - i, -1);
         if (index < 0) { open = false; right.clear(); continue; }
@@ -88,10 +140,14 @@ func pack(t: LR, filters: Filters, forest: Forest, front: Frontier, id: Int, beg
         cost += child.cost;
         skipped += child.skipped;
         if (cost > budget) { return -1; }
+        let suffix = empty;
+        if (slots.suffix.contains(i)) { suffix = slots.suffix.getOr(i, empty); }
+        let prefix = empty;
+        if (slots.prefix.contains(i)) { prefix = slots.prefix.getOr(i, empty); }
         if (child.right.size() > 0 && conflict(t, r, child.right, slots.left.contains(i),
-            slots.suffix.getOr(i, makeIdSet()), "right")) { return -1; }
+            suffix, "right")) { return -1; }
         if (child.left.size() > 0 && conflict(t, r, child.left, slots.right.contains(i),
-            slots.prefix.getOr(i, makeIdSet()), "left")) { return -1; }
+            prefix, "left")) { return -1; }
         if (!r.lexical && !r.bracket && r.sort != "#root") {
             let rule = sdfRuleAt(t.grammar.rules, child.rule);
             if (open) { mergeBoundary(left, child.left); }
@@ -109,23 +165,70 @@ func pack(t: LR, filters: Filters, forest: Forest, front: Frontier, id: Int, beg
         if (closed || slots.left.size() > 0) { left.add(id); }
         if (closed || slots.right.size() > 0) { right.add(id); }
     }
-    let key = toString(id) + ":" + toString(begin) + ":" + toString(cost) + ":" + toString(skipped)
-        + ":" + boundaryKey(left) + ":" + boundaryKey(right);
-    let known = front.packed.getOr(key, -1);
+    let known = findPacked(forest, front, id, begin, cost, skipped, left, right);
     if (known >= 0) {
         let node = nodeAt(forest, known);
         for (let i = 0; i < node.alternatives.size(); i++) {
-            if (samePath(node.alternatives.getOr(i, makeIds()), children)) { return known; }
+            if (samePath(node.alternatives.state.slots[i].box.value, children)) { return known; }
         }
-        node.alternatives.push(children);
+        node.alternatives.push(children.clone());
         return known;
     }
     let paths = makePaths();
-    paths.push(children);
+    paths.push(children.clone());
     let result = forest.size();
-    front.packed.put(key, result);
-    forest.push(Packed(id, begin, front.pos, left, right, cost, skipped, paths));
+    rememberPacked(front, id, begin, result);
+    forest.push(Packed(id, begin, front.pos, left.clone(), right.clone(), cost, skipped, paths));
     return result;
+}
+
+specialize TrieNext = std.Map(Int, Int);
+struct TrieNode { let next: TrieNext; let mark: Int; }
+specialize TrieNodes = std.Vector(TrieNode);
+
+@private func sameIds(a: Ids, b: Ids) -> Bool {
+    if (a.size() != b.size()) { return false; }
+    for (let i = 0; i < a.size(); i++) {
+        if (a.getOr(i, -1) != b.getOr(i, -1)) { return false; }
+    }
+    return true;
+}
+
+@private func projectedPath(path: Ids, projection: Ids) -> Ids {
+    let out = makeIds();
+    for (let k = 0; k < path.size(); k++) {
+        let value = projection.getOr(path.getOr(k, -1), 0);
+        if (value != 1) { out.push(value); }
+    }
+    return out;
+}
+
+@private func trieStep(nodes: TrieNodes, at: Int, symbol: Int) -> Int {
+    let node = nodes.state.slots[at].box.value;
+    if (node.next.contains(symbol)) { return node.next.getOr(symbol, -1); }
+    let created = nodes.size();
+    nodes.push(TrieNode(makeTrieNext(), 0));
+    node.next.put(symbol, created);
+    return created;
+}
+
+@private func internProjection(nodes: TrieNodes, rule: Int, lexical: Bool,
+                               begin: Int, end: Int, parts: Ids, nextId: Ids) -> Int {
+    let at = 0;
+    at = trieStep(nodes, at, rule);
+    if (lexical) {
+        at = trieStep(nodes, at, begin);
+        at = trieStep(nodes, at, end);
+    }
+    for (let i = 0; i < parts.size(); i++) {
+        at = trieStep(nodes, at, parts.getOr(i, -1));
+    }
+    let node = nodes.state.slots[at].box.value;
+    if (node.mark != 0) { return node.mark; }
+    let mark = nextId.getOr(0, 2);
+    nodes.set(at, TrieNode(node.next, mark));
+    nextId.set(0, mark + 1);
+    return mark;
 }
 
 // Project only accepted derivations. Ignore layout allocation and empty
@@ -134,7 +237,10 @@ func ambiguityOffset(parsed: ParseResult) -> Int {
     if (parsed.roots.size() > 1) { return 0; }
     if (parsed.roots.size() == 0) { return -1; }
     let pending = parsed.roots.clone();
-    let keys = makeNamesToId();
+    let nodes = makeTrieNodes();
+    let nextId = makeIds();
+    nodes.push(TrieNode(makeTrieNext(), 0));
+    nextId.push(2);
     let projection = makeIds();
     for (let i = 0; i < parsed.forest.size(); i++) { projection.push(0); }
     while (pending.size() > 0) {
@@ -149,24 +255,20 @@ func ambiguityOffset(parsed: ParseResult) -> Int {
             continue;
         }
         for (let j = 0; j < n.alternatives.size(); j++) {
-            let path = n.alternatives.getOr(j, makeIds());
+            let path = n.alternatives.state.slots[j].box.value;
             for (let k = 0; k < path.size(); k++) {
                 let child = path.getOr(k, -1);
                 if (projection.getOr(child, 0) == 0) { pending.push(child); }
             }
         }
         if (pending.size() > top + 1) { continue; }
-        let first = "";
+        let first = makeIds();
         for (let j = 0; j < n.alternatives.size(); j++) {
-            let path = n.alternatives.getOr(j, makeIds());
-            let key = stringBuilder();
-            for (let k = 0; k < path.size(); k++) {
-                let value = projection.getOr(path.getOr(k, -1), 0);
-                if (value != 1) { key.append(" " + toString(value)); }
-            }
-            if (j == 0) { first = key.toString(); }
-            else if (first != key.toString()) {
-                let original = n.alternatives.getOr(0, makeIds());
+            let path = n.alternatives.state.slots[j].box.value;
+            let parts = projectedPath(path, projection);
+            if (j == 0) { first = parts; }
+            else if (!sameIds(first, parts)) {
+                let original = n.alternatives.state.slots[0].box.value;
                 for (let k = 0; k < path.size() && k < original.size(); k++) {
                     let a = original.getOr(k, -1);
                     if (projection.getOr(a, 0) != projection.getOr(path.getOr(k, -1), 0)) {
@@ -177,11 +279,7 @@ func ambiguityOffset(parsed: ParseResult) -> Int {
                 return 0;
             }
         }
-        let name = toString(n.rule);
-        if (rule.lexical) { name = name + ":" + toString(n.begin) + ":" + toString(n.end); }
-        name = name + first;
-        if (!keys.contains(name)) { keys.put(name, keys.size() + 2); }
-        projection.set(id, keys.getOr(name, 0));
+        projection.set(id, internProjection(nodes, n.rule, rule.lexical, n.begin, n.end, first, nextId));
     }
     return -1;
 }
@@ -212,7 +310,8 @@ func printTree(parsed: ParseResult, text: String) -> String {
             pending.push(-1);
             comma = false;
         }
-        let path = n.alternatives.getOr(0, makeIds());
+        if (n.alternatives.size() == 0) { continue; }
+        let path = n.alternatives.state.slots[0].box.value;
         for (let i = path.size() - 1; i >= 0; i--) { pending.push(path.getOr(i, -1)); }
     }
     return out.toString();
@@ -234,7 +333,7 @@ func retainReachable(forest: Forest, roots: Ids) -> Forest {
         remap.set(id, kept.size());
         kept.push(n);
         for (let j = 0; j < n.alternatives.size(); j++) {
-            let path = n.alternatives.getOr(j, makeIds());
+            let path = n.alternatives.state.slots[j].box.value;
             for (let k = 0; k < path.size(); k++) { pending.push(path.getOr(k, -1)); }
         }
     }
@@ -242,7 +341,7 @@ func retainReachable(forest: Forest, roots: Ids) -> Forest {
     for (let i = 0; i < kept.size(); i++) {
         let n = nodeAt(kept, i);
         for (let j = 0; j < n.alternatives.size(); j++) {
-            let path = n.alternatives.getOr(j, makeIds());
+            let path = n.alternatives.state.slots[j].box.value;
             for (let k = 0; k < path.size(); k++) {
                 path.set(k, remap.getOr(path.getOr(k, -1), -1));
             }

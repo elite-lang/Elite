@@ -103,7 +103,7 @@ import std.strings;
         collectRuntime(a, childOf(a.tree, fn, "body"), live, work);
     }
     return Analysis(a.cells, a.captures, a.meta, a.names, a.rules, a.instances, a.calls, a.imports, a.policies, a.tree, a.types,
-                    a.bindings, work, a.records, a.layouts, a.constants, a.issues);
+                    a.bindings, work, a.records, a.layouts, a.constants, a.issues, a.clones, a.owners, a.lives, a.revisions, a.templates);
 }
 
 func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOptions, base: SourceFile) -> Int {

@@ -3,6 +3,7 @@ import compiler.ir.typed.Module;
 import compiler.translater.typed.Types;
 import compiler.ir.typed.Model;
 import compiler.translater.declarations.Scope;
+import compiler.translater.declarations.Generics;
 import compiler.typesystem.types.Types;
 import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
@@ -79,6 +80,22 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         label = label + reflectedName(parts.getOr(i, ""));
     }
     return label + ")";
+}
+
+@private func borrowArg(b: Builder, actual: Int, expected: Int) -> Int {
+    let t = b.a.tree;
+    let target = typeAt(b.m, expected);
+    if ((target.kind == "ptr" || target.kind == "constptr") &&
+        pointerBase(b.a.types.getOr(actual, "")) == "") {
+        let placeArg = actual;
+        if (kindOf(t, actual) == "UnaryExpr" && (textOf(t, actual, "op") == "ref" || textOf(t, actual, "op") == "mut ref")) {
+            placeArg = childOf(t, actual, "operand");
+        }
+        let p = location(b, placeArg);
+        if (p == 0) { return 0; }
+        return emit(b, actual, "addressOf", expected, 0, makeIRIds(), p);
+    }
+    return callOperand(b, actual, expected);
 }
 
 @private func call(b: Builder, id: Int) -> Int {
@@ -196,7 +213,9 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     }
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
-        if (item.field == "arguments") { actuals.push(item.child); }
+        if (item.field != "arguments") { continue; }
+        if (op == "call" && b.a.types.getOr(item.child, "") == "Type") { continue; }
+        actuals.push(item.child);
     }
     if (op == "call" && hasModifier(t, decl, "$variadic")) {
         let args = makeIRIds();
@@ -211,7 +230,7 @@ specialize ArrayViews = std.Map(Int, ArrayView);
                     args.push(emit(b, actual, "double", resolveType(b.m, b.a, actual, "Float"), 0, makeIRIds(), 0, Int64(index)));
                 } else { args.push(callOperand(b, actual, 0)); }
             } else {
-                let arg = callOperand(b, actual, param.ty);
+                let arg = borrowArg(b, actual, param.ty);
                 if (arg == 0 || !args.push(arg)) { return 0; }
             }
         }
@@ -240,8 +259,15 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         if (index >= params.size()) { return fail(b, id, "Too many arguments"); }
         if (filled.getOr(index, 0) != 0) { return fail(b, actual, "Duplicate argument"); }
         let param = params.getOr(index, IRField(0, "", 0));
-        let arg = callOperand(b, value, param.ty);
+        let arg = borrowArg(b, value, param.ty);
         if (arg == 0 || !filled.set(index, arg)) { return 0; }
+    }
+    let missing = false;
+    for (let i = 0; i < params.size(); i++) {
+        if (filled.getOr(i, 0) == 0) { missing = true; }
+    }
+    if (op == "call" && missing && familyName(b.a.types.getOr(id, "")) == "Fn") {
+        return emit(b, id, "closure", resolveType(b.m, b.a, id, b.a.types.getOr(id, "")), decl, makeIRIds());
     }
     let args = makeIRIds();
     for (let i = 0; i < params.size(); i++) {
@@ -252,11 +278,12 @@ specialize ArrayViews = std.Map(Int, ArrayView);
             if (op == "construct" || op == "NewExpr") { key = "initializer"; }
             let fallback = childOf(t, param.decl, key);
             if (fallback == 0) { return fail(b, id, "Typed IR requires all arguments"); }
-            arg = callOperand(b, fallback, param.ty);
+            arg = borrowArg(b, fallback, param.ty);
             if (arg == 0) { return 0; }
         }
         if (!args.push(arg)) { return 0; }
     }
+    if (args.size() < params.size()) { return fail(b, id, "Typed IR requires all arguments"); }
     return emit(b, id, op, ty, decl, args);
 }
 
@@ -486,6 +513,13 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         }
         let root = b.m.roots.getOr(decl, 0);
         if (root == 0) { return fail(b, id, "Unbound typed local"); }
+        let stored = typeAt(b.m, placeAt(b.m, root).ty);
+        // Ownership parameters are stored as pointers while the checked type is the referent.
+        if ((stored.kind == "ptr" || stored.kind == "constptr") && pointerBase(a.types.getOr(id, "")) == "") {
+            let loaded = emit(b, id, "load", placeAt(b.m, root).ty, 0, makeIRIds(), root);
+            if (loaded == 0) { return 0; }
+            return addPlace(b, Place("deref", stored.element, id, stored.kind == "ptr", 0, 0, loaded, 0));
+        }
         return root;
     }
     if (kind == "UnaryExpr" && textOf(t, id, "op") == "*") {
@@ -738,6 +772,9 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     }
     let ty = resolveType(b.m, a, id, a.types.getOr(id, ""));
     if (kind == "IfExpr") {
+        let taken = typeTest(a, childOf(t, id, "condition"));
+        if (taken == 1) { return operand(b, childOf(t, id, "thenValue"), ty); }
+        if (taken == 0) { return operand(b, childOf(t, id, "elseValue"), ty); }
         args.push(expression(b, childOf(t, id, "condition")));
         args.push(operand(b, childOf(t, id, "thenValue"), ty));
         args.push(operand(b, childOf(t, id, "elseValue"), ty));
@@ -781,15 +818,19 @@ specialize ArrayViews = std.Map(Int, ArrayView);
             if (x == 0 || !args.push(x)) { return 0; }
             return emit(b, id, "unary" + op, ty, 0, args);
         }
-        if (op == "&") {
+        if (op == "&" || op == "ref" || op == "mut ref") {
             let p = location(b, input);
             if (p == 0) { return 0; }
             let place = placeAt(b.m, p);
-            let ptr = typeAt(b.m, ty);
-            if (place.ty != ptr.element || (ptr.kind == "ptr" && !place.writable)) {
-                return fail(b, id, "Invalid address operand");
+            if (op == "&") {
+                let ptr = typeAt(b.m, ty);
+                if (place.ty != ptr.element || (ptr.kind == "ptr" && !place.writable)) {
+                    return fail(b, id, "Invalid address operand");
+                }
+                return emit(b, id, "addressOf", ty, 0, args, p);
             }
-            return emit(b, id, "addressOf", ty, 0, args, p);
+            let loaded = emit(b, id, "load", place.ty, 0, makeIRIds(), p);
+            return loaded;
         }
     }
     if (kind == "StringLiteral") {
@@ -807,6 +848,10 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         return emit(b, id, "null", ty, 0, args);
     }
     if (kind == "BinaryExpr") {
+        let tested = typeTest(a, id);
+        if (tested >= 0) {
+            return emit(b, id, "literal", resolveType(b.m, a, id, "Bool"), 0, args, 0, Int64(tested));
+        }
         let left = childOf(t, id, "left");
         let right = childOf(t, id, "right");
         let op = textOf(t, id, "op");
@@ -868,6 +913,10 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     if (kindOf(t, id) == "LambdaExpr") {
         let parts = fnParts(b.a.types.getOr(id, ""));
         name = parts.getOr(parts.size() - 1, "");
+    } else if (specialized(b.a, id) && b.a.types.contains(id)) {
+        name = b.a.types.getOr(id, name);
+    } else if (genericFunction(b.a, id) && !specialized(b.a, id)) {
+        return fail(b, id, "Unspecialized generic: " + declName(t, id)) == 0;
     }
     let result = resolveType(b.m, b.a, id, name);
     if (result == 0) { return false; }
@@ -875,10 +924,17 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     let params = parameters(t, id);
     for (let i = 0; i < params.size(); i++) {
         let p = params.getOr(i, 0);
-        let ty = resolveType(b.m, b.a, p, b.a.types.getOr(p, annotation(t, p, "type")));
+        if (annotation(t, p, "type") == "Type" && !b.a.names.metadata.contains(id)) { continue; }
+        let declared = b.a.types.getOr(p, annotation(t, p, "type"));
+        let mode = borrowMode(t, childOf(t, p, "type"));
+        if (mode != "") {
+            declared = "*" + declared;
+            if (mode == "ref") { declared = "*const " + b.a.types.getOr(p, annotation(t, p, "type")); }
+        }
+        let ty = resolveType(b.m, b.a, p, declared);
         if (ty == 0 || !fn.params.push(IRField(p, declName(t, p), ty))) { return false; }
         b.m.symbols.put(p, ty);
-        if (rootPlace(b, p, ty, "parameter", false) == 0) { return false; }
+        if (rootPlace(b, p, ty, "parameter", mode == "mut ref") == 0) { return false; }
         if (heapArray(b.a.types.getOr(p, ""))) { b.bodies.put(p, childOf(t, id, "body")); }
     }
     b.m.symbols.put(id, result);
@@ -903,6 +959,47 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         else { args.push(operand(b, childOf(t, arm.child, "result"), ty)); }
     }
     return emit(b, id, "match", ty, 0, args);
+}
+
+@private func staticTypeName(a: Analysis, id: Int) -> String {
+    let t = a.tree;
+    if (kindOf(t, id) != "Identifier") { return ""; }
+    let decl = a.bindings.getOr(id, 0);
+    if (decl != 0 && kindOf(t, decl) == "Parameter" && annotation(t, decl, "type") == "Type") {
+        let bound = a.types.getOr(decl, "");
+        if (bound != "" && bound != "Type") { return bound; }
+        return declName(t, decl);
+    }
+    if (decl != 0) { return ""; }
+    return canonicalType(textOf(t, id, "name"));
+}
+
+@private func typeTest(a: Analysis, id: Int) -> Int {
+    let t = a.tree;
+    if (kindOf(t, id) != "BinaryExpr") { return -1; }
+    if (a.names.numbers.contains(id)) { return Int(a.names.numbers.getOr(id, Int64(0))); }
+    let op = textOf(t, id, "op");
+    if (op != "==" && op != "!=") { return -1; }
+    let x = staticTypeName(a, childOf(t, id, "left"));
+    let y = staticTypeName(a, childOf(t, id, "right"));
+    if (x == "" || y == "") { return -1; }
+    if ((x == y) == (op == "==")) { return 1; }
+    return 0;
+}
+
+@private func terminates(b: Builder, id: Int) -> Bool {
+    if (id == 0) { return false; }
+    let v = valueAt(b.m, id);
+    if (v.op == "return" || v.op == "BreakStmt" || v.op == "ContinueStmt") { return true; }
+    if (v.op == "block" || v.op == "valueBlock") {
+        if (v.operands.size() == 0) { return false; }
+        return terminates(b, v.operands.getOr(v.operands.size() - 1, 0));
+    }
+    if (v.op == "IfStmt") {
+        if (v.operands.size() < 3) { return false; }
+        return terminates(b, v.operands.getOr(1, 0)) && terminates(b, v.operands.getOr(2, 0));
+    }
+    return false;
 }
 
 @private func statement(b: Builder, fn: Function, id: Int) -> Int {
@@ -953,6 +1050,7 @@ specialize ArrayViews = std.Map(Int, ArrayView);
             let child = astAt(t, id, i);
             let v = statement(b, fn, child.child);
             if (v == 0 || !args.push(v)) { return 0; }
+            if (terminates(b, v)) { break; }
         }
         return emit(b, id, "block", resolveType(b.m, b.a, id, "Void"), 0, args);
     }
@@ -960,6 +1058,15 @@ specialize ArrayViews = std.Map(Int, ArrayView);
         return emit(b, id, kind, resolveType(b.m, b.a, id, "Void"), 0, args);
     }
     if (kind == "IfStmt" || kind == "WhileStmt" || kind == "ForStmt" || kind == "DoWhileStmt" || kind == "DoUntilStmt") {
+        if (kind == "IfStmt") {
+            let taken = typeTest(b.a, childOf(t, id, "condition"));
+            if (taken == 1) { return statement(b, fn, childOf(t, id, "thenBranch")); }
+            if (taken == 0) {
+                let other = childOf(t, id, "elseBranch");
+                if (other != 0) { return statement(b, fn, other); }
+                return emit(b, id, "block", resolveType(b.m, b.a, id, "Void"), 0, args);
+            }
+        }
         if (kind == "ForStmt") { args.push(statement(b, fn, childOf(t, id, "init"))); }
         if (kind != "DoWhileStmt" && kind != "DoUntilStmt") { args.push(expression(b, childOf(t, id, "condition"))); }
         if (kind == "IfStmt") {
@@ -980,6 +1087,24 @@ specialize ArrayViews = std.Map(Int, ArrayView);
             if (v == 0 || !args.push(v)) { return 0; }
         }
         return emit(b, id, "return", fn.result, fn.decl, args);
+    }
+    if (kind == "MoveDecl") {
+        let ty = resolveType(b.m, b.a, id, b.a.types.getOr(id, ""));
+        if (ty == 0) { return 0; }
+        let v = operand(b, childOf(t, id, "value"), ty);
+        if (v == 0 || !args.push(v)) { return 0; }
+        b.m.symbols.put(id, ty);
+        let p = rootPlace(b, id, ty, "local", true);
+        if (p == 0) { return 0; }
+        return emit(b, id, "init", ty, id, args, p);
+    }
+    if (kind == "MoveStmt") {
+        let p = location(b, childOf(t, id, "target"));
+        if (p == 0) { return 0; }
+        let dest = placeAt(b.m, p);
+        let v = operand(b, childOf(t, id, "value"), dest.ty);
+        if (v == 0 || !args.push(v)) { return 0; }
+        return emit(b, id, "store", dest.ty, 0, args, p);
     }
     if (kind == "VarDecl" || kind == "ConstDecl") {
         let init = childOf(t, id, "initializer");
@@ -1037,8 +1162,10 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
     if (a.issues.size() != 0 || !declareTypes(m, a)) { return false; }
     let b = Builder(a, m, makeTypeIndex(), makeArrayViews(), makeTypeIndex(), makeTypeIndex(), makeTypeIndex());
     for (let i = 0; i < a.functions.size(); i++) {
-        if (a.names.metadata.contains(a.functions.getOr(i, 0))) { continue; }
-        if (!signature(b, a.functions.getOr(i, 0))) { return false; }
+        let fn = a.functions.getOr(i, 0);
+        if (a.names.metadata.contains(fn)) { continue; }
+        if (genericFunction(a, fn) && !specialized(a, fn)) { continue; }
+        if (!signature(b, fn)) { return false; }
     }
     for (let i = 0; i < a.captures.size(); i++) {
         if (!signature(b, a.captures.keyOr(i, 0))) { return false; }
@@ -1081,6 +1208,7 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
             let item = astAt(a.tree, body, j);
             let v = statement(b, fn, item.child);
             if (v == 0 || !fn.body.push(v)) { return false; }
+            if (terminates(b, v)) { break; }
         }
     }
     return a.issues.size() == 0 && checkHeapViews(b);

@@ -25,6 +25,13 @@ func fileOf(t: AstTree, id: Int) -> Int {
     return node.span.file;
 }
 
+// Built-in inference rules are checked so callers can resolve operatorToken
+// and friends. They are compile-time policy, not part of a user Typed IR dump.
+func inferencePolicyFunction(a: Analysis, id: Int) -> Bool {
+    let unit = a.names.files.getOr(fileOf(a.tree, id), "");
+    return endsWith(unit, "inference/rules.e");
+}
+
 func declName(t: AstTree, id: Int) -> String {
     return textOf(t, childOf(t, id, "name"), "name");
 }
@@ -41,11 +48,11 @@ func signatureType(a: Analysis, id: Int, field: String) -> String {
 
 // Keep intermediates in Int64 and narrow only after checking the Int range.
 // Bindings are populated by expression checking for local array annotations.
-func constantInt(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes) -> ParsedInt {
+func constantInt(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypeTable) -> ParsedInt {
     return foldInt(t, id, refs, types, makeNodeRefs(), 0);
 }
 
-@private func foldInt(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes, cache: NodeRefs, depth: Int) -> ParsedInt {
+@private func foldInt(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypeTable, cache: NodeRefs, depth: Int) -> ParsedInt {
     let unknown = ParsedInt(false, 0);
     if (depth > 64) { return unknown; }
     let kind = kindOf(t, id);
@@ -99,7 +106,7 @@ func constantInt(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes) -> Parse
     return ParsedInt(true, Int(value));
 }
 
-func arraySyntax(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes) -> String {
+func arraySyntax(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypeTable) -> String {
     let element = childOf(t, id, "element");
     let base = "";
     if (kindOf(t, element) == "ArrayType" || kindOf(t, element) == "RectArrayType") {
@@ -142,8 +149,9 @@ func typeSyntax(t: AstTree, typeId: Int) -> String {
         return appliedName(parts, family);
     }
     if (kind == "ArrayType" || kind == "RectArrayType") {
-        return arraySyntax(t, typeId, makeNodeRefs(), makeNodeTypes());
+        return arraySyntax(t, typeId, makeNodeRefs(), makeNodeTypeTable());
     }
+    if (kind == "RefType" || kind == "ConstType") { return typeSyntax(t, childOf(t, typeId, "base")); }
     if (kindOf(t, typeId) != "NamedType") { return "<unsupported type>"; }
     return canonicalType(textOf(t, typeId, "name"));
 }
@@ -164,7 +172,17 @@ func parameters(t: AstTree, id: Int) -> Symbols {
     return ids;
 }
 
-func privateDecl(t: AstTree, id: Int) -> Bool {
+func bareDecl(t: AstTree, id: Int) -> Int {
+    if (kindOf(t, id) == "VisibleDecl") { return childOf(t, id, "declaration"); }
+    return id;
+}
+
+func privateDecl(a: Analysis, id: Int) -> Bool {
+    if (a.names.hidden.contains(id)) { return true; }
+    let t = a.tree;
+    if (kindOf(t, id) == "VisibleDecl") {
+        return textOf(t, childOf(t, id, "modifier"), "name") == "private";
+    }
     return hasModifier(t, id, "private");
 }
 
@@ -195,8 +213,14 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
     let node = astNode(t, root);
     for (let i = 0; i < node.count; i++) {
         let stmt = astAt(t, root, i);
-        let id = stmt.child;
+        let raw = stmt.child;
+        let id = bareDecl(t, raw);
         let kind = kindOf(t, id);
+        if (kindOf(t, raw) == "VisibleDecl" && textOf(t, childOf(t, raw, "modifier"), "name") == "private") {
+            a.names.hidden.add(id);
+        } else if (hasModifier(t, id, "private")) {
+            a.names.hidden.add(id);
+        }
         if (kind == "NamespaceDecl") {
             let space = declName(t, id);
             if (space != "") { space = space + "."; }
@@ -212,8 +236,10 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
                 }
             }
             a.records.push(id);
+            rememberRecord(a, id);
         }
         if (kind == "ConstDecl" || kind == "VarDecl") { a.constants.push(id); }
+        if (kind == "LifecycleDecl") { a.lives.push(id); }
         if (kind != "FunctionDecl") { continue; }
         let params = parameters(t, id);
         for (let k = 0; k < params.size(); k++) {
@@ -224,7 +250,7 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
             }
         }
         let name = prefix + declName(t, id);
-        a.names.functions.put(id, name);
+        rememberFunction(a, id, name);
         for (let j = 0; j < a.functions.size(); j++) {
             let other = a.functions.getOr(j, 0);
             if (fileOf(t, id) != fileOf(t, other) || name != a.names.functions.getOr(other, "")) { continue; }
@@ -248,7 +274,7 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
             if (same) { report(a, childOf(t, id, "name"), "Duplicate overload: " + name); }
         }
         a.functions.push(id);
-        a.types.put(id, annotation(t, id, "result"));
+        noteType(a, id, annotation(t, id, "result"));
     }
 }
 
@@ -319,7 +345,7 @@ func substitute(s: Scope, name: String) -> String {
 func visibleDecl(s: Scope, id: Int) -> Bool {
     let owner = fileOf(s.analysis.tree, id);
     if (owner == s.unit) { return true; }
-    if (privateDecl(s.analysis.tree, id)) { return false; }
+    if (privateDecl(s.analysis, id)) { return false; }
     if (s.visible.contains(owner)) { return true; }
     // Only identifiers bound inside the importing block carry a generated
     // namespace symbol. Ordinary declarations never leak through this edge.
@@ -337,14 +363,202 @@ func matchesFunction(s: Scope, fn: Int, name: String) -> Bool {
     return qualifier != "" && name == qualifier + "." + declared;
 }
 
+@private func appendIndexed(index: FunctionIndex, name: String, id: Int) -> Void {
+    let list = index.getOr(name, makeSymbols());
+    if (!index.contains(name)) { index.put(name, list); }
+    list.push(id);
+}
+
+// Keep declaration order so overload ties stay stable after the name index.
+func rememberFunction(a: Analysis, id: Int, name: String) -> Void {
+    a.names.functions.put(id, name);
+    a.names.ranks.put(id, a.names.ranks.size());
+    a.names.lifeIndex.clear();
+    appendIndexed(a.names.overloads, name, id);
+    let leaf = declName(a.tree, id);
+    if (leaf != name) { appendIndexed(a.names.leaves, leaf, id); }
+    else { appendIndexed(a.names.leaves, name, id); }
+}
+
+@private func indexedFunctions(index: FunctionIndex, name: String) -> Symbols {
+    return index.getOr(name, makeSymbols());
+}
+
+@private func considerFunction(found: Symbols, seen: Assigned, id: Int) -> Void {
+    if (id == 0 || seen.contains(id)) { return; }
+    seen.add(id);
+    found.push(id);
+}
+
+@private func sortFunctions(a: Analysis, ids: Symbols) -> Void {
+    for (let i = 1; i < ids.size(); i++) {
+        let j = i;
+        while (j > 0 && a.names.ranks.getOr(ids.getOr(j, 0), 0) < a.names.ranks.getOr(ids.getOr(j - 1, 0), 0)) {
+            let left = ids.getOr(j - 1, 0);
+            ids.set(j - 1, ids.getOr(j, 0));
+            ids.set(j, left);
+            j--;
+        }
+    }
+}
+
+func namedFunctions(a: Analysis, name: String) -> Symbols {
+    let found = makeSymbols();
+    let seen = makeAssigned();
+    let declared = indexedFunctions(a.names.overloads, name);
+    for (let i = 0; i < declared.size(); i++) { considerFunction(found, seen, declared.getOr(i, 0)); }
+    let leaves = indexedFunctions(a.names.leaves, name);
+    for (let i = 0; i < leaves.size(); i++) { considerFunction(found, seen, leaves.getOr(i, 0)); }
+    sortFunctions(a, found);
+    return found;
+}
+
+func matchingFunctions(s: Scope, name: String) -> Symbols {
+    let a = s.analysis;
+    let found = makeSymbols();
+    let seen = makeAssigned();
+    let declared = indexedFunctions(a.names.overloads, name);
+    for (let i = 0; i < declared.size(); i++) {
+        let fn = declared.getOr(i, 0);
+        if (matchesFunction(s, fn, name)) { considerFunction(found, seen, fn); }
+    }
+    let qualifiers = a.names.importQualifiers.getOr(s.unit, makeQualifierList());
+    for (let i = 0; i < qualifiers.size(); i++) {
+        let qualifier = qualifiers.getOr(i, "");
+        if (qualifier == "" || !startsWith(name, qualifier + ".")) { continue; }
+        let suffix = name[len(qualifier) + 1:len(name)];
+        let imported = indexedFunctions(a.names.overloads, suffix);
+        for (let j = 0; j < imported.size(); j++) {
+            let fn = imported.getOr(j, 0);
+            if (matchesFunction(s, fn, name)) { considerFunction(found, seen, fn); }
+        }
+    }
+    sortFunctions(a, found);
+    return found;
+}
+
+func rememberRecord(a: Analysis, id: Int) -> Void {
+    appendIndexed(a.names.recordsByName, declName(a.tree, id), id);
+}
+
 func recordFor(s: Scope, name: String) -> Int {
     let a = s.analysis;
-    for (let i = 0; i < a.records.size(); i++) {
-        let id = a.records.getOr(i, 0);
+    let candidates = indexedFunctions(a.names.recordsByName, name);
+    for (let i = 0; i < candidates.size(); i++) {
+        let id = candidates.getOr(i, 0);
         if (kindOf(a.tree, id) == "GenericStructDecl") { continue; }
         if (declName(a.tree, id) == name && visibleDecl(s, id)) { return id; }
     }
     return 0;
+}
+
+// A value can carry a record type whose declaration lives in a dependency of
+// an imported module. Field layout follows that type even when the name itself
+// is not in the current import list.
+func loadedRecord(s: Scope, name: String) -> Int {
+    let found = recordFor(s, name);
+    if (found != 0) { return found; }
+    let a = s.analysis;
+    let candidates = indexedFunctions(a.names.recordsByName, name);
+    for (let i = 0; i < candidates.size(); i++) {
+        let id = candidates.getOr(i, 0);
+        if (kindOf(a.tree, id) == "GenericStructDecl") { continue; }
+        if (declName(a.tree, id) != name) { continue; }
+        if (found != 0) { return 0; }
+        found = id;
+    }
+    return found;
+}
+
+func borrowMode(t: AstTree, typeId: Int) -> String {
+    if (kindOf(t, typeId) == "ConstType") { return borrowMode(t, childOf(t, typeId, "base")); }
+    if (kindOf(t, typeId) != "RefType") { return ""; }
+    return textOf(t, typeId, "mode");
+}
+
+func simpleType(t: AstTree, typeId: Int) -> Bool {
+    if (kindOf(t, typeId) == "ConstType") { return simpleType(t, childOf(t, typeId, "base")); }
+    return kindOf(t, typeId) == "NamedType" || kindOf(t, typeId) == "RefType";
+}
+
+func mentionsName(t: AstTree, id: Int, name: String) -> Bool {
+    if (id == 0) { return false; }
+    if (kindOf(t, id) == "Identifier" && textOf(t, id, "name") == name) { return true; }
+    let node = astNode(t, id);
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.child != 0 && mentionsName(t, item.child, name)) { return true; }
+    }
+    return false;
+}
+
+func overloadCount(a: Analysis, fn: Int) -> Int {
+    let name = declName(a.tree, fn);
+    let unit = fileOf(a.tree, fn);
+    let n = 0;
+    let candidates = namedFunctions(a, name);
+    for (let i = 0; i < candidates.size(); i++) {
+        let other = candidates.getOr(i, 0);
+        if (clonedFunction(a, other)) { continue; }
+        if (fileOf(a.tree, other) == unit && declName(a.tree, other) == name) { n++; }
+    }
+    return n;
+}
+
+// Stage 0 keeps one shared body when a unique function has a single
+// unconstrained Type binder and every value slot is a simple named type.
+func runtimeGeneric(a: Analysis, fn: Int) -> Bool {
+    let t = a.tree;
+    if (a.names.metadata.contains(fn) || overloadCount(a, fn) > 1) { return false; }
+    let params = parameters(t, fn);
+    if (params.size() == 0) { return false; }
+    let first = params.getOr(0, 0);
+    if (annotation(t, first, "type") != "Type" || constraintName(t, first) != "") { return false; }
+    if (hasModifier(t, first, "comptime") || hasModifier(t, fn, "comptime")) { return false; }
+    if (!simpleType(t, childOf(t, fn, "result"))) { return false; }
+    let key = declName(t, first);
+    let used = annotation(t, fn, "result") == key;
+    for (let i = 0; i < params.size(); i++) {
+        let param = params.getOr(i, 0);
+        if (hasModifier(t, param, "comptime")) { return false; }
+        if (i == 0) { continue; }
+        if (annotation(t, param, "type") == "Type" || !simpleType(t, childOf(t, param, "type"))) { return false; }
+        if (annotation(t, param, "type") == key) { used = true; }
+    }
+    if (!used && !mentionsName(t, childOf(t, fn, "body"), key)) { return false; }
+    return true;
+}
+
+func identityArgs(a: Analysis, fn: Int) -> TypeArgs {
+    let args = makeTypeArgs();
+    let params = parameters(a.tree, fn);
+    for (let i = 0; i < params.size(); i++) {
+        let param = params.getOr(i, 0);
+        if (annotation(a.tree, param, "type") == "Type") {
+            let key = declName(a.tree, param);
+            args.put(key, key);
+        }
+    }
+    return args;
+}
+
+func clonedFunction(a: Analysis, fn: Int) -> Bool {
+    for (let i = 0; i < a.clones.size(); i++) {
+        if (a.clones.getOr(i, 0) == fn) { return true; }
+    }
+    return false;
+}
+
+func genericFunction(a: Analysis, fn: Int) -> Bool {
+    let params = parameters(a.tree, fn);
+    for (let i = 0; i < params.size(); i++) {
+        if (annotation(a.tree, params.getOr(i, 0), "type") == "Type" && !a.names.metadata.contains(fn)) { return true; }
+    }
+    return false;
+}
+
+func ownsUnit(a: Analysis, unit: Int) -> Bool {
+    return a.owners.contains(unit);
 }
 
 // An unqualified local family shadows imports. Never pick an arbitrary
@@ -356,8 +570,9 @@ func genericRecord(s: Scope, name: String) -> Int {
 func resolveFamily(s: Scope, name: String, visible: Assigned, local: Bool) -> Int {
     let a = s.analysis;
     let found = 0;
-    for (let i = 0; i < a.records.size(); i++) {
-        let id = a.records.getOr(i, 0);
+    let candidates = indexedFunctions(a.names.recordsByName, name);
+    for (let i = 0; i < candidates.size(); i++) {
+        let id = candidates.getOr(i, 0);
         if (kindOf(a.tree, id) != "GenericStructDecl" || declName(a.tree, id) != name) { continue; }
         let unit = fileOf(a.tree, id);
         if (local && unit == s.unit) { return id; }
@@ -368,18 +583,32 @@ func resolveFamily(s: Scope, name: String, visible: Assigned, local: Bool) -> In
 }
 
 func knownType(s: Scope, name: String) -> Bool {
-    return knownPattern(s, name, makeTypeArgs());
+    return knownPattern(s, name, s.arguments);
 }
 
 func knownPattern(s: Scope, name: String, variables: TypeArgs) -> Bool {
     if (name == "Type" || name == "Field" || name == "Fields" || variables.contains(name)) { return true; }
+    for (let i = 0; i < variables.size(); i++) {
+        if (variables.getOr(variables.keyOr(i, ""), "") == name) { return true; }
+    }
     let element = arrayElement(name);
     if (element != "") { return element != "Void" && knownPattern(s, element, variables); }
     let base = pointerBase(name);
     if (base != "") { return knownPattern(s, base, variables); }
     let family = familyName(name);
     let parts = typeParts(name);
-    if (family == "CFn") { return cSignature(name); }
+    if (family == "CFn") {
+        if (parts.size() == 0 || appliedName(parts, "CFn") != name) { return false; }
+        for (let i = 0; i < parts.size(); i++) {
+            let part = parts.getOr(i, "");
+            if (part == "Void") {
+                if (i + 1 < parts.size()) { return false; }
+                continue;
+            }
+            if (!knownPattern(s, part, variables)) { return false; }
+        }
+        return true;
+    }
     if (family != "" && family != "Fn") {
         let record = genericRecord(s, family);
         if (kindOf(s.analysis.tree, record) != "GenericStructDecl") { return false; }
@@ -420,7 +649,7 @@ func declareLocal(s: Scope, start: Int, id: Int, typeName: String, ready: Bool) 
         } else { reject(s, childOf(a.tree, id, "name"), "Duplicate variable: " + name); }
     }
     s.locals.push(id);
-    if (typeName != "") { a.types.put(id, typeName); }
+    if (typeName != "") { noteType(a, id, typeName); }
     if (ready) { s.assigned.add(id); }
 }
 
@@ -430,12 +659,19 @@ func argumentCost(s: Scope, id: Int, src: String, dst: String) -> Int {
     if (objectKind(kindOf(s.analysis.tree, owner)) && projectsTo(s.analysis, owner, recordFor(s, dst))) { return 1; }
     if (startsWith(dst, "*const ") && src == "*" + pointerBase(dst)) { return 1; }
     let t = s.analysis.tree;
-    if (kindOf(t, id) == "IntLiteral") {
-        let v = astGet(t, id, "value");
+    let site = id;
+    if (kindOf(t, site) == "NamedArg") { site = childOf(t, site, "value"); }
+    if (kindOf(t, site) == "UnaryExpr") {
+        let op = textOf(t, site, "op");
+        if (op == "mut ref" && dst == "*" + src) { return 1; }
+        if (op == "ref" && dst == "*const " + src) { return 1; }
+    }
+    if (kindOf(t, site) == "IntLiteral") {
+        let v = astGet(t, site, "value");
         if (fitsLiteral(v.number, dst)) { return 1; }
     }
-    if (kindOf(t, id) == "UnaryExpr" && textOf(t, id, "op") == "-" && startsWith(dst, "Int")) {
-        let operand = childOf(t, id, "operand");
+    if (kindOf(t, site) == "UnaryExpr" && textOf(t, site, "op") == "-" && startsWith(dst, "Int")) {
+        let operand = childOf(t, site, "operand");
         if (kindOf(t, operand) == "IntLiteral") {
             let magnitude = astGet(t, operand, "value");
             if (fitsLiteral(magnitude.number - Int64(1), dst)) { return 1; }
@@ -477,7 +713,7 @@ func recordField(t: AstTree, layout: RecordLayout, field: Int) -> String {
 func layoutForType(s: Scope, id: Int, owner: String) -> RecordLayout {
     let a = s.analysis;
     let t = a.tree;
-    let record = recordFor(s, owner);
+    let record = loadedRecord(s, owner);
     let layout = recordLayout(a, record);
     let family = familyName(owner);
     if (family != "" && family != "Fn") {

@@ -117,7 +117,7 @@ func generatedType(s: Scope, id: Int, fields: MetaFields, declaration: Int = 0, 
         }
         let decl = astMake(t, "VarDecl", span, data);
         if (decl.id == 0) { reject(s, id, decl.error); return bad; }
-        a.types.put(decl.id, field.ty);
+        noteType(a, decl.id, field.ty);
         members.push(astChild("statements", decl.id));
     }
     let data = makeAstValues();
@@ -126,6 +126,7 @@ func generatedType(s: Scope, id: Int, fields: MetaFields, declaration: Int = 0, 
     let record = astMake(t, "StructDecl", span, data);
     if (record.id == 0) { reject(s, id, record.error); return bad; }
     a.records.push(record.id);
+    rememberRecord(a, record.id);
     a.meta.shapes.put(key, name);
     return RuleValue("Type", name, 0);
 }

@@ -18,7 +18,10 @@ struct Filters {
 }
 
 func slotsAt(filters: Filters, id: Int) -> Slots {
-    return filters.positions.getOr(id, Slots(makeIdSet(), makeIdSet(), makeKernels(), makeKernels()));
+    if (id < 0 || id >= filters.positions.size()) {
+        return Slots(makeIdSet(), makeIdSet(), makeKernels(), makeKernels());
+    }
+    return filters.positions.state.slots[id].box.value;
 }
 
 @private func nullableSorts(t: LR) -> SdfNames {

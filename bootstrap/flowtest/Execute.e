@@ -10,7 +10,30 @@ specialize Environments = std.Vector(Environment);
 // Packed results are immutable snapshots. All frames in one test share
 // the same index space so a returned value survives its callee.
 specialize WideValues = std.Vector(Int64);
+specialize FloatValues = std.Vector(Float);
 specialize PackedResults = std.Vector(FlowQueue);
+
+union DoubleBits { real: Float; raw: Int64; }
+
+@private func parseFloat(text: String) -> Float {
+    let sign = 1.0;
+    let i = 0;
+    if (len(text) > 0 && Int(text[0]) == 45) { sign = -1.0; i = 1; }
+    let value = 0.0;
+    let scale = 0.1;
+    let fraction = false;
+    while (i < len(text)) {
+        let c = Int(text[i]);
+        if (c == 46) { fraction = true; }
+        else if (c >= 48 && c <= 57) {
+            let digit = Float(c - 48);
+            if (fraction) { value = value + digit * scale; scale = scale * 0.1; }
+            else { value = value * 10.0 + digit; }
+        }
+        i++;
+    }
+    return sign * value;
+}
 
 // Handles index a shared store so aliases and rows survive calls.
 @private func allocateCells(store: PackedResults, n: Int, rank: Int) -> Int {
@@ -43,7 +66,7 @@ func execute(f: ScalarFlow, arg: Int) -> Int {
     args.push(arg);
     let fuel = makeFlowQueue();
     fuel.push(300);
-    return runBody(scalarProgram(), f, args, fuel, 0, makeEnvironments(), makePackedResults(), makeFlowQueue(), makeWideValues());
+    return runBody(scalarProgram(), f, args, fuel, 0, makeEnvironments(), makePackedResults(), makeFlowQueue(), makeWideValues(), makeFloatValues());
 }
 
 func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int {
@@ -51,10 +74,10 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
     fuel.push(10000);
     let entry = program.bodies.getOr(index, scalarFlow());
     let session = ScalarProgram(program.signatures, program.bodies, program.literals.clone(), program.externals);
-    return runBody(session, entry, args, fuel, 0, makeEnvironments(), makePackedResults(), makeFlowQueue(), makeWideValues());
+    return runBody(session, entry, args, fuel, 0, makeEnvironments(), makePackedResults(), makeFlowQueue(), makeWideValues(), makeFloatValues());
 }
 
-@private func runBody(program: ScalarProgram, f: ScalarFlow, args: FlowQueue, fuel: FlowQueue, depth: Int, heap: Environments, results: PackedResults, memory: FlowQueue, wide: WideValues) -> Int {
+@private func runBody(program: ScalarProgram, f: ScalarFlow, args: FlowQueue, fuel: FlowQueue, depth: Int, heap: Environments, results: PackedResults, memory: FlowQueue, wide: WideValues, floats: FloatValues) -> Int {
     if (depth > 64) { return -1004; }
     let values = makeFlowQueue();
     let frame = memory.size();
@@ -171,7 +194,7 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                     if (index < 0) { return -1005; }
                     let callee = program.bodies.getOr(index, scalarFlow());
                     let keep = heap.size();
-                    v = runBody(program, callee, actuals, fuel, depth + 1, heap, results, memory, wide);
+                    v = runBody(program, callee, actuals, fuel, depth + 1, heap, results, memory, wide, floats);
                     // Immutable captures can only refer to older handles. A returned
                     // closure needs at most the prefix through its own snapshot.
                     if (inst.kind != "Int" && inst.kind != "Bool" && tupleWidth(inst.kind) == 0 && v >= keep) { keep = v + 1; }
@@ -207,6 +230,33 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                 v = wide.size();
                 if (op == "Extend") { wide.push(Int64(x)); }
                 else { wide.push(wideLiteral(inst)); }
+            } else if (op == "double") {
+                v = floats.size();
+                floats.push(parseFloat(program.literals.getOr(inst.left, "0.0")));
+            } else if (op == "floatLo" || op == "floatHi") {
+                let bits = DoubleBits(real: floats.getOr(x, 0.0));
+                if (op == "floatLo") { v = Int(bits.raw); }
+                else { v = Int(UInt64(bits.raw) >> UInt64(32)); }
+            } else if (op == "joinFloat") {
+                let raw = Int64(UInt32(x)) + (Int64(UInt32(y)) << Int64(32));
+                v = floats.size();
+                floats.push(DoubleBits(raw: raw).real);
+            } else if (lhs.kind == "Float") {
+                let a = floats.getOr(x, 0.0);
+                let b = floats.getOr(y, 0.0);
+                if (op == "Negate") {
+                    v = floats.size();
+                    floats.push(-a);
+                } else if (inst.kind == "Float") {
+                    v = floats.size();
+                    if (op == "Add") { floats.push(a + b); }
+                    else if (op == "Subtract") { floats.push(a - b); }
+                    else if (op == "Multiply") { floats.push(a * b); }
+                    else if (op == "Divide") { floats.push(a / b); }
+                    else { return -1001; }
+                } else if ((op == "Equal" && a == b) || (op == "NotEqual" && a != b) ||
+                    (op == "Less" && a < b) || (op == "Greater" && a > b) ||
+                    (op == "LessEqual" && a <= b) || (op == "GreaterEqual" && a >= b)) { v = 1; }
             } else if (lhs.kind == "Int64") {
                 // The Int register file stores indices shared by all call frames.
                 let a = wide.getOr(x, Int64(0));

@@ -240,7 +240,7 @@ ctest --test-dir build -R '^BootstrapElpAst$' --output-on-failure
 
 调用 `loadPackage(entry, files, graph, order)` 时分别传入新建的 `makeSourceFiles()`、`makePackageGraph()`、`makeSourceNames()`。空串表示成功，此时可按 `order` 消费依赖。图节点保留直接导入、导入位置及对应的文件编号，内置模块编号为 0，二进制模块编号为 -1。失败时丢弃这三组输出。
 
-[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。`import syntax library.variant;` 指定语法扩展，`--deps` 不会将其列为源码包。`import syntax;` 仍按普通包处理。扫描器不执行宏和模板，也不负责完整语法检查。[ELP 清单](elp/Manifest.e)按规范路径缓存，合并同名 `ir/` 和 `ast/` 记录，输出如 `lib.elp/util.e` 的虚拟模块名。包级 `import/` 记录对所有成员可见，从归档所在目录开始解析。未知必需记录和不支持的核心版本在此阶段拒绝。对可解码的归档还会提取 IR 和残留语法中的逐文件导入，无法解码时仅使用清单。增改标准库后执行 `python3 tools/bootstrap_stdlib.py` 更新模块依赖和嵌入声明。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
+[扫描器](package/Imports.e) 只提取顶层源码导入，跳过字符串、行注释和花括号内的内容。`import syntax library.variant;` 指定语法扩展，`--deps` 不会将其列为源码包。`import syntax;` 仍按普通包处理。扫描器不执行宏和模板，也不负责完整语法检查。[ELP 清单](elp/Manifest.e)按规范路径缓存，合并同名 `ir/` 和 `ast/` 记录，输出如 `lib.elp/util.e` 的虚拟模块名。包级 `import/` 记录对所有成员可见，从归档所在目录开始解析。未知必需记录和不支持的核心版本在此阶段拒绝。对可解码的归档还会提取 IR 和残留语法中的逐文件导入，无法解码时仅使用清单。增改标准库后执行 `python3 tools/bootstrap_stdlib.py` 更新模块依赖、嵌入声明和标准模板目录。运行[对照测试](../bootstrap/CheckPackages.cmake)可检查自举工程和样例的模块集合、遍历顺序及诊断。
 
 ## B6 语义检查
 
@@ -301,11 +301,17 @@ func main() -> Int {
 
 [BootstrapComptime](../bootstrap/CheckComptime.cmake) 对照 Stage 0 和自举驱动运行反射样例与 `examples/comptime` 中的程序。
 
-### 泛型结构体
+### 泛型函数与泛型结构体
+
+自举检查器按 Stage 0 的规则区分运行时泛型和静态特化。只有一个前导、无约束的 `T: Type` 形参时，函数体按共享的运行时泛型检查：类型参数先按自身身份参与检查，遇到 `T == Int` 这类具体比较后再细化。未细化的 `T` 不能直接做数值运算。`f(Int)` 这类部分绑定得到 `Fn`。带 `@comptime`、约束或多个类型参数的泛型，以及泛型重载，仍按具体实参静态特化。约束写成 `T: Type(Numeric)`；`T: Number` 会按未知类型拒绝。
 
 支持显式命名特化，例如 `struct Box(T: Type) { let value: T; }` 和 `specialize IntBox = Box(Int);`。构造和字段读取共用特化声明的类型参数。即使类型实参相同，不同名称的特化也保留各自的类型身份。模板可来自当前文件或直接导入的包，支持 `lib.Box(Int)` 形式的限定名。按值形成的循环布局会报错，指针允许递归。
 
-匿名构造 `Box(1)` 会从实参推导出 `Box(Int)`。可使用具名实参和嵌套构造，重复出现的类型参数必须一致。目标类型不会改变普通构造的推导结果。匿名实例与通过 `specialize` 声明的同参数类型不可互换。匿名构造目前使用未限定的模板名，尚未覆盖包含编译期值参数的记录工厂。
+匿名构造 `Box(1)` 会从实参推导出 `Box(Int)`。可使用具名实参和嵌套构造，重复出现的类型参数必须一致。目标类型不会改变普通构造的推导结果。匿名实例与通过 `specialize` 声明的同参数类型不可互换。匿名构造目前使用未限定的模板名，尚未覆盖包含编译期值参数的记录工厂。标准库模板如 `std.Vector(Int)` 会在检查前展开，并加载模板体引入的 `std.records` 等模块。
+
+### 所有权检查
+
+导入 `ownership` 后，检查器按 AST 跟踪声明、借用、移动、删除和 `defer`，再调用 `library/ownership` 中的 Elite 规则。`ref` 只能传给 `*const T`，`mut ref` 可以传给 `*T`。普通调用方仍可把值隐式借给 `ref` / `mut ref` 参数。独占 `onScopeExit` 且没有 `onBindingCopied` 的受管值不能复制。`replace(slot, value)` 在导入所有权且没有同名用户函数时可用，目标必须是受管存储。`--check` 覆盖这些规则；受管对象的生命周期钩子尚未在 `--run` 路径上降低，因此托管示例的退出码可以对上，标准输出仍可能为空。
 
 ### ELP 导入
 
@@ -530,7 +536,7 @@ func main() -> Int {
 
 构造实参从左到右各求值一次。编译器按声明顺序把叶字段拆成独立的标量参数，赋值时先算完右侧，再按逆序从栈中取值写入。两个副本独立更新，控制流汇合时各字段分别生成 phi。临时值和参数可读，写字段要求基对象是已初始化的可变局部变量。
 
-该表示仅供程序内部调用，不定义 C ABI。当前要求记录类型名称在已加载项目内唯一，不支持泛型记录、指针字段或递归布局。为限制展开开销，单个值最多嵌套 64 层、包含 1024 个标量字段。
+该表示仅供程序内部调用，不定义 C ABI。当前要求记录类型名称在已加载项目内唯一。检查和 `--run` 已支持泛型记录、堆上的 `new` / `delete`、指针字段，以及记录数组的运行期下标。为限制展开开销，单个值最多嵌套 64 层、包含 1024 个标量字段。
 
 返回结构体时，`Pack` 将各字段按声明顺序合成一个值。调用方只执行一次 `DirectCall`，再用 `Extract` 按从零开始的下标取字段。Int64 字段的标记为 `L`，字符串字段的标记为 `S`，对应 LLVM 的 `ptr`。例如 `Tuple:IIB` 表示两个 Int 和一个 Bool，LLVM 类型是 `{ i32, i32, i1 }`。B6 检查源码类型，SSA 验证器检查字段类型、数量、下标及操作数可用性。
 
@@ -543,7 +549,7 @@ build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
 
 [源码转换器](translater/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。
 
-当前支持 Int、Int64、Bool、String、带初值的局部变量、整数四则运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、前缀和后缀自增自减、整数和 Bool 的 match 表达式、if、while、for、do-while、do-until、break、continue、空指针、默认实参、命名实参和直接调用。支持重载、运算符重载、跨文件调用和递归。所有加载的函数都必须属于该子集。暂不处理泛型特化和通用对象析构。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0 和 SSA 测试解释器的执行结果。可生成 LLVM IR 的程序还对照 LLVM JIT 和原生程序。
+当前支持 Int、Int64、Bool、Float、String、带初值的局部变量、整数和浮点运算、取余、取负、位运算、移位、布尔取反、比较、短路逻辑、赋值、前缀和后缀自增自减、整数和 Bool 的 match 表达式、if、while、for、do-while、do-until、break、continue、空指针、默认实参、命名实参和直接调用。支持重载、运算符重载、跨文件调用、递归、运行时泛型实例和堆记录。所有加载的函数都必须属于该子集。通用对象析构和生命周期钩子仍未降低。[对照测试](../bootstrap/CheckSourceSSA.cmake)比较 Stage 0 和 SSA 测试解释器的执行结果。可生成 LLVM IR 的程序还对照 LLVM JIT 和原生程序。
 
 #### 函数值、捕获与作用域退出
 
