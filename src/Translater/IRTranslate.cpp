@@ -20,6 +20,7 @@
 #include <charconv>
 #include <cmath>
 #include <algorithm>
+#include <string_view>
 
 namespace Elite {
 namespace Translater {
@@ -3100,7 +3101,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
             const auto& layout = builder.types.definition(builder.types.record(record));
             if (layout.isUnion) {
                 auto check = [&](auto& self, const I::Type& type) -> void {
-                    if (type.kind == I::TypeKind::Function || t.managed(type))
+                    if (type.kind == I::TypeKind::Function)
                         throw std::invalid_argument("Union requires trivial fields: " + record.name);
                     if (auto array = dynamic_cast<const I::ArrayType*>(&type)) self(self, array->element);
                     if (auto nested = dynamic_cast<const I::StructType*>(&type))
@@ -3646,6 +3647,18 @@ bool Translation::managed(const I::Type& type, std::optional<Event> event) const
     return false;
 }
 
+namespace {
+bool endsWith(std::string_view name, std::string_view suffix) {
+    return name.size() >= suffix.size() && name.substr(name.size() - suffix.size()) == suffix;
+}
+
+const I::FieldSymbol* fieldEnding(const I::StructDecl& layout, std::string_view suffix) {
+    for (auto field : layout.fields)
+        if (endsWith(field->name, suffix)) return field;
+    return nullptr;
+}
+}
+
 const I::Stmt& Translation::lifetime(const I::PlaceExpr& place, Event event) {
     auto origin = builder.source();
     if (auto array = dynamic_cast<const I::ArrayType*>(&place.type)) {
@@ -3666,24 +3679,78 @@ const I::Stmt& Translation::lifetime(const I::PlaceExpr& place, Event event) {
         return context.create<I::ForStmt>(origin, label, init, cond, step, body);
     }
     const auto& record = dynamic_cast<const I::StructType&>(place.type);
+    const auto& layout = context.definition(record.symbol);
     I::Statements actions;
+    auto appendHandlers = [&] {
+        for (auto& [priority, fn] : run.lifecycle.handlers(place.type, event)) {
+            const auto& load = builder.load(place);
+            // Compiler-generated guarded drops are not user reads of moved storage.
+            if (event == Event::Exit && !run.ownershipProvider.empty()) run.ownership.implicitDrops.insert(&load);
+            const auto& call = builder.call(*fn, {&load});
+            actions.push_back(&context.create<I::ExprStmt>(origin, call));
+        }
+    };
+    // Overlapping union fields are inactive unless a tagged owner selects one.
+    if (layout.isUnion) {
+        if (managed(place.type, event) && run.lifecycle.handlers(place.type, event).empty())
+            throw std::invalid_argument("Managed union requires a tagged owner: " + record.symbol.name);
+        appendHandlers();
+        if (actions.size() == 1) return *actions.front();
+        return context.create<I::BlockStmt>(origin, std::move(actions));
+    }
     // Reverse the field order on exit, never the declared handler priorities.
-    auto fields = context.definition(record.symbol).fields;
+    auto fields = layout.fields;
     if (event == Event::Exit) std::reverse(fields.begin(), fields.end());
+    const I::FieldSymbol* tag = fieldEnding(layout, "$present");
+    bool resultTag = false;
+    if (!tag) {
+        tag = fieldEnding(layout, "$ok");
+        resultTag = tag != nullptr;
+    }
+    const auto* payload = fieldEnding(layout, "$payload");
+    const bool tagged = tag && payload && dynamic_cast<const I::StructType*>(&payload->type) &&
+        context.definition(static_cast<const I::StructType&>(payload->type).symbol).isUnion;
     auto appendFields = [&] {
-        for (auto field : fields)
+        for (auto field : fields) {
+            if (tagged && field == payload) continue;
             if (managed(field->type, event))
                 actions.push_back(&lifetime(builder.field(place, field->name), event));
+        }
     };
-    if (event != Event::Exit) appendFields();
-    for (auto& [priority, fn] : run.lifecycle.handlers(place.type, event)) {
-        const auto& load = builder.load(place);
-        // Compiler-generated guarded drops are not user reads of moved storage.
-        if (event == Event::Exit && !run.ownershipProvider.empty()) run.ownership.implicitDrops.insert(&load);
-        const auto& call = builder.call(*fn, {&load});
-        actions.push_back(&context.create<I::ExprStmt>(origin, call));
+    auto appendPayload = [&] {
+        if (!tagged || !managed(payload->type, event)) return;
+        const auto& data = builder.field(place, payload->name);
+        const auto& storage = context.definition(static_cast<const I::StructType&>(payload->type).symbol);
+        auto payloadAction = [&](std::string_view suffix) -> const I::Stmt* {
+            auto field = fieldEnding(storage, suffix);
+            if (!field || !managed(field->type, event)) return nullptr;
+            return &lifetime(builder.field(data, field->name), event);
+        };
+        const auto& cond = builder.load(builder.field(place, tag->name));
+        if (resultTag) {
+            auto yes = payloadAction("$value");
+            auto no = payloadAction("$error");
+            if (yes && no) actions.push_back(&context.create<I::IfStmt>(origin, cond, *yes, no));
+            else if (yes) actions.push_back(&context.create<I::IfStmt>(origin, cond, *yes));
+            else if (no) {
+                const auto& missing = context.create<I::UnaryExpr>(
+                    origin, builder.types.primitive(I::TypeKind::Bool), I::UnaryOp::Not, cond);
+                actions.push_back(&context.create<I::IfStmt>(origin, missing, *no));
+            }
+            return;
+        }
+        if (auto yes = payloadAction("$some"))
+            actions.push_back(&context.create<I::IfStmt>(origin, cond, *yes));
+    };
+    if (event != Event::Exit) {
+        appendFields();
+        appendPayload();
     }
-    if (event == Event::Exit) appendFields();
+    appendHandlers();
+    if (event == Event::Exit) {
+        appendPayload();
+        appendFields();
+    }
     if (actions.size() == 1) return *actions.front();
     return context.create<I::BlockStmt>(origin, std::move(actions));
 }
@@ -4520,7 +4587,9 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
         const auto& temp = context.create<I::LocalSymbol>(origin, "$union", *target.record, true, localOwner);
         const auto& place = builder.local(temp);
         const auto& field = builder.field(place, arg.name());
-        const auto& value = checkedExpression(arg.value(), field.type);
+        // A tagged owner later copies or drops this field, so the stored value
+        // must already be an independent owner.
+        const auto& value = own(checkedExpression(arg.value(), field.type));
         const auto& decl = context.create<I::VariableDeclStmt>(origin, temp, nullptr);
         const auto& store = context.create<I::ExprStmt>(origin, builder.assign(field, value));
         const auto& body = context.create<I::BlockStmt>(origin, I::Statements{&decl, &store});

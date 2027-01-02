@@ -24,6 +24,25 @@ run("${root}/local/main.e" 42 "")
 run("${SOURCE}/examples/stdlib/snapshots.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/collections.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/values.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/inline_option.e" 42 "")
+file(WRITE "${root}/inline_ir.e" [=[
+specialize Maybe = std.Option(Int);
+specialize Answer = std.Result(Int, String);
+func main() -> Int {
+    let a = someMaybe(42);
+    let b = a;
+    let c = okAnswer(42);
+    let d = c;
+    return b.getOr(0) + d.valueOr(0) - 42;
+}
+]=])
+execute_process(COMMAND "${ELITE}" --emit-ir "${root}/inline_ir.e"
+    OUTPUT_VARIABLE inline_ir RESULT_VARIABLE inline_status COMMAND_ERROR_IS_FATAL ANY)
+if(NOT inline_status EQUAL 0 OR inline_ir MATCHES "AllocateExpr" OR
+   NOT inline_ir MATCHES "Maybe\\$Payload" OR NOT inline_ir MATCHES "Answer\\$Payload")
+    message(FATAL_ERROR "Option/Result did not stay inline:\n${inline_ir}")
+endif()
+run("${root}/inline_ir.e" 42 "")
 
 file(WRITE "${root}/names.e" "specialize Names = std.Set(String);")
 file(WRITE "${root}/client.e" [=[
