@@ -292,6 +292,8 @@ private:
     bool hasTypePredicate(const std::string&, const std::string&) const;
     TypeSystem::Requirement reflectedRequirement(const std::string&, const std::string&, const std::vector<AST::TypeExpr>&);
     bool satisfies(const IR::Type&, const TypeSystem::Requirement&);
+    Run* recordOwner(const IR::StructType&) const;
+    const IR::FunctionSymbol* exactMethod(const IR::StructType&, const std::string&) const;
     TypeSystem::Requirement requirement(AST::TypeExpr);
     TypeSystem::Requirements requirements(const std::vector<AST::TypeExpr>&);
     const IR::ValueExpr& operatorPolicy(const std::string&, const std::string&, IR::TypeKind);

@@ -554,11 +554,12 @@ int captureWindows(Command* command, int32_t* status) {
 #endif
 }
 
-extern "C" const char* elite_get_env(const char* name, int32_t* found) noexcept {
+extern "C" EliteString elite_get_env(EliteString input, int32_t* found) noexcept {
+    auto name = input.data();
     *found = 0;
-    if (!name || !*name) return "";
+    if (!name || !*name) return {};
     const char* value = std::getenv(name);
-    if (!value) return "";
+    if (!value) return {};
     *found = 1;
     return elite_string_slice(value, static_cast<int32_t>(std::strlen(value)));
 }

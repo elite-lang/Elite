@@ -2,6 +2,7 @@
 #include "Elite/CodeGen/CodeGen.h"
 #include "Parser/EliteGrammar.h"
 #include "stdlib_api.h"
+#include <memory>
 
 using namespace Elite;
 namespace fs = std::filesystem;
@@ -23,9 +24,10 @@ int32_t appendPath(void* data, const char* file) noexcept {
 }
 }
 
-const char* elite_compile_project(const char* path, const char* root, EliteRead read,
+EliteString elite_compile_project_impl(const char* path, const char* root, EliteRead read,
                                   EliteFiles files, EliteLocate locate,
-                                  void* graph, EliteVisit visit) noexcept {
+                                  void* graph, EliteVisit visit, decltype(&elite_string_slice) copy,
+                                  decltype(&elite_string_free) drop) noexcept {
     try {
         if (!path || !root || !read || !files || !locate || !graph || !visit)
             throw std::invalid_argument("Missing source loader");
@@ -47,7 +49,8 @@ const char* elite_compile_project(const char* path, const char* root, EliteRead 
             return paths;
         };
         loader.locate = [&](const fs::path& local, const fs::path& parent, const std::string& name) {
-            return std::string(locate(root, local.string().c_str(), parent.string().c_str(), name.c_str()));
+            std::unique_ptr<const char, decltype(drop)> path(locate(root, local.string().c_str(), parent.string().c_str(), name.c_str()), drop);
+            return std::string(path.get());
         };
         const fs::path entry(path);
         IR::IRContext context;
@@ -56,11 +59,11 @@ const char* elite_compile_project(const char* path, const char* root, EliteRead 
         auto [main, dependencies] = CodeGen::selectProgram(entry, modules, true, true, loader.root);
         auto ir = CodeGen::emitIR(*main, dependencies);
         if (ir.size() > INT32_MAX) throw std::length_error("LLVM IR exceeds Elite String limit");
-        return elite_string_slice(ir.data(), static_cast<int32_t>(ir.size()));
+        return copy(ir.data(), static_cast<int32_t>(ir.size()));
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s: %s\n", path ? path : "", error.what());
     } catch (...) {
         std::fputs("Source compilation failed\n", stderr);
     }
-    return "";
+    return {};
 }

@@ -23,7 +23,28 @@ run("${root}/local/main.e" 42 "")
 
 run("${SOURCE}/examples/stdlib/snapshots.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/collections.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/vector_value.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/vector_lifetime.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/values.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/inline_option.e" 42 "")
+file(WRITE "${root}/inline_ir.e" [=[
+specialize Maybe = std.Option(Int);
+specialize Answer = std.Result(Int, String);
+func main() -> Int {
+    let a = someMaybe(42);
+    let b = a;
+    let c = okAnswer(42);
+    let d = c;
+    return b.getOr(0) + d.valueOr(0) - 42;
+}
+]=])
+execute_process(COMMAND "${ELITE}" --emit-ir "${root}/inline_ir.e"
+    OUTPUT_VARIABLE inline_ir RESULT_VARIABLE inline_status COMMAND_ERROR_IS_FATAL ANY)
+if(NOT inline_status EQUAL 0 OR inline_ir MATCHES "AllocateExpr" OR
+   NOT inline_ir MATCHES "Maybe\\$Payload" OR NOT inline_ir MATCHES "Answer\\$Payload")
+    message(FATAL_ERROR "Option/Result did not stay inline:\n${inline_ir}")
+endif()
+run("${root}/inline_ir.e" 42 "")
 
 file(WRITE "${root}/names.e" "specialize Names = std.Set(String);")
 file(WRITE "${root}/client.e" [=[
@@ -49,10 +70,21 @@ function(reject program reason)
 endfunction()
 reject("specialize M = std.Map(String);" "wrong type argument count")
 reject("specialize M = std.NoSuchTemplate(Int);" "not a standard template")
-reject("specialize M = std.Vector(Void);" "Void field")
+reject("specialize M = std.Vector(Void);" "Invalid heap array type")
 reject("specialize V = std.Vector(Int); func bad() -> Void { let v = makeV(); v.push(true); }" "type mismatch")
 
 run("${SOURCE}/test/fixtures/stdlib/text.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/string_lifetime.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/borrow_text.e" 42 "")
+reject("func bad(s: Slice(UInt8)) -> Void { s[0] = UInt8(1); }" "Invalid assignment")
+reject("func bad() -> Void { let bytes = view(\"text\"); bytes[0] = UInt8(1); }" "Invalid assignment")
+reject([=[func bad() -> Int { let s = "short"; let v = view(s); s = ""; return len(v); }]=] "conflicting borrow")
+reject([=[func bad() -> Int { let s = "longer than 14 bytes"; let v = view(s); let sub = v[1:]; s = ""; return len(sub); }]=] "conflicting borrow")
+reject([=[
+func change(s: *String) -> Int { *s = ""; return 0; }
+func bad() -> Int { let s = "some text"; let v = view(s)[change(&s):]; return len(v); }
+]=] "conflicting borrow")
+reject([=[func bad() -> Slice(UInt8) { let s = "local"; return view(s); }]=] "Slice")
 run("${SOURCE}/test/fixtures/stdlib/convert.e" 42 "")
 file(MAKE_DIRECTORY "${root}/pkg" "${root}/pkg2")
 run("${SOURCE}/test/fixtures/stdlib/fs.e" 42 "")
@@ -391,7 +423,7 @@ func main() -> Int {
     set.add(41);
     let hash = std.HashSet(String)();
     hash.add("ok");
-    return total(set.entries, hash.entries);
+    return total(set.entries.handle.items, hash.entries);
 }
 ]=])
 run("${bound}/app/storage.e" 42 "")
@@ -414,21 +446,162 @@ set(workers "import library.thread; import std.thread;
 func square(x: Int) -> Int { return x * x; }")
 file(WRITE "${root}/workers.e" "${workers}
 func compute(early: Bool) -> Int {
-    let w = spawn square(6) else { return 0; };
+    let w = thread square(6) else { return 0; };
     if (early) { return 6; }
     return join w;
 }
 func main() -> Int { return compute(true) + compute(false); }")
 run("${root}/workers.e" 42 "")
-set(spawn "let w = spawn square(6) else { return 0; };")
-reject("${workers} func main() -> Int { ${spawn} let a = join w; return join w; }"
+set(start "let w = thread square(6) else { return 0; };")
+reject("${workers} func main() -> Int { ${start} let a = join w; return join w; }"
     "No active worker")
 reject("${workers} func main() -> Int {
     parallel { let a = square(1); let b = square(a); } return b;
 }" "Unbound variable: a")
 reject("${workers} func main() -> Int {
-    let w = spawn square(6) else {}; return join w;
-}" "spawn else must return")
+    let w = thread square(6) else {}; return join w;
+}" "thread else must return")
 reject("${workers} func indirect(x: Int) -> Int { return square(x); }
 func main() -> Int { parallel { let a = indirect(1); } return a; }"
     "Worker must return arithmetic")
+
+run("${SOURCE}/examples/stdlib/sync.e" 42 "")
+file(WRITE "${root}/sync-unlock.e" [=[
+import library.thread;
+import std.thread;
+import std.sync;
+
+func hold(counter: Mutex) -> Int {
+    let g = lock(counter);
+    set(g, 7);
+    return 1;
+}
+
+func main() -> Int {
+    let counter = mutex(0);
+    let worker = thread hold(counter) else { return 1; };
+    let ignored = join worker;
+    let i = 0;
+    while (i < 2) {
+        let g = lock(counter);
+        set(g, i + 8);
+        i += 1;
+        if (i == 1) { continue; }
+        break;
+    }
+    let g = lock(counter);
+    if (get(g) != 9) { return 2; }
+    return 42;
+}
+]=])
+run("${root}/sync-unlock.e" 42 "")
+file(WRITE "${root}/sync-trylock.e" [=[
+import library.thread;
+import std.thread;
+import std.sync;
+import std.atomic;
+
+func hold(counter: Mutex, flag: AtomicInt) -> Int {
+    let g = lock(counter);
+    store(flag, 1);
+    while (load(flag) != 2) { sleep(1); }
+    return get(g);
+}
+
+func main() -> Int {
+    let counter = mutex(1);
+    let flag = atomic(0);
+    let worker = thread hold(counter, flag) else { return 1; };
+    while (load(flag) == 0) { sleep(1); }
+    let busy = tryLock(counter);
+    if (busy.ok) { return 3; }
+    store(flag, 2);
+    let ignored = join worker;
+    let free = tryLock(counter);
+    if (!free.ok) { return 5; }
+    set(free, 42);
+    return get(free);
+}
+]=])
+run("${root}/sync-trylock.e" 42 "")
+file(WRITE "${root}/sync-cond.e" [=[
+import library.thread;
+import std.thread;
+import std.sync;
+
+func waiter(counter: Mutex, ready: Cond) -> Int {
+    let g = lock(counter);
+    while (get(g) == 0) { wait(ready, g); }
+    return get(g);
+}
+
+func main() -> Int {
+    let counter = mutex(0);
+    let ready = cond();
+    let worker = thread waiter(counter, ready) else { return 1; };
+    if (true) {
+        let g = lock(counter);
+        set(g, 42);
+        notify(ready);
+    }
+    return join worker;
+}
+]=])
+run("${root}/sync-cond.e" 42 "")
+file(WRITE "${root}/sync-atomic-store.e" [=[
+import library.thread;
+import std.thread;
+import std.atomic;
+
+func publish(flag: AtomicInt) -> Int {
+    store(flag, 42);
+    return 0;
+}
+
+func main() -> Int {
+    let flag = atomic(0);
+    let worker = thread publish(flag) else { return 1; };
+    let ignored = join worker;
+    return load(flag);
+}
+]=])
+run("${root}/sync-atomic-store.e" 42 "")
+reject("import library.thread; import std.thread; import std.vector;
+func leak(items: IntVector) -> Int { return size(items); }
+func main() -> Int {
+    let items = vector();
+    let worker = thread leak(items) else { return 1; };
+    return join worker;
+}" "Expected a worker with shared handles")
+reject("import library.thread; import std.thread;
+func square(x: Int) -> Int { return x * x; }
+func main() -> Int {
+    let worker = thread square(6) else { return 1; };
+    let value = join worker;
+    return join worker;
+}" "No active worker")
+function(abortProgram program reason)
+    file(WRITE "${root}/abort.e" "${program}")
+    execute_process(COMMAND "${ELITE}" --run "${root}/abort.e"
+        RESULT_VARIABLE status ERROR_VARIABLE errors)
+    if(status STREQUAL "0" OR NOT errors MATCHES "${reason}")
+        message(FATAL_ERROR "Expected abort ${reason}, got ${status} ${errors}")
+    endif()
+endfunction()
+abortProgram("import std.sync;
+func main() -> Int {
+    let counter = mutex(0);
+    let g = lock(counter);
+    let h = lock(counter);
+    return get(h);
+}" "mutex already held by this thread")
+abortProgram("import library.thread;
+import std.thread;
+import std.sync;
+func square(x: Int) -> Int { return x * x; }
+func main() -> Int {
+    let counter = mutex(0);
+    let g = lock(counter);
+    let worker = thread square(1) else { return 1; };
+    return join worker;
+}" "join while holding a lock")

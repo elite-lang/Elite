@@ -6,7 +6,7 @@ import std.strings;
 
 // Only metadata survives loading. A mixed IR/AST module has one virtual name.
 struct ElpManifest { let path: String; let members: SourceNames; let imports: SourceNames; }
-specialize ElpArchives = std.Vector(ElpManifest);
+specialize ElpArchives = std.SharedVector(ElpManifest);
 
 func manifestFor(path: String) -> ElpManifest {
     return ElpManifest(path, makeSourceNames(), makeSourceNames());

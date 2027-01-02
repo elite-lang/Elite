@@ -1,4 +1,4 @@
 {
-    global: elite_compile_project;
+    global: elite_compile_project_impl;
     local: *;
 };

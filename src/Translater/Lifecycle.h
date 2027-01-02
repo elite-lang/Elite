@@ -28,6 +28,11 @@ public:
 
     bool declared(const std::string& name) const { return annotations.contains(name); }
 
+    bool copying(const std::string& name) const {
+        auto& rule = annotations.at(name);
+        return rule.event == Event::Copied && rule.exclusive;
+    }
+
     void bind(const std::string& name, const IR::StructType& type, const IR::FunctionSymbol& fn) {
         const auto& rule = annotations.at(name);
         auto& group = bindings[&type][rule.event];

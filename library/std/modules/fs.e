@@ -1,14 +1,14 @@
 // The platform adapter uses std::filesystem. All paths use generic separators.
-@private func elite_fs_path(op: Int, a: String, b: String, code: *Int) -> String;
+@native @private func elite_fs_path(op: Int, a: String, b: String, code: *Int) -> String;
 @private func elite_fs_kind(path: String, follow: Int, code: *Int) -> Int;
 @private func elite_fs_size(path: String, code: *Int) -> Int64;
 @private func elite_fs_change(op: Int, a: String, b: String) -> Int;
 @private func elite_fs_list(path: String, count: *Int, code: *Int) -> *Void;
 @private func elite_fs_walk(path: String, count: *Int, code: *Int) -> *Void;
-@private func elite_fs_entry(handle: *Void, index: Int) -> String;
+@native @private func elite_fs_entry(handle: *Void, index: Int) -> String;
 @private func elite_fs_release(handle: *Void) -> Void;
-@private func elite_fs_temp_dir(code: *Int) -> String;
-@private func elite_fs_temp_create(prefix: String, code: *Int) -> String;
+@native @private func elite_fs_temp_dir(code: *Int) -> String;
+@native @private func elite_fs_temp_create(prefix: String, code: *Int) -> String;
 @private func elite_fs_mtime(path: String, code: *Int) -> Int64;
 
 struct PathResult { let ok: Bool; let code: Int; let path: String; }

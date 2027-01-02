@@ -1,6 +1,7 @@
 #include "Diagnostic.h"
 #include "Parser/InputError.h"
 #include "SourcePackages.h"
+#include "Specialize.h"
 #include "SyntaxEditor.h"
 #include "StandardLibrary.h"
 #include "IR/Type.h"
@@ -290,7 +291,8 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     IRTranslate::UnitIO io;
     io.expand = [&](const std::string& unit, AST::NodeRef tree, const IRTranslate::UnitIO::Providers& functions,
                     const IRTranslate::UnitIO::Providers& typeOwners, const TemplateEvaluation& evaluation) -> AST::NodeRef {
-        if (unit.starts_with("@std.") || unit.starts_with(Sdf::instancePrefix) || owners.contains(unit)) return tree;
+        if (unit.starts_with(Sdf::instancePrefix) || owners.contains(unit)) return tree;
+        if (unit.starts_with("@std.")) return Sdf::specializeStandard(parser, tree, {}, types);
         auto program = AST::Program(tree);
         Sdf::TemplateImports imports;
         imports.evaluation = &evaluation;
@@ -365,6 +367,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     // The private rules are evaluated by the compiler only. Do not export
     // policy helpers or link their code into user programs.
     modules.erase("$constraints");
+    specializeKnownGenerics(context, modules);
     return modules;
 }
 }

@@ -7,7 +7,7 @@ template PriorityQueue(T: Type) {
     func clone(q: Self) -> Self { return Self(clone(q.items)); }
 
     @private func __less(q: Self, i: Int, j: Int) -> Bool {
-        return q.items.state.slots[i].box.value < q.items.state.slots[j].box.value;
+        return q.items.state.slots[i] < q.items.state.slots[j];
     }
 
     @private func __swap(q: Self, i: Int, j: Int) -> Void {
@@ -36,7 +36,7 @@ template PriorityQueue(T: Type) {
         let n = size(q);
         if (n == 0) { return false; }
         if (n == 1) { return pop(q.items); }
-        set(q.items, 0, q.items.state.slots[n - 1].box.value);
+        set(q.items, 0, q.items.state.slots[n - 1]);
         pop(q.items);
         let i = 0;
         let count = size(q);

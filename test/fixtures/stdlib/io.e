@@ -37,5 +37,15 @@ func main() -> Int {
     let binary = openRead("binary");
     let invalid = binary.readChunk(2);
     if (invalid.ok || invalid.eof) { return 19; }
+    let buf = new UInt8[4];
+    let raw = openRead("binary");
+    if (raw.readInto(buf) != 2 || Int(buf[0]) != 0 || Int(buf[1]) != 255) { return 20; }
+    if (raw.readInto(buf) != 0 || !raw.close() || raw.readInto(buf) != -1) { return 21; }
+    let again = openRead("text");
+    if (again.readInto(buf) != 4 || Int(buf[3]) != 13) { return 22; }
+    if (again.readInto(buf) != 3 || Int(buf[0]) != 10 || Int(buf[2]) != 50) { return 23; }
+    let writer = openWrite("out");
+    if (writer.readInto(buf) != -1) { return 24; }
+    delete[] buf;
     return 42;
 }

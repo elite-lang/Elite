@@ -1,5 +1,6 @@
 #include "stdlib_api.h"
 #include <llvm-c/Target.h>
+#include <llvm-c/Error.h>
 #include <vector>
 
 // The native target helpers are inline in llvm-c/Target.h.
@@ -17,6 +18,14 @@ extern "C" int32_t elite_call_main(uint64_t address, int32_t first) {
     args.push_back(nullptr);
     elite_set_args(count, args.data());
     auto result = reinterpret_cast<int32_t (*)()>(address)();
+    elite_bootstrap_reset_strings();
     elite_set_args(0, nullptr);
     return result;
+}
+
+// LLVM must receive the original allocation back, not an Elite String copy.
+extern "C" void elite_report_jit_error(LLVMErrorRef error) {
+    auto* message = LLVMGetErrorMessage(error);
+    elite_write_error(message, 1);
+    LLVMDisposeErrorMessage(message);
 }

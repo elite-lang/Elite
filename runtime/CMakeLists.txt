@@ -9,8 +9,10 @@ add_library(runtime STATIC
     src/native.cpp
     src/numeric.cpp
     src/process.cpp
+    src/project.cpp
     src/runtime.cpp
     src/strings.cpp
+    src/sync.cpp
     src/thread.cpp
     src/time.cpp)
 target_link_libraries(runtime PUBLIC Threads::Threads)

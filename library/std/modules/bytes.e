@@ -105,8 +105,8 @@ func clone(b: Bytes) -> Bytes { return copy(b); }
 func fromString(text: String) -> Bytes {
     let v = view(text);
     let out = bytes();
-    if (!out.reserve(v.length)) { return out; }
-    for (let i = 0; i < v.length; i++) {
+    if (!out.reserve(len(v))) { return out; }
+    for (let i = 0; i < len(v); i++) {
         if (!out.append(byteAt(v, i))) { return bytes(); }
     }
     return out;
@@ -114,7 +114,7 @@ func fromString(text: String) -> Bytes {
 
 // Succeeds only when the buffer contains no NUL.
 func toString(b: Bytes) -> TextBytes {
-    let builder = stringBuilder();
+    let builder = std.Vector(UInt8)();
     for (let i = 0; i < size(b); i++) {
         let byte = get(b, i);
         if (byte == 0 || !builder.appendByte(byte)) { return TextBytes(false, ""); }
@@ -128,7 +128,7 @@ func toString(b: Bytes) -> TextBytes {
 }
 
 func toHex(b: Bytes) -> String {
-    let builder = stringBuilder();
+    let builder = std.Vector(UInt8)();
     for (let i = 0; i < size(b); i++) {
         let byte = get(b, i);
         if (!builder.appendByte(hexChar(byte / 16)) || !builder.appendByte(hexChar(byte % 16))) { return ""; }
@@ -139,10 +139,10 @@ func toHex(b: Bytes) -> String {
 // Decode an even-length hex string. error 2 is invalid input, 3 is overflow.
 func parseHexBytes(text: String) -> HexBytes {
     let v = view(text);
-    if (v.length % 2 != 0) { return HexBytes(false, bytes(), 2, v.length); }
+    if (len(v) % 2 != 0) { return HexBytes(false, bytes(), 2, len(v)); }
     let out = bytes();
     let i = 0;
-    while (i < v.length) {
+    while (i < len(v)) {
         let hi = hexDigit(byteAt(v, i));
         if (hi < 0) { return HexBytes(false, bytes(), 2, i); }
         let lo = hexDigit(byteAt(v, i + 1));
@@ -150,5 +150,5 @@ func parseHexBytes(text: String) -> HexBytes {
         if (!out.append(hi * 16 + lo)) { return HexBytes(false, bytes(), 3, i); }
         i += 2;
     }
-    return HexBytes(true, out, 0, v.length);
+    return HexBytes(true, out, 0, len(v));
 }

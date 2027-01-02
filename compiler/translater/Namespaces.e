@@ -8,7 +8,7 @@ import std.strings;
 // Qualified source names are mapped to file-local symbols. Only the names
 // exported by a directly imported file enter an importing scope.
 struct SpaceName { let file: Int; let path: String; let target: String; let internal: Bool; }
-specialize SpaceNames = std.Vector(SpaceName);
+specialize SpaceNames = std.SharedVector(SpaceName);
 struct Space {
     let a: Analysis;
     let unit: Int;

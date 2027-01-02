@@ -17,7 +17,7 @@ import std.strings;
     return s.size() > 0;
 }
 
-@private func directiveWords(line: StringView) -> SdfWords {
+@private func directiveWords(line: Slice(UInt8)) -> SdfWords {
     let words = makeSdfWords();
     let i = 0;
     while (i < line.size()) {
@@ -26,7 +26,7 @@ import std.strings;
         // The constant in a node binding is the rest of the line.
         if (words.size() == 5 && words.getOr(1, "") == "node") { i = line.size(); }
         else { while (i < line.size() && line.byteAt(i) > 32) { i++; } }
-        words.push(line.subview(start, i).toString());
+        words.push(line[start:i].toString());
     }
     return words;
 }
@@ -101,7 +101,7 @@ func extensionBindings(b: Bindings, scope: SdfScope, root: SdfModule, table: Sdf
         while (start < text.size()) {
             let end = text.find("\n", start);
             if (end < 0) { end = text.size(); }
-            let line = text.subview(start, end).trim();
+            let line = view(text[start:end].trim());
             if (line.startsWith("bind")) {
                 let error = bindDirective(b.actions, owners, name, directiveWords(line));
                 if (error != "") { return origin(m, start) + ": " + error; }

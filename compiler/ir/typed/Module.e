@@ -1,6 +1,6 @@
 // Type and value IDs are one-based within a module. Declaration and source
 // IDs refer to the shared B6 arena. Field indices are logical, not ABI offsets.
-specialize IRIds = std.Vector(Int);
+specialize IRIds = std.SharedVector(Int);
 specialize TypeIndex = std.Map(Int, Int);
 specialize TypeKeys = std.Map(String, Int);
 
@@ -9,7 +9,7 @@ struct IRField {
     let name: String;
     let ty: Int;
 }
-specialize IRFields = std.Vector(IRField);
+specialize IRFields = std.SharedVector(IRField);
 
 struct TypeInfo {
     let kind: String;
@@ -19,7 +19,7 @@ struct TypeInfo {
     let extent: Int;
     let fields: IRFields;
 }
-specialize Types = std.Vector(TypeInfo);
+specialize Types = std.SharedVector(TypeInfo);
 // A place is a storage path, never a loaded value. base is a Place ID.
 // input is a Value ID for an index, pointer or materialized temporary.
 // A shared path is evaluated once per update, including dynamic indices.
@@ -33,7 +33,7 @@ struct Place {
     let input: Int;
     let field: Int;
 }
-specialize Places = std.Vector(Place);
+specialize Places = std.SharedVector(Place);
 
 
 struct Value {
@@ -45,7 +45,7 @@ struct Value {
     let literal: Int64;
     let operands: IRIds;
 }
-specialize Values = std.Vector(Value);
+specialize Values = std.SharedVector(Value);
 
 struct Function {
     let decl: Int;
@@ -54,9 +54,9 @@ struct Function {
     let params: IRFields;
     let body: IRIds;
 }
-specialize Functions = std.Vector(Function);
+specialize Functions = std.SharedVector(Function);
 
-specialize IRStrings = std.Vector(String);
+specialize IRStrings = std.SharedVector(String);
 struct TypedModule {
     let types: Types;
     let keys: TypeKeys;

@@ -118,7 +118,7 @@ func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFi
     }
     // Mask import statements byte for byte. Diagnostics and expansion spans
     // still refer to the unmodified source in SourceFiles.
-    let masked = stringBuilder();
+    let masked = std.Vector(UInt8)();
     let text = view(file.text);
     let cursor = 0;
     let ranges = makeSyntaxScopes();
@@ -135,7 +135,7 @@ func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFi
             imports = imports + " " + ext.name;
         }
         ranges.push(SyntaxRange(site.name, site.next, site.end));
-        masked.append(text.subview(cursor, site.start));
+        masked.append(text[cursor:site.start]);
         for (let j = site.start; j < site.next; j++) {
             let c = text.byteAt(j);
             if (c == 10 || c == 13) { masked.appendByte(c); }
@@ -145,7 +145,7 @@ func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFi
     }
     let input = file;
     if (sites.size() > 0) {
-        masked.append(text.subview(cursor, text.size()));
+        masked.append(text[cursor:text.size()]);
         input = indexSource(file.path, masked.toString());
     }
     let root = readSdf(indexSource(file.path, "syntax PackageSyntax\nuse " + imports + "\n"));
@@ -210,17 +210,17 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             // Leave the following declarations at their original byte offsets.
             let body = view(file.text);
             let limit = definition.file.byteLength;
-            if (body.subview(limit, body.size()).trim().size() == 0) {
+            if (body[limit:body.size()].trim() == "") {
                 file = indexSource(file.path, "");
             } else {
                 paths.add(file.path);
-                let masked = stringBuilder();
+                let masked = std.Vector(UInt8)();
                 for (let j = 0; j < limit; j++) {
                     let c = body.byteAt(j);
                     if (c == 10 || c == 13) { masked.appendByte(c); }
                     else { masked.appendByte(32); }
                 }
-                masked.append(body.subview(limit, body.size()));
+                masked.append(body[limit:body.size()]);
                 file = indexSource(file.path, masked.toString());
             }
         }

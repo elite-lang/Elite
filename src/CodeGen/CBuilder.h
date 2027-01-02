@@ -88,7 +88,12 @@ public:
     llvm::IntegerType* getInt8Ty() { return getIntNTy(8); }
     llvm::IntegerType* getInt32Ty() { return getIntNTy(32); }
     llvm::IntegerType* getInt64Ty() { return getIntNTy(64); }
-    V* integer(T* type, uint64_t n) { return llvm::unwrap(LLVMConstInt(llvm::wrap(type), n, false)); }
+    V* integer(T* type, uint64_t n) {
+        // LLVMConstInt leaves unused high bits intact in Release builds.
+        const unsigned bits = type->getIntegerBitWidth();
+        if (bits < 64) n &= (uint64_t{1} << bits) - 1;
+        return llvm::unwrap(LLVMConstInt(llvm::wrap(type), n, false));
+    }
     V* floating(T* type, double n) { return llvm::unwrap(LLVMConstReal(llvm::wrap(type), n)); }
     V* nullValue(T* type) { return llvm::unwrap(LLVMConstNull(llvm::wrap(type))); }
     V* undef(T* type) { return llvm::unwrap(LLVMGetUndef(llvm::wrap(type))); }
@@ -154,6 +159,7 @@ public:
 #undef UNARY
 #define CONVERT(op) V* Create##op(V* x, T* t) { \
     return llvm::unwrap(LLVMBuild##op(builder, llvm::wrap(x), llvm::wrap(t), "")); }
+    CONVERT(PtrToInt) CONVERT(IntToPtr)
     CONVERT(ZExt) CONVERT(Trunc) CONVERT(FPExt) CONVERT(FPCast)
     CONVERT(SIToFP) CONVERT(UIToFP) CONVERT(FPToSI) CONVERT(FPToUI)
 #undef CONVERT
@@ -172,6 +178,14 @@ public:
         auto store = LLVMBuildStore(builder, llvm::wrap(v), llvm::wrap(p));
         if (alignment) LLVMSetAlignment(store, alignment);
         return llvm::unwrap(store);
+    }
+    void zeroBytes(V* dest, V* size) {
+        LLVMBuildMemSet(builder, llvm::wrap(dest), llvm::wrap(integer(getInt8Ty(), 0)), llvm::wrap(size), 1);
+    }
+    V* constantStruct(llvm::ArrayRef<V*> fields) {
+        llvm::SmallVector<LLVMValueRef, 4> values;
+        for (auto* field : fields) values.push_back(llvm::wrap(field));
+        return llvm::unwrap(LLVMConstStructInContext(ctx, values.data(), values.size(), false));
     }
     void CreateMemCpy(V* dest, V* src, V* size) {
         LLVMBuildMemCpy(builder, llvm::wrap(dest), 1, llvm::wrap(src), 1, llvm::wrap(size));
@@ -211,7 +225,7 @@ public:
         auto module = LLVMGetGlobalParent(LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder)));
         auto global = llvm::wrap(constantGlobal(*llvm::unwrap(module), "", LLVMPrivateLinkage, llvm::unwrap(value)));
         LLVMSetUnnamedAddress(global, LLVMGlobalUnnamedAddr);
-        LLVMSetAlignment(global, 1);
+        LLVMSetAlignment(global, 4);
         return llvm::unwrap(global);
     }
 };

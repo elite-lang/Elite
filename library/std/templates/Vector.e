@@ -1,22 +1,17 @@
 template Vector(T: Type) {
-    // An occupied slot owns one box. Shifting or growing moves only its pointer.
-    // Deleting the box runs the element's normal Elite lifecycle hooks.
-    import std.records;
-    specialize __Box = ElementBox(T);
-    specialize __Slot = ElementSlot(__Box);
-    struct __State { let refs: Int; let used: Int; let slots: [__Slot;]; }
+    // Only slots[0:used] own values. Relocation transfers the ownership
+    // of an occupied slot without copying or dropping its contents.
+    struct __State { let used: Int; let slots: [T;]; }
     struct Self { let state: const *__State; }
 
-    func makeSelf() -> Self { return Self(new __State(1, 0, new __Slot[4])); }
+    func makeSelf() -> Self { return Self(new __State(0, new T[4])); }
 
-    lifecycle @__retain = onBindingCopied(exclusive, 0);
+    lifecycle @__copy = onBindingCopied(exclusive, 0);
     lifecycle @__release = onScopeExit(exclusive, 0);
 
-    @__retain func __share(v: Self) -> Void { v.state.refs += 1; }
+    @__copy func __duplicate(v: Self) -> Self { return clone(v); }
     @__release func __drop(v: Self) -> Void {
         let p = v.state;
-        p.refs -= 1;
-        if (p.refs != 0) { return; }
         clear(v);
         let oldSlots = p.slots;
         delete[] oldSlots;
@@ -30,8 +25,7 @@ template Vector(T: Type) {
         let p = v.state;
         while (p.used > 0) {
             p.used -= 1;
-            let oldBox = p.slots[p.used].box;
-            delete oldBox;
+            shared__storage_drop(p.slots[p.used]);
         }
     }
 
@@ -39,8 +33,8 @@ template Vector(T: Type) {
         if (n < 0) { return false; }
         if (n <= capacity(v)) { return true; }
         let p = v.state;
-        let next = new __Slot[n];
-        for (let i = 0; i < p.used; i++) { next[i] = p.slots[i]; }
+        let next = new T[n];
+        for (let i = 0; i < p.used; i++) { shared__storage_move(next[i], p.slots[i]); }
         let oldSlots = p.slots;
         delete[] oldSlots;
         p.slots = next;
@@ -56,10 +50,10 @@ template Vector(T: Type) {
         }
         let i = p.used;
         while (i > index) {
-            p.slots[i] = p.slots[i - 1];
+            shared__storage_move(p.slots[i], p.slots[i - 1]);
             i--;
         }
-        p.slots[index] = __Slot(new __Box(value));
+        shared__storage_init(p.slots[index], value);
         p.used += 1;
         return true;
     }
@@ -68,26 +62,23 @@ template Vector(T: Type) {
 
     func getOr(v: Self, index: Int, fallback: T) -> T {
         if (index < 0 || index >= size(v)) { return fallback; }
-        return v.state.slots[index].box.value;
+        return v.state.slots[index];
     }
     func frontOr(v: Self, fallback: T) -> T { return getOr(v, 0, fallback); }
     func backOr(v: Self, fallback: T) -> T { return getOr(v, size(v) - 1, fallback); }
 
     func set(v: Self, index: Int, value: T) -> Bool {
         if (index < 0 || index >= size(v)) { return false; }
-        let old = v.state.slots[index].box;
-        v.state.slots[index] = __Slot(new __Box(value));
-        delete old;
+        shared__storage_replace(v.state.slots[index], value);
         return true;
     }
 
     func removeAt(v: Self, index: Int) -> Bool {
         let p = v.state;
         if (index < 0 || index >= p.used) { return false; }
-        let old = p.slots[index].box;
+        shared__storage_drop(p.slots[index]);
         p.used -= 1;
-        for (let i = index; i < p.used; i++) { p.slots[i] = p.slots[i + 1]; }
-        delete old;
+        for (let i = index; i < p.used; i++) { shared__storage_move(p.slots[i], p.slots[i + 1]); }
         return true;
     }
 
@@ -96,7 +87,7 @@ template Vector(T: Type) {
     func clone(v: Self) -> Self {
         let copy = makeSelf();
         reserve(copy, size(v));
-        for (let i = 0; i < size(v); i++) { push(copy, v.state.slots[i].box.value); }
+        for (let i = 0; i < size(v); i++) { push(copy, v.state.slots[i]); }
         return copy;
     }
 
@@ -105,7 +96,7 @@ template Vector(T: Type) {
         let copy = makeSelf();
         reserve(copy, size(snapshot));
         for (let i = 0; i < size(snapshot); i++) {
-            push(copy, copyValue(snapshot.state.slots[i].box.value));
+            push(copy, copyValue(snapshot.state.slots[i]));
         }
         return copy;
     }
@@ -113,9 +104,7 @@ template Vector(T: Type) {
     // Algorithms operate on occupied slots. Predicates must not mutate the vector.
     @private func __swap(v: Self, i: Int, j: Int) -> Void {
         let p = v.state;
-        let tmp = p.slots[i];
-        p.slots[i] = p.slots[j];
-        p.slots[j] = tmp;
+        shared__storage_swap(p.slots[i], p.slots[j]);
     }
 
     func reverse(v: Self) -> Void {
@@ -124,7 +113,7 @@ template Vector(T: Type) {
 
     func findIf(v: Self, predicate: Fn(T, Bool)) -> Int {
         for (let i = 0; i < size(v); i++) {
-            if (predicate(v.state.slots[i].box.value)) { return i; }
+            if (predicate(v.state.slots[i])) { return i; }
         }
         return -1;
     }
@@ -132,7 +121,7 @@ template Vector(T: Type) {
     func countIf(v: Self, predicate: Fn(T, Bool)) -> Int {
         let n = 0;
         for (let i = 0; i < size(v); i++) {
-            if (predicate(v.state.slots[i].box.value)) { n++; }
+            if (predicate(v.state.slots[i])) { n++; }
         }
         return n;
     }
@@ -145,7 +134,7 @@ template Vector(T: Type) {
 
     func all(v: Self, predicate: Fn(T, Bool)) -> Bool {
         for (let i = 0; i < size(v); i++) {
-            if (!predicate(v.state.slots[i].box.value)) { return false; }
+            if (!predicate(v.state.slots[i])) { return false; }
         }
         return true;
     }
@@ -154,7 +143,7 @@ template Vector(T: Type) {
         let kept = makeSelf();
         reserve(kept, size(v));
         for (let i = 0; i < size(v); i++) {
-            if (predicate(v.state.slots[i].box.value)) { push(kept, v.state.slots[i].box.value); }
+            if (predicate(v.state.slots[i])) { push(kept, v.state.slots[i]); }
         }
         return kept;
     }
@@ -164,11 +153,11 @@ template Vector(T: Type) {
         reserve(kept, size(v));
         let removed = 0;
         for (let i = 0; i < size(v); i++) {
-            if (predicate(v.state.slots[i].box.value)) { removed++; }
-            else { push(kept, v.state.slots[i].box.value); }
+            if (predicate(v.state.slots[i])) { removed++; }
+            else { push(kept, v.state.slots[i]); }
         }
         clear(v);
-        for (let i = 0; i < size(kept); i++) { push(v, kept.state.slots[i].box.value); }
+        for (let i = 0; i < size(kept); i++) { push(v, kept.state.slots[i]); }
         return removed;
     }
 
@@ -177,10 +166,10 @@ template Vector(T: Type) {
         let i = start;
         while (i < n / 2) {
             let child = i * 2 + 1;
-            if (child + 1 < n && less(p.slots[child].box.value, p.slots[child + 1].box.value)) {
+            if (child + 1 < n && less(p.slots[child], p.slots[child + 1])) {
                 child++;
             }
-            if (!less(p.slots[i].box.value, p.slots[child].box.value)) { return; }
+            if (!less(p.slots[i], p.slots[child])) { return; }
             __swap(v, i, child);
             i = child;
         }
@@ -205,7 +194,7 @@ template Vector(T: Type) {
         let high = size(v);
         while (low < high) {
             let mid = low + (high - low) / 2;
-            if (less(v.state.slots[mid].box.value, key)) { low = mid + 1; }
+            if (less(v.state.slots[mid], key)) { low = mid + 1; }
             else { high = mid; }
         }
         return low;
@@ -216,7 +205,7 @@ template Vector(T: Type) {
         let high = size(v);
         while (low < high) {
             let mid = low + (high - low) / 2;
-            if (less(key, v.state.slots[mid].box.value)) { high = mid; }
+            if (less(key, v.state.slots[mid])) { high = mid; }
             else { low = mid + 1; }
         }
         return low;

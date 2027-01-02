@@ -4,6 +4,8 @@
 #include "Elite/CodeGen/CodeGen.h"
 #include "Translater/IRTranslate.h"
 #include "FixtureGrammar.h"
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/Instructions.h>
 #include <zeroerr.h>
 
 namespace {
@@ -266,4 +268,38 @@ TEST_CASE("Struct returns avoid temporary slots and extra copies") {
     CHECK(branched.find("x.addr") != std::string::npos);
     CHECK(branched.find("y.addr") != std::string::npos);
     CHECK(branched.find("llvm.memcpy") != std::string::npos);
+}
+
+TEST_CASE("Signed integer constants keep canonical APInt bits and optimize") {
+    auto parser = fixtures::compile();
+    auto program = AST::Program(parser.parse(R"(
+        func clamp(x: Int) -> Int {
+            if (x >= -2147483647) { return x; }
+            return 0;
+        }
+        func main() -> Int { return clamp(-2147483647); }
+    )"));
+    IR::IRContext ir;
+    auto& module = Translater::IRTranslate{}.translate(ir, program, "Elite");
+    llvm::LLVMContext context;
+    auto lowered = CodeGen::lower(module, context);
+    unsigned dirty = 0;
+    for (auto& function : *lowered) {
+        for (auto& block : function) {
+            for (auto& inst : block) {
+                for (unsigned i = 0; i < inst.getNumOperands(); ++i) {
+                    auto* constant = llvm::dyn_cast<llvm::ConstantInt>(inst.getOperand(i));
+                    if (!constant) continue;
+                    const auto& value = constant->getValue();
+                    const unsigned bits = value.getBitWidth();
+                    if (bits == 0 || bits >= 64) continue;
+                    const uint64_t raw = *value.getRawData();
+                    const uint64_t mask = (uint64_t{1} << bits) - 1;
+                    if (raw & ~mask) ++dirty;
+                }
+            }
+        }
+    }
+    CHECK_EQ(dirty, 0u);
+    CHECK(CodeGen::emitIR(module, {}, 1).find("ret i32") != std::string::npos);
 }

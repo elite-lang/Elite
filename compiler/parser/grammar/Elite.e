@@ -2,7 +2,7 @@
 import std.strings;
 
 func eliteGrammar() -> String {
-    let source = stringBuilder();
+    let source = std.Vector(UInt8)();
     source.append("syntax Elite {\n");
     source.append("start Program\n");
     source.append("sorts ValueBody ValuePrefix PlusToken MinusToken Program Stmt Expr Scoped MacroName TemplateName ScalarArg TypeArg Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare\n");

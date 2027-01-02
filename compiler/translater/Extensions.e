@@ -19,7 +19,7 @@ struct SyntaxExtension {
     let views: String;
     let priority: Int;
 }
-specialize SyntaxExtensions = std.Vector(SyntaxExtension);
+specialize SyntaxExtensions = std.SharedVector(SyntaxExtension);
 
 func noExtension() -> SyntaxExtension { return SyntaxExtension("", "", "", 0, "", 0); }
 

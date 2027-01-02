@@ -99,7 +99,7 @@ func archiveSyntax(tree: AstTree, sources: SourceFiles, imports: TypeArgs, root:
         if (row.key == "ast/rules.e") { rules = row; }
         else if (startsWith(row.key, "grammar/")) {
             if (grammar != "" || row.length == 0) { return SyntaxArchive("", 0, "expected one nonempty grammar"); }
-            let text = stringBuilder();
+            let text = std.Vector(UInt8)();
             for (let j = 0; j < row.length; j++) {
                 if (!text.appendByte(Int(pkg.bytes.state.data[row.offset + j]))) { return SyntaxArchive("", 0, "invalid grammar"); }
             }

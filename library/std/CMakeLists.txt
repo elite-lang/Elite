@@ -1,8 +1,10 @@
 # These sources are embedded into the compiler. File names become std.<module>
 # and the template names used by specialize.
 set(ELITE_STD_MODULE_FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/modules/atomic.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/bitset.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/bytes.e"
+    "${CMAKE_CURRENT_SOURCE_DIR}/modules/channel.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/errors.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/fs.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/hash.e"
@@ -13,6 +15,7 @@ set(ELITE_STD_MODULE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/process.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/records.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/strings.e"
+    "${CMAKE_CURRENT_SOURCE_DIR}/modules/sync.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/thread.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/time.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/utf8.e"
@@ -29,5 +32,6 @@ set(ELITE_STD_TEMPLATE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/templates/PriorityQueue.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/templates/Result.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/templates/Set.e"
+    "${CMAKE_CURRENT_SOURCE_DIR}/templates/SharedVector.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/templates/Vector.e"
     PARENT_SCOPE)

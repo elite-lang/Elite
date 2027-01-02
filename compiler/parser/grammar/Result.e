@@ -2,7 +2,7 @@
 import std.strings;
 
 func resultGrammar() -> String {
-    let source = stringBuilder();
+    let source = std.Vector(UInt8)();
     source.append("syntax library.result {\n");
     source.append("use Elite\n");
     source.append("tokens\n");

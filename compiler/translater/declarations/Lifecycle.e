@@ -135,13 +135,15 @@ func bindLifecycle(a: Analysis, fn: Int) -> Void {
         let event = lifeEvent(a, unit, tag);
         if (event == "") { continue; }
         let params = parameters(t, fn);
-        if (params.size() != 1 || childOf(t, fn, "body") == 0 || annotation(t, fn, "result") != "Void") {
+        if (params.size() != 1 || childOf(t, fn, "body") == 0) {
             report(a, fn, "Expected @" + tag + " on func(local record) -> Void");
             return;
         }
         let ty = annotation(t, params.getOr(0, 0), "type");
         let record = recordForName(a, unit, ty);
-        if (record == 0) {
+        let result = annotation(t, fn, "result");
+        let copies = event == "onBindingCopied" && result == ty && lifePolicy(a, unit, tag) == "exclusive";
+        if (record == 0 || (result != "Void" && !copies)) {
             report(a, fn, "Expected @" + tag + " on func(local record) -> Void");
             return;
         }

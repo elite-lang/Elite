@@ -277,8 +277,14 @@ void checkExpr(const Expr& e) {
         for (auto bound : {x->lower, x->upper})
             require(!bound || bound->type.kind == TypeKind::Integer, "invalid slice bound");
         const auto& base = x->object.type;
-        if (base.kind == TypeKind::String) require(&base == &e.type, "invalid string slice");
-        else {
+        if (base.kind == TypeKind::String || e.type.kind == TypeKind::String) {
+            if (&base != &e.type) {
+                auto view = dynamic_cast<const SliceType*>(base.kind == TypeKind::String ? &e.type : &base);
+                auto byte = view ? dynamic_cast<const IntegerType*>(&view->element) : nullptr;
+                require(byte && byte->bits == 8 && !byte->isSigned && !view->writable &&
+                        !x->lower && !x->upper, "invalid string view conversion");
+            }
+        } else {
             auto view = dynamic_cast<const SliceType*>(&e.type);
             require(view && &view->element == arrayElement(base), "invalid slice element");
             if (auto parent = dynamic_cast<const SliceType*>(&base))

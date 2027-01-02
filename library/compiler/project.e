@@ -22,7 +22,7 @@ struct Dependencies { let states: StringMap; }
     return 1;
 }
 
-@private func elite_compile_project(path: String, root: String,
+@native @private func elite_compile_project(path: String, root: String,
     read: CFn(String, *Void, CFn(*Void, String, Int), Int),
     files: CFn(String, String, *Void, CFn(*Void, String, Int), Int),
     locate: CFn(String, String, String, String, String),

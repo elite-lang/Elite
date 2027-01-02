@@ -18,7 +18,7 @@ func usesArrays(program: ScalarProgram) -> Bool {
 // One private word before the public header counts the owner and the
 // closures sharing its cells. Indexing and shape offsets remain unchanged.
 func arrayRuntime() -> String {
-    let ir = stringBuilder();
+    let ir = std.Vector(UInt8)();
     ir.append("declare ptr @calloc(i64, i64)\n");
     ir.append("declare void @free(ptr)\n");
     ir.append("declare void @llvm.trap()\n");

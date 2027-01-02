@@ -37,10 +37,10 @@ func registerProvider(registry: SemanticRegistry, client: Int, provider: Int, pa
     while (start < text.size()) {
         let end = text.find("\n", start);
         if (end < 0) { end = text.size(); }
-        let line = text.subview(start, end).trim();
+        let line = view(text[start:end].trim());
         start = end + 1;
         if (!line.startsWith("bind semantic ")) { continue; }
-        let directive = line.subview(14, line.size()).trim();
+        let directive = view(line[14:line.size()].trim());
         let name = directive.toString();
         let rewrite = name == "rewrite" || (directive.startsWith("rewrite") && isSpace(directive.byteAt(7)));
         let generate = name == "generate" || (directive.startsWith("generate") && isSpace(directive.byteAt(8)));
@@ -48,7 +48,7 @@ func registerProvider(registry: SemanticRegistry, client: Int, provider: Int, pa
             let prefix = "check";
             if (rewrite) { prefix = "rewrite"; }
             if (generate) { prefix = "generate"; }
-            let token = directive.subview(len(prefix), directive.size()).trim();
+            let token = view(directive[len(prefix):directive.size()].trim());
             let error = path + ": unsupported semantic capability " + prefix;
             if (token.size() == 0 || !isIdentStart(token.byteAt(0))) { return error; }
             for (let j = 1; j < token.size(); j++) {

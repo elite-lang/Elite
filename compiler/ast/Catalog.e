@@ -6,7 +6,7 @@ import std.strings;
 // Public catalog names follow Stage 0. Syntax kinds keep the Elite. prefix.
 struct CatalogArg { let kind: String; let text: String; let number: Int; }
 struct CatalogValue { let kind: String; let text: String; let number: Int; let error: String; }
-specialize CatalogArgs = std.Vector(CatalogArg);
+specialize CatalogArgs = std.SharedVector(CatalogArg);
 
 func catalogResult(name: String) -> String {
     if (name == "syntaxKindCount" || name == "syntaxFieldCount" ||
@@ -145,7 +145,7 @@ func syntaxFieldMatchName(target: String) -> String {
     while (pos < text.size()) {
         let stop = text.find("|", pos);
         if (stop < 0) { break; }
-        if (count == index) { return text.subview(pos, stop).toString(); }
+        if (count == index) { return text[pos:stop].toString(); }
         pos = stop + 1;
         count++;
     }

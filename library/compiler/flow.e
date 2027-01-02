@@ -1,8 +1,8 @@
 import compiler.propagation;
 // Dense zero-based program points. The caller owns transfer and join.
 // A changed state schedules the point once, including on back edges.
-specialize Points = std.Vector(Int);
-specialize Edges = std.Vector(Points);
+specialize Points = std.SharedVector(Int);
+specialize Edges = std.SharedVector(Points);
 specialize Pending = std.Set(Int);
 struct Worklist { let stack: Points; let pending: Pending; }
 

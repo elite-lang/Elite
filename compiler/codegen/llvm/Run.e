@@ -18,14 +18,11 @@ func LLVMSetTarget(m: *Void, triple: String) -> Void;
 func LLVMSetDataLayout(m: *Void, layout: String) -> Void;
 func LLVMOrcLLJITAddLLVMIRModule(jit: *Void, dylib: *Void, module: *Void) -> *Void;
 func LLVMOrcLLJITLookup(jit: *Void, address: *Int64, name: String) -> *Void;
-func LLVMGetErrorMessage(error: *Void) -> String;
-func LLVMDisposeErrorMessage(message: String) -> Void;
+func elite_report_jit_error(error: *Void) -> Void;
 
 @private func jitFailed(error: *Void) -> Bool {
     if (error == null) { return false; }
-    let message = LLVMGetErrorMessage(error);
-    eprintln(message);
-    LLVMDisposeErrorMessage(message);
+    elite_report_jit_error(error);
     return true;
 }
 

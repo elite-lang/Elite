@@ -7,7 +7,7 @@ import std.strings;
 // Source macros bind unevaluated argument syntax. Each frame remembers the
 // caller's frame so nested, forwarded arguments retain the caller's bindings.
 struct MacroFrame { let decl: Int; let call: Int; let parent: Int; }
-specialize MacroFrames = std.Vector(MacroFrame);
+specialize MacroFrames = std.SharedVector(MacroFrame);
 struct MacroExpansion {
     let analysis: Analysis;
     let macros: Symbols;

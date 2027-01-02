@@ -456,10 +456,13 @@ int CompileSession::build(const fs::path& entry, const fs::path& output, bool* c
         auto directory = cacheDirectory(snap);
         auto object = directory / "program.o";
         auto destination = fs::absolute(output);
-        auto stamp = directory / ("output-" + sha256Text(destination.generic_string()).substr(0, 16));
+        auto outputKey = sha256Text(destination.generic_string()).substr(0, 16);
+        auto stamp = directory / ("output-" + outputKey);
+        auto digest = directory / ("digest-" + outputKey);
         auto keyPath = directory / "fingerprint";
         bool hit = irHit && fs::is_regular_file(object) && fs::is_regular_file(destination) &&
-                   cacheKeyMatches(stamp, snap.fingerprint) && cacheKeyMatches(keyPath, snap.fingerprint);
+                   cacheKeyMatches(stamp, snap.fingerprint) && cacheKeyMatches(keyPath, snap.fingerprint) &&
+                   cacheKeyMatches(digest, sha256File(destination));
         if (hit) {
             if (cacheHit) *cacheHit = true;
             return 0;
@@ -471,6 +474,7 @@ int CompileSession::build(const fs::path& entry, const fs::path& output, bool* c
         if (snapshot(entry).fingerprint != snap.fingerprint) continue;
         if (elite_link_executable(object.c_str(), destination.c_str())) return 1;
         writeFile(stamp, snap.fingerprint);
+        writeFile(digest, sha256File(destination));
         if (cacheHit) *cacheHit = false;
         return 0;
     }

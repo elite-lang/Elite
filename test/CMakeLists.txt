@@ -42,6 +42,16 @@ foreach(path IN LISTS golden_files)
     set_tests_properties("Golden.${name}" PROPERTIES LABELS "parser;golden" TIMEOUT 30)
 endforeach()
 
+add_test(NAME KnownGeneric COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+    -DSOURCE=${PROJECT_SOURCE_DIR}/test/fixtures/known_generic.e
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/KnownGeneric.cmake")
+set_tests_properties(KnownGeneric PROPERTIES TIMEOUT 30)
+
+add_test(NAME ConcreteMethods COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+    -DSOURCE=${PROJECT_SOURCE_DIR}/test/fixtures/concrete_methods.e
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/ConcreteMethods.cmake")
+set_tests_properties(ConcreteMethods PROPERTIES LABELS "integration" TIMEOUT 30)
+
 add_test(NAME BootstrapCompilerModules COMMAND ${CMAKE_COMMAND} -P "${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/CheckCompilerModules.cmake")
 set_tests_properties(BootstrapCompilerModules PROPERTIES LABELS "bootstrap")
 
@@ -152,6 +162,10 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${CMAKE_CURRENT_SOURCE_DIR}/Optimization.cmake")
         set_tests_properties(OptimizationLevels PROPERTIES LABELS "bootstrap" TIMEOUT 60)
+        add_test(NAME CompilerOptimize COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DCOMPILER=${PROJECT_SOURCE_DIR}/compiler
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/CompilerOptimize.cmake")
+        set_tests_properties(CompilerOptimize PROPERTIES TIMEOUT 240)
         add_test(NAME BootstrapDriver COMMAND ${CMAKE_COMMAND}
             -DLIBRARY=$<TARGET_FILE:EliteCompiler>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
@@ -302,6 +316,11 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_test(NAME GenericABI COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DNM=${ELITE_NM} -DRUNTIME=$<TARGET_FILE:runtime>
             -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/GenericABI.cmake")
+        add_test(NAME KnownGenericNative COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DSOURCE=${PROJECT_SOURCE_DIR}/test/fixtures/known_generic.e
+            -DELITE_RUN=ON -DOPT=${ELITE_OPT} -DLLC=${ELITE_LLC}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/KnownGeneric.cmake")
+        set_tests_properties(KnownGenericNative PROPERTIES TIMEOUT 30)
     endif()
     if(ELITE_LLC AND ELITE_CC)
         set(lower "${PROJECT_SOURCE_DIR}/compiler/codegen/llvm/Lower.e")
@@ -311,7 +330,7 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             DEPENDS elite_cli "${lower}" "${PROJECT_SOURCE_DIR}/compiler/codegen/llvm/api/Core.e" VERBATIM)
         add_executable(bootstrap_codegen bootstrap/TypedIR.cpp lower.o)
         target_include_directories(bootstrap_codegen SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
-        target_link_libraries(bootstrap_codegen PRIVATE Elite ${llvm_libs})
+        target_link_libraries(bootstrap_codegen PRIVATE Elite runtime ${llvm_libs})
         add_test(NAME BootstrapTypedIR COMMAND ${CMAKE_COMMAND} -DARCH=${CMAKE_SYSTEM_PROCESSOR}
             -DGEN=$<TARGET_FILE:bootstrap_codegen> -DELITE=$<TARGET_FILE:elite_cli>
             -DJIT=$<TARGET_FILE:elite-jit> -DLLC=${ELITE_LLC} -DCC=${ELITE_CC}
@@ -326,7 +345,7 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_executable(emit_interop CInterop.cpp)
         target_link_libraries(emit_interop PRIVATE EliteCodeGen)
         add_test(NAME CInterop COMMAND ${CMAKE_COMMAND} -DARCH=${CMAKE_SYSTEM_PROCESSOR} -DGEN=$<TARGET_FILE:emit_interop> -DELITE=$<TARGET_FILE:elite_cli>
-            -DLLC=${ELITE_LLC} -DCC=${ELITE_CC} -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/CInterop.cmake")
+            -DRUNTIME=$<TARGET_FILE:runtime> -DLLC=${ELITE_LLC} -DCC=${ELITE_CC} -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/CInterop.cmake")
     endif()
 endif()
 

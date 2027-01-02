@@ -14,11 +14,11 @@ struct OwnState {
     let loans: LoanMap;
     let slots: NodeRefs;
 }
-specialize OwnStates = std.Vector(OwnState);
-specialize EventOps = std.Vector(String);
-specialize EventNodes = std.Vector(Int);
-specialize LiveSets = std.Vector(Assigned);
-specialize DeferLists = std.Vector(Symbols);
+specialize OwnStates = std.SharedVector(OwnState);
+specialize EventOps = std.SharedVector(String);
+specialize EventNodes = std.SharedVector(Int);
+specialize LiveSets = std.SharedVector(Assigned);
+specialize DeferLists = std.SharedVector(Symbols);
 
 struct Trace {
     let ops: EventOps;
@@ -133,6 +133,10 @@ struct Trace {
         if (item.field == "arguments") { args.push(item.child); }
     }
     let callee = childOf(t, id, "callee");
+    if (callName(t, callee) == "view" && args.size() == 1 && calleeOf(a, id) == 0) {
+        borrowPlace(a, tr, id, args.getOr(0, 0), id, false);
+        return;
+    }
     if (ownsUnit(a, fileOf(t, id)) && callName(t, callee) == "replace" && calleeOf(a, id) == 0 && args.size() == 2) {
         let dest = argValue(t, args.getOr(0, 0));
         walkExpr(a, tr, dest);
@@ -258,7 +262,8 @@ struct Trace {
         if (kind == "MoveDecl") { init = childOf(t, id, "value"); }
         if (isBorrow(t, init)) {
             borrowPlace(a, tr, init, childOf(t, init, "operand"), id, textOf(t, init, "op") == "mut ref");
-        } else if (kindOf(t, init) == "SliceExpr") {
+        } else if (kindOf(t, init) == "SliceExpr" ||
+            (kindOf(t, init) == "CallExpr" && callName(t, childOf(t, init, "callee")) == "view" && calleeOf(a, init) == 0)) {
             walkExpr(a, tr, init);
             tr.parents.put(id, init);
         } else if (kind == "MoveDecl") {

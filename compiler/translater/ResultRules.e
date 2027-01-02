@@ -2,7 +2,7 @@
 import std.strings;
 
 func resultRules() -> String {
-    let source = stringBuilder();
+    let source = std.Vector(UInt8)();
     source.append("// Evaluate the operand once, return through the enclosing error constructor,\n");
     source.append("// and retain the user's declaration (including any explicit type) on success.\n");
     source.append("func propagate(operand: Syntax, local: Syntax, result: Syntax, temp: Syntax) -> Syntax {\n");

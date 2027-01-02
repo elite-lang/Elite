@@ -2,13 +2,13 @@ import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
 
 specialize NodeTypes = std.Map(Int, String);
-specialize Symbols = std.Vector(Int);
+specialize Symbols = std.SharedVector(Int);
 specialize Assigned = std.Set(Int);
 specialize FunctionIndex = std.Map(String, Symbols);
 specialize TemplateIds = std.Map(String, Int);
-specialize TypeSlots = std.Vector(String);
-specialize TypeFlags = std.Vector(Int);
-specialize QualifierList = std.Vector(String);
+specialize TypeSlots = std.SharedVector(String);
+specialize TypeFlags = std.SharedVector(Int);
+specialize QualifierList = std.SharedVector(String);
 specialize UnitQualifiers = std.Map(Int, QualifierList);
 
 // Node IDs are dense and one-based. A present flag keeps a stored empty type
@@ -144,7 +144,7 @@ func clone(refs: NodeRefs) -> NodeRefs {
     return NodeRefs(refs.values.clone(), refs.present.clone(), refs.keys.clone(), refs.order.clone());
 }
 struct Issue { let node: Int; let message: String; }
-specialize Issues = std.Vector(Issue);
+specialize Issues = std.SharedVector(Issue);
 
 // IDs refer to one shared AST arena. Bindings map each use to a declaration,
 // including the selected overload, without modifying the source tree.
@@ -158,7 +158,7 @@ struct Instance {
 func specialization(fn: Int, actual: TypeArgs) -> Instance {
     return Instance(fn, actual, makeNodeTypeTable(), makeNodeRefs(), makeNodeRefs());
 }
-specialize Instances = std.Vector(Instance);
+specialize Instances = std.SharedVector(Instance);
 specialize ImportsByFile = std.Map(Int, Assigned);
 
 // Specializations share the template AST but never share substitutions.
@@ -176,18 +176,18 @@ specialize IntegerValues = std.Map(Int, Int64);
 // modified path, leaving earlier results and argument values unchanged.
 struct RuleValue { let kind: String; let text: String; let number: Int; }
 specialize Folded = std.Map(Int, RuleValue);
-specialize MetaObjects = std.Vector(Folded);
+specialize MetaObjects = std.SharedVector(Folded);
 struct MetaField { let name: String; let ty: String; let writable: Bool; }
-specialize MetaFields = std.Vector(MetaField);
-specialize FieldLists = std.Vector(MetaFields);
+specialize MetaFields = std.SharedVector(MetaField);
+specialize FieldLists = std.SharedVector(MetaFields);
 specialize GeneratedArguments = std.Map(String, TypeParts);
 // Scalar constants wider than RuleValue.number live in typed pools.
-specialize MetaUnsigned = std.Vector(UInt64);
-specialize MetaFloats = std.Vector(Float32);
+specialize MetaUnsigned = std.SharedVector(UInt64);
+specialize MetaFloats = std.SharedVector(Float32);
 // Builder operands use negative visit-local handles. Positive handles refer
 // to the input value at the current syntax node.
 struct SemanticOp { let op: String; let x: Int; let y: Int; let uses: Int; let base: Int; let cost: Int; }
-specialize SemanticOps = std.Vector(SemanticOp);
+specialize SemanticOps = std.SharedVector(SemanticOp);
 struct MetaStore {
     let parents: NodeRefs;
     let roots: NodeRefs;

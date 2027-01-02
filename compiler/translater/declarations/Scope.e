@@ -278,7 +278,7 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
 }
 
 // Branches share only the jumps of their innermost enclosing loop.
-specialize JumpStates = std.Vector(Assigned);
+specialize JumpStates = std.SharedVector(Assigned);
 struct LoopPaths {
     let active: Bool;
     let exits: JumpStates;

@@ -2,7 +2,7 @@
 import std.strings;
 
 func variantGrammar() -> String {
-    let source = stringBuilder();
+    let source = std.Vector(UInt8)();
     source.append("syntax library.variant {\n");
     source.append("use Elite\n");
     source.append("sorts Alternative Fields\n");

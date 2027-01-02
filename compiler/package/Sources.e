@@ -1,6 +1,6 @@
 import std.fs;
 
-specialize SourceNames = std.Vector(String);
+specialize SourceNames = std.SharedVector(String);
 
 // listDirectory returns sorted names. Only direct regular files belong to
 // this package. Leave import resolution and recursion to the package loader.

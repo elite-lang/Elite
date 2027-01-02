@@ -184,10 +184,31 @@ if(NOT status STREQUAL "42")
     message(FATAL_ERROR "Chunked source with ELP import returned ${status}")
 endif()
 
+# A permanent string pool exhausts this budget even with short-lived prefixes.
+execute_process(COMMAND "${ELITE}" --build "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/string_lifetime.e"
+    -o "${program}" COMMAND_ERROR_IS_FATAL ANY)
+find_program(PRLIMIT prlimit)
+if(PRLIMIT)
+    execute_process(COMMAND "${PRLIMIT}" --as=67108864 -- "${program}" RESULT_VARIABLE status)
+else()
+    execute_process(COMMAND "${program}" RESULT_VARIABLE status)
+endif()
+if(NOT status STREQUAL "42")
+    message(FATAL_ERROR "String lifetime test returned ${status}")
+endif()
+
 execute_process(COMMAND "${ELITE}" --build
     "${CMAKE_CURRENT_LIST_DIR}/../examples/stdlib/threads.e" -o "${work}/threads"
     COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${work}/threads" RESULT_VARIABLE status TIMEOUT 10)
 if(NOT status STREQUAL "42")
     message(FATAL_ERROR "Thread example returned ${status}")
+endif()
+
+execute_process(COMMAND "${ELITE}" --build
+    "${CMAKE_CURRENT_LIST_DIR}/../examples/stdlib/sync.e" -o "${work}/sync"
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${work}/sync" RESULT_VARIABLE status TIMEOUT 10)
+if(NOT status STREQUAL "42")
+    message(FATAL_ERROR "Sync example returned ${status}")
 endif()
