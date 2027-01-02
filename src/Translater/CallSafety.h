@@ -102,6 +102,7 @@ struct Summary {
     bool operator==(const Summary&) const = default;
 };
 struct Results {
+    std::set<Binding> fresh; // unchanged locals initialized by a proven allocation
     std::map<Function, Summary> functions;
     size_t evaluations = 0;
     std::map<Function, size_t> component; // callee-first SCC numbers

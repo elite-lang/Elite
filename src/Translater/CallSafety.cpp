@@ -110,6 +110,7 @@ struct Body {
     std::map<const ValueExpr*, std::set<Function>> choices;
     std::map<Binding, const ValueExpr*> initializers;
     std::set<Binding> changed;
+    std::map<const ValueExpr*, Binding> allocations;
 
     // Only follow unchanged local loads. Reassigned or address-taken slots
     // need flow-sensitive reaching definitions, not their first initializer.
@@ -127,6 +128,7 @@ struct Body {
 
     Binding actual(const ValueExpr& value) const {
         auto v = mayAlias(value) ? source(&value) : &value;
+        if (auto it = allocations.find(v); it != allocations.end()) return it->second;
         return root(*v);
     }
 };
@@ -164,13 +166,23 @@ Trace step(Function caller, const IRNode* site, Trace next = {}) {
 // indirect call and the path inside the chosen callback implementation.
 Trace concatenate(Trace prefix, Trace tail) {
     if (!tail) return prefix;
+    if (!prefix) return tail;
+    if (!prefix->next) return step(prefix->caller, prefix->site, std::move(tail));
     std::vector<const Step*> path;
     for (auto p = prefix.get(); p; p = p->next.get()) path.push_back(p);
     for (auto p : std::views::reverse(path)) tail = step(p->caller, p->site, tail);
     return tail;
 }
 
-void scan(Body& body, std::span<const Contract> contracts) {
+// Only recognize a whole allocation or a single-field owner of that allocation.
+// A zero-argument factory alone is insufficient (it could return a singleton).
+bool freshValue(const ValueExpr* value) {
+    if (auto record = dynamic_cast<const ConstructExpr*>(value))
+        return record->elements.size() == 1 && dynamic_cast<const AllocateExpr*>(record->elements.front());
+    return dynamic_cast<const AllocateExpr*>(value);
+}
+
+void scan(Body& body, std::span<const Contract> contracts, const std::set<Function>& factories) {
     auto& s = body.direct;
     if (!body.decl->body) {
         s.unknown = true;
@@ -197,6 +209,12 @@ void scan(Body& body, std::span<const Contract> contracts) {
         if (auto r = dynamic_cast<const ReturnStmt*>(&n); r && r->result)
             returns.push_back(r->result);
     });
+    for (auto [local, value] : body.initializers) {
+        auto call = dynamic_cast<const DirectCallExpr*>(value);
+        if (!body.changed.contains(local) && !body.addressed.contains(local) &&
+            (freshValue(value) || (call && factories.contains(&call->function))))
+            body.allocations.emplace(value, local);
+    }
     std::set<const ValueExpr*> returned;
     for (auto value : returns) returned.insert(body.source(value));
     walk(*body.decl->body, [&](const IRNode& n) {
@@ -275,7 +293,7 @@ void scan(Body& body, std::span<const Contract> contracts) {
 // A summary may refer only to its own formals and globals after crossing
 // a call boundary. Do not conflate local variables in distinct invocations.
 template<class Resolve>
-void propagate(Summary& out, const FunctionDecl& callee, const Summary& in,
+void propagate(Summary& out, const std::set<Binding>& fresh, const FunctionDecl& callee, const Summary& in,
                const std::vector<Binding>& args, Trace prefix, Resolve resolve, bool returned) {
     auto replace = [&](Binding b) -> Binding {
         auto it = std::ranges::find(callee.parameters, b);
@@ -289,7 +307,9 @@ void propagate(Summary& out, const FunctionDecl& callee, const Summary& in,
             out.effects.insert({effect.kind, replace(effect.root), concatenate(prefix, effect.trace)});
     }
     for (auto call : in.calls) {
-        for (auto& arg : call.arguments) arg = replace(arg);
+        // A fresh allocation in a descendant frame cannot name the caller's
+        // incoming resource. Retain only this fact, never infer two calls differ.
+        for (auto& arg : call.arguments) if (!fresh.contains(arg)) arg = replace(arg);
         if (!out.calls.contains(call)) {
             call.trace = concatenate(prefix, call.trace);
             out.calls.insert(std::move(call));
@@ -413,10 +433,18 @@ static Results analyzeImpl(std::span<const Module* const> modules, size_t limit,
             throw std::invalid_argument("Duplicate function definition");
         if (!body.decl || fn->body) body.decl = fn;
     }
+    std::set<Function> factories;
+    for (auto& [f, body] : bodies) {
+        auto block = body.decl->body;
+        if (!block || block->statements.size() != 1 || !block->onFallthrough.empty()) continue;
+        auto ret = dynamic_cast<const ReturnStmt*>(block->statements.front());
+        if (ret && ret->onExit.empty() && freshValue(ret->result)) factories.insert(f);
+    }
     // Kosaraju, with explicit stacks for very deep chains. The reverse
     // graph includes functions passed as callbacks as well as direct edges.
     for (auto& [f, body] : bodies) {
-        scan(body, contracts);
+        scan(body, contracts, factories);
+        for (auto [value, local] : body.allocations) result.fresh.insert(local);
         auto depend = [&](Function target) {
             auto it = bodies.find(target);
             if (it == bodies.end()) return false;
@@ -491,7 +519,7 @@ static Results analyzeImpl(std::span<const Module* const> modules, size_t limit,
                             next.calls.insert({choice, cb.arguments, cb.trace});
                             auto target = bodies.find(choice);
                             if (target == bodies.end()) next.unknown = true;
-                            else propagate(next, *target->second.decl, result.functions.at(choice),
+                            else propagate(next, result.fresh, *target->second.decl, result.functions.at(choice),
                                            cb.arguments, cb.trace, [&](size_t, auto) { next.unknown = true; },
                                            cb.returned);
                         }
@@ -500,7 +528,7 @@ static Results analyzeImpl(std::span<const Module* const> modules, size_t limit,
                         next.callbacks.insert(std::move(cb));
                     } else next.unknown = true;
                 };
-                propagate(next, *it->second.decl, result.functions.at(e.target), args,
+                propagate(next, result.fresh, *it->second.decl, result.functions.at(e.target), args,
                           step(f, e.site), resolve, e.returned);
             }
             if (over(next)) {
@@ -563,6 +591,7 @@ Verdict Constraints::check(const FunctionDecl& fn, const Results& results) const
         if (summary.unknown || !summary.callbacks.empty()) answer = Verdict::Unknown;
         for (auto& call : summary.calls) {
             if (!rule.forbidden.contains(call.target)) continue;
+            if (results.fresh.contains(call.arguments.at(rule.modifiedSlot))) continue;
             if (call.arguments.at(rule.modifiedSlot) == fn.parameters.at(rule.protectedSlot))
                 return Verdict::Conflict;
             answer = Verdict::Unknown;
@@ -629,7 +658,15 @@ void visitGuarded(const IRNode& node, Guards& guards,
 }
 // Infer slice and callback obligations only through private wrappers. Public signatures
 // need an explicit contract because their callers may be compiled separately.
-using Pair = std::pair<size_t, size_t>;
+struct Pair {
+    Contract::Kind kind;
+    size_t first, second;
+    Pair(Contract::Kind k, size_t a, size_t b) : kind(k), first(a), second(b) {
+        if (k != Contract::LessEqual && first > second) std::swap(first, second);
+    }
+    auto operator<=>(const Pair&) const = default;
+};
+using Bounds = std::map<Function, std::set<size_t>>;
 using Obligations = std::map<Function, std::set<Pair>>;
 using Memberships = std::map<Function, std::map<size_t, Domain>>;
 
@@ -642,6 +679,76 @@ bool narrow(Memberships& domains, Function f, size_t slot, const Domain& allowed
     if (common == it->second) return false;
     it->second = std::move(common);
     return true;
+}
+
+// A protected traversal may itself be higher-order. In the linked program,
+// collect the concrete targets reaching each open callback slot. Install the
+// resulting domains as obligations too: indirect use or a new unknown caller
+// must not bypass the assumptions used to verify the traversal.
+void bindTraversalCallbacks(std::span<const Module* const> modules, const FunctionSet& active,
+                            Memberships& domains) {
+    using Slot = std::pair<Function, size_t>;
+    std::map<Slot, FunctionSet> choices;
+    std::map<Slot, std::set<Slot>> forward;
+    std::deque<Slot> queue;
+    for (auto f : active) {
+        auto& params = f->signature.parameters;
+        for (size_t i = 0; i < params.size(); ++i) {
+            if (params[i]->kind != TypeKind::Function) continue;
+            if (domains.contains(f) && domains.at(f).contains(i)) continue;
+            choices.emplace(Slot{f, i}, FunctionSet{});
+        }
+    }
+    if (choices.empty()) return;
+    struct Use {
+        const FunctionDecl* caller;
+        const DirectCallExpr* site;
+    };
+    std::map<Function, std::vector<Use>> users;
+    for (auto m : modules) for (auto d : m->members) {
+        auto fn = dynamic_cast<const FunctionDecl*>(d);
+        if (!fn || !fn->body) continue;
+        walk(*fn->body, [&](const IRNode& node) {
+            if (auto call = dynamic_cast<const DirectCallExpr*>(&node))
+                users[&call->function].push_back({fn, call});
+        });
+    }
+    for (auto& [slot, set] : choices) queue.push_back(slot);
+    while (!queue.empty()) {
+        auto dest = queue.front();
+        queue.pop_front();
+        for (auto [fn, call] : users[dest.first]) {
+            auto arg = call->arguments.at(dest.second);
+            if (auto ref = dynamic_cast<const FunctionRefExpr*>(arg))
+                choices[dest] = choices[dest] | FunctionSet{&ref->function};
+            else if (auto param = immutableParameter(arg)) {
+                auto pos = std::ranges::find(fn->parameters, param);
+                if (pos == fn->parameters.end()) continue;
+                Slot src{&fn->function, pos - fn->parameters.begin()};
+                auto it = domains.find(src.first);
+                if (it != domains.end() && it->second.contains(src.second)) {
+                    auto& allowed = it->second.at(src.second);
+                    if (!allowed.inverted && allowed.bound.empty())
+                        choices[dest] = choices[dest] | allowed.finite;
+                } else {
+                    if (choices.try_emplace(src).second) queue.push_back(src);
+                    forward[src].insert(dest);
+                }
+            }
+        }
+    }
+    for (auto& [slot, set] : choices) if (!set.empty()) queue.push_back(slot);
+    while (!queue.empty()) {
+        auto src = queue.front();
+        queue.pop_front();
+        for (auto dest : forward[src]) {
+            if (choices[src].subset(choices[dest])) continue;
+            choices[dest] = choices[dest] | choices[src];
+            queue.push_back(dest);
+        }
+    }
+    for (auto& [slot, set] : choices)
+        if (!set.empty()) narrow(domains, slot.first, slot.second, Domain{set});
 }
 
 void inferForwarding(std::span<const Module* const> modules, Obligations& required, Memberships& domains) {
@@ -677,10 +784,10 @@ void inferForwarding(std::span<const Module* const> modules, Obligations& requir
                 return std::ranges::find(params, arg) - params.begin();
             };
             if (auto pairs = required.find(target); pairs != required.end()) {
-                for (auto [left, right] : pairs->second) {
+                for (auto [kind, left, right] : pairs->second) {
                     auto a = index(left), b = index(right);
                     if (a == b || a == params.size() || b == params.size()) continue;
-                    if (required[&fn->function].insert(std::minmax(a, b)).second)
+                    if (required[&fn->function].emplace(kind, a, b).second)
                         enqueue(&fn->function);
                 }
             }
@@ -695,6 +802,149 @@ void inferForwarding(std::span<const Module* const> modules, Obligations& requir
     }
 }
 
+// A CFG vertex contains only its own evaluation. Branch bodies and loop steps
+// have separate vertices, and must not lengthen a loan on a sibling path.
+const IRNode* evaluation(const IRNode* n) {
+    if (auto branch = dynamic_cast<const IfStmt*>(n)) return &branch->condition;
+    if (auto loop = dynamic_cast<const WhileStmt*>(n)) return &loop->condition;
+    if (auto sw = dynamic_cast<const SwitchStmt*>(n)) return &sw->subject;
+    if (dynamic_cast<const CleanupStmt*>(n) || dynamic_cast<const BlockStmt*>(n)) return nullptr;
+    if (auto ret = dynamic_cast<const ReturnStmt*>(n); ret && ret->result) return ret->result;
+    return n;
+}
+
+using LiveRules = std::map<Function, FunctionSet>;
+using Declarations = std::map<Function, const FunctionDecl*>;
+using Bindings = std::set<Binding>;
+
+void verifyHandles(const FunctionDecl& fn, const LiveRules& rules, const Results& facts,
+                   const Declarations& declarations) {
+    std::map<Binding, const DirectCallExpr*> origins;
+    std::set<const DirectCallExpr*> bound;
+    walk(*fn.body, [&](const IRNode& node) {
+        auto var = dynamic_cast<const VariableDeclStmt*>(&node);
+        auto call = var ? dynamic_cast<const DirectCallExpr*>(var->initializer) : nullptr;
+        if (call && rules.contains(&call->function)) {
+            origins.emplace(&var->variable, call);
+            bound.insert(call);
+        }
+    });
+    walk(*fn.body, [&](const IRNode& node) {
+        if (auto ref = dynamic_cast<const FunctionRefExpr*>(&node); ref && rules.contains(&ref->function))
+            throw LocatedError(node, "Cannot erase iterator protection through a function reference");
+        if (auto call = dynamic_cast<const DirectCallExpr*>(&node);
+            call && rules.contains(&call->function) && !bound.contains(call))
+            throw LocatedError(node, "Bind the protected iterator to a local before use");
+    });
+    if (origins.empty()) return;
+    ControlFlow cfg(*fn.body);
+    if (cfg.vertices.size() > 4096) throw LocatedError(fn, "Cannot prove iterator lifetime");
+    std::map<Binding, size_t> definitions;
+    FlowEdges edges;
+    std::vector<Bindings> uses;
+    std::vector<std::vector<const DirectCallExpr*>> calls;
+    std::vector<bool> opaque;
+    std::map<Binding, Bindings> derived;
+    for (auto& v : cfg.vertices) {
+        edges.push_back(v.successors);
+        uses.emplace_back();
+        calls.emplace_back();
+        opaque.push_back(false);
+        auto node = evaluation(v.node);
+        if (!node) continue;
+        walk(*node, [&](const IRNode& n) {
+            if (auto local = dynamic_cast<const LocalRefExpr*>(&n)) uses.back().insert(&local->variable);
+            if (auto call = dynamic_cast<const DirectCallExpr*>(&n)) calls.back().push_back(call);
+            else if (dynamic_cast<const CallExpr*>(&n) || dynamic_cast<const GenericCallExpr*>(&n))
+                opaque.back() = true;
+        });
+        auto var = dynamic_cast<const VariableDeclStmt*>(node);
+        if (var) definitions.emplace(&var->variable, edges.size() - 1);
+        if (var && var->initializer && mayAlias(*var->initializer))
+            for (auto source : uses.back()) derived[source].insert(&var->variable);
+    }
+    auto after = solveFlow(edges, cfg.entry, Direction::Backward, Bindings{},
+        [&](size_t i, Bindings live) {
+            if (auto var = dynamic_cast<const VariableDeclStmt*>(cfg.vertices[i].node))
+                live.erase(&var->variable);
+            live.insert(uses[i].begin(), uses[i].end());
+            return live;
+        }, [](size_t, Bindings a, const Bindings& b) {
+            a.insert(b.begin(), b.end());
+            return a;
+        });
+
+    for (auto [handle, begin] : origins) {
+        auto owner = root(*begin->arguments.front());
+        auto& forbidden = rules.at(&begin->function);
+        Bindings family{handle};
+        std::vector<Binding> work{handle};
+        for (size_t j = 0; j < work.size(); ++j)
+            for (auto copy : derived[work[j]])
+                if (family.insert(copy).second) work.push_back(copy);
+        auto related = [&](const Bindings& set) {
+            return std::ranges::any_of(set, [&](Binding b) { return family.contains(b); });
+        };
+        // An allocation that has not been executed on any path to begin
+        // cannot be the backing storage captured by that call.
+        std::vector<bool> reachesBegin(cfg.vertices.size());
+        FlowEdges reverse(edges.size());
+        for (size_t i = 0; i < edges.size(); ++i)
+            for (auto next : edges[i]) reverse[next].push_back(i);
+        if (!definitions.contains(handle))
+            throw LocatedError(*begin, "Cannot prove iterator lifetime inside an expression");
+        std::vector<size_t> pending{definitions.at(handle)};
+        while (!pending.empty()) {
+            auto i = pending.back();
+            pending.pop_back();
+            if (reachesBegin[i]) continue;
+            reachesBegin[i] = true;
+            for (auto pred : reverse[i]) pending.push_back(pred);
+        }
+        auto independent = [&](Binding target) {
+            return owner && target && owner != target && facts.fresh.contains(target) &&
+                   (facts.fresh.contains(owner) || dynamic_cast<const ParameterSymbol*>(owner) ||
+                    (definitions.contains(target) && !reachesBegin[definitions.at(target)]));
+        };
+        for (size_t i = 0; i < after.size(); ++i) {
+            auto node = evaluation(cfg.vertices[i].node);
+            if (!node || !after[i]) continue;
+            bool used = related(uses[i]);
+            if (!used && !related(*after[i])) continue;
+            if (opaque[i]) throw LocatedError(*node, "Cannot prove indirect call safe for live iterator");
+            if (used) walk(*node, [&](const IRNode& n) {
+                auto ret = dynamic_cast<const ReturnStmt*>(cfg.vertices[i].node);
+                auto assign = dynamic_cast<const AssignExpr*>(&n);
+                if ((ret && ret->result && mayAlias(*ret->result)) ||
+                    (assign && mayAlias(assign->value)))
+                    throw LocatedError(n, "Cannot prove lifetime of escaping iterator");
+            });
+            for (auto call : calls[i]) {
+                auto f = &call->function;
+                auto conflict = [&](Binding target) {
+                    if (!independent(target))
+                        throw LocatedError(*call, f->name + ": invalidation while iterator is live");
+                };
+                if (forbidden.contains(f)) conflict(root(*call->arguments.front()));
+                auto found = facts.functions.find(f);
+                if (found == facts.functions.end() || found->second.unknown || !found->second.callbacks.empty())
+                    throw LocatedError(*call, "Cannot prove call safe for live iterator");
+                auto& params = declarations.at(f)->parameters;
+                auto actual = [&](Binding b) -> Binding {
+                    auto pos = std::ranges::find(params, b);
+                    return pos == params.end() ? nullptr : root(*call->arguments.at(pos - params.begin()));
+                };
+                for (auto& nested : found->second.calls)
+                    if (forbidden.contains(nested.target)) conflict(actual(nested.arguments.front()));
+                for (auto& effect : found->second.effects)
+                    if (effect.kind == Effect::Escape && used &&
+                        (!effect.root || family.contains(actual(effect.root))))
+                        throw LocatedError(*call, "Cannot prove lifetime of escaping iterator");
+            }
+        }
+    }
+}
+
 }
 
 void verifyContracts(std::span<const Module* const> modules, std::span<const Contract> contracts) {
@@ -702,14 +952,26 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
     Constraints rules;
     Memberships domains;
     Obligations required;
+    Bounds bounds, initialized;
+    LiveRules live;
     bool nested = false;
-    FunctionSet invalidators;
+    FunctionSet active, invalidators;
     for (auto& contract : contracts) {
         if (!contract.targets.bound.empty() || (contract.kind != Contract::Member && !contract.forbidden.bound.empty()))
             throw std::invalid_argument("Effect rules cannot distinguish erased generic instances");
-        if (contract.targets.inverted || (contract.kind == Contract::During && contract.forbidden.inverted))
+        if (contract.targets.inverted || (contract.kind != Contract::Member && contract.forbidden.inverted))
             throw std::invalid_argument("Call constraint requires a finite domain");
-        if (contract.kind == Contract::During) {
+        if (contract.kind == Contract::WhileLive) {
+            for (auto f : contract.forbidden.finite)
+                if (f->signature.parameters.empty()) throw std::invalid_argument("Missing modified resource");
+            for (auto f : contract.targets.finite) {
+                if (f->signature.parameters.empty() || f->signature.result.kind == TypeKind::Void)
+                    throw std::invalid_argument("Expected a handle returned from a resource");
+                live[f] = live[f] | contract.forbidden.finite;
+            }
+            nested = true;
+        } else if (contract.kind == Contract::During) {
+            if (!contract.forbidden.empty()) active = active | contract.targets.finite;
             rules.add({contract.targets.finite, contract.forbidden.finite});
             invalidators = invalidators | contract.forbidden.finite;
             nested = true;
@@ -721,34 +983,96 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
             }
             for (auto f : contract.targets.finite) {
                 auto& params = f->signature.parameters;
-                auto [a, b] = std::minmax(contract.first, contract.second);
-                if (a == b || b >= params.size() || params[a]->kind != TypeKind::Slice ||
-                    params[b]->kind != TypeKind::Slice)
-                    throw std::invalid_argument("Disjoint constraint needs two distinct slice parameters");
-                required[f].emplace(a, b);
+                auto a = contract.first, b = contract.second;
+                if (b >= params.size()) throw std::invalid_argument("Missing constrained parameter");
+                if (contract.kind == Contract::Initialized) {
+                    if (params[b]->kind != TypeKind::HeapArray || f->signature.result.kind != TypeKind::Integer)
+                        throw std::invalid_argument("Expected array parameter and integer result");
+                    initialized[f].insert(b);
+                    continue;
+                }
+                if (contract.kind == Contract::ResultBound) {
+                    if (params[b]->kind != TypeKind::Integer || params[b] != &f->signature.result)
+                        throw std::invalid_argument("Expected matching integer result and bound");
+                    bounds[f].insert(b);
+                    continue;
+                }
+                if (contract.kind == Contract::LessEqual) {
+                    if (a >= params.size() || params[a]->kind != TypeKind::Integer || params[a] != params[b])
+                        throw std::invalid_argument("Expected matching integer parameters");
+                } else if (a == b || a >= params.size() || params[a]->kind != TypeKind::Slice ||
+                           params[b]->kind != TypeKind::Slice)
+                    throw std::invalid_argument("Slice constraint needs two distinct slice parameters");
+                required[f].emplace(contract.kind, a, b);
             }
         }
     }
+    bindTraversalCallbacks(modules, active, domains);
     inferForwarding(modules, required, domains);
     auto restricted = [&](Function f) { return required.contains(f) || domains.contains(f); };
     std::vector<Contract> members;
     if (nested) for (auto& [fn, slots] : domains)
         for (auto& [slot, allowed] : slots)
             members.push_back({Contract::Member, {{fn}}, allowed, slot});
-    auto facts = nested ? analyzeImpl(modules, 4096, members, invalidators) : Results{};
+    auto facts = (nested || !initialized.empty()) ? analyzeImpl(modules, 4096, members, invalidators) : Results{};
+    Declarations declarations;
+    if (!live.empty()) for (auto m : modules) for (auto d : m->members)
+        if (auto fn = dynamic_cast<const FunctionDecl*>(d); fn && fn->body)
+            declarations[&fn->function] = fn;
     for (auto m : modules) {
         ModuleAnalyses snapshot(*m);
         Queries regions(snapshot);
         for (auto d : m->members) {
             auto fn = dynamic_cast<const FunctionDecl*>(d);
             if (!fn) continue;
+            if (auto it = initialized.find(&fn->function); it != initialized.end()) {
+                auto& summary = facts.functions.at(&fn->function);
+                if (summary.initialized.empty())
+                    throw LocatedError(*fn, fn->function.name + ": cannot prove initialized prefix");
+                for (auto slot : it->second) for (auto& [count, written] : summary.initialized) {
+                    if (count < 0 || summary.initializedPrefix(fn->parameters.at(slot), count) < uint64_t(count))
+                        throw LocatedError(*fn, fn->function.name + ": insufficient initialized prefix for result " +
+                                           std::to_string(count));
+                }
+            }
             if (nested) {
                 try { rules.verify(*fn, facts); }
                 catch (const std::invalid_argument& error) { throw LocatedError(*fn, error.what()); }
             }
-            if (!fn->body || (required.empty() && domains.empty())) continue;
+            if (!fn->body) {
+                if (bounds.contains(&fn->function)) throw LocatedError(*fn, "Unverified result bound");
+                continue;
+            }
+            if (!live.empty()) verifyHandles(*fn, live, facts, declarations);
+            if (required.empty() && domains.empty() && bounds.empty()) continue;
             Guards guards;
+            auto outer = required.find(&fn->function);
+            auto ordered = [&](Binding x, Binding y) {
+                if (!x || !y) return false;
+                if (x == y || std::ranges::find(guards, std::pair{x, y}) != guards.end()) return true;
+                if (outer != required.end()) for (auto [kind, i, j] : outer->second)
+                    if (kind == Contract::LessEqual && fn->parameters[i] == x && fn->parameters[j] == y)
+                        return true;
+                return false;
+            };
+            auto bounded = [&](const ValueExpr* value, Binding limit) {
+                if (ordered(immutableParameter(value), limit)) return true;
+                if (auto call = dynamic_cast<const DirectCallExpr*>(value)) {
+                    auto it = bounds.find(&call->function);
+                    if (it != bounds.end()) for (auto slot : it->second)
+                        if (ordered(immutableParameter(call->arguments.at(slot)), limit)) return true;
+                }
+                return false;
+            };
             visitGuarded(*fn->body, guards, [&](const IRNode& node) {
+                if (auto ret = dynamic_cast<const ReturnStmt*>(&node)) {
+                    auto it = bounds.find(&fn->function);
+                    if (it != bounds.end()) for (auto slot : it->second) {
+                        auto limit = fn->parameters.at(slot);
+                        if (limit->writable || !bounded(ret->result, limit))
+                            throw LocatedError(node, fn->function.name + ": cannot prove result bound");
+                    }
+                }
                 if (auto ref = dynamic_cast<const FunctionRefExpr*>(&node); ref && restricted(&ref->function))
                     throw LocatedError(node, "Cannot erase call precondition through a function reference");
                 auto call = dynamic_cast<const DirectCallExpr*>(&node);
@@ -775,21 +1099,41 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
                 }
                 auto obligations = required.find(&call->function);
                 if (obligations == required.end()) return;
-                for (auto [first, second] : obligations->second) {
+                for (auto [kind, first, second] : obligations->second) {
                     auto& arg = *call->arguments.at(first);
                     auto& other = *call->arguments.at(second);
+                    auto x = immutableParameter(&arg), y = immutableParameter(&other);
+                    if (kind == Contract::LessEqual) {
+                        if (bounded(&arg, y)) continue;
+                        auto l = dynamic_cast<const IntegerConstant*>(&arg);
+                        auto r = dynamic_cast<const IntegerConstant*>(&other);
+                        if (l && r) {
+                            auto& type = static_cast<const IntegerType&>(arg.type);
+                            if (type.isSigned ? l->value <= r->value : uint64_t(l->value) <= uint64_t(r->value))
+                                continue;
+                        }
+                        throw LocatedError(node, call->function.name + ": cannot prove integer order");
+                    }
+                    bool forwarded = false;
+                    if (outer != required.end()) for (auto [op, i, j] : outer->second) {
+                        if (kind != op) continue;
+                        auto a = fn->parameters.at(i), b = fn->parameters.at(j);
+                        if ((x == a && y == b) || (x == b && y == a)) forwarded = true;
+                    }
+                    if (forwarded) continue;
+                    if (kind == Contract::EqualSize) {
+                        if (x && x == y) continue;
+                        auto length = [](const Region& region) -> std::optional<uint64_t> {
+                            auto a = region.first.constant, b = region.last.constant;
+                            if (a && b && *a <= *b) return *b - *a;
+                            return {};
+                        };
+                        auto len = length(regions.region(arg));
+                        if (len && len == length(regions.region(other))) continue;
+                        throw LocatedError(node, call->function.name + ": cannot prove equal slice sizes");
+                    }
                     auto v = regions.alias(arg, other);
                     if (v == Verdict::Unknown && guarded(arg, other, guards)) continue;
-                    if (v == Verdict::Unknown) {
-                        // A wrapper can forward a declared precondition, including
-                        // after reordering parameters. All its callers must prove it.
-                        auto x = immutableParameter(&arg), y = immutableParameter(&other);
-                        auto outer = required.find(&fn->function);
-                        if (outer != required.end()) for (auto [i, j] : outer->second) {
-                            auto a = fn->parameters.at(i), b = fn->parameters.at(j);
-                            if ((x == a && y == b) || (x == b && y == a)) v = Verdict::Proven;
-                        }
-                    }
                     if (v != Verdict::Proven)
                         throw LocatedError(node, call->function.name + (v == Verdict::Conflict
                             ? ": overlapping slices" : ": cannot prove disjoint slices"));

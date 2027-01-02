@@ -37,7 +37,7 @@ struct Domain {
 };
 
 struct Contract {
-    enum Kind { During, Disjoint, Member } kind;
+    enum Kind { During, Disjoint, Member, LessEqual, EqualSize, ResultBound, Initialized, WhileLive } kind;
     Domain targets;
     Domain forbidden;
     size_t first = 0, second = 1;

@@ -757,7 +757,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         return boolean(domain->empty(builder.types));
     }
     if ((name == "functionsOf" || name == "isEmptyFunction" || name == "isSubsetFunction" ||
-         name == "containsFunction" || name == "nestedCallConstraint" || name == "disjointConstraint")
+         name == "containsFunction" || name == "liveConstraint" || name == "nestedCallConstraint" || name == "disjointConstraint")
         && !shadowsBuiltin(name)) {
         auto args = call.arguments();
         // Resolve one overload by signature using the normal Fn ranking rules.
@@ -778,6 +778,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         if (name == "isEmptyFunction") return boolean(a.empty());
         if (name == "disjointConstraint") return Safety::Contract{Safety::Contract::Disjoint, a, {}};
         auto b = functionDomain(args.back());
+        if (name == "liveConstraint") return Safety::Contract{Safety::Contract::WhileLive, a, b};
         if (name == "nestedCallConstraint") return Safety::Contract{Safety::Contract::During, a, b};
         return boolean(name == "containsFunction" ? (b - a).empty() : (a - b).empty());
     }

@@ -284,15 +284,19 @@ AST::NodeRef Imploder::implode(const Result& forest, std::string_view input) con
                 slots.push_back(std::move(args));
             }
             // Like $variadic, call contracts are erased signature metadata.
-            if (p.constructor == "Disjoint" && action.binding.kind == "Elite.Identifier") {
+            if ((p.constructor == "Disjoint" || p.constructor == "EqualSize" ||
+                 p.constructor == "LessEqual" || p.constructor == "ResultBound" ||
+                 p.constructor == "Initialized") &&
+                action.binding.kind == "Elite.Identifier") {
                 auto left = AST::Identifier(slots.at(0).at(0).node).name();
-                auto right = AST::Identifier(slots.at(1).at(0).node).name();
-                auto tag = registry.make("Elite.Identifier", {{AST::Value("$disjoint:" + left + ":" + right)}}, range);
+                auto right = AST::Identifier(slots.back().at(0).node).name();
+                auto tag = registry.make("Elite.Identifier",
+                    {{AST::Value("$contract:" + p.constructor + ":" + left + ":" + right)}}, range);
                 values.push_back({Part{tag, {}, {}}});
                 continue;
             }
             // Lower trailing type binders to the existing leading Type(...) parameters.
-            if (p.constructor == "WhereFunction" && action.binding.kind == "Elite.FunctionDecl") {
+            if ((p.constructor == "WhereFunction" || p.constructor == "ContractFunction") && action.binding.kind == "Elite.FunctionDecl") {
                 auto& params = slots.at(2);
                 const auto& binders = slots.at(4);
                 Slot types;

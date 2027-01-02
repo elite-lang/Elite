@@ -144,3 +144,112 @@ let protect = safety.forbidDuring(traverse, mutate);
 check(callbackWitness "traverse:[0-9]+ -> relay:[0-9]+ -> mutate" "${actions}")
 string(REPLACE "else { mutate }" "else { inspect }" readOnly "${actions}")
 check(readOnlyTargets "" "${readOnly}")
+
+# M4. A public promise must hold on every return path.
+set(order [=[
+func ordered(lo: Int, hi: Int) -> Int requires lo <= hi ensures result <= hi { return lo; }
+func bounded(lo: Int, hi: Int) -> Int ensures result <= hi {
+    if (lo <= hi) { return ordered(lo, hi); }
+    return hi;
+}
+]=])
+check(order "" "${order} func use() -> Int { return ordered(2, 3); }")
+check(badOrder "cannot prove integer order" "${order} func use() -> Int { return ordered(4, 3); }")
+check(badResult "cannot prove result bound" "func bad(a: Int, b: Int) -> Int ensures result <= b { return a; }")
+check(guardScope "cannot prove integer order" "${order}
+func use(a: Int, b: Int) -> Int { if (a <= b) { return b; } return ordered(a,b); }")
+set(sized [=[
+func scale(a: Slice(Int), b: Slice(Int)) -> Int where disjoint(a,b), a.size == b.size { return 1; }
+@private func relay(a: Slice(Int), b: Slice(Int)) -> Int { return scale(b,a); }
+]=])
+check(equalSizes "" "${sized} func use(v: Slice(Int)) -> Int { return relay(v[0:3],v[3:6]); }")
+check(unequalSizes "equal slice sizes" "${sized} func use(v: Slice(Int)) -> Int { return relay(v[0:3],v[3:7]); }")
+check(sizedOverlap "overlapping slices" "${sized} func use(v: Slice(Int)) -> Int { return relay(v[0:3],v[2:5]); }")
+check(duplicate "" "${demo} let again = safety.forbidDuring(visit, Write);")
+set(extra "let extra = safety.forbidDuring(visit, inspect);")
+string(REPLACE "let protect" "${extra}\nlet protect" reversed "${demo}")
+check(reversed "forbidden nested call" "${reversed}")
+
+# M5. Last use, copies, derived borrows and mutation through wrappers.
+file(READ "${SOURCE}/examples/vector_loans/main.e" loans)
+check(afterLastUse "" "${loans}")
+string(REPLACE "let value = current(copy);" "row.clear(); let value = current(copy);" bad "${loans}")
+check(liveCopy "invalidation while iterator is live" "${bad}")
+string(REPLACE "let value = current(copy);" "let ptr = &copy; row.reverse(); let value = current(*ptr);" bad "${loans}")
+check(derived "invalidation while iterator is live" "${bad}")
+string(REPLACE "let value = current(copy);" "let other = makeRow(); other.push(1); let value = current(copy);" good "${loans}")
+check(independent "" "${good}")
+string(REPLACE "let value = current(copy);" "relay(row); let value = current(copy);" bad "${loans}")
+check(liveRelay "invalidation while iterator is live" "${bad}
+func mutate(v: Row) -> Void { v.clear(); }
+func relay(v: Row) -> Void { mutate(v); }")
+string(REPLACE "let value = current(copy);" "if (row.size() == 0) { row.clear(); return 0; }
+    let value = current(copy);" good "${loans}")
+check(branchLastUse "" "${good}")
+set(shared [=[
+import safety;
+specialize Row = std.SharedVector(Int);
+func visit(v: Row) -> Int { let other = v; other.clear(); return v.size(); }
+let rule = safety.forbidDuring(visit, clear);
+]=])
+check(sharedAlias "forbidden nested call|cannot prove nested call" "${shared}")
+check(nestedTraversal "forbidden nested call" "${iterator}
+func outer(row: Row) -> Int { return traverse(row, cascade); }
+func cascade(row: Row, i: Int) -> Int { return invalidate(row,i); }
+let protectOuter = safety.forbidDuring(outer, clear);")
+check(independentTraversal "" "${iterator}
+func collect(row: Row) -> Int { let other = makeRow(); other.push(row.size()); return other.size(); }
+let protectCollect = safety.forbidDuring(collect, push);")
+
+set(fill [=[
+func fill(buf: [Int;], ok: Bool) -> Int ensures initialized(buf[0:result]) {
+    if (ok) { buf[0] = 7; buf[1] = 8; return 2; }
+    return 0;
+}
+]=])
+check(checkedPrefix "" "${fill}
+func read(buf: [Int;], ok: Bool) -> Int ensures initialized(buf[0:result]) {
+    return fill(buf,ok);
+}")
+string(REPLACE "buf[0] = 7;" "" gap "${fill}")
+check(prefixGap "insufficient initialized prefix" "${gap}")
+string(REPLACE "return 0;" "return 2;" partial "${fill}")
+check(prefixJoin "insufficient initialized prefix" "${partial}")
+check(prefixUnknown "cannot prove initialized prefix" "
+func read(buf: [Int;], count: Int) -> Int ensures initialized(buf[0:result]) { return count; }")
+
+# Erasure must leave the runtime IR unchanged. Locations move when the
+# compile-time declarations are removed.
+function(runtime_ir program output)
+    set(file "${root}/app/main.e")
+    file(WRITE "${file}" "${program}")
+    execute_process(COMMAND "${ELITE}" --emit-ir "${file}"
+        OUTPUT_VARIABLE ir COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT ir MATCHES "FunctionDecl")
+        message(FATAL_ERROR "Expected runtime IR for Vector")
+    endif()
+    string(REGEX REPLACE " loc=[0-9]+:[0-9]+" "" ir "${ir}")
+    set(${output} "${ir}" PARENT_SCOPE)
+endfunction()
+string(REGEX REPLACE "let (protect|traversal) = safety[.][^;]+;" "" unprotected "${loans}")
+runtime_ir("${loans}" protected_ir)
+runtime_ir("${unprotected}" plain_ir)
+if(NOT protected_ir STREQUAL plain_ir)
+    message(FATAL_ERROR "Vector protection changed runtime IR")
+endif()
+
+set(permuted [=[
+func ordered(lo: Int, hi: Int) -> Int where lo <= hi { return lo; }
+@private func pass(x: Int, y: Int) -> Int { return ordered(y, x); }
+]=])
+check(permuted "" "${permuted} func ok() -> Int { return pass(2, 1); }")
+check(permutedBad "pass: cannot prove integer order" "${permuted} func bad() -> Int { return pass(1, 2); }")
+check(sameRequirement "" "
+func ordered(lo: Int, hi: Int) -> Int requires lo <= hi requires lo <= hi { return lo; }")
+check(cannotWeaken "forbidden nested call" "${demo}
+let strict = safety.forbidDuring(visit, inspect);
+let empty = safety.forbidDuring(visit, inspect - inspect);")
+check(escapedHandle "escaping iterator" "${loans}
+func leak(row: *Row) -> Cursor { let it = begin(row); return it; }")
+string(REPLACE "let value = current(copy);" "row.reserve(128); let value = current(copy);" bad "${loans}")
+check(reallocate "invalidation while iterator is live" "${bad}")

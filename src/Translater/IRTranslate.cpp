@@ -534,7 +534,8 @@ bool Translation::metaCall(A::Expr expr) const {
 }
 
 bool Translation::matchesMeta(A::TypeExpr annotation, const Meta& value) {
-    if (constraintType(annotation)) return std::holds_alternative<ConstraintValue>(value);
+    if (constraintType(annotation))
+        return std::holds_alternative<ConstraintValue>(value) || std::holds_alternative<Safety::Contract>(value);
     if (constraintType(annotation, true)) return std::holds_alternative<ConstraintList>(value);
     if (annotation.is<A::ArrayType>()) {
         auto array = annotation.as<A::ArrayType>();
@@ -2517,9 +2518,9 @@ void Translation::prescan(A::Decl decl) {
     std::string builtin;
     for (auto item : modifiers) {
         auto tag = item.name();
-        if (!seen.insert(tag).second)
+        if (!seen.insert(tag).second && !tag.starts_with("$contract:"))
             throw std::invalid_argument("Duplicate annotation: @" + tag);
-        if (tag.starts_with("$disjoint:") || tag.starts_with("$member:")) continue;
+        if (tag.starts_with("$contract:") || tag.starts_with("$member:")) continue;
         if (tag.starts_with("$intrinsic:") || tag.starts_with("$asm:")) {
             if (!builtin.empty() || fn.body() || name == "main")
                 throw std::invalid_argument("Expected one builtin on a bodyless function");
@@ -2707,19 +2708,31 @@ void Translation::prescan(A::Decl decl) {
     run.declarations.emplace(fn.node(), &stored);
     for (const auto& tag : seen) {
         bool member = tag.starts_with("$member:");
-        if (!member && !tag.starts_with("$disjoint:")) continue;
+        if (!member && !tag.starts_with("$contract:")) continue;
         if (generic || stored.comptime || !stored.staticParameters.empty())
             throw std::invalid_argument("Call constraints require concrete runtime parameters");
         auto start = tag.find(':') + 1;
+        auto kind = Safety::Contract::Member;
+        if (!member) {
+            auto end = tag.find(':', start);
+            auto op = tag.substr(start, end - start);
+            if (op == "Disjoint") kind = Safety::Contract::Disjoint;
+            else if (op == "EqualSize") kind = Safety::Contract::EqualSize;
+            else if (op == "Initialized") kind = Safety::Contract::Initialized;
+            else if (op == "ResultBound") kind = Safety::Contract::ResultBound;
+            else if (op == "LessEqual") kind = Safety::Contract::LessEqual;
+            else throw std::invalid_argument("Unknown contract: " + op);
+            start = end + 1;
+        }
         auto sep = tag.find(':', start);
         auto slot = [&](const std::string& param) {
             for (size_t i = 0; i < formals.size(); ++i)
                 if (formals[i].name().name() == param) return i;
             throw std::invalid_argument("Unknown constrained parameter: " + param);
         };
-        Safety::Contract rule{member ? Safety::Contract::Member : Safety::Contract::Disjoint,
+        Safety::Contract rule{kind,
                               {{stored.function}}, {}};
-        rule.first = slot(tag.substr(start, sep - start));
+        if (kind != Safety::Contract::ResultBound) rule.first = slot(tag.substr(start, sep - start));
         auto rhs = tag.substr(sep + 1);
         if (member) {
             auto value = constant(rhs);

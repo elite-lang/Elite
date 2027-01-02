@@ -76,8 +76,16 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bindings.constructors["Elite.DomainAtom.SetComplement"] = {"Elite.ApplyType", {{"name", "Not"}}};
     bindings.constructors["Elite.WhereRule.Guarded"] = {"Elite.ApplyType", {{"name", "Type"}}};
     bindings.constructors["Elite.WhereRule.Domain"] = {"Elite.ApplyType", {{"name", "Type"}}};
+    bindings.constructors["Elite.WhereParam.LessEqual"] = {"Elite.Identifier"};
+    bindings.constructors["Elite.WhereParam.EqualSize"] = {"Elite.Identifier"};
+    bindings.constructors["Elite.ContractClause.Disjoint"] = {"Elite.Identifier"};
+    bindings.constructors["Elite.ContractClause.EqualSize"] = {"Elite.Identifier"};
+    bindings.constructors["Elite.ContractClause.LessEqual"] = {"Elite.Identifier"};
+    bindings.constructors["Elite.ContractClause.Initialized"] = {"Elite.Identifier"};
+    bindings.constructors["Elite.ContractClause.ResultBound"] = {"Elite.Identifier"};
     bindings.constructors["Elite.WhereParam.Disjoint"] = {"Elite.Identifier"};
     bindings.constructors["Elite.WhereParam.TypeBinding"] = {"Elite.Parameter", {}, {}, {"modifiers", "defaultValue"}};
+    bindings.constructors["Elite.Stmt.ContractFunction"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};
     bindings.constructors["Elite.Stmt.WhereFunction"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};
     bindings.constructors["Elite.Stmt.FunctionDecl"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};
 }

@@ -1,7 +1,12 @@
-// Compile-time only. Both operations bind the first formal as their resource.
+// Compile-time rules. Traversal and handle protection use the first formal.
 @comptime func forbidDuring(active: Function, forbidden: Function) -> CallConstraint {
     return nestedCallConstraint(active, forbidden);
 }
 @comptime func separateBuffers(target: Function) -> CallConstraint {
     return disjointConstraint(target);
+}
+
+// Protect the first argument until the last use of the returned handle.
+@comptime func forbidWhileLive(create: Function, forbidden: Function) -> Constraint {
+    return liveConstraint(create, forbidden);
 }

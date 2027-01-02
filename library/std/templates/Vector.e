@@ -126,8 +126,6 @@ template Vector(T: Type) {
         return n;
     }
 
-    // Compact through a temporary so ownership stays consistent across branches.
-    // The predicate must not mutate the vector.
     func any(v: Self, predicate: Fn(T, Bool)) -> Bool {
         return findIf(v, predicate) >= 0;
     }
@@ -148,14 +146,20 @@ template Vector(T: Type) {
         return kept;
     }
 
-    func eraseIf(v: Self, predicate: Fn(T, Bool)) -> Int {
+    // Keep traversal separate from the write-back in eraseIf. The predicate
+    // must not invalidate v while filterNot is reading its elements.
+    func filterNot(v: Self, predicate: Fn(T, Bool)) -> Self {
         let kept = makeSelf();
         reserve(kept, size(v));
-        let removed = 0;
         for (let i = 0; i < size(v); i++) {
-            if (predicate(v.state.slots[i])) { removed++; }
-            else { push(kept, v.state.slots[i]); }
+            if (!predicate(v.state.slots[i])) { push(kept, v.state.slots[i]); }
         }
+        return kept;
+    }
+
+    func eraseIf(v: Self, predicate: Fn(T, Bool)) -> Int {
+        let kept = filterNot(v, predicate);
+        let removed = size(v) - size(kept);
         clear(v);
         for (let i = 0; i < size(kept); i++) { push(v, kept.state.slots[i]); }
         return removed;
