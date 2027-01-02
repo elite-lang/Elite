@@ -111,6 +111,33 @@ but runs without Elite or LLVM. The driver uses build-time paths for the tools a
 runtime archive. Keep them available when compiling. JIT library loading via
 `--load` is only available with `--run`.
 
+`--build` reuses a cache of LLVM IR and object files when the compiler, entry,
+optimization level and imported sources are unchanged. The default cache directory
+is `.elite-cache` under the project root. Pass `--cache` to choose another
+directory, or `--rebuild` to ignore existing entries. `-O0` through `-O3` select
+the LLVM optimization level for `--build`, `--watch` and `--serve`; `-O` means
+`-O1`. Omitting the flag preserves the original LLVM defaults.
+
+```sh
+build/bin/elite --serve --cache /tmp/elite-cache .
+```
+
+The service reads one command per line: `check <input>`, `build <input> [-o output]`,
+`status`, `invalidate` and `quit`. Input paths may contain spaces. A successful command prints `ok`. An unchanged
+check or build prints `ok cached`. Failures print diagnostics on stderr and
+`error` on stdout, then the service keeps running.
+
+```sh
+build/bin/elite --watch examples/generics/main.e -o demo
+```
+
+`--watch` rebuilds the executable when the import graph fingerprint changes.
+
+`--serve` handles one command at a time. Concurrent `--build`, `--serve` and
+`--watch` processes may share a cache directory; each entry cache is locked
+while it is read or published. If sources change during compilation, that
+result is not stored.
+
 ## Run Elite source
 
 After building with LLVM enabled, run trusted source in the current process.

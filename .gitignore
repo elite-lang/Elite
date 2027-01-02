@@ -6,4 +6,5 @@
 bin/
 build/
 build-doc/
+.elite-cache/
 .vscode/
