@@ -194,10 +194,11 @@ func bindRequirements(a: Analysis, root: Int, unit: PackageUnit, graph: PackageG
 // Stage 0 treats a bare Type parameter as a generic only outside a
 // metadata function. Classify records in the declaring module, before
 // checking calls (including forward references).
-func metadataType(s: Scope, ty: String, seen: Assigned) -> Bool {
-    if (ty == "Type" || ty == "Field" || ty == "Fields") { return true; }
+func metadataType(s: Scope, ty: String, seen: Assigned, irOnly: Bool = false) -> Bool {
+    if (ty == "IRNode" || ty == "IRFrame") { return recordFor(s, ty) == 0; }
+    if (ty == "Type" || ty == "Field" || ty == "Fields") { return !irOnly; }
     let element = arrayElement(ty);
-    if (element != "") { return metadataType(s, element, seen); }
+    if (element != "") { return metadataType(s, element, seen, irOnly); }
     if (scalarType(ty)) { return false; }
     let record = recordFor(s, ty);
     if (record == 0 || seen.contains(record)) { return false; }
@@ -208,7 +209,7 @@ func metadataType(s: Scope, ty: String, seen: Assigned) -> Bool {
     let node = astNode(t, body);
     for (let i = 0; i < node.count; i++) {
         let field = astAt(t, body, i);
-        if (metadataType(s, recordField(t, layout, field.child), seen)) { return true; }
+        if (metadataType(s, recordField(t, layout, field.child), seen, irOnly)) { return true; }
     }
     return false;
 }
@@ -238,4 +239,47 @@ func reflectionResult(name: String) -> String {
         name == "isStruct" || name == "isUnion" || name == "isEnum" ||
         name == "isPointer" || name == "isFunction" || name == "isArray") { return "Bool"; }
     return catalogResult(name);
+}
+
+// The concrete type of a reflected constant is known only when its
+// expression is evaluated. Keep that dependency local to IRNode.value.
+func irProperty(owner: String, name: String) -> String {
+    if (owner == "IRNode") {
+        if (name == "line" || name == "column" || name == "childCount" || name == "parameterCount" || name == "argumentCount" || name == "caseCount" || name == "statementCount" || name == "cleanupCount" || name == "indexCount" || name == "fieldIndex" || name == "elementCount" || name == "arrayRank" || name == "fieldCount" || name == "bindingId") { return "Int"; }
+        if (name == "name" || name == "kind" || name == "operation" || name == "test" || name == "integerText" || name == "op") { return "String"; }
+        if (name == "isCall" || name == "hasBinding" || name == "hasBody" || name == "hasResult" || name == "hasType" || name == "isExpression" || name == "isPlace" || name == "writable" || name == "isConstant" || name == "hasCondition" || name == "hasElseBranch" || name == "hasInitializer" || name == "hasLower" || name == "hasUpper") { return "Bool"; }
+        if (name == "type" || name == "resultType" || name == "signature") { return "Type"; }
+        if (name == "arrayLength") { return "UInt64"; }
+        if (name == "newFrame") { return "IRFrame"; }
+        if (name == "directCallClosure") { return "[IRNode;]"; }
+        if (name == "value") { return "$IRScalar"; }
+        if (name == "body" || name == "result" || name == "condition" || name == "thenBranch" || name == "elseBranch" || name == "subject" || name == "expression" || name == "operand" || name == "left" || name == "right" || name == "object" || name == "target" || name == "initializer" || name == "storedValue" || name == "lower" || name == "upper" || name == "thenValue" || name == "elseValue" || name == "callee" || name == "init" || name == "step" || name == "action" || name == "pointer" || name == "place") { return "IRNode"; }
+    }
+    return "";
+}
+
+func irMethod(owner: String, name: String) -> String {
+    if (owner == "IRNode") {
+        if (name == "argument" || name == "statement" || name == "cleanup" || name == "caseBody" || name == "casePattern" || name == "parameterRef" || name == "element" || name == "index") { return "Fn(Int,IRNode)"; }
+        if (name == "arrayExtent") { return "Fn(Int,UInt64)"; }
+        if (name == "fieldName") { return "Fn(Int,String)"; }
+        if (name == "hasField") { return "Fn(String,Bool)"; }
+        if (name == "parameterId") { return "Fn(Int,Int)"; }
+        if (name == "isDefaultCase") { return "Fn(Int,Bool)"; }
+        if (name == "parameterType") { return "Fn(Int,Type)"; }
+        if (name == "parameterName") { return "Fn(Int,String)"; }
+        if (name == "sameBinding") { return "Fn(IRNode,Bool)"; }
+        if (name == "materialized" || name == "fieldOf") { return "Fn(IRNode,IRNode)"; }
+        if (name == "flatIndexOf" || name == "replacing") { return "Fn(IRNode,IRNode,IRNode)"; }
+        if (name == "withElement") { return "Fn(Int,IRNode,IRNode)"; }
+        if (name == "withElements") { return "Fn(IRFrame,IRNode)"; }
+    }
+    if (owner == "IRFrame") {
+        if (name == "nodeCountIR") { return "Fn(Int)"; }
+        if (name == "nodeAtIR") { return "Fn(Int,IRNode)"; }
+        if (name == "putNodeIR") { return "Fn(Int,IRNode,IRNode)"; }
+        if (name == "peekIR" || name == "resetPartsIR" || name == "appendIR") { return "Fn(IRNode,IRNode)"; }
+        if (name == "initPartIR") { return "Fn(IRNode,IRNode,IRNode)"; }
+    }
+    return "";
 }

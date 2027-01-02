@@ -179,12 +179,27 @@ func main() -> Int {
 endif()
 
 if(STANDARD_ONLY)
+    compare("@private struct IRFrame {let n:Int;} func read(f:IRFrame)->Int{return f.n;} func caller(n:Int)->Int{let f=IRFrame(n);return read(f);}" ok)
+    compare("func f()->Int{return irOf(3).line;}" "irOf expects a named function")
+    compare("func f()->Int{return 2;} func main()->Int{return irOf(f).unknown;}"
+        "Unavailable IR property" "Unknown IRNode property")
+    compare("func f()->Int{return 2;} func main()->Int{return irOf(f).parameterName(true);}"
+        "IR parameter index" "Argument type mismatch")
+    set(pair "struct P {let data:[Int;2]; let n:Int;}")
+    compare("${pair} func f()->Int{let p:P; p.data[0]=1; p.n=2; return p.data[1];}" "possibly uninitialized")
+    compare("${pair} func f()->P{let p:P; p.data[0]=1; p.n=2; return p;}" "possibly uninitialized")
+    compare("${pair} func f()->Int{let p:P; p.data[0]+=1; return p.data[0];}" "possibly uninitialized")
     # Embedded declarations should work without a stdlib source directory in cwd.
     compare("import std.math; func f()->Int {return min(1,2);}" ok)
     compare("import std.math; func f()->Int {return min(true,2);}" "No matching overload" "No matching overload")
     compare("import std.io; func f()->Bool{return println(\"ok\");}" ok)
     compare("import std.io; func f()->Int{return fclose(null);}" "Unknown function: fclose")
     compare("import std.strings; func f()->Bool{return startsWith(\"abc\",\"a\");}" ok)
+    compare("import std.strings; func read(v: Slice(UInt8))->Int{return v.byteAt(0)+v.size()+parseInt(v[1:]).value;} func main()->Int{return read(view(\"12\"));}" ok)
+    compare("func f(v: Slice(Void))->Int{return 0;}" "Invalid slice element")
+    compare("func f(v: Slice(Int))->Int;" "Expected a borrowed Slice")
+    compare("import std.strings; func text()->String{let out=std.Vector(UInt8)();out.appendByte(65);out.append(\"B\");return out.toString();}" ok)
+    compare("import std.strings; func wrong()->Bool{let out=std.Vector(Int)();return out.appendByte(65);}" "Receiver type mismatch" "Argument type mismatch")
     compare("import std; func f()->Int{return clamp(1,2,3);}" ok)
     return()
 endif()

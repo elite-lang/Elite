@@ -11,4 +11,9 @@ expected one func main
 import lib.other; func main() -> Int { return 42; }
 >>> bootstrap
 42
+<<< int-to-float
+func offset(n: Int) -> Int { return Int(Float(n) + 12.5); }
+func main() -> Int { return offset(-5) + Int(Float(5)); }
+>>> bootstrap
+12
 #case end

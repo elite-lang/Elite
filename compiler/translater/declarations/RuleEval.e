@@ -1105,6 +1105,33 @@ func dependentPrefix(a: Analysis, fn: Int, params: Symbols) -> Int {
     return metaEmit(m, id, "meta." + kind, args);
 }
 
+// Allocate typed slots for a partially initialized compile-time aggregate.
+// Definite assignment checks each read before the interpreter runs.
+@private func emptyStorage(f: RuleFrame, site: Int, ty: String, depth: Int) -> RuleValue {
+    let a = f.scope.analysis;
+    let t = a.tree;
+    if (depth > 32) { return invalid(f, site, "Aggregate nesting limit"); }
+    if (scalarType(ty)) { return RuleValue(ty, "", 0); }
+    let values = makeFolded();
+    let count = trackedLength(ty);
+    if (count > 0) {
+        let item = emptyStorage(f, site, arrayElement(ty), depth + 1);
+        for (let i = 0; i < count; i++) { values.put(i, item); }
+        a.meta.objects.push(values);
+        return RuleValue(ty, "array", a.meta.objects.size()-1);
+    }
+    let record = recordFor(f.scope, ty);
+    if (kindOf(t, record) != "StructDecl") { return invalid(f, site, "Unsupported compile-time storage"); }
+    let body = childOf(t, record, "body");
+    let fields = astNode(t, body);
+    for (let i = 0; i < fields.count; i++) {
+        let field = astAt(t, body, i).child;
+        values.put(field, emptyStorage(f, site, annotation(t, field, "type"), depth + 1));
+    }
+    a.meta.objects.push(values);
+    return RuleValue(ty, "record", a.meta.objects.size()-1);
+}
+
 specialize RuleScopes = std.SharedVector(RuleLocals);
 
 @private func ruleOperation(f: RuleFrame, scopes: RuleScopes, v: Value, x: RuleValue, y: RuleValue) -> RuleValue {
@@ -1142,6 +1169,7 @@ specialize RuleScopes = std.SharedVector(RuleLocals);
         if (v.op == "meta.record") { value = localRecord(f, id); }
         else {
             let ty = annotation(t, id, "type");
+            if (childOf(t, id, "initializer") == 0) { value = emptyStorage(f, id, ty, 0); }
             // The evaluator stores rectangular literals as nested rows in a flat arena.
             if (ty != value.kind && value.text == "array" && kindOf(t, childOf(t, id, "type")) == "RectArrayType") {
                 let dims = axes(arrayShape(ty));
@@ -1355,7 +1383,7 @@ func foldBody(s: Scope, body: Int) -> Void {
 @private func foldBodyAt(s: Scope, id: Int) -> Bool {
     let a = s.analysis;
     // Reflected properties were resolved against the bound definition.
-    if (a.meta.ir.values.contains(id)) { return true; }
+    if (a.meta.ir.values.contains(id) || a.meta.ir.nodes.contains(id)) { return true; }
     let t = a.tree;
     let kind = kindOf(t, id);
     let ty = a.types.getOr(id, "");
@@ -1386,6 +1414,8 @@ func foldBody(s: Scope, body: Int) -> Void {
         }
     }
     if ((kind == "VarDecl" || kind == "ConstDecl") && metadataType(s, ty, makeAssigned())) {
+        // Typed IR handles belong to the IR builder, not the source interpreter.
+        if (metadataType(s, ty, makeAssigned(), true) || a.meta.ir.nodes.contains(childOf(t, id, "initializer"))) { return true; }
         let init = childOf(t, id, "initializer");
         if (init != 0) { a.meta.folded.put(id, evaluateConstant(s, init)); }
     }

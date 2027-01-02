@@ -130,7 +130,7 @@ specialize BlockStack = std.SharedVector(IRIds);
         let name = textOf(t, callee, "name");
         let input = childOf(t, id, "arguments");
         ty = resolveType(b.m, b.a, id, b.a.types.getOr(id, ""));
-        if (decl == 0 && name == "Int64") { return operand(b, input, ty); }
+        if (decl == 0 && (name == "Int64" || canonicalType(name) == "Float")) { return operand(b, input, ty); }
         let items = makeIRIds();
         if (decl == 0 && name == "typeName") {
             let label = b.a.types.getOr(input, "");

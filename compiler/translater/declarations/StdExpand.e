@@ -1,6 +1,7 @@
 import compiler.ast.Print;
 import std.process;
 import compiler.translater.declarations.RuleEval;
+import compiler.translater.declarations.Reflection;
 import compiler.typesystem.types.Types;
 import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
@@ -161,7 +162,11 @@ struct ExpandState {
         if (setting != "") { return namedValue(state, setting, span); }
     }
     if (node.kind == "Identifier" && field != "name" && field != "member" && field != "modifiers") {
-        let key = "$value$" + textOf(t, id, "name");
+        let typeKey = textOf(t, id, "name");
+        if (types.contains(typeKey) && kindOf(t, types.getOr(typeKey, 0)) == "NamedType") {
+            return namedValue(state, textOf(t, types.getOr(typeKey, 0), "name"), span);
+        }
+        let key = "$value$" + typeKey;
         if (types.contains(key)) {
             let bound = types.getOr(key, 0);
             if (bound < 0) { return fail(state, "Runtime binding in template argument: " + textOf(t, id, "name")); }
@@ -274,6 +279,31 @@ struct ExpandState {
     return cloneTree(state, id, astNode(t, id).span, bindings, "");
 }
 
+// Recover leading type and extent parameters from a fixed array value.
+// The explicit and inferred spellings then share the same specialization key.
+@private func arrayArguments(state: ExpandState, params: Symbols, args: Symbols, span: AstSpan) -> Symbols {
+    let t = state.analysis.tree;
+    let missing = params.size() - args.size();
+    if (missing <= 0 || args.size() == 0) { return args; }
+    let formal = childOf(t, params.getOr(missing, 0), "type");
+    if (kindOf(t, formal) != "ArrayType") { return args; }
+    let value = freezeValue(state, valueSyntax(state, args.getOr(0, 0), span));
+    if (value == 0) { return args; }
+    let actual = evaluateConstant(evaluationScope(state, value), value);
+    if (arrayElement(actual.kind) == "") { return args; }
+    let result = makeSymbols();
+    for (let i = 0; i < missing; i++) {
+        let key = declName(t, params.getOr(i, 0));
+        let part = "";
+        if (key == textOf(t, childOf(t, formal, "element"), "name")) { part = arrayElement(actual.kind); }
+        if (key == textOf(t, childOf(t, formal, "size"), "name")) { part = arrayShape(actual.kind); }
+        if (part == "") { return args; }
+        result.push(typeArgument(state, namedValue(state, part, span)));
+    }
+    for (let i = 0; i < args.size(); i++) { result.push(args.getOr(i, 0)); }
+    return result;
+}
+
 @private func application(state: ExpandState, app: Int, span: AstSpan) -> String {
     let t = state.analysis.tree;
     let path = textOf(t, app, "name");
@@ -286,22 +316,55 @@ struct ExpandState {
         if (rewritten == 0) { return ""; }
         args.push(rewritten);
     }
+    let params = makeSymbols();
+    if (state.templates.contains(path)) {
+        params = parameters(t, state.templates.getOr(path, 0));
+        args = arrayArguments(state, params, args, span);
+    }
+    // Anonymous declarations are local to a file. Only standard templates
+    // with primitive arguments have a file-independent identity here.
+    let shared = startsWith(path, "std.");
     let key = path + "(";
+    // Qualified and unqualified imports may refer to one declaration.
+    if (state.templates.contains(path)) { key = toString(state.templates.getOr(path, 0)) + "("; }
     for (let i = 0; i < args.size(); i++) {
         if (i > 0) { key = key + ","; }
         let arg = args.getOr(i, 0);
         let part = typeSyntax(t, arg);
         if (kindOf(t, arg) == "ValueArgument" || contains(part, "<unsupported type>")) {
+            shared = false;
             let frozen = freezeValue(state, arg);
             if (frozen == 0) { return ""; }
             part = astPrint(t, frozen);
         }
+        if (params.size() == args.size()) {
+            let formal = annotation(t, params.getOr(i, 0), "type");
+            if (formal != "Type" || kindOf(t, arg) == "ApplyType") {
+                let expr = freezeValue(state, valueSyntax(state, arg, span));
+                if (expr == 0) { return ""; }
+                let value = evaluateConstant(evaluationScope(state, expr), expr);
+                if (formal == "Type" && value.kind == "Type" && scalarType(value.text)) {
+                    part = value.text;
+                    args.set(i, typeArgument(state, namedValue(state, part, span)));
+                } else if (formal == "Int" && value.kind == "Int") {
+                    part = toString(value.number);
+                    args.set(i, typeArgument(state, namedValue(state, part, span)));
+                } else if (formal == "Bool" && value.kind == "Bool") {
+                    part = "false";
+                    if (value.number != 0) { part = "true"; }
+                } else if (formal == "String" && value.kind == "String") {
+                    part = value.text;
+                }
+            }
+        }
+        if (!scalarType(part)) { shared = false; }
         key = key + toString(len(part)) + ":" + part;
     }
     key = key + ")";
     if (state.anonymous.contains(key)) { return state.anonymous.getOr(key, ""); }
     let name = "$template" + toString(fileOf(t, app)) + "_" + toString(nextSerial(state));
     state.anonymous.put(key, name);
+    if (shared) { state.analysis.names.imports.put("template:" + name, key); }
     if (!expandInto(state, path, name, args, span)) { return ""; }
     return name;
 }
@@ -337,6 +400,14 @@ struct ExpandState {
         fields.push(astChild("expression", id));
         return astMake(t, "ValueArgument", astNode(t, id).span, fields).id;
     }
+    for (let i = state.locals.size() - 1; i >= 0; i--) {
+        let decl = state.locals.getOr(i, 0);
+        if (declName(t, decl) != path) { continue; }
+        let init = childOf(t, decl, "initializer");
+        let alias = canonicalType(textOf(t, init, "name"));
+        if (kindOf(t, init) == "Identifier" && scalarType(alias)) { path = alias; }
+        break;
+    }
     let enclosing = currentEnclosing(state);
     if (enclosing.contains(path)) {
         return cloneTree(state, enclosing.getOr(path, 0), astNode(t, id).span, makeTemplateTypes(), "");
@@ -358,8 +429,10 @@ struct ExpandState {
     let t = state.analysis.tree;
     let a = analysis(t);
     registerUnit(a, state.root);
-    return Scope(a, fileOf(t, id), makeAssigned(), state.locals, makeAssigned(), "",
-                 false, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
+    let scope = Scope(a, fileOf(t, id), makeAssigned(), state.locals, makeAssigned(), "",
+                      false, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
+    for (let i = 0; i < a.functions.size(); i++) { classifyMetadata(scope, a.functions.getOr(i, 0)); }
+    return scope;
 }
 
 @private func selectBranch(state: ExpandState, id: Int) -> Int {
@@ -692,6 +765,14 @@ struct ExpandState {
 
 @private func validArgument(state: ExpandState, expected: String, value: Int) -> Bool {
     let t = state.analysis.tree;
+    if (arrayElement(expected) != "" && kindOf(t, value) == "ListNode") {
+        let node = astNode(t, value);
+        if (node.count != fixedLength(arrayShape(expected))) { return false; }
+        for (let i = 0; i < node.count; i++) {
+            if (!validArgument(state, arrayElement(expected), astAt(t, value, i).child)) { return false; }
+        }
+        return true;
+    }
     if (startsWith(expected, "Fn(")) { return true; }
     if (startsWith(expected, "Tuple(")) {
         let parts = typeParts(expected);
@@ -743,7 +824,8 @@ struct ExpandState {
         if (annotation(t, param, "type") == "Type") { types.put(key, args.getOr(i - missing, 0)); }
         else {
             let value = valueSyntax(state, args.getOr(i - missing, 0), span);
-            let expected = applyTypes(evidence, annotation(t, param, "type"));
+            let syntax = cloneTree(state, childOf(t, param, "type"), span, types, "");
+            let expected = applyTypes(evidence, typeSyntax(t, syntax));
             value = freezeValue(state, value);
             if (value == 0) { return false; }
             if (kindOf(t, value) == "LambdaExpr") {

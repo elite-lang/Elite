@@ -236,6 +236,10 @@ import std.strings;
     }
     let ty = a.types.getOr(node, "");
     if (kindOf(a.tree, node) == "Parameter") { ty = annotation(a.tree, node, "type"); }
+    if (source != node && a.meta.ir.nodes.contains(source)) {
+        let replacement = a.meta.ir.nodes.getOr(source, emptyHandle());
+        if (replacement.op == "fold") { return remember(s, id, replacement); }
+    }
     return remember(s, id, IRHandle("view", ty, root, source, makeSymbols()));
 }
 
@@ -363,6 +367,10 @@ import std.strings;
                 return viewNode(s, id, obj.owner, childOf(t, obj.target, member));
             }
         }
+        if (member == "value" && obj.op == "fold") {
+            ir.evaluations.put(id, obj.target);
+            return remember(s, id, IRHandle("value", obj.ty, 0, 0, makeSymbols()));
+        }
         if (member == "value" && obj.op == "view") {
             return scalarLiteral(s, id, obj.target, 0);
         }
@@ -406,6 +414,7 @@ import std.strings;
     if (name != "functionOf" && name != "irNewFunction" && name != "irOf" && name != "irConstant" &&
         name != "irFunction" && name != "irCall" && name != "irArgument" && name != "irBody" &&
         name != "irIf" && name != "irElse" && name != "irLoop" && name != "irLoopCondition" &&
+        name != "foldIRInt" && name != "foldIRCallInt" && name != "foldIRScalar" && name != "foldIRValue" &&
         name != "irUnary" && name != "irBinary" && name != "irExpression" &&
         name != "irStatement" && name != "irParameter" && name != "irReturnValue" && name != "replaceIR" && name != "sameType") { return 0; }
     if (localId(s, name, 0) != 0) { return 0; }
@@ -420,16 +429,34 @@ import std.strings;
         if (!knownType(s, ty)) { return invalidIR(s, id, "Invalid IR result type"); }
         return remember(s, id, IRHandle("builder", ty, id, ir.control.getOr(ir.control.size() - 1, 0), makeSymbols()));
     }
-    if (name == "irConstant" && args.size() == 1) { return scalarLiteral(s, id, first, 0); }
+    if (name == "irConstant" && args.size() == 1) {
+        if (a.meta.deferred.contains(id)) { return 0; }
+        return scalarLiteral(s, id, first, 0);
+    }
     let key = handleOf(s, infer, first);
     let arg = ir.nodes.getOr(key, emptyHandle());
+    if (key == 0 && a.meta.deferred.contains(id) && name != "irOf") { return 0; }
+    if (name == "foldIRInt" || name == "foldIRCallInt" || name == "foldIRScalar" || name == "foldIRValue") {
+        let input = arg;
+        if (name == "foldIRCallInt") {
+            if (args.size() != 2 || arg.op != "definition") { return invalidIR(s, id, "Expected a function and a call"); }
+            input = ir.nodes.getOr(handleOf(s, infer, args.getOr(1, 0)), emptyHandle());
+            if (kindOf(t, input.target) != "CallExpr" || bindingOf(a, input) != arg.target) {
+                return invalidIR(s, id, "IR call target does not match function");
+            }
+        } else if (args.size() != 1) { return invalidIR(s, id, "Expected one IR expression"); }
+        if (input.op != "view" || input.ty == "" || input.ty == "Void") { return invalidIR(s, id, "Expected a typed IR expression"); }
+        if ((name == "foldIRInt" || name == "foldIRCallInt") && input.ty != "Int") { return invalidIR(s, id, "Expected an Int expression"); }
+        if (name == "foldIRScalar" && !scalarType(input.ty)) { return invalidIR(s, id, "Expected a scalar expression"); }
+        return remember(s, id, IRHandle("fold", input.ty, 0, input.target, makeSymbols()));
+    }
     if (name == "irOf" && args.size() == 1) {
         if (arg.op == "function") {
             let def = ir.nodes.getOr(arg.owner, emptyHandle());
             return remember(s, id, IRHandle("definition", arg.ty, def.owner, arg.target, makeSymbols()));
         }
         let fn = namedFunction(s, first);
-        if (fn == 0) { return invalidIR(s, id, "Expected one concrete function"); }
+        if (fn == 0) { return invalidIR(s, id, "irOf expects a named function with one concrete definition"); }
         return remember(s, id, IRHandle("definition", signature(t, fn), 0, fn, makeSymbols()));
     }
     if (name == "functionOf" && args.size() == 1 && arg.op == "definition") {
@@ -513,19 +540,21 @@ import std.strings;
     if (name == "replaceIR" && arg.op == "definition" && args.size() == 3) {
         let old = ir.nodes.getOr(handleOf(s, infer, args.getOr(1, 0)), emptyHandle());
         let fresh = ir.nodes.getOr(handleOf(s, infer, args.getOr(2, 0)), emptyHandle());
-        if (old.op != "view" || old.owner != key || fresh.op != "constant" || fresh.owner != 0 || old.ty != fresh.ty) {
+        if (old.op != "view" || old.owner != key || (fresh.op != "constant" && fresh.op != "fold") || fresh.owner != 0 || old.ty != fresh.ty) {
             return invalidIR(s, id, "Invalid IR replacement type or owner");
         }
+        let replacement = fresh.target;
+        if (fresh.op == "fold") { replacement = handleOf(s, infer, args.getOr(2, 0)); }
         let patch = makeSymbols();
         for (let i = 0; i < arg.args.size(); i++) { patch.push(arg.args.getOr(i, 0)); }
         for (let i = 0; i < patch.size(); i += 2) {
             if (patch.getOr(i + 1, 0) == old.target) {
-                patch.set(i + 1, fresh.target);
+                patch.set(i + 1, replacement);
                 return remember(s, id, IRHandle("definition", arg.ty, 0, arg.target, patch));
             }
         }
         patch.push(old.target);
-        patch.push(fresh.target);
+        patch.push(replacement);
         return remember(s, id, IRHandle("definition", arg.ty, 0, arg.target, patch));
     }
     if (name == "sameType" && args.size() == 2 && arg.op == "type") {

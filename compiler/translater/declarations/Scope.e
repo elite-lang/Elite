@@ -42,6 +42,12 @@ func annotation(t: AstTree, id: Int, field: String) -> String {
 
 func signatureType(a: Analysis, id: Int, field: String) -> String {
     let syntax = childOf(a.tree, id, field);
+    // Slice(T) parameters borrow the same read-only view produced by view().
+    if (kindOf(a.tree, id) == "Parameter" && kindOf(a.tree, syntax) == "ApplyType" &&
+        textOf(a.tree, syntax, "name") == "Slice") {
+        let parts = typeParts(typeSyntax(a.tree, syntax));
+        if (parts.size() == 1) { return "[]const " + parts.getOr(0, ""); }
+    }
     if (a.types.contains(syntax)) { return a.types.getOr(syntax, ""); }
     return typeSyntax(a.tree, syntax);
 }
@@ -338,11 +344,35 @@ func trackedLength(ty: String) -> Int {
     return n;
 }
 
+// Use a separate assignment slot for each field, then reuse array cell
+// offsets underneath that slot. The declaration itself denotes a complete value.
+func fieldSlot(a: Analysis, decl: Int, field: Int) -> Int {
+    return elementId(a, decl, -field);
+}
+
 func joinAssigned(s: Scope, decl: Int, yes: Assigned, no: Assigned, thenStops: Bool, elseStops: Bool) -> Void {
     let left = thenStops || yes.contains(decl);
     let right = elseStops || no.contains(decl);
     if (left && right) { s.assigned.add(decl); return; }
-    let n = trackedLength(s.analysis.types.getOr(decl, ""));
+    let ty = s.analysis.types.getOr(decl, "");
+    let n = trackedLength(ty);
+    if (n == 0 && !scalarType(ty)) {
+        let a = s.analysis;
+        let body = childOf(a.tree, recordFor(s, ty), "body");
+        let fields = astNode(a.tree, body);
+        for (let j = 0; j < fields.count; j++) {
+            let field = astAt(a.tree, body, j).child;
+            let slot = fieldSlot(a, decl, field);
+            let l = left || yes.contains(slot);
+            let r = right || no.contains(slot);
+            if (l && r) { s.assigned.add(slot); continue; }
+            let count = trackedLength(annotation(a.tree, field, "type"));
+            for (let k = 0; k < count; k++) {
+                let key = elementId(a, slot, k);
+                if ((l || yes.contains(key)) && (r || no.contains(key))) { s.assigned.add(key); }
+            }
+        }
+    }
     for (let i = 0; i < n; i++) {
         let cell = elementId(s.analysis, decl, i);
         if ((left || yes.contains(cell)) && (right || no.contains(cell))) { s.assigned.add(cell); }
@@ -580,6 +610,17 @@ func ownsUnit(a: Analysis, unit: Int) -> Bool {
 // An unqualified local family shadows imports. Never pick an arbitrary
 // declaration if two directly imported modules provide the same name.
 func genericRecord(s: Scope, name: String) -> Int {
+    let split = rfind(name, ".");
+    if (split > 0) {
+        let qualifier = name[0:split];
+        let visible = makeAssigned();
+        for (let i = 0; i < s.visible.size(); i++) {
+            let unit = s.visible.getOr(i, 0);
+            let key = toString(s.unit) + ":" + toString(unit);
+            if (s.analysis.names.imports.getOr(key, "") == qualifier) { visible.add(unit); }
+        }
+        return resolveFamily(s, name[split + 1:len(name)], visible, false);
+    }
     return resolveFamily(s, name, s.visible, true);
 }
 
@@ -603,7 +644,7 @@ func knownType(s: Scope, name: String) -> Bool {
 }
 
 func knownPattern(s: Scope, name: String, variables: TypeArgs) -> Bool {
-    if (name == "Type" || name == "Field" || name == "Fields" || variables.contains(name)) { return true; }
+    if (name == "IRNode" || name == "IRFrame" || name == "Type" || name == "Field" || name == "Fields" || variables.contains(name)) { return true; }
     for (let i = 0; i < variables.size(); i++) {
         if (variables.getOr(variables.keyOr(i, ""), "") == name) { return true; }
     }
@@ -671,6 +712,17 @@ func declareLocal(s: Scope, start: Int, id: Int, typeName: String, ready: Bool) 
 
 func argumentCost(s: Scope, id: Int, src: String, dst: String) -> Int {
     if (src == dst) { return 0; }
+    if (familyName(src) != "" && familyName(dst) != "" && familyName(src) != familyName(dst)) {
+        let family = genericRecord(s, familyName(src));
+        if (family > 0 && family == genericRecord(s, familyName(dst)) &&
+            appliedName(typeParts(src), familyName(dst)) == dst) { return 0; }
+    }
+    if (src == "$IRScalar" && scalarType(dst) && dst != "Void") { return 1; }
+    if (startsWith(src, "$template") && startsWith(dst, "$template")) {
+        let key = s.analysis.names.imports.getOr("template:" + src, "");
+        // Prefer methods emitted alongside the local specialization.
+        if (key != "" && key == s.analysis.names.imports.getOr("template:" + dst, "")) { return 1; }
+    }
     let owner = recordFor(s, src);
     if (objectKind(kindOf(s.analysis.tree, owner)) && projectsTo(s.analysis, owner, recordFor(s, dst))) { return 1; }
     if (startsWith(dst, "*const ") && src == "*" + pointerBase(dst)) { return 1; }
@@ -734,6 +786,21 @@ func layoutForType(s: Scope, id: Int, owner: String) -> RecordLayout {
     let family = familyName(owner);
     if (family != "" && family != "Fn") {
         let template = genericRecord(s, family);
+        // A caller can supply a generic record to an imported function.
+        // Resolve its layout without adding the name to the callee's scope.
+        if (template == 0) {
+            for (let i = 0; i < s.arguments.size(); i++) {
+                if (s.arguments.getOr(s.arguments.keyOr(i, ""), "") != owner) { continue; }
+                let candidates = indexedFunctions(a.names.recordsByName, family);
+                for (let j = 0; j < candidates.size(); j++) {
+                    let candidate = candidates.getOr(j, 0);
+                    if (kindOf(t, candidate) != "GenericStructDecl") { continue; }
+                    if (template != 0) { template = -1; break; }
+                    template = candidate;
+                }
+                break;
+            }
+        }
         if (template <= 0) { reject(s, id, "Unknown record template: " + family); return layout; }
         let params = parameters(t, template);
         let parts = typeParts(owner);
