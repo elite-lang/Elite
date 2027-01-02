@@ -147,9 +147,21 @@ struct Frame {
     struct Step { uint64_t index, count; const Type& type; };
     struct Location { Value* root; std::vector<Step> path; };
 
+    // A lowered compound assignment binds its destination for the duration
+    // of a let. Keep this path outside Value so an address can never escape.
+    struct Destination { const LocalSymbol& symbol; Location location; const Destination* previous; };
+    const Destination* destination = nullptr;
+
     // Evaluate subscripts once, before the RHS. Resolve the path afterwards
     // so another write cannot invalidate a reference into shared storage.
     Location locate(const PlaceExpr& p, Value& temporary) {
+        if (auto ref = dynamic_cast<const DereferenceExpr*>(&p)) {
+            auto load = dynamic_cast<const LoadExpr*>(&ref->pointer);
+            auto local = load ? dynamic_cast<const LocalRefExpr*>(&load->place) : nullptr;
+            for (auto entry = destination; local && entry; entry = entry->previous)
+                if (&entry->symbol == &local->variable) return entry->location;
+            fail("cannot access runtime storage");
+        }
         if (auto tmp = dynamic_cast<const MaterializeExpr*>(&p)) {
             temporary = eval(tmp->value);
             return {&temporary, {}};
@@ -348,6 +360,17 @@ struct Frame {
         }
         if (auto x = dynamic_cast<const LetExpr*>(&e)) {
             Scope scope{*this};
+            if (auto address = dynamic_cast<const AddressOfExpr*>(&x->initializer)) {
+                Value temporary;
+                Destination binding{x->variable, locate(address->place, temporary), destination};
+                struct Restore {
+                    const Destination*& slot;
+                    const Destination* previous;
+                    ~Restore() { slot = previous; }
+                } restore{destination, destination};
+                destination = &binding;
+                return eval(x->body);
+            }
             declare(x->variable, eval(x->initializer));
             return eval(x->body);
         }

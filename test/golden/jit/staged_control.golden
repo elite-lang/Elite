@@ -189,3 +189,15 @@ exit 1
 stderr:
 {input}: 5:5: Cannot execute @runtime function at compile time: offset
 #case end
+#case compile-time compound update evaluates the subscript once
+<<< compound_index
+func compute()->Int {
+    let items = [40, 0];
+    let i = 0;
+    items[i++] += 1;
+    return items[0]+i;
+}
+func main()->Int {return eval(compute());}
+>>> --run
+exit 42
+#case end
