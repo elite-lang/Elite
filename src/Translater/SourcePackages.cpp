@@ -1,6 +1,7 @@
 #include "Diagnostic.h"
 #include "Parser/InputError.h"
 #include "SourcePackages.h"
+#include "Specialize.h"
 #include "SyntaxEditor.h"
 #include "StandardLibrary.h"
 #include "IR/Type.h"
@@ -365,6 +366,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     // The private rules are evaluated by the compiler only. Do not export
     // policy helpers or link their code into user programs.
     modules.erase("$constraints");
+    specializeKnownGenerics(context, modules);
     return modules;
 }
 }

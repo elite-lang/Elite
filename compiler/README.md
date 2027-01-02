@@ -15,7 +15,7 @@
 
 ### Result 语法扩展
 
-`import library.result;` 启用 `=` 右侧的 `?` 传播。[规则](../library/result/src/rules.e)把成功载荷写入局部变量，失败时用当前函数的 Result 类型提前返回。`specialize Size = std.Result(Int, Int);` 从 [标准模板](../library/std/templates/Result.e) 展开 Option 和 Result。载荷通过 `new` 分配，复制时增加引用计数，离开作用域时释放。驱动内嵌[文法](../library/result.e)和展开规则；修改后运行 `python3 tools/bootstrap_grammar.py`。
+`import library.result;` 启用 `=` 右侧的 `?` 传播。[规则](../library/result/src/rules.e)把成功载荷写入局部变量，失败时用当前函数的 Result 类型提前返回。`specialize Size = std.Result(Int, Int);` 从 [标准模板](../library/std/templates/Result.e) 展开 Result。载荷与标签放在同一条记录里，复制内联的 `Int` 结果不经过堆引用计数。驱动内嵌[文法](../library/result.e)和展开规则；修改后运行 `python3 tools/bootstrap_grammar.py`。
 
 ```elite
 import library.result;

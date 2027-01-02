@@ -34,6 +34,7 @@ target_sources(Elite PRIVATE
     src/IR/Aggregates.cpp src/IR/ControlFlow.cpp src/IR/IRBuilder.cpp
     src/IR/Print.cpp src/IR/Reflection.cpp src/IR/Traversal.cpp
     src/Translater/Comptime.cpp src/Translater/IRTranslate.cpp src/Translater/Optimize.cpp
+    src/Translater/Specialize.cpp
     src/Translater/Ownership.cpp src/Translater/PassManager.cpp src/Translater/VariableFlow.cpp
     src/Translater/Escape.cpp src/Translater/ValueFlow.cpp src/Translater/DefiniteAssignment.cpp
     src/Translater/Reflection.cpp src/Translater/IRReflection.cpp src/Translater/SourcePackages.cpp src/Translater/TypeInference.cpp)
