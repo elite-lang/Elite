@@ -108,6 +108,7 @@ struct Frame {
     Value& result;
     std::map<const VariableSymbol*, CT::Local> locals;
     bool staged = false;
+    const SemanticQuery* query = nullptr;
 
     // IR symbols are unique across lexical scopes. Release their values
     // after exit cleanups, including when a jump exits several blocks.
@@ -351,6 +352,12 @@ struct Frame {
         }
         if (auto x = dynamic_cast<const DirectCallExpr*>(&e)) {
             auto& fn = resolve(x->function);
+            const auto& name = x->function.name;
+            if (query && !fn.body && (name == "semanticInt" || name == "semanticText" || name == "semanticBuild")) {
+                std::vector<Value> args;
+                for (auto arg : x->arguments) args.push_back(eval(*arg));
+                return (*query)(name, args);
+            }
             if (!fn.body) fail("external function " + fn.function.name);
             std::map<const VariableSymbol*, CT::Local> parameters;
             return CT::call(depth, fn.function.name, fn.parameters, x->arguments.size(),
@@ -360,7 +367,7 @@ struct Frame {
                     return parameters.emplace(param, std::move(local)).second;
                 },
                 [&](Value& output) {
-                    Frame child{resolve, budget, depth, output, std::move(parameters)};
+                    Frame child{resolve, budget, depth, output, std::move(parameters), false, query};
                     return child.exec(*fn.body);
                 });
         }
@@ -454,9 +461,9 @@ CT::Value& CT::writableElement(Storage& storage, size_t index, unsigned& budget)
     return storage->items.at(index);
 }
 
-CT::Value evaluateValue(const IR::ValueExpr& expr, const ResolveBody& resolve, unsigned& budget, unsigned& depth, bool staged) {
+CT::Value evaluateValue(const IR::ValueExpr& expr, const ResolveBody& resolve, unsigned& budget, unsigned& depth, bool staged, const SemanticQuery* query) {
     CT::Value result;
-    return Frame{resolve, budget, depth, result, {}, staged}.eval(expr);
+    return Frame{resolve, budget, depth, result, {}, staged, query}.eval(expr);
 }
 
 const IR::ValueExpr& emitConstant(IR::IRContext& ctx, IR::Origin origin, const IR::Type& type,

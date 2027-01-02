@@ -186,7 +186,27 @@ struct Projection {
     return id;
 }
 
+@private func semanticOperand(p: Projection, id: Int, base: Int, handle: Int) -> Void {
+    if (handle == id) { originalExpression(p, id); return; }
+    if (handle > 0) { expression(p, handle); return; }
+    let op = p.model.meta.operations.getOr(base - handle - 1, SemanticOp("", 0, 0, 0, 0, 0));
+    if (op.op == "Int") { emit(p, id, "int", op.x); return; }
+    if (op.op == "Bool") { emit(p, id, "bool", op.x); return; }
+    let code = operation(op.op);
+    if (code == "") { report(p.model, id, "Unsupported scalar operator " + op.op); return; }
+    semanticOperand(p, id, base, op.x);
+    semanticOperand(p, id, base, op.y);
+    emit(p, id, code);
+}
+
 @private func expression(p: Projection, id: Int) -> Void {
+    let end = p.model.meta.edits.getOr(id, 0);
+    if (end == 0) { originalExpression(p, id); return; }
+    let op = p.model.meta.operations.getOr(end - 1, SemanticOp("", 0, 0, 0, 0, 0));
+    semanticOperand(p, id, op.base, op.base - end);
+}
+
+@private func originalExpression(p: Projection, id: Int) -> Void {
     let a = p.model;
     if (a.issues.size() != 0) { return; }
     let t = a.tree;
@@ -445,7 +465,7 @@ func lowerObjectSource(a: Analysis, files: SourceFiles, program: ScalarProgram) 
     let functions = makeSymbols();
     for (let i = 0; i < a.functions.size(); i++) {
         let fn = a.functions.getOr(i, 0);
-        if (!inferencePolicyFunction(a, fn)) { functions.push(fn); }
+        if (!inferencePolicyFunction(a, fn) && !a.names.metadata.contains(fn)) { functions.push(fn); }
     }
     objectSignatures(a, helpers, functions);
     if (helpers.size() > 0) {

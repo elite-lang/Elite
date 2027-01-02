@@ -433,21 +433,21 @@ set(workers "import library.thread; import std.thread;
 func square(x: Int) -> Int { return x * x; }")
 file(WRITE "${root}/workers.e" "${workers}
 func compute(early: Bool) -> Int {
-    let w = spawn square(6) else { return 0; };
+    let w = thread square(6) else { return 0; };
     if (early) { return 6; }
     return join w;
 }
 func main() -> Int { return compute(true) + compute(false); }")
 run("${root}/workers.e" 42 "")
-set(spawn "let w = spawn square(6) else { return 0; };")
-reject("${workers} func main() -> Int { ${spawn} let a = join w; return join w; }"
+set(start "let w = thread square(6) else { return 0; };")
+reject("${workers} func main() -> Int { ${start} let a = join w; return join w; }"
     "No active worker")
 reject("${workers} func main() -> Int {
     parallel { let a = square(1); let b = square(a); } return b;
 }" "Unbound variable: a")
 reject("${workers} func main() -> Int {
-    let w = spawn square(6) else {}; return join w;
-}" "spawn else must return")
+    let w = thread square(6) else {}; return join w;
+}" "thread else must return")
 reject("${workers} func indirect(x: Int) -> Int { return square(x); }
 func main() -> Int { parallel { let a = indirect(1); } return a; }"
     "Worker must return arithmetic")

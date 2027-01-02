@@ -1,0 +1,770 @@
+#case sema
+<<< 1
+func f() -> Int { let x = 42; return x; }
+>>> bootstrap
+ok
+x: Int\n
+<<< 2
+func f() -> Int { return unknown; }
+>>> bootstrap
+Unbound variable: unknown
+<<< 3
+func f() -> Int { let x = 1; let x = 2; return x; }
+>>> bootstrap
+Duplicate variable: x
+<<< 4
+func f() -> Int { let x = 1; x = true; return x; }
+>>> bootstrap
+Invalid assignment
+<<< 5
+func f() -> Int { let x: Bool = 1; return 0; }
+>>> bootstrap
+Initializer mismatch
+<<< 6
+func f() -> Int { return true; }
+>>> bootstrap
+Return type mismatch
+<<< 7
+func f() -> Int { let x = 1; }
+>>> bootstrap
+missing return
+<<< 8
+func f() -> Int { if (1) { return 1; } return 2; }
+>>> bootstrap
+Expected Bool
+<<< 9
+func f(b: Bool) -> Int { let x = if (b) {1} else {2}; return x; }
+>>> bootstrap
+ok
+x: Int\n
+<<< 10
+func f() -> Int {return g(1);} func g(x: Int) -> Int {return x;}
+>>> bootstrap
+ok
+<<< 11
+func f() -> Int {return f();}
+>>> bootstrap
+ok
+<<< 12
+func f(x: Int, y: Int = 1) -> Int {return x+y;} func g() -> Int {return f(2);}
+>>> bootstrap
+ok
+<<< 13
+func g(x: Int) -> Int {return x;} func g(x: Bool) -> Bool {return x;}
+    func f() -> Bool {let answer = g(true); return answer;}
+>>> bootstrap
+ok
+answer: Bool
+<<< 14
+struct Pair { let x: Int; let y: Int; } func f() -> Int { let p = Pair(1,2); return p.x; }
+>>> bootstrap
+ok
+p: Pair
+<<< 15
+import lib; func f() -> Int {return twice(inc(1));}
+>>> bootstrap
+ok
+<<< 16
+import lib; func f() -> Int {return hidden();}
+>>> bootstrap
+Unknown function: hidden
+<<< 17
+func f() -> Int {return inc(1);}
+>>> bootstrap
+Unknown function: inc
+<<< 18
+func f(x: Int) -> Int64 { return x; }
+>>> bootstrap
+Return type mismatch
+<<< 19
+func f(x: Int) -> Int64 { import inference; return x; }
+>>> bootstrap
+ok
+<<< 20
+func f(x: Int) -> Int64 { { import inference; let y: Int64 = x; } return x; }
+>>> bootstrap
+Return type mismatch
+<<< 21
+import inference; func f(x: Int64) -> Int { return x; }
+>>> bootstrap
+No implicit conversion
+<<< 22
+import inference; func f(x: Int16) -> UInt32 { return x; }
+>>> bootstrap
+No implicit conversion
+<<< 23
+import inference; func f(a: Int16, b: UInt16) -> Int {let sum=a+b; return sum;}
+>>> bootstrap
+ok
+sum: Int\n
+<<< 24
+import inference; func f(x: Int64) -> Int { return cast(Int, x); }
+>>> bootstrap
+ok
+<<< 25
+import inference; func f() -> Int {let x: _; x = 42; return x;}
+>>> bootstrap
+ok
+x: Int\n
+<<< 26
+import inference; func f(b: Bool, v: Int64) -> Int64 {
+    let x: _; if (b) { x = 42; } else { x = v; } return x; }
+>>> bootstrap
+ok
+x: Int64
+<<< 27
+import inference; func f(b: Bool) -> Int {let x: _; if(b){x=1;} return x;}
+>>> bootstrap
+uninitialized
+<<< 28
+import inference; func f(b: Bool) -> Int {let x: _; while(b){x=1; break;} return x;}
+>>> bootstrap
+uninitialized
+<<< 29
+import inference; func f(b: Bool) -> Int {let x: _; if(b){x=true;} else {x=1;} return x;}
+>>> bootstrap
+Cannot infer type
+<<< 30
+import inference; func f(b: Bool) -> Int {let x: _; if(b){let x=true; x=false;} x=42; return x;}
+>>> bootstrap
+ok
+<<< 31
+import inference; func f(v: Int64) -> Int64 {
+    let x: _; x=1; for (let i=0; i<3; i++) {x=v;} return x;}
+>>> bootstrap
+ok
+x: Int64
+<<< 32
+import inference; func f() -> Int {let a: _; let b: _; b=42; a=b; return a;}
+>>> bootstrap
+ok
+a: Int\n
+<<< 33
+import inference; func f() -> Int {let a: _; let b: _; a=b; b=42; return a;}
+>>> bootstrap
+uninitialized
+<<< 34
+import inference; func id(T: Type, x: T) -> T {return x;}
+    func f() -> Bool {let value = id(true); let n = id(2); return value;}
+>>> bootstrap
+ok
+value: Bool
+<<< 35
+import inference; func doubleIt(T: Type(Integer), x: T) -> T {return x+x;} func f() -> Int {return doubleIt(2);}
+>>> bootstrap
+ok
+<<< 36
+import inference; func doubleIt(T: Type(Integer), x: T) -> T {return x+x;} func f() -> Float {return doubleIt(1.5);}
+>>> bootstrap
+No matching overload
+<<< 37
+func f(n: Int) -> Int { n = 2; return n; }
+>>> bootstrap
+Invalid assignment
+<<< 38
+func f(x: Int) -> Int {return x;} func f(n: Int) -> Int {return n;}
+>>> bootstrap
+Duplicate overload
+<<< 39
+struct Pair {let x: Int; let x: Bool;}
+>>> bootstrap
+Duplicate field
+<<< 40
+struct Bad {let x: Missing;}
+>>> bootstrap
+Unknown type
+<<< 41
+import inference; const x: Int16 = 1; const y: Int64 = x; func f() -> Int64 {return y;}
+>>> bootstrap
+ok
+y: Int64
+<<< 42
+import inference; func take(n: Int16) -> Int {return 42;} func f() -> Int {return take(-32768);}
+>>> bootstrap
+ok
+<<< 43
+import inference; func take(n: Int16) -> Int {return 42;} func f() -> Int {return take(32768);}
+>>> bootstrap
+Integer literal out of range
+<<< 44
+import inference; func zero(T: Type(Integer)) -> T {return 0;} func f() -> Int64 {return zero();}
+>>> bootstrap
+ok
+<<< 45
+import inference; func zero(T: Type(Integer)) -> T {return 0;} func f() -> Bool {return zero();}
+>>> bootstrap
+No matching overload
+<<< 46
+import inference; func f(b: Bool) -> Int {let x: _; if (b) {return 1;} else {x=2;} return x;}
+>>> bootstrap
+ok
+<<< 47
+import inference; func f(b: Bool) -> Int {let a: _; let b2: _; a=b2; b2=a; return a;}
+>>> bootstrap
+Cannot infer type
+<<< 48
+func f() -> Int {
+  return undef;
+}
+>>> bootstrap
+2:10: Unbound variable
+2:10: Unbound variable
+<<< 49
+import inference; func f(flag: Bool, wide: Int64) -> Int64 {
+    let joined: _; if(flag){joined=1;} else {joined=wide;} return joined;}
+>>> bootstrap
+local
+joined
+Int64
+Int64
+<<< 50
+import inference; func f(a: Int16, b: UInt16) -> Int {
+    let promoted = a+b; return promoted;}
+>>> bootstrap
+local
+promoted
+Int
+Int32
+<<< 51
+import inference; func id(T: Type, x: T) -> T {return x;}
+    func f() -> Bool {let selected = id(true); return selected;}
+>>> bootstrap
+local
+selected
+Bool
+Bool
+<<< 52
+func f() -> Int {let xs = [1,2,3]; let first = xs[0]; return first;}
+>>> bootstrap
+ok
+first: Int\n
+<<< 53
+func f() -> Int {let xs: [Int; 2] = [1,2]; return len(xs);}
+>>> bootstrap
+ok
+<<< 54
+func f() -> Int {let xs = [1,true]; return xs[0];}
+>>> bootstrap
+Array element type mismatch
+<<< 55
+func f(i: Int) -> Int {let a: [Int;2,3] = [[1,2,3],[4,5,6]]; a[i,1] = 9; return a[4];}
+>>> bootstrap
+ok
+<<< 56
+func f(a: [Int;2,2,2]) -> Int {return a[1,0,1];}
+>>> bootstrap
+ok
+<<< 57
+func f() -> Int {let a = [[1,2],[3,4]]; a[1][0] = 9; return a[1,0];}
+>>> bootstrap
+ok
+<<< 58
+func f(n: Int) -> [Int;] {return new Int[n];}
+>>> bootstrap
+ok
+<<< 59
+func f(n: Int) -> Int {let a = new Int[n,3]; a[0,1] = 42; let x = a[1]; delete[] a; return x;}
+>>> bootstrap
+ok
+<<< 60
+func f(n: Int) -> Void {let a = new Int[n][2]; a[0][1] = 1; delete[] a[0]; delete[] a;}
+>>> bootstrap
+ok
+<<< 61
+func f() -> Int {const n = 2; let a: [Int;n*2-1] = [1,2,3]; return len(a);}
+>>> bootstrap
+ok
+<<< 62
+func f() -> Int {const a = [1,2]; let b: [Int;len(a)+1] = [1,2,3]; return b[2];}
+>>> bootstrap
+ok
+<<< 63
+func f() -> Int {let a: [Int;2,2] = [[1],[2,3]]; return 0;}
+>>> bootstrap
+Array length mismatch
+<<< 64
+func f(a: [Int;2,3]) -> Int {return a[0,3];}
+>>> bootstrap
+Array index out of bounds
+<<< 65
+func f(a: [Int;2,3]) -> Int {return a[6];}
+>>> bootstrap
+Array index out of bounds
+<<< 66
+func f(n: Int) -> Void {let a = new Int[n,2]; a[0,1,2] = 0;}
+>>> bootstrap
+rank mismatch
+<<< 67
+func f() -> Void {let a = new Int[-1];}
+>>> bootstrap
+Negative array length
+<<< 68
+func f() -> Void {let a = new Int[true];}
+>>> bootstrap
+integer array length
+<<< 69
+func f() -> Void {delete[] [1,2];}
+>>> bootstrap
+requires a heap array
+<<< 70
+func f(n: Int) -> Void {let a: [Int;n];}
+>>> bootstrap
+cannot access runtime storage
+<<< 71
+func f() -> Int {let a = [1,2]; let b: [Int;len(a)]; return 0;}
+>>> bootstrap
+cannot access runtime storage
+<<< 72
+func f() -> Void {let a: [Int;1-2];}
+>>> bootstrap
+non-negative fixed array length
+<<< 73
+func f(a: [Int;]) -> Int {return a[false];}
+>>> bootstrap
+integer index
+<<< 74
+func f() -> Int {let a: [Int;2*3] = [1,2,3,4,5,6]; return a[5];}
+>>> bootstrap
+ok
+<<< 75
+func f() -> Int {let a: [Int;2,2]; a[1,0] = 42; return a[2];}
+>>> bootstrap
+ok
+<<< 76
+func f() -> Int {let a: [Int;2,2]; a[1,0] = 42; return a[1];}
+>>> bootstrap
+possibly uninitialized
+<<< 77
+func f(i:Int) -> Int {let a: [Int;2,2]; a[i,0] = 42; return a[i,0];}
+>>> bootstrap
+possibly uninitialized
+<<< 78
+func f(i:Int) -> Int {let a: [Int;2]; if (i>0) {a[0]=1;} return a[0];}
+>>> bootstrap
+possibly uninitialized
+<<< 79
+func f() -> Int {let a: [Int;2]; a[0] = a[0]+1; return a[0];}
+>>> bootstrap
+possibly uninitialized
+<<< 80
+func f() -> Void {let a: [Int;1+1,2];}
+>>> bootstrap
+ok
+<<< 81
+func f() -> Void {let a: [Int;1-2,2];}
+>>> bootstrap
+non-negative fixed array length
+<<< 82
+const N = 2; func f(a: [Int;N]) -> [Int;N] {return a;}
+>>> bootstrap
+ok
+<<< 83
+import inference; func take(x: Int16)->Int{return 1;} func take(x: UInt16)->Int{return 2;}
+    func g()->Int{return take(1);}
+>>> bootstrap
+Ambiguous overload
+<<< 84
+func f(a: Int)->Int {return f(true);}
+>>> bootstrap
+Argument type mismatch
+<<< 85
+func f()->Int {return 1;} func g()->Int{let f=1;return f();}
+>>> bootstrap
+Not callable
+<<< 86
+func g(b:Bool)->Bool {let x: Bool; let z = b && (x=true); return x;}
+>>> bootstrap
+uninitialized
+<<< 87
+func g(b:Bool)->Bool {let x: Bool; let z = b || (x=false); return x;}
+>>> bootstrap
+uninitialized
+<<< 88
+import inference; func f() -> Int { let a: [_; 2] = [1,2]; return a[0]; }
+>>> bootstrap
+ok
+<<< 89
+import inference; func f(p: *Int) -> Int { let q: *_ = p; return *q; }
+>>> bootstrap
+ok
+<<< 90
+import inference; func f() -> Int { let a: [_; 3] = [1,2]; return a[0]; }
+>>> bootstrap
+Partial type mismatch
+<<< 91
+import inference; func f(p: *const Int) -> Int { let q: *_ = p; return *q; }
+>>> bootstrap
+Partial type mismatch
+<<< 92
+import inference; func read(T: Type, p: *T) -> T { return *p; }
+    func test(p: *const Int) -> Int { return read(p); }
+>>> bootstrap
+No matching overload
+<<< 93
+import inference; func head(T: Type, a: [T; 2]) -> T { return a[0]; }
+    func test(a: [Int; 3]) -> Int { return head(a); }
+>>> bootstrap
+No matching overload
+<<< 94
+import inference; func f() -> Int64 {
+    let g: Fn(_, Int64) = (n: Int) => n; return g(42); }
+>>> bootstrap
+ok
+<<< 95
+import inference; func f() -> Int {
+    let g: Fn(Int, Fn(Int, _)) = (x: _) => (y: _) => x + y;
+    let h = g(40); return h(2); }
+>>> bootstrap
+ok
+<<< 96
+import inference; func f() -> Bool {
+    let g: Fn(Int, _) = (n: _) => n == 42; return g(42); }
+>>> bootstrap
+ok
+<<< 97
+import inference; func f() -> Int {
+    let g: Fn(_, Int) = (n: _) => n + 1; return 0; }
+>>> bootstrap
+Cannot infer lambda parameter
+<<< 98
+import inference;
+    func chain(T: Type, U: Type, V: Type, g: Fn(U, V), f: Fn(T, U), x: T) -> V { return g(f(x)); }
+    func test() -> Bool { return chain((y: _) => !y, (x: _) => x == 0, 1); }
+>>> bootstrap
+ok
+<<< 99
+import inference;
+    func apply(T: Type, U: Type, f: Fn(T, U), x: T) -> U { return f(x); }
+    func apply(f: Fn(Bool, Bool), x: Bool) -> Bool { return f(x); }
+    func test() -> Int { let a = apply((x: _) => x + 1, 41); return a; }
+>>> bootstrap
+ok
+<<< 100
+import inference; func id(T: Type, x: T) -> T { return x; } func f() -> Int { let g: Fn(Int, Int) = id; return g(1); }
+>>> bootstrap
+ok
+<<< 101
+import inference; func id(T: Type, x: T) -> T { return x; }
+    func f() -> Int { let g: Fn(_, Int) = id; return g(42); }
+>>> bootstrap
+ok
+<<< 102
+import inference; func id(T: Type, x: T) -> T { return x; }
+    func f() -> Bool { let g: Fn(Bool, _) = id; return g(true); }
+>>> bootstrap
+ok
+<<< 103
+import inference; func pick(n: Int) -> Bool { return true; } func pick(n: Bool) -> Int { return 42; }
+    func f() -> Int { let g: Fn(_, Int) = pick; return g(true); }
+>>> bootstrap
+ok
+<<< 104
+import inference; func id(T: Type, x: T) -> T { return x; }
+    func f() -> Int { let g: Fn(_, _) = id; return g(42); }
+>>> bootstrap
+No overload matches Fn type
+<<< 105
+import inference; func pick(n: Int) -> Bool { return true; } func pick(n: Bool) -> Int { return 42; }
+    func f() -> Int { let g: Fn(_, _) = pick; return 42; }
+>>> bootstrap
+Ambiguous function reference
+<<< 106
+import inference; func g(T: Type(Not(Integer, Signed)), v: T) -> T { return v; }
+>>> bootstrap
+Not expects exactly one constraint
+<<< 107
+import inference; func g(T: Type(Integer, AllOf(Signed, Integer)), v: T) -> T { return v; }
+>>> bootstrap
+Duplicate generic constraint
+<<< 108
+import inference; func g(T: Type(AnyOf()), v: T) -> T { return v; }
+>>> bootstrap
+AnyOf expects at least one constraint
+<<< 109
+import inference;
+    func g(T: Type(Integer, Signed), v: T) -> T { return v; }
+    func g(T: Type(AllOf(Integer, Signed)), v: T) -> T { return v; }
+>>> bootstrap
+Duplicate generic signature
+<<< 110
+import inference; func pick(T: Type(AnyOf(AllOf(Integer, Signed), Floating)), x:T)->T{return x;}
+    func f()->Int{let result=pick(42);return result;}
+>>> bootstrap
+ok
+result: Int\n
+<<< 111
+import inference; func pick(T: Type(AllOf(Integer, Not(Unsigned))), x:T)->T{return x;}
+    func f(x:UInt32)->UInt32{return pick(x);}
+>>> bootstrap
+No matching overload
+<<< 112
+import inference; func mix(T: Type, U: Type, a: T, b: U)->T{return a+b;}
+    func test()->Int{let n=mix(1,2);return mix(n,true);}
+>>> bootstrap
+Expected equal numeric types
+Invalid operands
+<<< 113
+import inference; func second(T: Type, U: Type, a: T, b: U)->U{return b;}
+    func f()->Bool{let selected=second(1,true);return selected;}
+>>> bootstrap
+local
+selected
+Bool
+Bool
+<<< 114
+func f(i: UInt64) -> Void { let a: [Int; 2] = [1,2]; a[i]=2; a[0]+=1; }
+>>> bootstrap
+ok
+<<< 115
+func f() -> Void { let a: [Int; 2] = [1,2]; a[0]=true; }
+>>> bootstrap
+Invalid assignment
+<<< 116
+func f(p: [Int; 2]) -> Void { p[0]=2; }
+>>> bootstrap
+Invalid assignment
+<<< 117
+func f() -> Void { let s: String="a"; s[0]=2; }
+>>> bootstrap
+Invalid assignment
+<<< 118
+func f() -> Void { let a: [Int; 2] = [1,2]; a[true]=2; }
+>>> bootstrap
+Expected integer index
+<<< 119
+func f() -> Void { let a: [Int; 2] = [1,2]; a[-1]=2; }
+>>> bootstrap
+Array index out of bounds
+<<< 120
+func f() -> Int { let a: [Int; 2] = [1,2]; return a[2]; }
+>>> bootstrap
+Array index out of bounds
+<<< 121
+func f() -> UInt8 { return "é"[1]; }
+>>> bootstrap
+ok
+<<< 122
+func f() -> UInt8 { return "é"[2]; }
+>>> bootstrap
+String index out of bounds
+<<< 123
+func f(s: String) -> UInt8 { return s[-1]; }
+>>> bootstrap
+String index out of bounds
+<<< 124
+func f() -> Int { let x = 1; defer x += 2; return x; }
+>>> bootstrap
+ok
+<<< 125
+func f() -> Int { defer 1; return 0; }
+>>> bootstrap
+defer requires a Void action
+<<< 126
+func f() -> Int { defer return 1; return 0; }
+>>> bootstrap
+defer requires an expression statement
+<<< 127
+func f() -> Int { let x = 0; let g: Fn(Int, Int) = (n: Int) => x += n; return g(1); }
+>>> bootstrap
+Invalid assignment
+<<< 128
+func f() -> Int { let x: Int; defer x = 2; return x; }
+>>> bootstrap
+possibly uninitialized
+<<< 129
+struct Row { let id: Int; let flag: Bool; } func first(T: Type) -> Type { let fs = fields(T); return fs[0].type; }
+    func f() -> String { return typeName(first(Row)); }
+>>> bootstrap
+ok
+fs: Fields
+<<< 130
+func f() -> String { return typeName(fields()); }
+>>> bootstrap
+Expected a compile-time Type
+Expected Type for typeName
+<<< 131
+struct Row { let id: Int; let flag: Bool; } func f() -> Int { let fs = fields(Row); let item = fs[1]; return fs.length + item.offset; }
+>>> bootstrap
+ok
+item: Field
+<<< 132
+struct Row { let id: Int; let flag: Bool; } func f() -> Bool { let item = fields(Row)[0]; return item.writable && item.name == "id" && sameType(item.type, Int); }
+>>> bootstrap
+ok
+<<< 133
+struct Row { let id: Int; let flag: Bool; } func f(r: Row) -> Int { return sizeOf(typeOf(r)) + alignOf(Row) + fieldCount(Row); }
+>>> bootstrap
+ok
+<<< 134
+func build(T: Type) -> Type { let fs = fields(); fs = fs.append("id", T); return recordOf(fs); }
+    func f() -> Int { return fieldCount(build(Int)); }
+>>> bootstrap
+ok
+<<< 135
+func build(T: Type) -> Type { return recordOf("items", arrayOf(T, 3)); }
+    func f() -> Bool { return isArray(fields(build(Int))[0].type); }
+>>> bootstrap
+ok
+<<< 136
+struct Row { let id: Int; let flag: Bool; } struct Info { let identity: Type; let members: Fields; }
+    func describe(T: Type) -> Info { return Info(T, fields(T)); }
+    func at(info: Info, i: Int) -> Field { return info.members[i]; }
+    func f() -> Int { return bitWidth(at(describe(Row), 0).type); }
+>>> bootstrap
+ok
+<<< 137
+func f() -> Int { return fields(Int).length; }
+>>> bootstrap
+fields expects a struct type
+<<< 138
+struct Row { let id: Int; let flag: Bool; } func f() -> Int { return fields(Row)[2].offset; }
+>>> bootstrap
+Field index out of bounds
+<<< 139
+struct Row { let id: Int; let flag: Bool; } func f() -> Int { return fields(Row)[0].bad; }
+>>> bootstrap
+Unknown field property
+<<< 140
+struct Row { let id: Int; let flag: Bool; } func f() -> Int { return fields(Row)[true].offset; }
+>>> bootstrap
+Expected non-negative
+Expected integer index
+<<< 141
+func f() -> Int { return fields().append("x", 1).length; }
+>>> bootstrap
+Expected a compile-time Type
+Expected Type
+<<< 142
+func f(n:Int)->Int { let T = arrayOf(Int, n); return 0; }
+>>> bootstrap
+cannot access runtime storage
+<<< 143
+func f()->Int { let T = arrayOf(Int, -1); return 0; }
+>>> bootstrap
+non-negative fixed array length
+Invalid array length
+<<< 144
+func f()->Int { let T = recordOf(fields()); return 0; }
+>>> bootstrap
+nonempty Fields
+<<< 145
+func f()->Int { let T = recordOf("a", Int, "a", Bool); return 0; }
+>>> bootstrap
+Duplicate field
+<<< 146
+func f()->Int { let T = recordOf("a-b", Int); return 0; }
+>>> bootstrap
+valid field name
+<<< 147
+func f()->Int { let n = fields().append("n", Int)[0].offset; return n; }
+>>> bootstrap
+Field offset requires a record layout
+<<< 148
+enum E: UInt64 { Max = 18446744073709551615, Zero = 0 } func f()->E{return E.Max;}
+>>> bootstrap
+ok
+<<< 149
+enum E { A, A }
+>>> bootstrap
+Duplicate enum variant
+<<< 150
+enum E { A = 3, B, C = 4 }
+>>> bootstrap
+Duplicate enum value
+<<< 151
+enum E: Float { A }
+>>> bootstrap
+integer
+<<< 152
+enum E: UInt8 { A = 255, B }
+>>> bootstrap
+out of range
+<<< 153
+enum E: UInt8 { A = -1 }
+>>> bootstrap
+out of range
+<<< 154
+enum E: Int8 { A = 128 }
+>>> bootstrap
+out of range
+<<< 155
+enum E { A } struct E {}
+>>> bootstrap
+Duplicate type
+<<< 156
+enum E { A } func f()->Int{return E.A;}
+>>> bootstrap
+Return type mismatch
+<<< 157
+enum E { A } func f()->E{return E.B;}
+>>> bootstrap
+Unknown enum variant
+<<< 158
+enum E { A, B } func f(x:E)->Int{return match x {E.A => 0};}
+>>> bootstrap
+Non-exhaustive match
+<<< 159
+union U { a:Int; a:Float; }
+>>> bootstrap
+Duplicate field
+<<< 160
+union U { x:U; }
+>>> bootstrap
+Recursive value
+<<< 161
+union U { x:Fn(Int, Int); }
+>>> bootstrap
+trivial
+<<< 162
+union U { next:*U; x:Int; }
+>>> bootstrap
+ok
+<<< 163
+union U { x:Int; y:Float; } func f()->Int{return U(x:42).x;}
+>>> bootstrap
+ok
+<<< 164
+enum E { A = 1 + 1 }
+>>> bootstrap
+Expected integer literal
+<<< 165
+enum E { A, B } func f(x:E)->Int{return match x {E.A=>0,E.A=>1,_=>2};}
+>>> bootstrap
+Duplicate match pattern
+<<< 166
+union U { a:String; b:Int; }
+>>> bootstrap
+ok
+<<< 167
+union U { a:Int; b:Int; } func f()->U{return U(1);}
+>>> bootstrap
+Union requires exactly one named field
+<<< 168
+func f()->Int{let a=[1,2];let v=a[:];let w=v[1:];w[0]=3;return w[0];}
+>>> bootstrap
+ok
+<<< 169
+func f(a:[Int;2])->Int{let v=a[:];let w=v[1:];w[0]=3;return w[0];}
+>>> bootstrap
+Invalid assignment
+<<< 170
+func f()->Int{let a=[1,2];return len(a[2:1]);}
+>>> bootstrap
+Reversed slice bounds
+<<< 171
+func f()->Int{let a=[1,2];return len(a[:3]);}
+>>> bootstrap
+Slice bound out of range
+<<< 172
+func f()->Int{let a=[1,2];return len(a[-1:]);}
+>>> bootstrap
+Negative slice bound
+<<< 173
+func f()->Int{let a=[1,2];return len(a[true:]);}
+>>> bootstrap
+Expected integer slice bound
+<<< 174
+func f()->Int{return len([1,2][:]);}
+>>> bootstrap
+Cannot borrow a temporary array
+#case end

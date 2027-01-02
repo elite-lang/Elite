@@ -366,12 +366,16 @@ struct Trace {
     walkExpr(a, tr, id);
 }
 
-@private func ruleFn(a: Analysis, name: String) -> Int {
+@private func ruleFn(a: Analysis, site: Int, name: String) -> Int {
+    let client = fileOf(a.tree, site);
+    let visible = a.imports.getOr(client, makeAssigned());
     let found = 0;
     for (let i = 0; i < a.functions.size(); i++) {
         let fn = a.functions.getOr(i, 0);
         if (declName(a.tree, fn) != name) { continue; }
-        if (a.providers.contains(fileOf(a.tree, fn))) {
+        let provider = fileOf(a.tree, fn);
+        if (a.owners.contains(client) && !visible.contains(provider)) { continue; }
+        if (a.providers.contains(provider) && !privateDecl(a, fn)) {
             if (found != 0) { return 0; }
             found = fn;
         }
@@ -380,7 +384,7 @@ struct Trace {
 }
 
 @private func applyRule(a: Analysis, site: Int, owner: Int, name: String, state: Int, slot: Int, hasSlot: Bool) -> Int {
-    let fn = ruleFn(a, name);
+    let fn = ruleFn(a, site, name);
     if (fn == 0) { report(a, site, "Missing ownership rule: " + name); return -9; }
     let unit = fileOf(a.tree, fn);
     let scope = Scope(a, unit, a.imports.getOr(unit, makeAssigned()), makeSymbols(), makeAssigned(), "Int", false, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
