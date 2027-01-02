@@ -1330,6 +1330,7 @@ struct ArrayPlace {
         if (numericWidth(from.name) > 0 && numericWidth(from.name) <= 32 && numericWidth(ty) > 0 &&
             numericWidth(ty) <= 32 && !floating(from.name) && !floating(ty)) { return; }
         if (from.name == "Float" && ty == "Int") { emit(p, id, "FloatJoin"); emit(p, id, "FloatToInt"); }
+        else if (from.name == "Int" && ty == "Float") { emit(p, id, "FloatFromInt"); emit(p, id, "FloatSplit"); }
         else if (from.name == "Int64" && ty == "Int") { emit(p, id, "Truncate"); }
         else if (from.name == "Int" && ty == "Int64") { emit(p, id, "Extend"); }
         else if (from.kind != "ptr" || info.kind != "constptr") { report(a, id, "Unsupported scalar conversion"); }

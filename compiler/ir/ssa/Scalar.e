@@ -158,6 +158,8 @@ struct State { let locals: Registers; let stack: FlowQueue; }
         inst = binaryValue(block, "int64", "Int64", e.arg, e.high);
     } else if (e.op == "double") {
         inst = binaryValue(block, "double", "Float", e.arg, -1);
+    } else if (e.op == "FloatFromInt") {
+        inst = binaryValue(block, e.op, "Float", popValue(s), -1);
     } else if (e.op == "Truncate") {
         inst = binaryValue(block, "Truncate", "Int", popValue(s), -1);
     } else if (e.op == "Extend") {

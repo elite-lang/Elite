@@ -286,6 +286,10 @@ func addressType(ty: String) -> Bool {
     if (startsWith(inst.op, "Float")) {
         let input = types.getOr(inst.left, "");
         if (!available(blocks, code, inst.left, inst.block, id)) { return "missing floating operand"; }
+        if (inst.op == "FloatFromInt") {
+            if (input != "Int" || inst.right != -1 || inst.kind != "Float") { return "invalid floating conversion"; }
+            return "";
+        }
         if (inst.op == "FloatLow" || inst.op == "FloatHigh" || inst.op == "FloatToInt") {
             if (input != "Float" || inst.right != -1 || inst.kind != "Int") { return "invalid floating conversion"; }
             return "";

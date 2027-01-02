@@ -240,6 +240,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
         return out.append("  " + tmp + ".hi = lshr i64 " + tmp + ".bits, 32\n" +
             dest + "trunc i64 " + tmp + ".hi to i32\n");
     }
+    if (inst.op == "FloatFromInt") { return out.append(dest + "sitofp " + typed(f, inst.left) + " to double\n"); }
     if (inst.op == "FloatToInt") { return out.append(dest + "fptosi " + typed(f, inst.left) + " to i32\n"); }
     if (startsWith(inst.op, "Float")) {
         let op = inst.op[5:];
