@@ -1,0 +1,83 @@
+#pragma once
+#include "Type.h"
+#include <algorithm>
+#include <string_view>
+
+namespace Elite::IR {
+// The driver currently compiles for the host. Keep target checks independent
+// of LLVM so --check and native code generation enforce the same contract.
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+inline constexpr std::string_view hostFamily = "x86";
+#elif defined(__aarch64__) || defined(__arm__) || defined(_M_ARM64) || defined(_M_ARM)
+inline constexpr std::string_view hostFamily = "arm";
+#else
+inline constexpr std::string_view hostFamily = "";
+#endif
+
+struct Builtin {
+    std::string_view name;
+    std::string_view llvmName;
+    unsigned arity;
+};
+
+inline constexpr Builtin operations[] = {
+    {"popcount", "llvm.ctpop", 1}, {"clz", "llvm.ctlz", 1},
+    {"ctz", "llvm.cttz", 1}, {"bswap", "llvm.bswap", 1},
+    {"bitreverse", "llvm.bitreverse", 1},
+    {"rotate_left", "llvm.fshl", 2}, {"rotate_right", "llvm.fshr", 2},
+    {"x86.pause", "llvm.x86.sse2.pause", 0}, {"x86.rdtsc", "llvm.x86.rdtsc", 0},
+    {"arm.yield", "yield", 0}, {"arm.wfi", "wfi", 0},
+};
+
+inline Builtin checkBuiltin(std::string_view tag, const FunctionType* sig = nullptr) {
+    auto invalid = [&] { throw std::invalid_argument("Invalid builtin signature: " + std::string(tag)); };
+    auto target = [](std::string_view family) {
+        if (family.empty() || family != hostFamily)
+            throw std::invalid_argument("Unsupported builtin target: " + std::string(family));
+    };
+    if (tag.starts_with("$asm:")) {
+        tag.remove_prefix(5);
+        auto split = tag.find(':');
+        if (split == tag.npos || split + 1 == tag.size())
+            throw std::invalid_argument("Expected @asm(\"x86:...\" or \"arm:...\")");
+        target(tag.substr(0, split));
+        auto code = tag.substr(split + 1);
+        if (sig) {
+            auto reg = [](const Type* t) {
+                auto i = dynamic_cast<const IntegerType*>(t);
+                return i && (i->bits == 32 || (i->bits == 64 && sizeof(void*) == 8));
+            };
+            bool output = sig->result.kind != TypeKind::Void;
+            if ((output && !reg(&sig->result)) || sig->parameters.size() > 4 ||
+                !std::ranges::all_of(sig->parameters, reg)) invalid();
+            bool written = !output;
+            for (size_t i = 0; i < code.size(); ++i) {
+                if (code[i] != '$') continue;
+                if (++i == code.size()) invalid();
+                if (code[i] == '$') continue;
+                if (code[i] < '0' || code[i] >= '0' + int(sig->parameters.size()) + output ||
+                    (i+1 < code.size() && code[i+1] >= '0' && code[i+1] <= '9')) invalid();
+                written |= code[i] == '0';
+            }
+            if (!written) invalid();
+        }
+        return {"asm", code, 0};
+    }
+    if (!tag.starts_with("$intrinsic:")) invalid();
+    tag.remove_prefix(11);
+    auto op = std::ranges::find(operations, tag, &Builtin::name);
+    if (op == std::end(operations))
+        throw std::invalid_argument("Unknown intrinsic: " + std::string(tag));
+    if (!op->arity) target(tag.substr(0, tag.find('.')));
+    if (!sig) return *op;
+    if (sig->parameters.size() != op->arity) invalid();
+    auto i = dynamic_cast<const IntegerType*>(&sig->result);
+    if (op->arity) {
+        if (!i || (tag == "bswap" && i->bits % 16) ||
+            !std::ranges::all_of(sig->parameters, [&](auto t) { return t == i; })) invalid();
+    } else if (tag == "x86.rdtsc") {
+        if (!i || i->bits != 64 || i->isSigned) invalid();
+    } else if (sig->result.kind != TypeKind::Void) invalid();
+    return *op;
+}
+}

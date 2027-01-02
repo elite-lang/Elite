@@ -113,6 +113,8 @@ rules
   Stmt.AnnotationDecl = "annotation" "@" Name "=" Name "(" Name ")" ";"
   Stmt.LifecycleDecl = "lifecycle" "@" Name "=" Name "(" Name "," INT ")" ";"
   Modifier = "@" Name
+  Modifier.Intrinsic = "@" "intrinsic" "(" TEXT ")"
+  Modifier.Assembly = "@" "asm" "(" TEXT ")"
   Stmt.FunctionDecl = Modifier* "func" Name "(" {Param ","}* ")" "->" Type Body
   Stmt.VariadicFunction = Modifier* "func" Name "(" {Param ","}+ "," "..." ")" "->" Type ";"
   Stmt.ExternalFunction = Modifier* "func" Name "(" {Param ","}* ")" "->" Type ";"

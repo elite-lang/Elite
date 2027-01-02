@@ -118,6 +118,8 @@ func eliteGrammar() -> String {
     source.append("  Stmt.AnnotationDecl = \"annotation\" \"@\" Name \"=\" Name \"(\" Name \")\" \";\"\n");
     source.append("  Stmt.LifecycleDecl = \"lifecycle\" \"@\" Name \"=\" Name \"(\" Name \",\" INT \")\" \";\"\n");
     source.append("  Modifier = \"@\" Name\n");
+    source.append("  Modifier.Intrinsic = \"@\" \"intrinsic\" \"(\" TEXT \")\"\n");
+    source.append("  Modifier.Assembly = \"@\" \"asm\" \"(\" TEXT \")\"\n");
     source.append("  Stmt.FunctionDecl = Modifier* \"func\" Name \"(\" {Param \",\"}* \")\" \"->\" Type Body\n");
     source.append("  Stmt.VariadicFunction = Modifier* \"func\" Name \"(\" {Param \",\"}+ \",\" \"...\" \")\" \"->\" Type \";\"\n");
     source.append("  Stmt.ExternalFunction = Modifier* \"func\" Name \"(\" {Param \",\"}* \")\" \"->\" Type \";\"\n");
