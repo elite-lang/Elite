@@ -7,6 +7,7 @@ specialize Seen = std.HashSet(Int);
 specialize Groups = std.HashMap(String, Seen);
 
 func copySeen(s: Seen) -> Seen { return s.clone(); }
+func plusKey(n: Int) -> Int { return n + 1; }
 func main() -> Int {
     let m = makeIndex();
     if (m.reserve(-1) || !m.reserve(11)) { return 1; }
@@ -26,12 +27,29 @@ func main() -> Int {
         if (m.contains(Key(i)) != (i % 2 == 1)) { return 7; }
     }
     if (m.getOr(Key(7), 0) != 42 || m.getOr(Key(0), -1) != -1) { return 8; }
+    let found = false;
+    for (let i = 0; i < m.size(); i++) {
+        if (m.keyOr(i, Key(-1)).id == 7 && m.valueOr(i, -1) == 42) { found = true; }
+    }
+    if (!found || m.valueOr(-1, 0) != 0 || m.valueOr(m.size(), 0) != 0) { return 14; }
+    let order = makeIndex();
+    order.put(Key(1), 1);
+    order.put(Key(2), 2);
+    order.put(Key(3), 3);
+    if (!order.erase(Key(2)) || order.keyOr(0, Key(-1)).id != 1 || order.keyOr(1, Key(-1)).id != 3) { return 15; }
     m.clear();
     if (alias.size() != 0 || !m.put(Key(0), 1)) { return 9; }
 
     let s = makeSeen();
     if (!s.add(-1) || s.add(-1) || !s.add(7) || !s.add(2)) { return 10; }
     if (!s.erase(-1) || !s.contains(2) || !s.contains(7)) { return 11; }
+    let seenCopy = s.cloneWith(plusKey);
+    if (!seenCopy.contains(3) || seenCopy.contains(2) || s.contains(3)) { return 16; }
+    let otherSeen = makeSeen();
+    otherSeen.add(7);
+    otherSeen.add(9);
+    let both = s.unionWith(otherSeen);
+    if (!both.contains(2) || !both.contains(9) || s.intersectWith(otherSeen).size() != 1) { return 17; }
     let groups = makeGroups();
     groups.put("猫", s);
     groups.put("", s);

@@ -45,6 +45,10 @@ let b = square(readSensor())
 
 [检查示例](../../examples/compiler/inspect.e) 能从尚未解析目标的调用中读取实参。它不能据此断言重载选择或返回值类型。保留原始 `Syntax` 便于继续遍历和拼接，代价是描述值依赖编译上下文。通过 `TypeInfo.identity` 引用类型可以避免按字段递归展开自引用类型。宏来源和跨编译上下文的引用有效性仍需单独处理。
 
+**当前实现**　语法和 IR 的模式目录可从 Elite 直接读取，不必先构造节点。查询参数须在编译期确定。`syntaxKindCount`、`syntaxKind` 和 `syntaxField*` 按 [EliteNodes.def](../../src/AST/EliteNodes.def) 给出种类、字段类别、基数、目标和匹配方式。IR 一侧由 `irKindCount`、`irKind`、`irFieldCount` 和 `irFieldName` 给出 [Nodes.def](../../src/IR/Nodes.def) 的构造字段。节点上的 `fieldCard`、`fieldTarget`、`fieldMatch` 以及 IR 的 `fieldCount`、`fieldName`、`hasField` 读取同一份模式。[schema.e](../../examples/compiler/schema.e) 核对函数声明的语法字段和 IR 字段。目录只描述模式，不枚举当前模块里的函数，也不把符号或类型算进 IR 结构子节点。`compiler.model` 与 `compiler.ir` 继续作为公开导入。
+
+自举编译器用同一套公开名字回答目录查询。语法表由 [Schema.e](../../compiler/ast/Schema.e) 从 EliteNodes.def 生成，IR 字段表由 [IrSchema.e](../../compiler/ast/IrSchema.e) 从 Nodes.def 与 Fields.def 生成。[Catalog.e](../../compiler/ast/Catalog.e) 把内部种类名补上 `Elite.` 前缀，并给出与 Stage 0 相同的类别、基数和匹配方式。语法节点上的 `fieldCard`、`fieldTarget` 和 `fieldMatch` 也走这份表。`irOf` 以及 IR 节点上的 `fieldCount`、`fieldName`、`hasField` 仍由 Stage 0 提供；自举编译器尚未重建已绑定 IR 节点。
+
 <a id="bound-ir"></a>
 
 [compiler.ir](../../library/compiler/ir.e) 从 `irOf` 获取已绑定的函数。宿主按需完成定义并拒绝循环查询，提供节点访问、符号比较、常量构造和验证。Elite 结构体与函数组织签名、参数、返回值和调用实参。ELP 消费端在本次编译中取得节点，包中不保存宿主指针。

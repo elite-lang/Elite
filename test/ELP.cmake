@@ -481,6 +481,8 @@ reject_type("recordOf(fields().append(\"n\", Int)[0].offset)" "Field offset requ
 # survive publication even though they have no runtime StructDecl.
 elite(0 --check "${root}/examples/compiler/inspect.e")
 elite(0 --check "${root}/examples/compiler/imports.e")
+elite(0 --check "${root}/examples/compiler/schema.e")
+elite(0 --check "${root}/examples/compiler/typed.e")
 file(MAKE_DIRECTORY "${work}/compiler")
 elite(0 --lib "${root}/library/compiler/model.e" -o compiler/model.elp)
 configure_file("${root}/examples/compiler/inspect.e" "${work}/client/inspect_code.e" COPYONLY)
@@ -577,7 +579,7 @@ endif()
 
 # Inspect bound code through an Elite library with no source on the import path.
 elite(0 --lib "${root}/library/compiler/ir.e" -o compiler/ir.elp)
-# The source examples qualify library.compiler.ir to avoid the compiler/ir directory.
+# Nested compiler/ir directories are namespaces, so compiler.ir resolves to the library.
 configure_file("${work}/compiler/ir.elp" "${work}/library/compiler/ir.elp" COPYONLY)
 # Ordinary eval opts in through a direct import, including from binary packages.
 elite(0 --lib "${root}/library/compiler/evaluator.e" -o library/compiler/evaluator.elp)
@@ -1192,6 +1194,52 @@ func main() -> Int {
     return foldIRInt(irReturnValue(irBody(fn)[0])).value;
 }
 ]=])
+# Compare host eval with the packaged Elite evaluator on the same function.
+# Neither the source expression nor its callees contain the expected literal.
+file(WRITE "${work}/client/fold_parity.e" [=[import compiler.ir;
+func check(x: Int) -> Bool { return x > 0; }
+func parity(on: Bool, n: Int) -> Bool {
+    let own = !on;
+    if (n == 0) { return own; }
+    let child = parity(own, n - 1);
+    return own != child;
+}
+func pair(a: Int, b: Int) -> Int { return a * 10 + b; }
+func run() -> Int {
+    let i = 3;
+    let j = 0;
+    pair(0, i++);
+    // Left-to-right arguments must pass the old 4 and assigned 2.
+    let value = pair(i--, (j = (i = i - 1)));
+    let gate = true;
+    // Both skipped operands would change the final check.
+    if (gate || check(i++)) {
+        if (!gate && check(j++)) { return 1; }
+    }
+    for (let k = 0; k < 3; k++) {
+        if (k == 1) { continue; }
+        i++;
+    }
+    if (!parity(false, 2) && gate && i == 4 && j == 2) { return value; }
+    return 0;
+}
+func compute() -> Int { return run(); }
+func host() -> Int { return eval(compute()); }
+func main() -> Int {
+    let fn = irFunction(irOf(compute));
+    return foldIRInt(irReturnValue(irBody(fn)[0])).value;
+}
+]=])
+elite(0 --emit-ir client/fold_parity.e)
+foreach(entry host main)
+    if(NOT log MATCHES "ReturnStmt [^\r\n]*::@${entry}#[0-9]+ (%[0-9]+) ")
+        message(FATAL_ERROR "Missing ${entry} return: ${log}")
+    endif()
+    set(value "${CMAKE_MATCH_1}")
+    if(NOT log MATCHES "${value} = IntegerConstant : Int32 42( |\n)")
+        message(FATAL_ERROR "${entry} did not fold to 42: ${log}")
+    endif()
+endforeach()
 file(WRITE "${work}/client/fold_discard.e" [=[import compiler.ir;
 func divide(x: Int) -> Int { return 1 / x; }
 func run() -> Int { divide(0); return 1; }

@@ -1,0 +1,1159 @@
+import compiler.translater.declarations.Reflection;
+import compiler.translater.declarations.MetaLayout;
+import std.strings;
+import compiler.ast.Tree;
+import compiler.ast.Catalog;
+import compiler.ir.typed.Model;
+import compiler.translater.declarations.Scope;
+import compiler.typesystem.types.Types;
+import compiler.typesystem.inference.Shapes;
+
+// Constraints are syntax references, not precomputed booleans. Each invocation
+// may use a different receiver (for example, a projected field type).
+
+specialize RuleLocals = std.Map(String, RuleValue);
+struct RuleFrame {
+    let scope: Scope;
+    let locals: RuleLocals;
+    let test: Fn(Int, String, Bool);
+    let depth: Int;
+    let budget: NodeRefs;
+    let specialization: String;
+}
+
+@private func invalid(f: RuleFrame, id: Int, message: String) -> RuleValue {
+    reject(f.scope, id, message);
+    return RuleValue("error", "", 0);
+}
+
+@private func truth(value: Bool) -> RuleValue {
+    if (value) { return RuleValue("Bool", "", 1); }
+    return RuleValue("Bool", "", 0);
+}
+
+@private func fieldAt(f: RuleFrame, id: Int, ty: String, index: Int, key: String) -> String {
+    let s = f.scope;
+    let t = s.analysis.tree;
+    let layout = layoutForType(s, id, ty);
+    let body = layout.body;
+    let fields = astNode(t, body);
+    for (let i = 0; i < fields.count; i++) {
+        let field = astAt(t, body, i);
+        if (i != index && (index >= 0 || declName(t, field.child) != key)) { continue; }
+        return recordField(t, layout, field.child);
+    }
+    if (index >= 0) { reject(s, id, "Field index out of bounds"); }
+    return "";
+}
+
+// The same nominal key must be used in annotations and calls.
+@private func argumentIdentity(value: RuleValue) -> String {
+    if (value.kind != "Int" && value.kind != "Bool" && value.kind != "String" && value.kind != "Type") { return ""; }
+    return ":" + value.kind + ":" + toString(value.number) + ":" + toString(view(value.text).size()) + ":" + value.text;
+}
+
+@private func factoryResult(f: RuleFrame, fn: Int) -> RuleValue {
+    let a = f.scope.analysis;
+    let t = a.tree;
+    let body = childOf(t, fn, "body");
+    let value = execute(f, body);
+    if (value.kind == "Type" && declName(t, astAt(t, body, 0).child) == "$data") {
+        // Value-parameter record declarations are parsed into a factory
+        // returning a synthetic local record. Reflect only the type arguments.
+        let parts = makeTypeParts();
+        let params = parameters(t, fn);
+        for (let i = 0; i < params.size(); i++) {
+            let param = params.getOr(i, 0);
+            if (annotation(t, param, "type") != "Type") { continue; }
+            let arg = f.locals.getOr(declName(t, param), RuleValue("", "", 0));
+            parts.push(arg.text);
+        }
+        a.meta.arguments.put(value.text, parts);
+    }
+    return value;
+}
+
+@private func invoke(f: RuleFrame, id: Int) -> RuleValue {
+    let a = f.scope.analysis;
+    let t = a.tree;
+    let callee = childOf(t, id, "callee");
+    let name = callName(t, callee);
+    let call = astNode(t, id);
+    let count = call.count - 1;
+    let selected = a.bindings.getOr(childOf(t, id, "callee"), 0);
+    if (kindOf(t, callee) == "MemberExpr" && textOf(t, childOf(t, callee, "member"), "name") == "append") {
+        let base = expression(f, childOf(t, callee, "object"));
+        if (base.kind != "Fields" || count != 2) { return invalid(f, id, "Expected Fields.append(name, type)"); }
+        let label = expression(f, childOf(t, id, "arguments"));
+        let ty = expression(f, astGet(t, id, "arguments", 1).child);
+        if (label.kind != "String" || ty.kind != "Type") { return invalid(f, id, "Invalid field descriptor"); }
+        let list = a.meta.lists.getOr(base.number, makeMetaFields()).clone();
+        list.push(MetaField(label.text, ty.text, true));
+        a.meta.lists.push(list);
+        return RuleValue("Fields", "", a.meta.lists.size()-1);
+    }
+    // Forward calls from file initializers may precede the body check.
+    // Resolve only an unambiguous declaration in the defining file.
+    if (selected == 0 && f.depth > 0) {
+        for (let i = 0; i < a.functions.size(); i++) {
+            let fn = a.functions.getOr(i, 0);
+            if (fileOf(t, fn) == fileOf(t, id) && declName(t, fn) == name && parameters(t, fn).size() == count &&
+                a.names.metadata.contains(fn) && annotation(t, fn, "result") != "Constraint") {
+                if (selected != 0) { return invalid(f, id, "Ambiguous compile-time call"); }
+                selected = fn;
+            }
+        }
+    }
+    if (selected == 0) { selected = recordFor(f.scope, name); }
+    if (kindOf(t, selected) == "StructDecl") {
+        let body = childOf(t, selected, "body");
+        if (astNode(t, body).count != count) { return invalid(f, id, "Wrong field count"); }
+        let values = makeFolded();
+        for (let i = 0; i < count; i++) {
+            let field = astAt(t, body, i).child;
+            let value = expression(f, astGet(t, id, "arguments", i).child);
+            if (value.kind != annotation(t, field, "type")) { return invalid(f, id, "Field type mismatch"); }
+            values.put(field, value);
+        }
+        a.meta.objects.push(values);
+        return RuleValue(declName(t, selected), "record", a.meta.objects.size()-1);
+    }
+    if (kindOf(t, selected) == "FunctionDecl") {
+        // Each invocation has independent locals and shares the step budget.
+        let params = parameters(t, selected);
+        let locals = makeRuleLocals();
+        let used = 0;
+        let identity = "";
+        for (let i = 0; i < params.size(); i++) {
+            let p = params.getOr(i, 0);
+            if (annotation(t, p, "type") == "Type" && !a.names.metadata.contains(selected)) { continue; }
+            let item = astGet(t, id, "arguments", used);
+            if (item.child == 0) { return invalid(f, id, "Expected constant argument"); }
+            let value = expression(f, item.child);
+            if (value.kind == "error") { return value; }
+            locals.put(declName(t, p), value);
+            identity = identity + argumentIdentity(value);
+            used++;
+        }
+        let body = childOf(t, selected, "body");
+        let block = astNode(t, body);
+        if (count != used || block.count == 0 || f.depth >= 32) {
+            return invalid(f, id, "Unsupported compile-time call");
+        }
+        let inner = RuleFrame(f.scope, locals, f.test, f.depth + 1, f.budget, identity);
+        return factoryResult(inner, selected);
+    }
+    let arg = childOf(t, id, "arguments");
+    if (selected == 0 && catalogResult(name) != "") {
+        let query = makeCatalogArgs();
+        for (let i = 0; i < count; i++) {
+            let value = expression(f, astGet(t, id, "arguments", i).child);
+            if (value.kind == "error") { return value; }
+            query.push(CatalogArg(value.kind, value.text, value.number));
+        }
+        let result = catalogQuery(name, query);
+        if (result.error != "") { return invalid(f, id, result.error); }
+        return RuleValue(result.kind, result.text, result.number);
+    }
+    if (name == "Fn" && count > 0) {
+        let parts = makeTypeParts();
+        for (let i = 0; i < count; i++) {
+            let part = expression(f, astGet(t, id, "arguments", i).child);
+            if (part.kind != "Type") { return invalid(f, id, "Expected function signature type"); }
+            parts.push(part.text);
+        }
+        return RuleValue("Type", appliedName(parts, "Fn"), 0);
+    }
+    if (name == "fields" && count == 0) { return describeFields(f.scope, id, ""); }
+    if (name == "typeOf" && count == 1 && a.types.contains(arg)) {
+        return RuleValue("Type", a.types.getOr(arg, ""), 0);
+    }
+    if (name == "recordOf" && count > 0 && count % 2 == 0) {
+        let fields = makeMetaFields();
+        for (let i = 0; i < count; i += 2) {
+            let label = expression(f, astGet(t, id, "arguments", i).child);
+            let ty = expression(f, astGet(t, id, "arguments", i+1).child);
+            if (label.kind != "String" || ty.kind != "Type") { return invalid(f, id, "Invalid record field"); }
+            fields.push(MetaField(label.text, ty.text, true));
+        }
+        return generatedType(f.scope, id, fields);
+    }
+    let x = expression(f, arg);
+    if (x.kind == "error") { return x; }
+    if (count == 1 && selected == 0) {
+        if (name == "eval") { return x; }
+        if (name == "UInt64" && x.kind == "Int") { return unsignedConstant(a, UInt64(x.number)); }
+        if (name == "Float32" && x.kind == "Int") { return floatConstant(a, Float32(x.number)); }
+    }
+    if (name == "len" && count == 1) {
+        if (x.kind == "String") { return RuleValue("Int", "", len(x.text)); }
+        if (arrayElement(x.kind) != "") { return RuleValue("Int", "", a.meta.objects.getOr(x.number, makeFolded()).size()); }
+    }
+    if (name == "recordOf" && count == 1 && x.kind == "Fields") {
+        return generatedType(f.scope, id, a.meta.lists.getOr(x.number, makeMetaFields()));
+    }
+    let rule = f.locals.getOr(name, RuleValue("", "", 0));
+    if (rule.kind == "Constraint" && count == 1 && x.kind == "Type") {
+        let test = f.test;
+        return truth(test(rule.number, x.text));
+    }
+    if (x.kind == "Constraint" && count == 1) {
+        // Only helpers defined in the predicate's module may forward rules.
+        for (let i = 0; i < a.functions.size(); i++) {
+            let fn = a.functions.getOr(i, 0);
+            if (fileOf(t, fn) != fileOf(t, id) || declName(t, fn) != name || !hasModifier(t, fn, "comptime")) { continue; }
+            let params = parameters(t, fn);
+            let p = params.getOr(0, 0);
+            if (params.size() != 1 || annotation(t, p, "type") != "Constraint" || annotation(t, fn, "result") != "Constraint") { continue; }
+            if (f.depth >= 32) { return invalid(f, id, "Constraint recursion limit"); }
+            let locals = makeRuleLocals();
+            locals.put(declName(t, p), x);
+            let nested = RuleFrame(f.scope, locals, f.test, f.depth + 1, f.budget, f.specialization);
+            let forwarded = execute(nested, childOf(t, fn, "body"));
+            if (forwarded.kind == "Constraint") { return forwarded; }
+            return invalid(f, id, "Expected Constraint result");
+        }
+    }
+    if (x.kind != "Type") { return invalid(f, id, "Expected reflected type"); }
+    if (name == "fields" && count == 1) { return describeFields(f.scope, id, x.text); }
+    if (name == "fieldCount" && count == 1) {
+        let layout = layoutForType(f.scope, id, x.text);
+        if (layout.body == 0) { return invalid(f, id, "fieldCount expects a struct type"); }
+        return RuleValue("Int", "", astNode(t, layout.body).count);
+    }
+    if (name == "arrayOf" && count >= 2) {
+        let ty = x.text;
+        for (let i = count-1; i > 0; i--) {
+            let dim = expression(f, astGet(t, id, "arguments", i).child);
+            if (dim.kind != "Int" || dim.number < 0 || ty == "Void") { return invalid(f, id, "Invalid array length"); }
+            ty = "[" + ty + ";" + toString(dim.number) + "]";
+        }
+        return RuleValue("Type", ty, 0);
+    }
+    if (count == 1) {
+        let ty = x.text;
+        let bits = numericWidth(ty);
+        if (name == "sizeOf" || name == "alignOf") {
+            let layout = metaLayout(f.scope, id, ty, -1);
+            if (name == "sizeOf") { return RuleValue("Int", "", layout.size); }
+            return RuleValue("Int", "", layout.alignment);
+        }
+        if (name == "typeName") {
+            if (ty == "Int") { ty = "Int32"; }
+            if (ty == "Float") { ty = "Float64"; }
+            return RuleValue("String", ty, 0);
+        }
+        if (name == "bitWidth") {
+            if (bits == 0) { return invalid(f, id, "bitWidth expects a numeric type"); }
+            return RuleValue("Int", "", bits);
+        }
+        if (name == "isInteger") { return truth(bits > 0 && !floating(ty)); }
+        if (name == "isFloat") { return truth(floating(ty)); }
+        if (name == "isSigned") { return truth(bits > 0 && !floating(ty) && !unsignedInteger(ty)); }
+        if (name == "isArray") { return truth(arrayElement(ty) != ""); }
+        if (name == "isPointer") { return truth(pointerBase(ty) != ""); }
+        if (name == "isFunction") { return truth(familyName(ty) == "Fn"); }
+        if (name == "isStruct") { let layout = layoutForType(f.scope, id, ty); return truth(layout.body != 0); }
+        if (name == "isUnion" || name == "isEnum") { return truth(false); }
+    }
+    if (name == "typeArgumentCount" || name == "typeArgument") {
+        let parts = makeTypeParts();
+        let family = familyName(x.text);
+        if (family != "" && genericRecord(f.scope, family) > 0) {
+            parts = typeParts(x.text);
+        } else {
+            parts = a.meta.arguments.getOr(x.text, parts);
+            // Named specializations keep their arguments on the declaration.
+            let record = recordFor(f.scope, x.text);
+            if (kindOf(t, record) == "RecordSpecialization") {
+                let spec = astNode(t, record);
+                for (let i = 0; i < spec.count; i++) {
+                    let item = astAt(t, record, i);
+                    if (item.field == "arguments") { parts.push(typeSyntax(t, item.child)); }
+                }
+            }
+        }
+        if (name == "typeArgumentCount" && count == 1) { return RuleValue("Int", "", parts.size()); }
+        if (name == "typeArgument" && count == 2) {
+            let index = astGet(t, id, "arguments", 1);
+            let n = expression(f, index.child);
+            if (n.kind != "Int" || n.number < 0 || n.number >= parts.size()) {
+                return invalid(f, id, "Type argument index out of bounds");
+            }
+            return RuleValue("Type", parts.getOr(n.number, ""), 0);
+        }
+    }
+    if (count == 2 || count == 3) {
+        let second = astGet(t, id, "arguments", 1);
+        let y = expression(f, second.child);
+        if (name == "sameType" && count == 2 && y.kind == "Type") { return truth(x.text == y.text); }
+        if (name == "hasMethod" && y.kind == "String") {
+            let signature = methodSignature(f.scope, x.text, y.text);
+            if (count == 2) { return truth(signature != ""); }
+            let third = astGet(t, id, "arguments", 2);
+            let expected = expression(f, third.child);
+            if (expected.kind == "Type") { return truth(signature == expected.text); }
+        }
+        if (name == "hasField" && y.kind == "String") {
+            let field = fieldAt(f, id, x.text, -1, y.text);
+            if (count == 2) { return truth(field != ""); }
+            let third = astGet(t, id, "arguments", 2);
+            let expected = expression(f, third.child);
+            if (expected.kind == "Type") { return truth(field == expected.text); }
+        }
+    }
+    return invalid(f, id, "Unsupported reflection call: " + name);
+}
+
+@private func arrayIndex(f: RuleFrame, id: Int, value: RuleValue) -> Int {
+    let t = f.scope.analysis.tree;
+    let ty = value.kind;
+    let node = astNode(t, id);
+    let offset = 0;
+    let count = f.scope.analysis.meta.objects.getOr(value.number, makeFolded()).size();
+    let dims = axes(arrayShape(ty));
+    let rectangular = dims.size() > 1;
+    if (rectangular && node.count != 2 && node.count-1 != dims.size()) {
+        reject(f.scope, id, "Invalid array rank"); return -1;
+    }
+    for (let i = 0; i < node.count-1; i++) {
+        let key = expression(f, astGet(t, id, "indices", i).child);
+        let element = arrayElement(ty);
+        if (element == "") { reject(f.scope, id, "Invalid array rank"); return -1; }
+        let n = fixedLength(arrayShape(ty));
+        if (rectangular) { n = fixedLength(dims.getOr(i, "")); }
+        if (node.count == 2 && arrayElement(f.scope.analysis.types.getOr(id, "")) == "") { n = count; }
+        if (key.kind != "Int" || key.number < 0 || key.number >= n) {
+            reject(f.scope, id, "Array index out of bounds"); return -1;
+        }
+        offset = offset * n + key.number;
+        if (!rectangular) { ty = element; }
+    }
+    return offset;
+}
+
+// The arena flattens array literals. A partial subscript on a nested array
+// returns a snapshot of one row; rectangular linear indices remain scalar.
+@private func arrayItem(f: RuleFrame, id: Int, parent: RuleValue, index: Int) -> RuleValue {
+    let a = f.scope.analysis;
+    let values = a.meta.objects.getOr(parent.number, makeFolded());
+    let ty = a.types.getOr(id, "");
+    if (index < 0) { return RuleValue("error", "", 0); }
+    if (arrayElement(ty) == "") { return values.getOr(index, RuleValue("error", "", 0)); }
+    let width = 1;
+    let rest = ty;
+    while (arrayElement(rest) != "") {
+        let extent = fixedLength(arrayShape(rest));
+        if (extent < 0 || Int64(width)*Int64(extent) > Int64(values.size())) {
+            return invalid(f, id, "Invalid compile-time array row");
+        }
+        width *= extent;
+        rest = arrayElement(rest);
+    }
+    if (width > 0 && index >= values.size()/width) { return invalid(f, id, "Array index out of bounds"); }
+    let row = makeFolded();
+    for (let i = 0; i < width; i++) { row.put(i, values.getOr(index*width+i, RuleValue("", "", 0))); }
+    a.meta.objects.push(row);
+    return RuleValue(ty, "array", a.meta.objects.size()-1);
+}
+
+@private func unsignedConstant(a: Analysis, value: UInt64) -> RuleValue {
+    a.meta.unsigneds.push(value);
+    return RuleValue("UInt64", "", a.meta.unsigneds.size()-1);
+}
+
+@private func floatConstant(a: Analysis, value: Float32) -> RuleValue {
+    a.meta.floats.push(value);
+    return RuleValue("Float32", "", a.meta.floats.size()-1);
+}
+
+// Do these operations at the source width. Widening the operands to a
+// common value loses unsigned wraparound or intermediate Float32 rounding.
+@private func widthOperation(f: RuleFrame, id: Int, op: String, x: RuleValue, y: RuleValue) -> RuleValue {
+    let a = f.scope.analysis;
+    if (x.kind == "UInt64") {
+        let l = a.meta.unsigneds.getOr(x.number, UInt64(0));
+        let r = a.meta.unsigneds.getOr(y.number, UInt64(0));
+        if (op == "==") { return truth(l == r); }
+        if (op == "!=") { return truth(l != r); }
+        if (op == "<") { return truth(l < r); }
+        if (op == ">") { return truth(l > r); }
+        if (op == "<=") { return truth(l <= r); }
+        if (op == ">=") { return truth(l >= r); }
+        if (op == "+") { return unsignedConstant(a, l+r); }
+        if (op == "-") { return unsignedConstant(a, l-r); }
+        if (op == "*") { return unsignedConstant(a, l*r); }
+        if ((op == "/" || op == "%") && r == UInt64(0)) { return invalid(f, id, "Compile-time evaluation: division by zero"); }
+        if (op == "/") { return unsignedConstant(a, l/r); }
+        if (op == "%") { return unsignedConstant(a, l%r); }
+        if (op == "&") { return unsignedConstant(a, l & r); }
+        if (op == "|") { return unsignedConstant(a, l | r); }
+        if (op == "^") { return unsignedConstant(a, l ^ r); }
+        if ((op == "<<" || op == ">>") && r >= UInt64(64)) { return invalid(f, id, "Invalid shift count"); }
+        if (op == "<<") { return unsignedConstant(a, l << r); }
+        if (op == ">>") { return unsignedConstant(a, l >> r); }
+    } else {
+        let l = a.meta.floats.getOr(x.number, Float32(0));
+        let r = a.meta.floats.getOr(y.number, Float32(0));
+        if (op == "==") { return truth(l == r); }
+        if (op == "!=") { return truth(l != r); }
+        if (op == "<") { return truth(l < r); }
+        if (op == ">") { return truth(l > r); }
+        if (op == "<=") { return truth(l <= r); }
+        if (op == ">=") { return truth(l >= r); }
+        if (op == "+") { return floatConstant(a, l+r); }
+        if (op == "-") { return floatConstant(a, l-r); }
+        if (op == "*") { return floatConstant(a, l*r); }
+        if (op == "/") { return floatConstant(a, l/r); }
+    }
+    return invalid(f, id, "Unsupported constant operator: " + op);
+}
+
+@private func arithmetic(f: RuleFrame, id: Int, op: String, x: RuleValue, y: RuleValue) -> RuleValue {
+    if ((op == "/" || op == "%") && y.number == 0) {
+        return invalid(f, id, "Compile-time evaluation: division by zero");
+    }
+    if (op == "+") { return RuleValue("Int", "", x.number + y.number); }
+    if (op == "-") { return RuleValue("Int", "", x.number - y.number); }
+    if (op == "*") { return RuleValue("Int", "", x.number * y.number); }
+    if (op == "/" || op == "%") {
+        if (x.number == -2147483647 - 1 && y.number == -1) { return invalid(f, id, "Integer division overflow"); }
+        if (op == "/") { return RuleValue("Int", "", x.number / y.number); }
+        return RuleValue("Int", "", x.number % y.number);
+    }
+    return invalid(f, id, "Unsupported compile-time operator: " + op);
+}
+
+// The subject and each selected arm share the evaluator's existing step
+// budget. An unselected arm must never run, even for constant expressions.
+@private func evaluateMatch(f: RuleFrame, id: Int, blocks: Bool) -> RuleValue {
+    let t = f.scope.analysis.tree;
+    let subject = expression(f, childOf(t, id, "subject"));
+    if (subject.kind == "error") { return subject; }
+    let node = astNode(t, id);
+    for (let i = 0; i < node.count; i++) {
+        let arm = astAt(t, id, i);
+        if (arm.field != "arms") { continue; }
+        let pattern = childOf(t, arm.child, "pattern");
+        if (kindOf(t, pattern) != "Identifier" || textOf(t, pattern, "name") != "_") {
+            let value = expression(f, pattern);
+            if (value.kind == "error") { return value; }
+            if (subject.kind != value.kind || subject.text != value.text || subject.number != value.number) { continue; }
+        }
+        if (blocks) { return scopedBlock(f, childOf(t, arm.child, "body")); }
+        return expression(f, childOf(t, arm.child, "result"));
+    }
+    return invalid(f, id, "No matching compile-time pattern");
+}
+
+// A single runtime body can use a static layout if every direct call
+// supplies the same compile-time integer. Do not choose a layout for
+// ambiguous names, escaping functions or different specializations.
+@private func sharedIntegerArgument(a: Analysis, param: Int) -> RuleValue {
+    let t = a.tree;
+    let unknown = RuleValue("", "", 0);
+    let owner = 0;
+    let index = 0;
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        let params = parameters(t, fn);
+        for (let j = 0; j < params.size(); j++) {
+            if (params.getOr(j, 0) == param) { owner = fn; index = j; }
+        }
+    }
+    if (owner == 0) { return unknown; }
+    let name = declName(t, owner);
+    let pending = a.constants.clone();
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (fn != owner && declName(t, fn) == name) { return unknown; }
+        pending.push(fn);
+    }
+    let result = unknown;
+    while (pending.size() > 0) {
+        let last = pending.size()-1;
+        let site = pending.getOr(last, 0);
+        pending.removeAt(last);
+        let node = astNode(t, site);
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(t, site, i);
+            if (item.tag != "Child") { continue; }
+            if (kindOf(t, item.child) != "Identifier" || textOf(t, item.child, "name") != name) {
+                pending.push(item.child);
+                continue;
+            }
+            if (site == owner && item.field == "name") { continue; }
+            if (node.kind != "CallExpr" || item.field != "callee" || fileOf(t, site) != fileOf(t, owner)) {
+                return unknown;
+            }
+            let arg = demandArgument(t, site, param, index);
+            let n = constantInt(t, arg, a.bindings, a.types);
+            if (!n.ok || (result.kind != "" && n.value != result.number)) { return unknown; }
+            result = RuleValue("Int", "", n.value);
+        }
+    }
+    return result;
+}
+
+@private func expression(f: RuleFrame, id: Int) -> RuleValue {
+    let t = f.scope.analysis.tree;
+    let kind = kindOf(t, id);
+    let a = f.scope.analysis;
+    let steps = f.budget.getOr(0, 0);
+    if (steps >= 100000) { return invalid(f, id, "Compile-time evaluation limit exceeded"); }
+    f.budget.put(0, steps+1);
+    if (kind == "MatchExpr") { return evaluateMatch(f, id, false); }
+    if (kind == "MemberExpr") {
+        let variant = a.bindings.getOr(id, 0);
+        if (kindOf(t, variant) == "EnumCase") {
+            // Keep the declaration identity so a 64-bit discriminant never
+            // needs to fit into the evaluator's Int slot.
+            return RuleValue(a.types.getOr(id, ""), "enum", variant);
+        }
+    }
+    if (kind == "CallExpr" && a.names.numbers.contains(id)) {
+        return RuleValue(a.types.getOr(id, ""), "", Int(a.names.numbers.getOr(id, Int64(0))));
+    }
+    if (kind == "Identifier") {
+        let name = textOf(t, id, "name");
+        if (f.locals.contains(name)) { return f.locals.getOr(name, RuleValue("", "", 0)); }
+        let decl = a.bindings.getOr(id, 0);
+        if (decl == 0 && f.depth == 0) { decl = constantDecl(f.scope, name); }
+        if (a.meta.folded.contains(decl)) { return a.meta.folded.getOr(decl, RuleValue("", "", 0)); }
+        if (kindOf(t, decl) == "Parameter" && hasModifier(t, decl, "comptime") && annotation(t, decl, "type") == "Int") {
+            let shared = sharedIntegerArgument(a, decl);
+            if (shared.kind == "Int") { return shared; }
+        }
+        if (kindOf(t, decl) == "ConstDecl" && f.depth < 32) {
+            // Evaluate the initializer in its lexical scope, without importing
+            // equally named arguments from the caller's frame.
+            let inner = RuleFrame(f.scope, makeRuleLocals(), f.test, f.depth+1, f.budget, "");
+            let value = expression(inner, childOf(t, decl, "initializer"));
+            if (value.kind != "error") { a.meta.folded.put(decl, value); }
+            return value;
+        }
+        if (decl != 0) { return invalid(f, id, "Compile-time evaluation: cannot access runtime storage"); }
+        let ty = substitute(f.scope, canonicalType(name));
+        if (knownType(f.scope, ty)) { return RuleValue("Type", ty, 0); }
+        return invalid(f, id, "Compile-time evaluation: cannot access runtime storage");
+    }
+    if (kind == "StringLiteral") { return RuleValue("String", textOf(t, id, "value"), 0); }
+    if (kind == "BoolLiteral" || kind == "IntLiteral") {
+        let value = astGet(t, id, "value");
+        if (kind == "BoolLiteral") { return truth(value.number != Int64(0)); }
+        if (fitsLiteral(value.number, "Int")) { return RuleValue("Int", "", Int(value.number)); }
+    }
+    if (kind == "ListNode") {
+        let node = astNode(t, id);
+        let values = makeFolded();
+        let element = "";
+        for (let i = 0; i < node.count; i++) {
+            let value = expression(f, astAt(t, id, i).child);
+            if (value.kind == "error") { return value; }
+            if (element != "" && element != value.kind) { return invalid(f, id, "Array element type mismatch"); }
+            element = value.kind;
+            if (arrayElement(element) == "") { values.put(values.size(), value); }
+            else {
+                let row = a.meta.objects.getOr(value.number, makeFolded());
+                for (let j = 0; j < row.size(); j++) { values.put(values.size(), row.getOr(j, RuleValue("", "", 0))); }
+            }
+        }
+        a.meta.objects.push(values);
+        let ty = "[" + element + ";" + toString(node.count) + "]";
+        let checked = a.types.getOr(id, "");
+        if (axes(arrayShape(checked)).size() > 1 && fixedLength(arrayShape(checked)) == values.size()) {
+            ty = checked;
+        }
+        return RuleValue(ty, "array", a.meta.objects.size()-1);
+    }
+    if (kind == "CallExpr") { return invoke(f, id); }
+    if (kind == "SliceExpr") {
+        let source = expression(f, childOf(t, id, "object"));
+        if (source.kind != "String") { return invalid(f, id, "Expected a compile-time string"); }
+        let lower = childOf(t, id, "lower");
+        let upper = childOf(t, id, "upper");
+        let lo = RuleValue("Int", "", 0);
+        let hi = RuleValue("Int", "", len(source.text));
+        if (lower != 0) { lo = expression(f, lower); }
+        if (upper != 0) { hi = expression(f, upper); }
+        if (lo.kind != "Int" || hi.kind != "Int" || lo.number < 0 || lo.number > hi.number || hi.number > len(source.text)) {
+            return invalid(f, id, "Compile-time string range out of bounds");
+        }
+        return RuleValue("String", source.text[lo.number:hi.number], 0);
+    }
+    if (kind == "IfExpr") {
+        let test = expression(f, childOf(t, id, "condition"));
+        if (test.kind != "Bool") { return invalid(f, id, "Expected Bool"); }
+        if (test.number == 0) { return expression(f, childOf(t, id, "elseValue")); }
+        return expression(f, childOf(t, id, "thenValue"));
+    }
+    if (kind == "BlockExpr") { return expression(f, childOf(t, id, "result")); }
+    let prefix = kind == "UnaryExpr" && (textOf(t, id, "op") == "++" || textOf(t, id, "op") == "--");
+    if (kind == "AssignExpr" || kind == "PostfixExpr" || prefix) {
+        let target = childOf(t, id, "target");
+        if (kind != "AssignExpr") { target = childOf(t, id, "operand"); }
+        let path = makeSymbols();
+        let root = target;
+        while (kindOf(t, root) == "IndexExpr" || kindOf(t, root) == "MemberExpr") {
+            path.push(root);
+            root = childOf(t, root, "object");
+        }
+        let name = textOf(t, root, "name");
+        let old = f.locals.getOr(name, RuleValue("", "", 0));
+        let chain = makeFolded();
+        let keys = makeSymbols();
+        for (let i = path.size()-1; i >= 0; i--) {
+            let site = path.getOr(i, 0);
+            let key = a.bindings.getOr(childOf(t, site, "member"), 0);
+            if (kindOf(t, site) == "IndexExpr") { key = arrayIndex(f, site, old); }
+            let values = a.meta.objects.getOr(old.number, makeFolded());
+            if (!values.contains(key)) { return invalid(f, site, "Invalid compile-time place"); }
+            chain.put(keys.size(), old);
+            keys.push(key);
+            if (kindOf(t, site) == "IndexExpr") { old = arrayItem(f, site, old, key); }
+            else { old = values.getOr(key, RuleValue("", "", 0)); }
+        }
+        let op = textOf(t, id, "op");
+        if (old.kind == "") { return invalid(f, id, "Unknown compile-time local: " + name); }
+        let value = RuleValue("Int", "", 1);
+        if (kind == "AssignExpr") { value = expression(f, childOf(t, id, "value")); }
+        if (old.kind != value.kind) { return invalid(f, id, "Compile-time assignment mismatch"); }
+        if (op != "=") {
+            if (old.kind != "Int") { return invalid(f, id, "Expected Int"); }
+            if (op == "++") { value = arithmetic(f, id, "+", old, value); }
+            else if (op == "--") { value = arithmetic(f, id, "-", old, value); }
+            else if (endsWith(op, "=")) { value = arithmetic(f, id, op[0:view(op).size()-1], old, value); }
+            else { return invalid(f, id, "Unsupported compile-time assignment"); }
+            if (value.kind == "error") { return value; }
+        }
+        // Immutable aggregate snapshots preserve value semantics on copies.
+        let updated = value;
+        for (let i = keys.size()-1; i >= 0; i--) {
+            let parent = chain.getOr(i, RuleValue("", "", 0));
+            let copy = a.meta.objects.getOr(parent.number, makeFolded()).clone();
+            let index = keys.getOr(i, 0);
+            if (arrayElement(parent.kind) != "" && arrayElement(updated.kind) != "") {
+                let row = a.meta.objects.getOr(updated.number, makeFolded());
+                for (let j = 0; j < row.size(); j++) {
+                    copy.put(index*row.size()+j, row.getOr(j, RuleValue("", "", 0)));
+                }
+            } else { copy.put(index, updated); }
+            a.meta.objects.push(copy);
+            updated = RuleValue(parent.kind, parent.text, a.meta.objects.size()-1);
+        }
+        f.locals.put(name, updated);
+        if (kind == "PostfixExpr") { return old; }
+        return value;
+    }
+    if (kind == "UnaryExpr" && textOf(t, id, "op") == "!") {
+        let x = expression(f, childOf(t, id, "operand"));
+        if (x.kind == "Bool") { return truth(x.number == 0); }
+    }
+    if (kind == "UnaryExpr" && textOf(t, id, "op") == "-") {
+        let x = expression(f, childOf(t, id, "operand"));
+        if (x.kind == "Int") { return RuleValue("Int", "", -x.number); }
+    }
+    if (kind == "BinaryExpr") {
+        let op = textOf(t, id, "op");
+        let x = expression(f, childOf(t, id, "left"));
+        if (op == "&&" && x.kind == "Bool" && x.number == 0) { return x; }
+        if (op == "||" && x.kind == "Bool" && x.number != 0) { return x; }
+        let y = expression(f, childOf(t, id, "right"));
+        if (x.kind == "Bool" && y.kind == "Bool" && (op == "&&" || op == "||")) { return y; }
+        if (x.kind == "String" && y.kind == "String" && op == "+") { return RuleValue("String", x.text + y.text, 0); }
+        if ((x.kind == "UInt64" || x.kind == "Float32") && x.kind == y.kind) {
+            return widthOperation(f, id, op, x, y);
+        }
+        if (x.kind == "Int" && y.kind == "Int") {
+            if (op == "<") { return truth(x.number < y.number); }
+            if (op == ">") { return truth(x.number > y.number); }
+            if (op == "<=") { return truth(x.number <= y.number); }
+            if (op == ">=") { return truth(x.number >= y.number); }
+            if (op != "==" && op != "!=") { return arithmetic(f, id, op, x, y); }
+        }
+        if (x.kind == y.kind && (op == "==" || op == "!=")) {
+            return truth((x.text == y.text && x.number == y.number) == (op == "=="));
+        }
+    }
+    if (kind == "IndexExpr") {
+        let fields = expression(f, childOf(t, id, "object"));
+        if (arrayElement(fields.kind) != "") {
+            let index = arrayIndex(f, id, fields);
+            return arrayItem(f, id, fields, index);
+        }
+        let index = expression(f, childOf(t, id, "indices"));
+        if (fields.kind == "Fields" && index.kind == "Int") {
+            let list = a.meta.lists.getOr(fields.number, makeMetaFields());
+            if (index.number < 0 || index.number >= list.size()) { return invalid(f, id, "Field index out of bounds"); }
+            return RuleValue("Field", toString(fields.number), index.number);
+        }
+    }
+    if (kind == "MemberExpr") {
+        let base = expression(f, childOf(t, id, "object"));
+        let key = textOf(t, childOf(t, id, "member"), "name");
+        if (base.text == "record" && recordFor(f.scope, base.kind) != 0) {
+            let values = a.meta.objects.getOr(base.number, makeFolded());
+            for (let i = 0; i < values.size(); i++) {
+                let field = values.keyOr(i, 0);
+                if (declName(t, field) == key) { return values.getOr(field, RuleValue("", "", 0)); }
+            }
+        }
+        if (base.text == "array" && key == "length") {
+            let n = parseInt(axes(arrayShape(base.kind)).getOr(0, ""));
+            if (n.ok) { return RuleValue("Int", "", n.value); }
+        }
+        if (base.kind == "Fields" && key == "length") {
+            return RuleValue("Int", "", a.meta.lists.getOr(base.number, makeMetaFields()).size());
+        }
+        if (base.kind == "Field") {
+            let list = parseInt(base.text).value;
+            let field = a.meta.lists.getOr(list, makeMetaFields()).getOr(base.number, MetaField("", "", false));
+            if (key == "type") { return RuleValue("Type", field.ty, 0); }
+            if (key == "name") { return RuleValue("String", field.name, 0); }
+            if (key == "writable") { return truth(field.writable); }
+            if (key == "offset") {
+                let owner = a.meta.owners.getOr(list, "");
+                if (owner == "") { return invalid(f, id, "Field offset requires a record layout"); }
+                return RuleValue("Int", "", metaLayout(f.scope, id, owner, base.number).offset);
+            }
+        }
+    }
+    return invalid(f, id, "Unsupported predicate expression: " + kind);
+}
+
+// Child blocks inherit bindings. Copy back only writes to outer variables.
+@private func scopedBlock(f: RuleFrame, body: Int) -> RuleValue {
+    let inner = RuleFrame(f.scope, f.locals.clone(), f.test, f.depth, f.budget, f.specialization);
+    let result = execute(inner, body);
+    let t = f.scope.analysis.tree;
+    let block = astNode(t, body);
+    let shadowed = makeTypeArgs();
+    for (let i = 0; i < block.count; i++) {
+        let stmt = astAt(t, body, i).child;
+        let kind = kindOf(t, stmt);
+        if (kind == "VarDecl" || kind == "ConstDecl" || kind == "StructDecl") {
+            shadowed.put(declName(t, stmt), "");
+        }
+    }
+    for (let i = 0; i < f.locals.size(); i++) {
+        let key = f.locals.keyOr(i, "");
+        if (!shadowed.contains(key)) { f.locals.put(key, inner.locals.getOr(key, RuleValue("", "", 0))); }
+    }
+    return result;
+}
+
+// Resolve inside the current call and iteration. Never cache dependent
+// annotations on the shared source nodes of a generator.
+@private func localFieldType(f: RuleFrame, id: Int) -> String {
+    let t = f.scope.analysis.tree;
+    if (kindOf(t, id) == "ArrayType") {
+        let element = localFieldType(f, childOf(t, id, "element"));
+        let count = expression(f, childOf(t, id, "size"));
+        if (element == "" || count.kind != "Int" || count.number < 0) { return ""; }
+        return "[" + element + ";" + toString(count.number) + "]";
+    }
+    let name = typeSyntax(t, id);
+    if (f.locals.contains(name)) {
+        let value = f.locals.getOr(name, RuleValue("", "", 0));
+        if (value.kind == "Type") { return value.text; }
+        return "";
+    }
+    if (knownType(f.scope, name)) { return name; }
+    return "";
+}
+
+@private func localRecord(f: RuleFrame, id: Int) -> RuleValue {
+    let t = f.scope.analysis.tree;
+    let body = childOf(t, id, "body");
+    let fields = makeMetaFields();
+    let block = astNode(t, body);
+    for (let i = 0; i < block.count; i++) {
+        let member = astAt(t, body, i).child;
+        if (kindOf(t, member) != "VarDecl") {
+            return invalid(f, member, "Expected a plain generated record field");
+        }
+        let ty = localFieldType(f, childOf(t, member, "type"));
+        if (ty == "") { return invalid(f, member, "Invalid generated field type"); }
+        let init = childOf(t, member, "initializer");
+        if (init != 0) {
+            if (!endsWith(kindOf(t, init), "Literal") || expression(f, init).kind != ty) {
+                return invalid(f, init, "Expected matching literal field default");
+            }
+            f.scope.analysis.types.put(init, ty);
+        }
+        fields.push(MetaField(declName(t, member), ty, true));
+    }
+    return generatedType(f.scope, id, fields, id, f.specialization);
+}
+
+@private func execute(f: RuleFrame, body: Int) -> RuleValue {
+    let t = f.scope.analysis.tree;
+    let block = astNode(t, body);
+    for (let i = 0; i < block.count; i++) {
+        let item = astAt(t, body, i);
+        let id = item.child;
+        let kind = kindOf(t, id);
+        if (kind == "ReturnStmt") { return expression(f, childOf(t, id, "value")); }
+        if (kind == "MatchStmt") {
+            let result = evaluateMatch(f, id, true);
+            if (result.kind != "") { return result; }
+            continue;
+        }
+        if (kind == "BreakStmt" || kind == "ContinueStmt") { return RuleValue(kind, "", 0); }
+        if (kind == "ExprStmt") {
+            let v = expression(f, childOf(t, id, "expression"));
+            if (v.kind == "error") { return v; }
+        } else if (kind == "StructDecl") {
+            let value = localRecord(f, id);
+            if (value.kind == "error") { return value; }
+            f.locals.put(declName(t, id), value);
+        } else if (kind == "ForStmt" || kind == "WhileStmt" || kind == "DoWhileStmt" || kind == "DoUntilStmt") {
+            let init = childOf(t, id, "init");
+            let name = declName(t, init);
+            let saved = f.locals.getOr(name, RuleValue("", "", 0));
+            if (init != 0) {
+                let v = expression(f, childOf(t, init, "initializer"));
+                if (v.kind == "error") { return v; }
+                f.locals.put(name, v);
+            }
+            let skipTest = kind == "DoWhileStmt" || kind == "DoUntilStmt";
+            while (true) {
+                if (!skipTest) {
+                    let test = expression(f, childOf(t, id, "condition"));
+                    if (test.kind != "Bool") { return invalid(f, id, "Expected Bool"); }
+                    if ((test.number == 0) != (kind == "DoUntilStmt")) { break; }
+                }
+                skipTest = false;
+                let value = scopedBlock(f, childOf(t, id, "body"));
+                if (value.kind == "BreakStmt") { break; }
+                if (value.kind != "" && value.kind != "ContinueStmt") { return value; }
+                let step = childOf(t, id, "step");
+                if (step != 0) {
+                    let v = expression(f, step);
+                    if (v.kind == "error") { return v; }
+                }
+            }
+            if (init != 0) {
+                if (saved.kind == "") { f.locals.erase(name); }
+                else { f.locals.put(name, saved); }
+            }
+        } else if (kind == "VarDecl" || kind == "ConstDecl") {
+            let value = expression(f, childOf(t, id, "initializer"));
+            let ty = annotation(t, id, "type");
+            // The evaluator stores rectangular literals as nested rows in a flat arena.
+            if (ty != value.kind && value.text == "array" && kindOf(t, childOf(t, id, "type")) == "RectArrayType") {
+                let dims = axes(arrayShape(ty));
+                ty = arrayElement(ty);
+                for (let i = dims.size()-1; i >= 0; i--) {
+                    ty = "[" + ty + ";" + dims.getOr(i, "") + "]";
+                }
+            }
+            if (ty != "" && ty != value.kind) { return invalid(f, id, "Predicate initializer mismatch"); }
+            f.locals.put(declName(t, id), value);
+        } else if (kind == "IfStmt") {
+            let condition = expression(f, childOf(t, id, "condition"));
+            if (condition.kind != "Bool") { return invalid(f, id, "Expected Bool"); }
+            let branch = childOf(t, id, "thenBranch");
+            if (condition.number == 0) { branch = childOf(t, id, "elseBranch"); }
+            if (branch != 0) {
+                let result = scopedBlock(f, branch);
+                if (result.kind != "") { return result; }
+            }
+        } else if (kind == "ForEachStmt") {
+            let pack = expression(f, childOf(t, id, "iterable"));
+            if (pack.kind != "Constraint[]") { return invalid(f, id, "Expected constraint list"); }
+            let args = astNode(t, pack.number);
+            let owner = f.scope.analysis.rules.getOr(pack.number, ReflectedRule("", 0));
+            let params = parameters(t, owner.fn);
+            for (let j = params.size() - 1; j < args.count; j++) {
+                let arg = astAt(t, pack.number, j);
+                let locals = f.locals.clone();
+                locals.put(declName(t, id), RuleValue("Constraint", "", arg.child));
+                let nested = RuleFrame(f.scope, locals, f.test, f.depth, f.budget, f.specialization);
+                let result = execute(nested, childOf(t, id, "body"));
+                if (result.kind != "") { return result; }
+            }
+        } else { return invalid(f, id, "Unsupported predicate statement: " + kind); }
+    }
+    return RuleValue("", "", 0);
+}
+
+func runRule(s: Scope, id: Int, fn: Int, ty: String, test: Fn(Int, String, Bool)) -> Bool {
+    let t = s.analysis.tree;
+    let params = parameters(t, fn);
+    let locals = makeRuleLocals();
+    locals.put(declName(t, params.getOr(0, 0)), RuleValue("Type", ty, 0));
+    for (let i = 1; i < params.size(); i++) {
+        let p = params.getOr(i, 0);
+        let arg = astAt(t, id, i);
+        let kind = annotation(t, p, "type");
+        let text = textOf(t, arg.child, "name");
+        let index = arg.child;
+        if (kind == "Type") { text = canonicalType(text); }
+        if (kind == "Constraint[]") { index = id; }
+        locals.put(declName(t, p), RuleValue(kind, text, index));
+    }
+    let frame = RuleFrame(s, locals, test, 0, makeNodeRefs(), "");
+    let result = execute(frame, childOf(t, fn, "body"));
+    if (result.kind != "Bool") { reject(s, id, "Expected Bool from type predicate"); return false; }
+    return result.number != 0;
+}
+
+func evaluateConstant(s: Scope, id: Int) -> RuleValue {
+    let frame = RuleFrame(s, makeRuleLocals(), (n: Int, ty: String) => false, 0, makeNodeRefs(), "");
+    return expression(frame, id);
+}
+
+func checkConstant(s: Scope, id: Int) -> Void {
+    let value = evaluateConstant(s, id);
+    s.analysis.meta.folded.put(id, value);
+    if (value.kind != "Int" && value.kind != "Bool" && value.kind != "String" && recordFor(s, value.kind) == 0 && arrayElement(value.kind) == "") {
+        reject(s, id, "Expected scalar compile-time value");
+    }
+}
+
+@private func constantDecl(s: Scope, name: String) -> Int {
+    let a = s.analysis;
+    let local = localId(s, name, 0);
+    if (local != 0) { return local; }
+    for (let i = 0; i < a.constants.size(); i++) {
+        let id = a.constants.getOr(i, 0);
+        if (visibleDecl(s, id) && declName(a.tree, id) == name) { return id; }
+    }
+    return 0;
+}
+
+func constantType(s: Scope, name: String) -> String {
+    if (s.analysis.meta.folded.size() == 0) { return ""; }
+    let decl = constantDecl(s, name);
+    let value = s.analysis.meta.folded.getOr(decl, RuleValue("", "", 0));
+    if (value.kind == "Type") { return value.text; }
+    return "";
+}
+
+// Resolve concrete type syntax once per source occurrence, without changing
+// the parser's spelling or reusing a generic specialization's local bindings.
+func resolveAnnotations(s: Scope, root: Int) -> Void {
+    astWalk(s.analysis.tree, root, (id: Int) => resolveAnnotationsAt(s, id));
+}
+
+@private func resolveAnnotationsAt(s: Scope, id: Int) -> Bool {
+    let a = s.analysis;
+    let t = a.tree;
+    let kind = kindOf(t, id);
+    if (kind == "NamedType") {
+        let alias = constantType(s, textOf(t, id, "name"));
+        if (alias != "") { t.resolved.put(id, alias); }
+    }
+    if (kind == "ApplyType") {
+        let name = textOf(t, id, "name");
+        if (name == "Type" || name == "Fn" || genericRecord(s, name) > 0) { return true; }
+        for (let i = 0; i < a.functions.size(); i++) {
+            let fn = a.functions.getOr(i, 0);
+            if (!matchesFunction(s, fn, name) || annotation(t, fn, "result") != "Type") { continue; }
+            let params = parameters(t, fn);
+            let node = astNode(t, id);
+            if (node.count != params.size()+1) { continue; }
+            let locals = makeRuleLocals();
+            let identity = "";
+            for (let j = 0; j < params.size(); j++) {
+                let arg = astGet(t, id, "arguments", j).child;
+                resolveAnnotations(s, arg);
+                let ty = typeSyntax(t, arg);
+                let param = params.getOr(j, 0);
+                let formal = annotation(t, param, "type");
+                let value = RuleValue("Type", ty, 0);
+                if (formal == "Int" && kindOf(t, arg) == "NamedType") {
+                    let n = parseInt(textOf(t, arg, "name"));
+                    if (!n.ok) { reject(s, arg, "Expected integer argument"); return false; }
+                    value = RuleValue("Int", "", n.value);
+                } else if (formal != "Type" || !knownType(s, ty)) {
+                    reject(s, arg, "Expected type argument"); return false;
+                }
+                identity = identity + argumentIdentity(value);
+                locals.put(declName(t, param), value);
+            }
+            let frame = RuleFrame(s, locals, (n: Int, ty: String) => false, 0, makeNodeRefs(), identity);
+            let result = factoryResult(frame, fn);
+            if (result.kind != "Type") { reject(s, id, "Expected Type result"); return false; }
+            t.resolved.put(id, result.text);
+            break;
+        }
+    }
+    if (kind == "ArrayType" && !a.meta.deferred.contains(id) && a.meta.folded.size() > 0) {
+        let size = childOf(t, id, "size");
+        if (kindOf(t, size) != "IntLiteral" && size != 0) {
+            let n = evaluateConstant(s, size);
+            if (n.kind != "Int" || n.number < 0) { reject(s, size, "Invalid array length"); return false; }
+            let element = childOf(t, id, "element");
+            resolveAnnotations(s, element);
+            t.resolved.put(id, "[" + typeSyntax(t, element) + ";" + toString(n.number) + "]");
+        }
+    }
+    return true;
+}
+
+// Walk after binding, so builtin shadowing and typeOf use the selected
+// declarations. Metadata functions are evaluated only when invoked.
+func foldBody(s: Scope, body: Int) -> Void {
+    astWalk(s.analysis.tree, body, (id: Int) => foldBodyAt(s, id));
+}
+
+@private func foldBodyAt(s: Scope, id: Int) -> Bool {
+    let a = s.analysis;
+    let t = a.tree;
+    let kind = kindOf(t, id);
+    let ty = a.types.getOr(id, "");
+    if (kind == "CallExpr" && callName(t, childOf(t, id, "callee")) == "typeOf" &&
+        a.bindings.getOr(childOf(t, id, "callee"), 0) == 0) {
+        let target = a.bindings.getOr(childOf(t, id, "arguments"), 0);
+        if (target != 0) { a.meta.typeOnly.add(target); }
+    }
+    if (kind == "Identifier") {
+        let decl = a.bindings.getOr(id, 0);
+        if (kindOf(t, decl) == "ConstDecl" && !a.meta.folded.contains(decl) &&
+            (recordFor(s, ty) != 0 || arrayElement(ty) != "" || kindOf(t, childOf(t, decl, "initializer")) == "CallExpr")) {
+            // Local constants may reference runtime storage. Only force
+            // file-level initializers, which must be closed expressions.
+            for (let i = 0; i < a.constants.size(); i++) {
+                if (a.constants.getOr(i, 0) == decl) {
+                    checkConstant(s, id);
+                    break;
+                }
+            }
+        }
+        if (a.meta.folded.contains(decl)) { a.meta.folded.put(id, a.meta.folded.getOr(decl, RuleValue("", "", 0))); }
+    }
+    if (kind == "AssignExpr") {
+        let target = childOf(t, id, "target");
+        if (a.meta.folded.contains(a.bindings.getOr(target, 0))) {
+            reject(s, target, "Not writable: " + textOf(t, target, "name")); return false;
+        }
+    }
+    if ((kind == "VarDecl" || kind == "ConstDecl") && metadataType(s, ty, makeAssigned())) {
+        let init = childOf(t, id, "initializer");
+        if (init != 0) { a.meta.folded.put(id, evaluateConstant(s, init)); }
+    }
+    if (kind == "MemberExpr") {
+        // Project runtime data out of a compile-time record before lowering.
+        // Further subscripts may be dynamic and remain in the runtime tree.
+        let base = a.types.getOr(childOf(t, id, "object"), "");
+        if (a.names.metadata.contains(recordFor(s, base))) {
+            a.meta.folded.put(id, evaluateConstant(s, id));
+        }
+    }
+    if (ty == "Int" || ty == "Bool" || ty == "String") {
+        let fold = false;
+        if (kind == "CallExpr") {
+            let callee = childOf(t, id, "callee");
+            let target = a.bindings.getOr(callee, 0);
+            fold = a.names.metadata.contains(target) || (target == 0 && reflectionResult(callName(t, callee)) != "");
+        }
+        if (kind == "MemberExpr") {
+            let base = a.types.getOr(childOf(t, id, "object"), "");
+            fold = base == "Fields" || base == "Field";
+        }
+        if (fold) { a.meta.folded.put(id, evaluateConstant(s, id)); }
+    }
+    return a.issues.size() == 0;
+}
+
+// Follow runtime calls only. The interpreter already owns all locals of a
+// constant initializer or eval(), including mutation between successive calls.
+@private func liveCalls(a: Analysis, root: Int, calls: Symbols, demands: Symbols, seen: Assigned) -> Void {
+    let t = a.tree;
+    let pending = makeSymbols();
+    pending.push(root);
+    while (pending.size() > 0) {
+        let last = pending.size()-1;
+        let id = pending.getOr(last, 0);
+        pending.removeAt(last);
+        if (seen.contains(id) || a.meta.folded.contains(id)) { continue; }
+        seen.add(id);
+        if (a.names.literalDemands.contains(id)) { demands.push(id); }
+        let node = astNode(t, id);
+        if (node.kind == "CallExpr") {
+            let fn = a.bindings.getOr(childOf(t, id, "callee"), 0);
+            if (kindOf(t, fn) == "FunctionDecl") {
+                calls.push(id);
+                pending.push(childOf(t, fn, "body"));
+            }
+        }
+        for (let i = 0; i < node.count; i++) {
+            let item = astAt(t, id, i);
+            if (item.tag == "Child") { pending.push(item.child); }
+        }
+    }
+}
+
+// Closed demands are actually evaluated here. Open ones have to be pure;
+// keep their expressions in the shared body and require constant operands
+// at *every* reachable caller, including callers in another module.
+@private func demandScalar(a: Analysis, id: Int, required: Assigned) -> Bool {
+    let t = a.tree;
+    let kind = kindOf(t, id);
+    if (a.meta.folded.contains(id)) { return true; }
+    if (kind == "Identifier") {
+        let decl = a.bindings.getOr(id, 0);
+        if (kindOf(t, decl) == "Parameter") { required.add(decl); return false; }
+        if (kindOf(t, decl) == "ConstDecl") { return true; }
+    } else if (kind == "BinaryExpr") {
+        let left = demandScalar(a, childOf(t, id, "left"), required);
+        let right = demandScalar(a, childOf(t, id, "right"), required);
+        return left && right;
+    } else if (kind == "UnaryExpr" && (textOf(t, id, "op") == "-" || textOf(t, id, "op") == "!")) {
+        return demandScalar(a, childOf(t, id, "operand"), required);
+    } else if (endsWith(kind, "Literal") || kind == "CallExpr") { return true; }
+    report(a, id, "Compile-time evaluation: cannot access runtime storage");
+    return false;
+}
+
+@private func demandArgument(t: AstTree, id: Int, param: Int, index: Int) -> Int {
+    let node = astNode(t, id);
+    let slot = 0;
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field != "arguments") { continue; }
+        if (kindOf(t, item.child) == "NamedArg") {
+            if (textOf(t, item.child, "name") == declName(t, param)) { return childOf(t, item.child, "value"); }
+        } else if (slot == index) { return item.child; }
+        slot++;
+    }
+    return childOf(t, param, "defaultValue");
+}
+
+func checkLiteralDemands(a: Analysis) -> Void {
+    if (a.names.literalDemands.size() == 0) { return; }
+    let t = a.tree;
+    let calls = makeSymbols();
+    let demands = makeSymbols();
+    let seen = makeAssigned();
+    for (let i = 0; i < a.functions.size(); i++) {
+        let fn = a.functions.getOr(i, 0);
+        if (declName(t, fn) == "main") { liveCalls(a, childOf(t, fn, "body"), calls, demands, seen); }
+    }
+    let required = makeAssigned();
+    let done = makeAssigned();
+    for (let i = 0; i < demands.size() && a.issues.size() == 0; i++) {
+        let site = demands.getOr(i, 0);
+        if (done.contains(site)) { continue; }
+        done.add(site);
+        let count = required.size();
+        if (demandScalar(a, site, required)) {
+            let unit = fileOf(t, site);
+            let s = Scope(a, unit, a.imports.getOr(unit, makeAssigned()), makeSymbols(), makeAssigned(), "",
+                false, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
+            checkConstant(s, site);
+        }
+        if (count == required.size()) { continue; }
+        for (let j = 0; j < calls.size(); j++) {
+            let call = calls.getOr(j, 0);
+            let fn = a.bindings.getOr(childOf(t, call, "callee"), 0);
+            let params = parameters(t, fn);
+            for (let k = 0; k < params.size(); k++) {
+                let param = params.getOr(k, 0);
+                if (required.contains(param)) { demands.push(demandArgument(t, call, param, k)); }
+            }
+        }
+    }
+}

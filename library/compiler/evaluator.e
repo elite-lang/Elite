@@ -1,4 +1,4 @@
-import library.compiler.ir;
+import compiler.ir;
 
 // Explicitly import this module to interpret scalar and aggregate eval calls in Elite.
 func evaluateBoundIR(input: IRNode) -> IRNode {

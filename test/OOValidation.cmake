@@ -1,4 +1,7 @@
 set(root "${CMAKE_CURRENT_BINARY_DIR}/oo-validation")
+if(DRIVER)
+    set(root "${CMAKE_CURRENT_BINARY_DIR}/bootstrap/oo-validation")
+endif()
 file(MAKE_DIRECTORY "${root}/library/oo")
 file(COPY "${SOURCE}/library/oo.sdf3" DESTINATION "${root}/library")
 file(COPY "${SOURCE}/library/oo/views.e" DESTINATION "${root}/library/oo")
@@ -42,6 +45,8 @@ reject("Duplicate member" "${base} class B extends A { @override func get() -> I
 reject("Duplicate OO type: A" "${base} interface A {}")
 reject("Expected member access on super" "class A { func bad() -> Int { return super; } }")
 
+reject("Unknown field" "class A { let n: Int; } func bad() -> Int { let a = A(1); return a.n; }")
+
 file(COPY "${SOURCE}/library/inference" DESTINATION "${root}")
 reject("No matching overload" "import inference; ${contract} ${base}
     func read(T: Type(Implements(I)), x: T) -> Int { return 1; }
@@ -58,3 +63,6 @@ file(WRITE "${root}/traits.e" [=[
 reject("No matching overload" "import inference; import traits; ${base}
     func read(T: Type(traits.Wrong), x: T) -> Int { return 1; }
     func test() -> Int { return read(A()); }")
+
+set(imports "import syntax library.oo;\n")
+reject("Unknown package: library.oo.views" "class MissingViews {}")
