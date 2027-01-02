@@ -124,9 +124,10 @@ func typeSyntax(t: AstTree, typeId: Int) -> String {
     if (typeId == 0) { return ""; }
     if (t.resolved.contains(typeId)) { return t.resolved.getOr(typeId, ""); }
     let kind = kindOf(t, typeId);
+    if (kind == "ConstType") { return typeSyntax(t, childOf(t, typeId, "base")); }
     if (kind == "PointerType") {
         let base = childOf(t, typeId, "base");
-        if (kindOf(t, base) == "ConstType") { return "*const " + annotation(t, base, "base"); }
+        if (kindOf(t, base) == "ConstType") { return "*const " + typeSyntax(t, childOf(t, base, "base")); }
         return "*" + typeSyntax(t, base);
     }
     if (kind == "ApplyType") {

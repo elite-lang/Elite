@@ -13,6 +13,34 @@
 
 用 `cmake -P bootstrap/CheckCompilerModules.cmake` 检查核心模块之间的直接导入。
 
+### Result 语法扩展
+
+`import syntax library.result;` 启用 `=` 右侧的 `?` 传播。[规则](../library/result/src/rules.e)把成功载荷写入局部变量，失败时用当前函数的 Result 类型提前返回。`specialize Size = std.Result(Int, Int);` 从 [标准模板](../library/std/templates/Result.e) 展开 Option 和 Result。载荷通过 `new` 分配，复制时增加引用计数，离开作用域时释放。驱动内嵌[文法](../library/result.sdf3)和展开规则；修改后运行 `python3 tools/bootstrap_grammar.py`。
+
+```elite
+import syntax library.result;
+specialize Size = std.Result(Int, Int);
+func half(n: Int) -> Size {
+    if (n < 0) { return errSize(1); }
+    return okSize(n);
+}
+func twice(n: Int) -> Size {
+    let x = half(n)?;
+    return okSize(x + x);
+}
+func main() -> Int {
+    let value = twice(21);
+    if (value.isOk()) { return value.valueOr(0); }
+    return 1;
+}
+```
+
+`elite-bootstrap --run` 对该程序返回 42。运行 `ctest --test-dir build -R '^Bootstrap(Lifecycle|Result)$' --output-on-failure` 对照生命周期钩子和 Result 传播。
+
+### 生命周期钩子
+
+源码可以声明 `lifecycle` 注解，并在 SSA 降低时插入复制和释放调用。`onBindingCopied` 在局部绑定复制时运行，`onScopeExit` 在拥有该值的局部离开作用域时运行。参数按借用处理，由调用方负责释放。返回局部变量会把所有权交给调用方。
+
 ### Variant 语法扩展
 
 `import syntax library.variant;` 从分号后到当前块末尾启用变体文法。[示例](../examples/basics/variant.e)可以用 `elite-bootstrap --run examples/basics/variant.e` 运行，退出码为 42。驱动内嵌[文法](../library/variant.sdf3)和[展开规则](../library/variant/src/rules.e)，按文件调用规则入口 `expand(Syntax)`。修改两份源文件后运行 `python3 tools/bootstrap_grammar.py` 更新嵌入文本。
@@ -110,7 +138,7 @@ func main() -> Int {
 }
 ```
 
-这里的 C 声明为 `int visit(int (*f)(int), int n);`。在 Linux 上，当前自举驱动支持由 `Int`、`Int64` 和 `String` 组成的回调签名。外部 C 函数也可以接收和返回这样的函数指针。回调不能捕获局部变量，普通 `Fn` 闭包不能作为 C 指针传递。声明的签名须与真实 C 函数一致。
+这里的 C 声明为 `int visit(int (*f)(int), int n);`。在 Linux 上，当前自举驱动支持由 `Int`、`Int64`、`String` 和指针组成的回调签名，返回值还可以是 `Void`。外部 C 函数也可以接收和返回这样的函数指针。回调不能捕获局部变量，普通 `Fn` 闭包不能作为 C 指针传递。声明的签名须与真实 C 函数一致。
 
 直接调用外部变参函数时，固定参数后可以传入上述标量、C 函数指针和十进制浮点字面量（按 double 传递）。尚不支持变参回调、结构体按值传递或任意浮点表达式。运行 `ctest --test-dir build -R 'Bootstrap(Golden)?CFunction' --output-on-failure` 检查双向回调及共享的 [printf 用例](../test/golden/jit/run.golden)。
 

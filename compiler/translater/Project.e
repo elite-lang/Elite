@@ -5,6 +5,8 @@ import compiler.translater.Macros;
 import compiler.translater.declarations.RuleEval;
 import compiler.translater.Script;
 import compiler.translater.VariantRules;
+import compiler.translater.ResultRules;
+import compiler.translater.Templates;
 import compiler.parser.grammar;
 import std.bitset;
 import compiler.translater.declarations.Syntax;
@@ -74,12 +76,13 @@ func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFi
     let ranges = makeSyntaxScopes();
     for (let i = 0; i < sites.size(); i++) {
         let site = sites.getOr(i, SyntaxSite("", 0, 0, 0, 0));
-        if (site.name != "library.variant" && site.name != "library.oo") {
+        if (site.name != "library.variant" && site.name != "library.oo" && site.name != "library.result") {
             return AstResult(0, formatLocation(file, locate(file, site.start)) + ": unsupported syntax module: " + site.name);
         }
         if (!scope.modules.contains(site.name)) {
             let syntax = variantGrammar();
             if (site.name == "library.oo") { syntax = objectGrammar(); }
+            if (site.name == "library.result") { syntax = resultGrammar(); }
             let ext = readSdf(indexSource(site.name + ".sdf3", syntax));
             error = registerSdf(scope, ext);
             if (error != "") { return AstResult(0, error); }
@@ -184,10 +187,12 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         if (result.error != "") { eprintln(result.error); return 1; }
         let objects = false;
         let variants = false;
+        let results = false;
         for (let j = 0; j < sites.size(); j++) {
             let site = sites.getOr(j, SyntaxSite("", 0, 0, 0, 0));
             if (site.name == "library.oo") { objects = true; }
             if (site.name == "library.variant") { variants = true; }
+            if (site.name == "library.result") { results = true; }
         }
         if (objects) {
             let views = false;
@@ -214,7 +219,17 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             if (rules.error != "") { eprintln(rules.error); return 1; }
             result = expandRules(a, result.id, rules.id, files);
         }
+        if (results) {
+            let source = indexSource("@library.result", resultRules());
+            let rulesId = addSource(files, source);
+            if (rulesId == 0) { eprintln("Cannot register result rules"); return 1; }
+            let rules = loadAst(a, grammar, bindings, source, rulesId, makeSyntaxScopes(), style);
+            if (rules.error != "") { eprintln(rules.error); return 1; }
+            result = expandRules(a, result.id, rules.id, files);
+        }
         if (result.error != "") { eprintln(result.error); return 1; }
+        result = expandTemplates(a, result.id, files, grammar, bindings, entry);
+        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
         result = expandSyntax(a, result.id, files);
         if (result.error != "") { eprintln(result.error); return 1; }
         if (!embedded && file.path == canonicalPath(entry).path) {
