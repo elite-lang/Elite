@@ -76,10 +76,10 @@ func packageFiles(path: String, suffix: String, context: *Void, emit: CFn(*Void,
 
 // Successful paths are absolute. A rejected link must stop the search.
 // Nested-only directories are namespaces, so lookup continues to library/.
-@private func candidate(root: String, base: String, relative: String) -> String {
+@private func candidate(root: String, base: String, relative: String, archive: Bool) -> String {
     let path = joinPath(base, relative);
-    if (isFile(path + ".e")) { path = path + ".e"; }
-    else if (isDirectory(path)) {
+    if (!archive && isFile(path + ".e")) { path = path + ".e"; }
+    else if (!archive && isDirectory(path)) {
         if (!hasSources(path)) { return ""; }
     }
     else {
@@ -94,17 +94,26 @@ func packageFiles(path: String, suffix: String, context: *Void, emit: CFn(*Void,
     return resolved.path;
 }
 
-func locateImport(root: String, local: String, parent: String, name: String) -> String {
+@private func locateModule(root: String, local: String, parent: String, name: String, archive: Bool) -> String {
     let relative = modulePath(name);
     if (relative == "") { return "!invalid"; }
-    let file = candidate(root, local, relative);
+    let file = candidate(root, local, relative, archive);
     if (file == "" && parent != local && parent != root) {
-        file = candidate(root, parent, relative);
+        file = candidate(root, parent, relative, archive);
     }
-    if (file == "" && root != local) { file = candidate(root, root, relative); }
+    if (file == "" && root != local) { file = candidate(root, root, relative, archive); }
     if (file == "" && name != "std" && !startsWith(name, "std.") &&
         !startsWith(name, "library.") && isFile(joinPath(root, ".elite-root"))) {
-        file = candidate(root, joinPath(root, "library"), relative);
+        file = candidate(root, joinPath(root, "library"), relative, archive);
     }
     return file;
+}
+
+func locateImport(root: String, local: String, parent: String, name: String) -> String {
+    return locateModule(root, local, parent, name, false);
+}
+
+// A same-named client source cannot supply a compiled syntax package.
+func locateArchive(root: String, local: String, parent: String, name: String) -> String {
+    return locateModule(root, local, parent, name, true);
 }

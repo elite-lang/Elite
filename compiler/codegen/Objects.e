@@ -1,3 +1,4 @@
+import library.compiler.dispatch;
 import compiler.analysis.dataflow;
 import compiler.ir.typed.Objects;
 import compiler.ir.flow;
@@ -135,19 +136,9 @@ import std.strings;
 }
 
 @private func dispatch(out: StringBuilder, ir: ObjectIR, method: Int, ty: String, args: String) -> Void {
-    let targets = ir.targets.getOr(method, makeNodeRefs());
-    let cases = stringBuilder();
+    let targets = ir.targets.getOr(method, makeDispatchTargets());
     out.append("  %slot = call ptr @oo.slot(i32 %a0, i32 0)\n  %tag = load i32, ptr %slot\n");
-    out.append("  switch i32 %tag, label %invalid [\n");
-    for (let i = 0; i < targets.size(); i++) {
-        let leaf = targets.keyOr(i, 0);
-        let impl = targets.getOr(leaf, 0);
-        let tag = toString(leaf);
-        out.append("    i32 " + tag + ", label %class" + tag + "\n");
-        cases.append("class" + tag + ":\n  %v" + tag + " = call " + ty + " @elite." + toString(impl) + "(" + args + ")\n");
-        cases.append("  ret " + ty + " %v" + tag + "\n");
-    }
-    out.append("  ]\ninvalid:\n  call void @llvm.trap()\n  unreachable\n" + cases.toString());
+    emitDispatch(out, targets, "%tag", ty, args);
 }
 
 func objectLLVM(ir: ObjectIR, program: ScalarProgram, entry: Int) -> String {

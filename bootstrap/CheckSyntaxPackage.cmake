@@ -33,3 +33,56 @@ file(WRITE "${work}/provider/rules.e" "func expand(program: Syntax, other: Synta
 execute_process(COMMAND "${ELITE}" --lib "${work}/provider" -o "${work}/consumer/choices.elp"
     COMMAND_ERROR_IS_FATAL ANY)
 check("${client}" 1 "expected expand")
+
+# Dependencies supply ordinary helper functions. Only the top-level
+# package's expand is an entry point. A helper may export its own expand.
+file(MAKE_DIRECTORY "${work}/author/helper" "${work}/author/plugin")
+file(WRITE "${work}/author/.elite-root" "")
+file(WRITE "${work}/author/helper/code.e" [=[
+func rewriteValue(node: Syntax) -> Syntax { return quote { 42 }; }
+func expand(program: Syntax) -> Syntax { return syntaxError("unrequested expansion"); }
+]=])
+file(WRITE "${work}/author/plugin/Plugin.sdf3" [=[module plugin
+imports Elite
+// @node Elite.Expr.Answer Elite.IntLiteral value 5
+context-free syntax
+  Expr.Answer = "answer!"
+]=])
+file(WRITE "${work}/author/plugin/rules.e" [=[
+import helper;
+func expand(program: Syntax) -> Syntax {
+    return program.rewrite("Elite.IntLiteral", rewriteValue);
+}
+]=])
+foreach(pkg IN ITEMS helper plugin)
+    execute_process(COMMAND "${ELITE}" --lib "${work}/author/${pkg}" -o "${work}/consumer/${pkg}.elp"
+        COMMAND_ERROR_IS_FATAL ANY)
+endforeach()
+check("import syntax plugin; func main() -> Int { return answer!; }" 42 "")
+file(RENAME "${work}/consumer/helper.elp" "${work}/author/helper.elp")
+check("import syntax plugin; func main() -> Int { return answer!; }" 1 "missing syntax dependency")
+
+# An external syntax package can target the same typed object nodes as OO.
+# There is no standard syntax or views import in this client.
+file(MAKE_DIRECTORY "${work}/author/shapes")
+file(READ "${root}/library/oo.sdf3" grammar)
+string(REPLACE "library.oo" "shapes" grammar "${grammar}")
+string(REPLACE "\"class\"" "\"entity\"" grammar "${grammar}")
+string(REPLACE "\"interface\"" "\"protocol\"" grammar "${grammar}")
+file(WRITE "${work}/author/shapes/Shapes.sdf3" "${grammar}")
+file(WRITE "${work}/author/shapes/rules.e" [=[
+func expand(program: Syntax) -> Syntax {
+    if (program.childCount == 0) { return syntaxError("expected declarations"); }
+    return program;
+}
+]=])
+execute_process(COMMAND "${ELITE}" --lib "${work}/author/shapes" -o "${work}/consumer/shapes.elp"
+    COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${root}/examples/oo/interfaces.e" client)
+string(REPLACE "import syntax library.oo;" "import syntax shapes;" client "${client}")
+string(REPLACE "import library.oo.views;" "" client "${client}")
+string(REPLACE "class " "entity " client "${client}")
+string(REPLACE "interface " "protocol " client "${client}")
+# A sibling source with the same basename must not mask a syntax archive.
+file(WRITE "${work}/consumer/app/shapes.e" "func local() -> Int { return 0; }")
+check("${client}" 42 "")

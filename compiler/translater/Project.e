@@ -54,7 +54,7 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
 
 // Directly imported source packages may extend the grammar for this file.
 // Build a fresh table and bindings so sibling files do not inherit extensions.
-func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFile, fileId: Int, sites: SyntaxSites, style: String, active: SyntaxExtensions, entry: String) -> AstResult {
+func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFile, fileId: Int, sites: SyntaxSites, style: String, active: SyntaxExtensions, entry: String, files: SourceFiles) -> AstResult {
     let scope = makeScope();
     let core = readSdf(base);
     let error = registerSdf(scope, core);
@@ -76,7 +76,7 @@ func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFi
     for (let i = 0; i < sites.size(); i++) {
         let site = sites.getOr(i, SyntaxSite("", 0, 0, 0, 0));
         if (lookupSyntax(active, site.name).name == "") {
-            error = registerSyntax(active, a.tree, site.name, entry, file.path);
+            error = registerSyntax(active, a, files, site.name, entry, file.path);
             if (error != "") { return AstResult(0, formatLocation(file, locate(file, site.start)) + ": " + error); }
             let item = lookupSyntax(active, site.name);
             let ext = readSdf(indexSource(site.name + ".sdf3", item.grammar));
@@ -181,7 +181,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         }
         if (paths.size() == 0 && sites.size() == 0) {
             result = loadAst(a, grammar, bindings, file, unit.fileId, makeSyntaxScopes(), style);
-        } else { result = loadExtended(a, base, paths, file, unit.fileId, sites, style, active, entry); }
+        } else { result = loadExtended(a, base, paths, file, unit.fileId, sites, style, active, entry, files); }
         if (result.error != "") { eprintln(result.error); return 1; }
         for (let k = 0; k < active.size(); k++) {
             let item = active.getOr(k, noExtension());

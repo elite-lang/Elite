@@ -1,3 +1,4 @@
+import library.compiler.dispatch;
 import compiler.ir.typed.Objects;
 import compiler.typesystem.inference.Shapes;
 import compiler.ir.flow;
@@ -509,12 +510,21 @@ func lowerObjectSource(a: Analysis, files: SourceFiles, program: ScalarProgram) 
 // through the concrete receiver's implementation of the declared name.
 func objectIR(a: Analysis) -> ObjectIR {
     let t = a.tree;
+    let model = dispatchModel();
     let retain = t.nodes.size() + a.instances.size() + 1;
     let ir = ObjectIR(makeObjectLayouts(), makeAssigned(), makeNodeRefs(), makeNodeRefs(),
                       makeDispatchTables(), retain, retain + 1);
     for (let i = 0; i < a.records.size(); i++) {
         let owner = a.records.getOr(i, 0);
         if (kindOf(t, owner) != "OOClassDecl") { continue; }
+        let methods = makeMethodBindings();
+        let body = childOf(t, owner, "body");
+        let members = astNode(t, body);
+        for (let j = 0; j < members.count; j++) {
+            let method = astAt(t, body, j).child;
+            if (kindOf(t, method) == "FunctionDecl") { methods.put(declName(t, method), method); }
+        }
+        registerReceiver(model, owner, parentOf(a, owner), methods);
         let fields = objectFields(a, owner);
         ir.fields.put(owner, fields);
         for (let j = 0; j < fields.size(); j++) {
@@ -533,11 +543,11 @@ func objectIR(a: Analysis) -> ObjectIR {
         for (let j = 0; j < members.count; j++) {
             let method = astAt(t, body, j).child;
             if (kindOf(t, method) != "FunctionDecl") { continue; }
-            let targets = makeNodeRefs();
+            let targets = makeDispatchTargets();
             for (let k = 0; k < ir.fields.size(); k++) {
                 let leaf = ir.fields.keyOr(k, 0);
                 if (projectsTo(a, leaf, owner)) {
-                    targets.put(leaf, objectMember(a, leaf, declName(t, method)));
+                    targets.put(leaf, resolveMethod(model, leaf, declName(t, method)));
                 }
             }
             ir.targets.put(childOf(t, method, "name"), targets);
