@@ -145,6 +145,10 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         set_tests_properties(BootstrapAst PROPERTIES LABELS "bootstrap" TIMEOUT 90)
         add_test(NAME BootstrapSources COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckSources.cmake")
+        add_test(NAME OptimizationLevels COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/Optimization.cmake")
+        set_tests_properties(OptimizationLevels PROPERTIES LABELS "bootstrap" TIMEOUT 60)
         add_test(NAME BootstrapDriver COMMAND ${CMAKE_COMMAND}
             -DLIBRARY=$<TARGET_FILE:EliteCompiler>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap

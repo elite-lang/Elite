@@ -133,7 +133,9 @@ echo "$?"  # 42
 
 `--run [--load library] <input> [-- args...]` 使用内置文法，和 C++ 驱动一样通过 LLVM ORC 在当前进程执行程序，返回 main 的退出码。只运行可信输入。可选的动态库和程序参数按 C++ 驱动的方式传入，当前标量子集可以用无函数体的声明调用外部 C 函数，尚不支持源码读取程序参数。
 
-`--run`、`--build`、`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。`--emit-llvm` 使用[文本后端](codegen/llvm/Scalar.e)输出 IR。`--build` 使用[LLVM C API 后端](codegen/llvm/Native.e)构建并验证模块，再通过运行库调用 llc 和链接器。两条路径都无需 Stage 0 分析输入程序。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他有函数体的函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int、Int64 和 Bool 分别使用 i32、i64 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
+`--run`、`--build` 和 `--emit-llvm` 支持 `-O0` 至 `-O3`，例如 `elite-bootstrap -O2 --run answer.e`。`-O` 等同于 `-O1`，重复指定时以最后一次为准。省略选项时保留原行为。`-O0` 跳过 LLVM IR 优化，`-O1` 至 `-O3` 通过 LLVM C API 运行相应级别的默认优化流程。`--build` 还会将显式级别传给 llc。
+
+`--run`、`--build`、`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。未启用优化时，`--emit-llvm` 使用[文本后端](codegen/llvm/Scalar.e)输出 IR。`--build` 使用[LLVM C API 后端](codegen/llvm/Native.e)构建并验证模块，再通过运行库调用 llc 和链接器。两条路径都无需 Stage 0 分析输入程序。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他有函数体的函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int、Int64 和 Bool 分别使用 i32、i64 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
 
 含 String、Int64、字符串数组、CFn 或外部声明的程序通过 LLVM C API 解析文本后端生成的 IR，验证后交给 JIT 执行或构建原生程序。
 

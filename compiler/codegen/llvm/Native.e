@@ -8,7 +8,8 @@ import compiler.codegen.llvm.api;
 import std.strings;
 import std.io;
 
-func elite_build_executable(ir: *Int8, path: String) -> Int;
+func elite_build_executable_opt(ir: *Int8, path: String, level: Int) -> Int;
+@private func puts(text: *Int8) -> Int;
 
 struct Ref { let value: *Void; }
 struct Backend {
@@ -273,6 +274,7 @@ struct ScalarOptions {
     let output: String;
     let library: String;
     let firstArg: Int;
+    let level: Int;
 }
 
 // Keep the direct builder for scalar modules. Import the verified textual
@@ -346,8 +348,22 @@ func compileScalar(program: ScalarProgram, entry: Int, options: ScalarOptions) -
     let invalid = LLVMVerifyModule(m, 2, &message) != 0;
     if (message != null) { LLVMDisposeMessage(message); }
     if (invalid) { eprintln("LLVM module verification failed"); return 1; }
+    if (options.level > 0) {
+        let passOptions = LLVMCreatePassBuilderOptions();
+        defer LLVMDisposePassBuilderOptions(passOptions);
+        let error = LLVMRunPasses(m, "default<O" + toString(options.level) + ">", null, passOptions);
+        if (error != null) {
+            LLVMConsumeError(error);
+            eprintln("LLVM optimization failed");
+            return 1;
+        }
+    }
     if (options.command == "--run") { return runScalar(m, shared, options.library, options.firstArg); }
     let text = LLVMPrintModuleToString(m);
     defer LLVMDisposeMessage(text);
-    return elite_build_executable(text, options.output);
+    if (options.command == "--emit-llvm") {
+        if (puts(text) < 0) { return 1; }
+        return 0;
+    }
+    return elite_build_executable_opt(text, options.output, options.level);
 }

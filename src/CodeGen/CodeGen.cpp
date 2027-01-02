@@ -1,4 +1,5 @@
 #include "Elite/CodeGen/CodeGen.h"
+#include <llvm-c/Transforms/PassBuilder.h>
 #include "IR/Traversal.h"
 #include "Translater/IRTranslate.h"
 #include "IR/Reflection.h"
@@ -1612,9 +1613,23 @@ std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext&
     return module;
 }
 
-std::string emitIR(const IR::Module& source, std::span<const IR::Module* const> dependencies) {
+void optimize(llvm::Module& module, int level) {
+    if (level == 0) return;
+    if (level < 0 || level > 3) throw std::invalid_argument("Invalid optimization level");
+    auto pipeline = "default<O" + std::to_string(level) + ">";
+    auto options = LLVMCreatePassBuilderOptions();
+    auto error = LLVMRunPasses(llvm::wrap(&module), pipeline.c_str(), nullptr, options);
+    LLVMDisposePassBuilderOptions(options);
+    if (error) {
+        LLVMMessage message(LLVMGetErrorMessage(error), LLVMDisposeErrorMessage);
+        throw std::runtime_error(message.get());
+    }
+}
+
+std::string emitIR(const IR::Module& source, std::span<const IR::Module* const> dependencies, int level) {
     llvm::LLVMContext context;
     auto module = lower(source, context, dependencies);
+    optimize(*module, level);
     LLVMMessage result(LLVMPrintModuleToString(llvm::wrap(module.get())), LLVMDisposeMessage);
     if (!result) throw std::runtime_error("LLVM failed to print module");
     return result.get();

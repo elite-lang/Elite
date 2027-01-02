@@ -60,6 +60,28 @@ static void printLocation(const fs::path& file, AST::SourceRange at, const char*
 }
 
 int main(int argc, char* argv[]) {
+    int level = -1;
+    int kept = 1;
+    for (int i = 1; i < argc; ++i) {
+        std::string_view arg(argv[i]);
+        if (arg == "--") {
+            while (i < argc) argv[kept++] = argv[i++];
+            break;
+        }
+        if (arg.starts_with("-O")) {
+            if (arg == "-O") level = 1;
+            else if (arg.size() == 3 && arg[2] >= '0' && arg[2] <= '3') level = arg[2] - '0';
+            else {
+                std::cerr << "Expected -O or -O0 through -O3\n";
+                return 2;
+            }
+        } else {
+            argv[kept++] = argv[i];
+            if ((arg == "-o" || arg == "--load") && i + 1 < argc) argv[kept++] = argv[++i];
+        }
+    }
+    argc = kept;
+    argv[argc] = nullptr;
     bool pretty = terminalDiagnostics();
     if (argc > 1 && std::string_view(argv[1]).starts_with("--diagnostics=")) {
         auto option = std::string_view(argv[1]);
@@ -99,11 +121,12 @@ int main(int argc, char* argv[]) {
             valid = true;
         }
     }
+    if (level >= 0 && !build && mode != "--run" && mode != "--emit-llvm") valid = false;
     if (!valid || ((build || lib) && !*output) || (!build && !lib && mode != "--inspect" && mode != "--run" && mode != "--check" &&
                    mode != "--emit-ir" && mode != "--emit-llvm" && mode != "--emit-c-header")) {
-        std::cerr << "Usage: elite [--diagnostics=pretty|plain] [--check|--run [--load library]|--emit-ir|--emit-llvm|--emit-c-header] <input>\n"
-                     "       elite --run [--load library] <input> -- [args...]\n"
-                     "       elite --build <package-directory|file.e> [-o executable]\n"
+        std::cerr << "Usage: elite [--diagnostics=pretty|plain] [--check|--run [--load library]|--emit-ir|--emit-llvm [-O[0-3]]|--emit-c-header] <input>\n"
+                     "       elite [-O[0-3]] --run [--load library] <input> -- [args...]\n"
+                     "       elite [-O|-O0|-O1|-O2|-O3] --build <package-directory|file.e> [-o executable]\n"
                      "       elite --lib <package-directory|file.e> [-o package.elp]\n"
                      "       elite --inspect <package.elp>\n";
         return 2;
@@ -161,7 +184,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         if (mode == "--emit-llvm") {
-            std::cout << CodeGen::emitIR(*root, dependencies);
+            std::cout << CodeGen::emitIR(*root, dependencies, std::max(level, 0));
             return 0;
         }
 #ifdef ELITE_LLC
@@ -170,11 +193,11 @@ int main(int argc, char* argv[]) {
             if (destination.extension() == ".e" || (fs::exists(destination) &&
                 (!fs::is_regular_file(destination) || fs::equivalent(entry, destination))))
                 throw std::invalid_argument("Invalid executable output path");
-            return elite_build_executable(CodeGen::emitIR(*root, dependencies).c_str(), destination.c_str());
+            return elite_build_executable_opt(CodeGen::emitIR(*root, dependencies, std::max(level, 0)).c_str(), destination.c_str(), level);
         }
 #endif
         const auto library = load ? fs::canonical(argv[3]).string() : std::string{};
-        JIT::Engine engine(*root, dependencies, library);
+        JIT::Engine engine(*root, dependencies, library, std::max(level, 0));
         return engine.run();
 #endif
     } catch (const Translater::LocatedError& e) {
