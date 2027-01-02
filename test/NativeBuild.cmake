@@ -185,17 +185,19 @@ if(NOT status STREQUAL "42")
 endif()
 
 # A permanent string pool exhausts this budget even with short-lived prefixes.
-execute_process(COMMAND "${ELITE}" --build "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/string_lifetime.e"
-    -o "${program}" COMMAND_ERROR_IS_FATAL ANY)
 find_program(PRLIMIT prlimit)
-if(PRLIMIT)
-    execute_process(COMMAND "${PRLIMIT}" --as=67108864 -- "${program}" RESULT_VARIABLE status)
-else()
-    execute_process(COMMAND "${program}" RESULT_VARIABLE status)
-endif()
-if(NOT status STREQUAL "42")
-    message(FATAL_ERROR "String lifetime test returned ${status}")
-endif()
+foreach(level IN ITEMS -O0 -O2)
+    execute_process(COMMAND "${ELITE}" "${level}" --build "${CMAKE_CURRENT_LIST_DIR}/fixtures/stdlib/string_lifetime.e"
+        -o "${program}" COMMAND_ERROR_IS_FATAL ANY)
+    if(PRLIMIT)
+        execute_process(COMMAND "${PRLIMIT}" --as=67108864 -- "${program}" RESULT_VARIABLE status)
+    else()
+        execute_process(COMMAND "${program}" RESULT_VARIABLE status)
+    endif()
+    if(NOT status STREQUAL "42")
+        message(FATAL_ERROR "String lifetime test (${level}) returned ${status}")
+    endif()
+endforeach()
 
 execute_process(COMMAND "${ELITE}" --build
     "${CMAKE_CURRENT_LIST_DIR}/../examples/stdlib/threads.e" -o "${work}/threads"

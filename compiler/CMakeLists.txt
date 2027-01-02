@@ -109,7 +109,8 @@ foreach(source IN LISTS compiler_sources)
     list(APPEND sources "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
 endforeach()
 add_custom_command(OUTPUT driver.o BYPRODUCTS driver.ll
-    COMMAND "${seed}" --emit-llvm "${CMAKE_CURRENT_SOURCE_DIR}" > driver.ll
+    COMMAND "${seed}" --emit-llvm "$<$<CONFIG:Release,RelWithDebInfo>:-O2>" "${CMAKE_CURRENT_SOURCE_DIR}" > driver.ll
+    COMMAND_EXPAND_LISTS
     COMMAND "${ELITE_LLC}" -filetype=obj -relocation-model=pic driver.ll -o driver.o
     DEPENDS ${seed_dependency} ${sources} "${PROJECT_SOURCE_DIR}/library/compiler/flow.e" "${PROJECT_SOURCE_DIR}/library/compiler/loader.e" "${PROJECT_SOURCE_DIR}/library/inference/rules.e"
     COMMENT "Building the Elite bootstrap driver"

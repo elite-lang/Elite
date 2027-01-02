@@ -143,6 +143,23 @@ TEST_CASE("Struct layout follows target pointer size, alignment and tail padding
     CHECK_EQ(large.size, 24u);
 }
 
+#if defined(__linux__) && defined(__x86_64__)
+TEST_CASE("Optimized native IR preserves the alignment of string fields after a tag") {
+    auto parser = fixtures::compile();
+    Program root(parser.parse("struct Entry { let tag: Int; let name: String; } "
+                              "func nameOf(e: *Entry) -> String { return e.name; }"));
+    IR::IRContext ctx;
+    const auto& mod = Translater::IRTranslate{}.translate(ctx, root, "test");
+    llvm::LLVMContext context;
+    auto module = CodeGen::lower(mod, context);
+    CodeGen::optimize(*module, 2);
+    auto* entry = llvm::StructType::getTypeByName(context, "Entry");
+    REQUIRE(entry != nullptr);
+    auto* layout = module->getDataLayout().getStructLayout(entry);
+    CHECK_EQ(layout->getElementOffset(1).getFixedValue(), 8u);
+}
+#endif
+
 TEST_CASE("Dynamic indices are guarded before addressing the array") {
     auto parser = fixtures::compile();
     Program root(parser.parse("func get(a: [Int; 2], i: Int) -> Int { return a[i]; }"));

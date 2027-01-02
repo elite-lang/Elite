@@ -144,11 +144,35 @@ class Generator {
         return b.CreateCall(copy, {v, b.CreateIntCast(n, b.getInt32Ty(), false)});
     }
 
+    llvm::Function *textRetain = nullptr, *textRelease = nullptr;
+
+    // Mirror runtime/src/strings.cpp. Only non-null, untagged words own
+    // heap storage. Keep this check visible to the inliner and constant folding.
+    llvm::Function* textOperation(bool retain) {
+        auto*& op = retain ? textRetain : textRelease;
+        if (op) return op;
+        CBuilder::InsertPointGuard restore(b);
+        auto* sig = b.signature(b.getVoidTy(), {b.getInt64Ty()}, false);
+        op = b.addFunction(sig, LLVMInternalLinkage, retain ? "text.retain" : "text.release", module);
+        b.SetInsertPoint(b.appendBlock("entry", op));
+        auto* update = b.appendBlock("update", op);
+        auto* done = b.appendBlock("done", op);
+        auto* bits = op->getArg(0);
+        auto* untagged = b.CreateIsNull(b.CreateAnd(bits, b.getInt64(3)));
+        b.CreateCondBr(b.CreateAnd(b.CreateIsNotNull(bits), untagged), update, done);
+        b.SetInsertPoint(update);
+        auto runtime = module.getOrInsertFunction(retain ? "elite_string_retain" : "elite_string_release",
+                                                  b.getVoidTy(), b.getInt64Ty());
+        b.CreateCall(runtime, {bits});
+        b.CreateBr(done);
+        b.SetInsertPoint(done);
+        b.CreateRetVoid();
+        return op;
+    }
+
     void textRef(Value* data, bool retain) {
         if (llvm::isa<llvm::Constant>(data)) return;
-        auto op = module.getOrInsertFunction(retain ? "elite_string_retain" : "elite_string_release",
-                                             b.getVoidTy(), b.getInt64Ty());
-        b.CreateCall(op, {b.CreateExtractValue(data, 0)});
+        b.CreateCall(textOperation(retain), {b.CreateExtractValue(data, 0)});
     }
 
     // Option and Result overlap their alternatives. Only the enclosing
@@ -1952,10 +1976,9 @@ std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext&
                                     std::span<const IR::Module* const> dependencies) {
 #if defined(__linux__) && defined(__x86_64__)
     // LLVM's empty layout aligns i64 to four bytes, unlike SysV AMD64.
-    auto module = lower(source, context, llvm::DataLayout("e-p:64:64-i64:64"), dependencies);
-    // Text IR is consumed by llc or ORC, which supplies the full target layout.
-    module->setDataLayout("");
-    return module;
+    // Keep the layout through optimization so folded GEP offsets agree
+    // with the allocation sizes computed during lowering.
+    return lower(source, context, llvm::DataLayout("e-p:64:64-i64:64"), dependencies);
 #else
     return lower(source, context, llvm::DataLayout(""), dependencies);
 #endif
