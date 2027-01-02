@@ -1,9 +1,42 @@
 import compiler.ast.Tree;
 import compiler.sema.Model;
 
-// Scalar subset of the bootstrap projection. Keep evaluated values separate
-// from node bindings, including a successfully folded zero.
-@private func stagedScalar(a: Analysis, id: Int, env: NodeRefs, fuel: Symbols, depth: Int) -> Int {
+// Int and Bool are immediate. A plain record uses a one-based index into
+// immutable snapshots in this analysis, interpreted only by its checked type.
+@private func saveRecord(a: Analysis, id: Int, body: Int, fields: NodeRefs) -> Int {
+    if (a.issues.size() > 0) { return 0; }
+    if (!a.stages.records.push(StageRecord(body, fields))) {
+        report(a, id, "Cannot store compile-time record");
+        return 0;
+    }
+    return a.stages.records.size();
+}
+
+@private func stagedRecord(a: Analysis, id: Int, decl: Int, env: NodeRefs, fuel: Symbols, depth: Int) -> Int {
+    let t = a.tree;
+    let body = childOf(t, decl, "body");
+    let fields = makeNodeRefs();
+    let call = astNode(t, id);
+    let n = 0;
+    for (let i = 0; i < call.count; i++) {
+        let item = astAt(t, id, i);
+        if (item.field != "arguments") { continue; }
+        let arg = item.child;
+        let slot = astAt(t, body, n);
+        let field = slot.child;
+        if (kindOf(t, arg) == "NamedArg") {
+            field = a.bindings.getOr(arg, 0);
+            arg = childOf(t, arg, "value");
+        }
+        let value = stagedValue(a, arg, env, fuel, depth + 1);
+        if (a.issues.size() > 0) { return 0; }
+        fields.put(field, value);
+        n++;
+    }
+    return saveRecord(a, id, body, fields);
+}
+
+@private func stagedValue(a: Analysis, id: Int, env: NodeRefs, fuel: Symbols, depth: Int) -> Int {
     if (a.issues.size() > 0) { return 0; }
     if (depth >= 64 || fuel.size() >= 4096) {
         report(a, id, "Compile-time evaluation limit exceeded");
@@ -14,12 +47,23 @@ import compiler.sema.Model;
     let kind = kindOf(t, id);
     let ty = a.types.getOr(id, "");
     if (ty != "Int" && ty != "Bool") {
-        report(a, id, "Expected a scalar compile-time value");
-        return 0;
+        let supported = false;
+        for (let i = 0; i < a.records.size(); i++) {
+            if (declName(t, a.records.getOr(i, 0)) == ty) { supported = true; break; }
+        }
+        if (!supported) { report(a, id, "Expected a scalar or plain record compile-time value"); return 0; }
     }
     if (kind == "IntLiteral" || kind == "BoolLiteral") {
         let literal = astGet(t, id, "value");
         return Int(literal.number);
+    }
+    if (kind == "MemberExpr") {
+        let parent = stagedValue(a, childOf(t, id, "object"), env, fuel, depth + 1);
+        if (a.issues.size() > 0) { return 0; }
+        let record = a.stages.records.getOr(parent - 1, StageRecord(0, makeNodeRefs()));
+        let field = a.bindings.getOr(childOf(t, id, "member"), 0);
+        if (!record.fields.contains(field)) { report(a, id, "Missing compile-time field"); return 0; }
+        return record.fields.getOr(field, 0);
     }
     if (kind == "Identifier") {
         let key = a.bindings.getOr(id, 0);
@@ -28,30 +72,30 @@ import compiler.sema.Model;
         return 0;
     }
     if (a.stages.inputs.contains(id)) {
-        return stagedScalar(a, a.stages.inputs.getOr(id, 0), env, fuel, depth + 1);
+        return stagedValue(a, a.stages.inputs.getOr(id, 0), env, fuel, depth + 1);
     }
     if (kind == "BlockExpr") {
         // The type checker accepts only empty statement lists here.
-        return stagedScalar(a, childOf(t, id, "result"), env, fuel, depth + 1);
+        return stagedValue(a, childOf(t, id, "result"), env, fuel, depth + 1);
     }
     if (kind == "IfExpr") {
-        let test = stagedScalar(a, childOf(t, id, "condition"), env, fuel, depth + 1);
+        let test = stagedValue(a, childOf(t, id, "condition"), env, fuel, depth + 1);
         let branch = "elseValue";
         if (test != 0) { branch = "thenValue"; }
-        return stagedScalar(a, childOf(t, id, branch), env, fuel, depth + 1);
+        return stagedValue(a, childOf(t, id, branch), env, fuel, depth + 1);
     }
     if (kind == "UnaryExpr") {
-        let operand = stagedScalar(a, childOf(t, id, "operand"), env, fuel, depth + 1);
+        let operand = stagedValue(a, childOf(t, id, "operand"), env, fuel, depth + 1);
         let op = textOf(t, id, "op");
         if (op == "-") { return 0 - operand; }
         if (op == "!") { if (operand == 0) { return 1; } return 0; }
     }
     if (kind == "BinaryExpr") {
         let op = textOf(t, id, "op");
-        let left = stagedScalar(a, childOf(t, id, "left"), env, fuel, depth + 1);
+        let left = stagedValue(a, childOf(t, id, "left"), env, fuel, depth + 1);
         if (op == "&&" && left == 0) { return 0; }
         if (op == "||" && left != 0) { return 1; }
-        let right = stagedScalar(a, childOf(t, id, "right"), env, fuel, depth + 1);
+        let right = stagedValue(a, childOf(t, id, "right"), env, fuel, depth + 1);
         if (op == "&&" || op == "||") { return right; }
         if (op == "+") { return left + right; }
         if (op == "-") { return left - right; }
@@ -65,6 +109,9 @@ import compiler.sema.Model;
     }
     if (kind == "CallExpr") {
         let fn = a.bindings.getOr(childOf(t, id, "callee"), 0);
+        if (kindOf(t, fn) == "StructDecl") {
+            return stagedRecord(a, id, fn, env, fuel, depth);
+        }
         if (fn != 0 && hasModifier(t, fn, "runtime")) {
             report(a, id, "Cannot execute @runtime function at compile time: " + declName(t, fn));
             return 0;
@@ -78,7 +125,7 @@ import compiler.sema.Model;
             for (let i = 0; i < call.count; i++) {
                 let arg = astAt(t, id, i);
                 if (arg.field != "arguments") { continue; }
-                let value = stagedScalar(a, arg.child, env, fuel, depth + 1);
+                let value = stagedValue(a, arg.child, env, fuel, depth + 1);
                 nested.put(params.getOr(n, 0), value);
                 n++;
             }
@@ -95,29 +142,57 @@ import compiler.sema.Model;
 
 @private struct StageFlow { let action: String; let value: Int; }
 
-// Bind by declaration, so a shadowing declaration cannot overwrite its parent.
+// Rebuild only the changed path. A second local or parameter can still
+// refer to the earlier snapshot, including any untouched subrecords.
+@private func stagedStore(a: Analysis, target: Int, value: Int, env: NodeRefs, fuel: Symbols, depth: Int) -> Void {
+    let t = a.tree;
+    if (a.issues.size() > 0) { return; }
+    if (kindOf(t, target) == "Identifier") {
+        let key = a.bindings.getOr(target, 0);
+        if (!env.contains(key)) { report(a, target, "Expected a compile-time local"); return; }
+        env.put(key, value);
+        return;
+    }
+    if (kindOf(t, target) != "MemberExpr") { report(a, target, "Expected a compile-time local"); return; }
+    let parent = childOf(t, target, "object");
+    let index = stagedValue(a, parent, env, fuel, depth + 1);
+    if (a.issues.size() > 0) { return; }
+    let record = a.stages.records.getOr(index - 1, StageRecord(0, makeNodeRefs()));
+    let field = a.bindings.getOr(childOf(t, target, "member"), 0);
+    if (!record.fields.contains(field)) { report(a, target, "Missing compile-time field"); return; }
+    let layout = astNode(t, record.body);
+    let fields = makeNodeRefs();
+    for (let i = 0; i < layout.count; i++) {
+        if (fuel.size() >= 4096) { report(a, target, "Compile-time evaluation limit exceeded"); return; }
+        fuel.push(target);
+        let slot = astAt(t, record.body, i);
+        fields.put(slot.child, record.fields.getOr(slot.child, 0));
+    }
+    fields.put(field, value);
+    let result = saveRecord(a, target, record.body, fields);
+    stagedStore(a, parent, result, env, fuel, depth + 1);
+}
+
 @private func stagedUpdate(a: Analysis, id: Int, env: NodeRefs, fuel: Symbols, depth: Int) -> Void {
     let t = a.tree;
     let kind = kindOf(t, id);
     let op = textOf(t, id, "op");
     let target = childOf(t, id, "target");
     if (kind == "PostfixExpr") { target = childOf(t, id, "operand"); }
-    let key = a.bindings.getOr(target, 0);
-    if (kindOf(t, target) != "Identifier" || !env.contains(key)) {
-        report(a, id, "Expected a compile-time local");
-        return;
-    }
-    let old = env.getOr(key, 0);
-    if (kind == "PostfixExpr" && op == "++") { env.put(key, old + 1); return; }
-    if (kind == "PostfixExpr" && op == "--") { env.put(key, old - 1); return; }
-    if (kind == "AssignExpr") {
-        let rhs = stagedScalar(a, childOf(t, id, "value"), env, fuel, depth + 1);
-        if (op == "=") { env.put(key, rhs); return; }
-        if (op == "+=") { env.put(key, old + rhs); return; }
-        if (op == "-=") { env.put(key, old - rhs); return; }
-        if (op == "*=") { env.put(key, old * rhs); return; }
-    }
-    report(a, id, "Unsupported compile-time update");
+    let old = 0;
+    if (op != "=") { old = stagedValue(a, target, env, fuel, depth + 1); }
+    let result = 0;
+    if (kind == "PostfixExpr" && op == "++") { result = old + 1; }
+    else if (kind == "PostfixExpr" && op == "--") { result = old - 1; }
+    else if (kind == "AssignExpr") {
+        let rhs = stagedValue(a, childOf(t, id, "value"), env, fuel, depth + 1);
+        if (op == "=") { result = rhs; }
+        else if (op == "+=") { result = old + rhs; }
+        else if (op == "-=") { result = old - rhs; }
+        else if (op == "*=") { result = old * rhs; }
+        else { report(a, id, "Unsupported compile-time update"); return; }
+    } else { report(a, id, "Unsupported compile-time update"); return; }
+    stagedStore(a, target, result, env, fuel, depth);
 }
 
 @private func stagedStatement(a: Analysis, id: Int, env: NodeRefs, fuel: Symbols, depth: Int) -> StageFlow {
@@ -140,12 +215,12 @@ import compiler.sema.Model;
         return next;
     }
     if (kind == "ReturnStmt") {
-        return StageFlow("return", stagedScalar(a, childOf(t, id, "value"), env, fuel, depth + 1));
+        return StageFlow("return", stagedValue(a, childOf(t, id, "value"), env, fuel, depth + 1));
     }
     if (kind == "VarDecl" || kind == "ConstDecl") {
         let init = childOf(t, id, "initializer");
         if (init == 0) { report(a, id, "Expected a compile-time initializer"); return next; }
-        env.put(id, stagedScalar(a, init, env, fuel, depth + 1));
+        env.put(id, stagedValue(a, init, env, fuel, depth + 1));
         return next;
     }
     if (kind == "ExprStmt") {
@@ -153,7 +228,7 @@ import compiler.sema.Model;
         return next;
     }
     if (kind == "IfStmt") {
-        let test = stagedScalar(a, childOf(t, id, "condition"), env, fuel, depth + 1);
+        let test = stagedValue(a, childOf(t, id, "condition"), env, fuel, depth + 1);
         let branch = "elseBranch";
         if (test != 0) { branch = "thenBranch"; }
         return stagedStatement(a, childOf(t, id, branch), env, fuel, depth + 1);
@@ -162,7 +237,7 @@ import compiler.sema.Model;
     if (kind == "WhileStmt" || kind == "ForStmt") {
         if (kind == "ForStmt") { stagedStatement(a, childOf(t, id, "init"), env, fuel, depth + 1); }
         while (a.issues.size() == 0) {
-            if (stagedScalar(a, childOf(t, id, "condition"), env, fuel, depth + 1) == 0) { break; }
+            if (stagedValue(a, childOf(t, id, "condition"), env, fuel, depth + 1) == 0) { break; }
             let flow = stagedStatement(a, childOf(t, id, "body"), env, fuel, depth + 1);
             if (flow.action == "return") { return flow; }
             if (flow.action == "BreakStmt" || a.issues.size() > 0) { break; }
@@ -207,7 +282,7 @@ func checkStages(a: Analysis) -> Void {
         if (fn != 0 && hasModifier(a.tree, fn, "comptime")) { operand = id; }
     }
     if (operand != 0) {
-        let result = stagedScalar(a, operand, makeNodeRefs(), makeSymbols(), 0);
+        let result = stagedValue(a, operand, makeNodeRefs(), makeSymbols(), 0);
         a.stages.values.put(id, result);
     }
     return a.issues.size() == 0;

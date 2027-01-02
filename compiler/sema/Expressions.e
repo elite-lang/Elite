@@ -429,6 +429,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
                 if (declName(t, item.child) == label) { field = item.child; break; }
             }
             if (field == 0) { return reject(s, arg, "Unknown field: " + label); }
+            a.bindings.put(arg, field);
             arg = childOf(t, arg, "value");
         } else if (named) { return reject(s, arg, "Positional argument after named argument"); }
         if (!used.add(field)) { return reject(s, arg, "Duplicate argument: " + declName(t, field)); }
@@ -456,6 +457,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         parts.push(ty);
     }
     a.bindings.put(childOf(t, id, "callee"), record);
+    if (kindOf(t, record) == "StructDecl") { return family; }
     return appliedName(parts, family);
 }
 
@@ -546,6 +548,13 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
         return reject(s, id, "Invalid cast");
     }
     let record = recordFor(s, name);
+    if (kindOf(t, record) == "StructDecl") {
+        for (let i = 0; i < args.size(); i++) {
+            if (kindOf(t, args.getOr(i, 0)) == "NamedArg") {
+                return constructRecord(s, id, record, args, expected);
+            }
+        }
+    }
     if (kindOf(t, record) == "GenericStructDecl") {
         return constructRecord(s, id, record, args, expected);
     }

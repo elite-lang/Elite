@@ -121,6 +121,34 @@ struct Projection {
     return id;
 }
 
+// Emit leaves in constructor order. Count expanded leaves, including shared
+// subrecords, before they can amplify into an unbounded event stream.
+@private func emitStaged(p: Projection, id: Int, ty: String, value: Int, remaining: Int, depth: Int) -> Int {
+    let a = p.model;
+    if (remaining <= 0 || depth > 64) {
+        report(a, id, "Compile-time record exceeds layout limits");
+        return 0;
+    }
+    if (ty == "Int" || ty == "Bool") {
+        if (ty == "Bool") { emit(p, id, "bool", value); }
+        else { emit(p, id, "int", value); }
+        return remaining - 1;
+    }
+    let body = recordBody(a, id, ty);
+    if (a.issues.size() > 0) { return 0; }
+    let record = a.stages.records.getOr(value - 1, StageRecord(0, makeNodeRefs()));
+    if (record.body != body) { report(a, id, "Mismatched compile-time record layout"); return 0; }
+    let layout = astNode(a.tree, body);
+    let left = remaining;
+    for (let i = 0; i < layout.count && a.issues.size() == 0; i++) {
+        let slot = astAt(a.tree, body, i);
+        let field = slot.child;
+        if (!record.fields.contains(field)) { report(a, id, "Missing compile-time field"); return 0; }
+        left = emitStaged(p, id, a.types.getOr(field, ""), record.fields.getOr(field, 0), left, depth + 1);
+    }
+    return left;
+}
+
 @private func expression(p: Projection, id: Int) -> Void {
     let a = p.model;
     if (a.issues.size() != 0) { return; }
@@ -132,9 +160,7 @@ struct Projection {
         if (recordBody(a, id, ty) == 0) { return; }
     }
     if (a.stages.values.contains(id)) {
-        let value = a.stages.values.getOr(id, 0);
-        if (ty == "Bool") { emit(p, id, "bool", value); }
-        else { emit(p, id, "int", value); }
+        emitStaged(p, id, ty, a.stages.values.getOr(id, 0), 1024, 0);
         return;
     }
     if (kind == "IntLiteral" || kind == "BoolLiteral") {
@@ -157,17 +183,33 @@ struct Projection {
         }
         let count = 0;
         let arity = 0;
+        // Keep argument effects in source order, then reload named fields
+        // in layout order. Positional arguments already form the prefix.
+        let named = 0;
         for (let i = 0; i < node.count; i++) {
             let item = astAt(t, id, i);
             if (item.field == "arguments") {
-                expression(p, item.child);
+                if (constructor && kindOf(t, item.child) == "NamedArg") {
+                    let arg = childOf(t, item.child, "value");
+                    let field = a.bindings.getOr(item.child, 0);
+                    expression(p, arg);
+                    transfer(p, arg, fieldSlot(p, id, field), a.types.getOr(field, ""), "write");
+                    named++;
+                } else { expression(p, item.child); }
                 if (!constructor) {
                     arity += transfer(p, item.child, item.child, a.types.getOr(item.child, ""), "width");
                 }
                 count++;
             }
         }
-        if (constructor) { return; }
+        if (constructor) {
+            let body = childOf(t, fn, "body");
+            for (let i = count - named; i < count; i++) {
+                let slot = astAt(t, body, i);
+                transfer(p, id, fieldSlot(p, id, slot.child), a.types.getOr(slot.child, ""), "read");
+            }
+            return;
+        }
         if (count != parameters(t, fn).size()) {
             report(a, id, "Scalar calls require all arguments");
             return;

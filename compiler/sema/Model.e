@@ -30,11 +30,14 @@ struct Names {
 
 // Explicit requests are collected during binding. Evaluate after all bodies
 // have been checked so calls to later definitions use the selected overload.
+struct StageRecord { let body: Int; let fields: NodeRefs; }
+specialize StageRecords = std.Vector(StageRecord);
 struct Stages {
+    let records: StageRecords;
     let inputs: NodeRefs;
     let values: NodeRefs;
 }
-func makeStages() -> Stages { return Stages(makeNodeRefs(), makeNodeRefs()); }
+func makeStages() -> Stages { return Stages(makeStageRecords(), makeNodeRefs(), makeNodeRefs()); }
 
 struct Analysis {
     let stages: Stages;

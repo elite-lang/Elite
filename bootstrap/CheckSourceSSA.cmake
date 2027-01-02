@@ -268,3 +268,35 @@ compare("@runtime func inc(n:Int)->Int{return n+1;} func main()->Int{return $(in
 compare("@comptime func sum(n:Int)->Int{let acc=0;for(let i=0;i<n;i++){if(i==2){continue;}if(i==4){break;}acc+=i;}return acc;} func main()->Int{return sum(8)+38;}" 42)
 compare("func count(n:Int)->Int{let i=0;while(i<n){i++;if(i>=2){return i;}}return 0;} func main()->Int{return $(count(3))+40;}" 42)
 compare("@comptime func choose(n:Int)->Int{return if(n>0 && n!=2){n*2}else{0};} func main()->Int{return choose(21);}" 42)
+
+file(READ "${root}/examples/compiler/staged_record.e" staged_record)
+compare("${staged_record}" 42 "Int = int 20" "Int = int 22" "Bool = bool 1")
+compare([=[
+struct Point { let x:Int; let y:Int; }
+struct Box { let p:Point; }
+@comptime func adjust(b:Box)->Box {
+    let copy=b;
+    copy.p.y += b.p.x;
+    if (b.p.y != 22) { return b; }
+    return copy;
+}
+func main()->Int {return $(adjust(Box(Point(20,22)))).p.y;}
+]=] 42 "Int = int 42")
+compare([=[
+struct Pair { let x:Int; let y:Int; }
+func make(n:Int)->Pair { return Pair(n,2); }
+func main()->Int { let pair=eval(make(40)); return pair.x+pair.y; }
+]=] 42 "Int = int 40")
+compare([=[
+struct Pair { let left: Int; let right: Int; }
+@comptime func pair()->Pair { return Pair(right: 2, left: 40); }
+func main()->Int { let p = pair(); return p.left + p.right; }
+]=] 42 "Int = int 40")
+compare([=[
+struct Pair { let left: Int; let right: Int; }
+func main()->Int {
+    let n = 20;
+    let p = Pair(right: n++, left: n++);
+    return p.left * 2;
+}
+]=] 42)
