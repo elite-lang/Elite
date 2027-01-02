@@ -95,7 +95,10 @@ struct Writer {
                 }
                 if (!available) throw Unsupported("unpublished dependency " + fn->name);
             }
-            text("Function");
+            if (!fn->builtin.empty()) {
+                text("Builtin");
+                text(fn->builtin);
+            } else text("Function");
             return write(s.owner, s.name, fn->signature, dynamic_cast<const LambdaScope*>(&fn->frame));
         }
 #define VARIABLE(T) if (auto p = dynamic_cast<const T*>(&s)) { text(#T); return write(s.owner, s.name, p->type, p->writable); }
@@ -287,7 +290,8 @@ const IRNode& Reader::readNode(const std::string& tag, const Origin& o) {
         const auto& fn = get<FunctionSymbol>();
         return ctx.create<FunctionRefExpr>(o, fn, get<FunctionType>());
     }
-    if (tag == "Function") {
+    if (tag == "Function" || tag == "Builtin") {
+        auto builtin = tag == "Builtin" ? text() : std::string{};
         auto owner = link<Symbol>();
         auto name = text();
         auto& sig = get<FunctionType>();
@@ -300,13 +304,13 @@ const IRNode& Reader::readNode(const std::string& tag, const Origin& o) {
             auto same = [](const Type* a, const Type* b) {
                 return a == b || (a->kind == TypeKind::Parameter && b->kind == TypeKind::Parameter);
             };
-            if (current.convention != sig.convention || !same(&current.result, &sig.result) ||
+            if (fn->function.builtin != builtin || current.convention != sig.convention || !same(&current.result, &sig.result) ||
                 !std::equal(current.parameters.begin(), current.parameters.end(),
                             sig.parameters.begin(), sig.parameters.end(), same))
                 invalid("incompatible function " + name);
             return fn->function;
         }
-        return ctx.create<FunctionSymbol>(o, name, sig, owner, scope);
+        return ctx.create<FunctionSymbol>(o, name, sig, owner, scope, SymbolScope{}, builtin);
     }
 #define VARIABLE(T) if (tag == #T) { \
     auto owner = link<Symbol>(); auto name = text(); auto& type = get<Type>(); auto mut = get<bool>(); \

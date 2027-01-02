@@ -4,7 +4,6 @@
 *.sublime-*
 .clang_complete
 bin/
-build/
-build-doc/
+build*/
 .elite-cache/
 .vscode/

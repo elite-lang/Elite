@@ -108,11 +108,17 @@ func appendPart(site: BuildSite, fields: AstValues, spec: AstRule, part: Part, k
     if (spec.target == "Integer") { return decimal(part.text, spec.field, fields, kind == "IntLiteral"); }
     if (spec.target == "Text") {
         let value = part.text;
-        if (kind == "StringLiteral" && site.rule.sort == "Elite.ScalarArg" && site.rule.ctor == "StringLiteral") {
+        let modifier = site.rule.sort == "Elite.Modifier" &&
+            (site.rule.ctor == "Intrinsic" || site.rule.ctor == "Assembly");
+        if (modifier || (kind == "StringLiteral" && site.rule.sort == "Elite.ScalarArg" && site.rule.ctor == "StringLiteral")) {
             let out = std.Vector(UInt8)();
             let error = unquote(value, out);
             if (error != "") { return error; }
             value = out.toString();
+            if (modifier) {
+                if (site.rule.ctor == "Intrinsic") { value = "$intrinsic:" + value; }
+                else { value = "$asm:" + value; }
+            }
         }
         fields.push(astText(spec.field, value));
         return "";

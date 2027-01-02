@@ -11,6 +11,8 @@ endforeach()
 file(WRITE "${input}" [=[struct Pair(T: Type) { let x: T; }
 struct Buf(T: Type, n: Int) { let xs: [T; n]; }
 func log(x: Int, ...) -> Int;
+@intrinsic("popcount") func ones(T: Type, x: T) -> T;
+@asm("x86:mov $0, $1\nadd $0, $2") func sum(a: Int, b: Int) -> Int;
 return 18446744073709551615;
 ]=])
 compare_command(0 --parse "${elite}" "${input}" --ast)

@@ -123,7 +123,7 @@ std::string emitCHeader(const IR::Module& module) {
     bool returnsText = false;
     for (auto member : module.members) {
         auto fn = dynamic_cast<const IR::FunctionDecl*>(member);
-        if (!fn || !fn->isPublic || fn->function.name == "main") continue;
+        if (!fn || !fn->isPublic || !fn->function.builtin.empty() || fn->function.name == "main") continue;
         if (!fn->parameters.empty() && fn->parameters.front()->type.kind == IR::TypeKind::RuntimeType) continue;
         const auto& name = fn->function.name;
         if (!identifier(name) || !names.insert(name).second)

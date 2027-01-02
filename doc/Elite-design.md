@@ -154,7 +154,7 @@ import hardware.simulation
 
 ### 1.3　历史起点
 
-早期设计文档（Git 版本 dbf08b0 中的 `doc/设计文档.md`）提出多返回值、重载、文件级宏环境、包内声明互见及基于 LLVM IR 的库。[语法文件](https://github.com/elite-lang/Elite/blob/dbf08b090f2594cde3d18ff5c4954c1a77149a38/src/Parser/parser.y)含宏定义与调用产生式，[宏翻译代码](../src/Translater/MacroTranslate.cpp)按名称替换节点，[预扫描代码](../src/Macro/Prescan.cpp)收集函数信息，[阶段管理器](../src/Translater/PassManager.cpp)顺序运行命名阶段列表。这些是静态源码证据。它们未证明卫生宏、动态语法组合、独立包格式或下述安全模型已经可用。
+早期设计文档（Git 版本 dbf08b0 中的 `doc/设计文档.md`）提出多返回值、重载、文件级宏环境、包内声明互见及基于 LLVM IR 的库。[语法文件](https://github.com/elite-lang/Elite/blob/dbf08b090f2594cde3d18ff5c4954c1a77149a38/src/Parser/parser.y)含宏定义与调用产生式，[宏翻译代码](https://github.com/elite-lang/Elite/blob/dbf08b090f2594cde3d18ff5c4954c1a77149a38/src/Translater/MacroTranslate.cpp)按名称替换节点，[预扫描代码](https://github.com/elite-lang/Elite/blob/dbf08b090f2594cde3d18ff5c4954c1a77149a38/src/Macro/Prescan.cpp)收集函数信息，[阶段管理器](https://github.com/elite-lang/Elite/blob/dbf08b090f2594cde3d18ff5c4954c1a77149a38/src/Translater/PassManager.cpp)顺序运行命名阶段列表。这些是静态源码证据。它们未证明卫生宏、动态语法组合、独立包格式或下述安全模型已经可用。
 
 ### 1.4　设计动机与问题的演变
 
@@ -1122,6 +1122,8 @@ if   ─ Expression ─ Group{} ─ optional("else" Group{})
 
 ## 9　可组合的编译过程
 
+[底层操作](design/intrinsics.md)沿用函数声明和泛型特化。Stage 0 用 `@intrinsic` 选择通用操作或架构指令，用 `@asm` 绑定 x86、ARM 和 RISC-V 汇编模板。编译器检查签名，汇编作者负责遵守寄存器约定。
+
 专题详析　[语法导入、语义检查与扩展调度](design/syntax.md)
 
 讨论来源　[R1](Elite-replies.md#R1) · [R2](Elite-replies.md#R2) · [R4](Elite-replies.md#R4)
@@ -1218,10 +1220,10 @@ Stage 0 与自举驱动通过[源码包语义扩展](design/bootstrap.md#b6-语�
 | 旧构件 | 先记录什么 | 能揭示设计缺口的输入 |
 |---|---|---|
 | [GrammarParser](https://github.com/elite-lang/Elite/blob/dbf08b090f2594cde3d18ff5c4954c1a77149a38/src/Parser/GrammarParser.cpp) | 入口、返回树、源区间 | 不完整分组与空文件，ParseFile 尚需补全 |
-| [MacroTranslate](../src/Translater/MacroTranslate.cpp) | 替换前后绑定 | 参数与内部临时变量同名，两次展开使用不同实参 |
-| [Prescan](../src/Macro/Prescan.cpp) | 声明与查找结果 | 跨文件前向引用，同名但不同作用域 |
-| [旧 PassManager](https://github.com/elite-lang/Elite/blob/dbf08b0/src/Translater/PassManager.cpp) | 顺序及每步改动 | 签名改变后旧分析是否仍被消费 |
-| [现有测试](../test/apptest.cpp) | 最小节点构造 | 增加解析、绑定、诊断、执行结果四层基线 |
+| [MacroTranslate](https://github.com/elite-lang/Elite/blob/dbf08b090f2594cde3d18ff5c4954c1a77149a38/src/Translater/MacroTranslate.cpp) | 替换前后绑定 | 参数与内部临时变量同名，两次展开使用不同实参 |
+| [Prescan](https://github.com/elite-lang/Elite/blob/dbf08b090f2594cde3d18ff5c4954c1a77149a38/src/Macro/Prescan.cpp) | 声明与查找结果 | 跨文件前向引用，同名但不同作用域 |
+| [旧 PassManager](https://github.com/elite-lang/Elite/blob/dbf08b090f2594cde3d18ff5c4954c1a77149a38/src/Translater/PassManager.cpp) | 顺序及每步改动 | 签名改变后旧分析是否仍被消费 |
+| [旧节点测试](https://github.com/elite-lang/Elite/blob/dbf08b090f2594cde3d18ff5c4954c1a77149a38/test/apptest.cpp) | 最小节点构造 | 增加解析、绑定、诊断、执行结果四层基线 |
 
 [值分析](../src/Translater/ValueFlow.h)在访问图上记录分支条件，按路径收窄区间，在循环处加宽。仅当同一读取的所有可行位置都得到相同常量时，可选阶段才替换该读取。逃逸分析沿引用赋值反向追踪来源，供库通过 `checkValue` 查询。
 
@@ -1730,6 +1732,11 @@ entry func main() { print("math") }
 | D17 | 可选 GC 的根管理与跨包托管契约如何划分，哪些接口需要后端提供 | 在嵌套分配、跨包收集和仅剩弱引用时检查存活集合，验证无 GC 构建能完全裁剪 |
 | D18 | 多线程库怎样约束入口、参数转移和等待责任；公开模型以 thread / join 为主，还是保留 parallel；共享状态用锁、原子量还是消息同步，持锁等待如何避免死锁。启动关键字已确认为 `thread`，等待仍用 `join` | 部分线程创建失败时验证每支只执行一次，检查块后绑定、共享缓存冲突及提前退出时的唯一回收；读者能否从源码看出作用域、等待点和失败路径；Mutex 保护的计数在交错执行后仍得到确定终值，提前退出后其他线程能再次取得同一把锁 |
 | D19 | 静态已知且未要求共享时，对象、容器、Option/Result 和泛型调用的默认表示与分派 | 用讨论 10.7 的对照测量分配次数、对象大小和内联结果；共享、擦除和单份机器码何时改为显式选择 |
+| D20 | 内建操作的可移植语义、目标特性与汇编安全边界如何划分 | 对照 x86、ARM 和 RISC-V 的代码生成，检查错误签名、寄存器冲突和不支持的特性 |
+
+**D20 RISC-V**　第 9 节与[讨论 11](design/intrinsics.md)增加 RV32 和 RV64。两者共用汇编前缀，单次读取周期计数器的结果按 XLEN 校验，避免承诺 RV32 单条指令无法提供的完整 64 位读数。
+
+**D20 底层操作**　第 9 节新增[讨论 11](design/intrinsics.md)。统一函数声明以复用类型推断，保留架构汇编以表达精确指令，避免把 LLVM IR 版本写入语言接口。
 
 **D06 Stage 0**　第 5.4 节确定未决条件默认报错，增加[原型范围和成本](design/resources.md#stage-0-调用约束实验)。
 
@@ -1913,6 +1920,8 @@ entry func main() { print("math") }
 **D14 匿名实例身份**　第 10.3 节补充跨模块参数传递的实现范围。嵌套容器递归引用子实例，包名相同但解析目标不同的用户类型保持独立。由共享模块统一持有实例和生命周期函数，避免同一容器产生多份互不兼容的声明。
 
 **修订条目模板**　编号、状态、适用范围、候选、最小反例、选择理由、代价、受影响章节、正反测试、重审条件。后续若推翻已采纳决议，保留旧理由并记录触发变化的证据。
+
+**旧编译器残留清理**　第 1.3 节和第 9.4 节把已从工作树移除的宏翻译、预扫描和旧节点测试改为指向 Git 历史。现行编译器仍以 AST、IR 和当前阶段管理器为准。
 
 **讨论 09.5（D12）**　补上构建缓存的并发约束。同一 `--serve` 进程串行处理请求；多个进程共享缓存时按入口目录加锁，编译期间输入变化则不写入缓存。第 11.7 节和[讨论 09.11](design/artifacts.md#09-11)同步更新。
 

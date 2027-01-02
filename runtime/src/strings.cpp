@@ -80,7 +80,11 @@ extern "C" EliteString elite_format_int(int32_t value) noexcept {
 }
 
 static int64_t streamOffset(std::FILE* stream) {
+#ifdef _WIN32
+    auto pos = _ftelli64(stream);
+#else
     auto pos = ftello(stream);
+#endif
     return pos < 0 ? 0 : static_cast<int64_t>(pos);
 }
 

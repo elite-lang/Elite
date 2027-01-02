@@ -118,6 +118,8 @@ func eliteGrammar() -> String {
     source.append("  Stmt.AnnotationDecl = \"annotation\" \"@\" Name \"=\" Name \"(\" Name \")\" \";\"\n");
     source.append("  Stmt.LifecycleDecl = \"lifecycle\" \"@\" Name \"=\" Name \"(\" Name \",\" INT \")\" \";\"\n");
     source.append("  Modifier = \"@\" Name\n");
+    source.append("  Modifier.Intrinsic = \"@\" \"intrinsic\" \"(\" TEXT \")\"\n");
+    source.append("  Modifier.Assembly = \"@\" \"asm\" \"(\" TEXT \")\"\n");
     source.append("  WhereGuard.ValueArgument = \"&&\" Expr\n");
     source.append("  WhereRule.Guarded = \"in\" DomainUnion WhereGuard\n");
     source.append("  WhereRule.Domain = \"in\" DomainUnion\n");

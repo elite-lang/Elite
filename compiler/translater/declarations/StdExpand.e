@@ -84,6 +84,8 @@ struct ExpandState {
             Arch.X86_64 => { return "Arch.X86_64"; },
             Arch.ARM64 => { return "Arch.ARM64"; },
             Arch.X86 => { return "Arch.X86"; },
+            Arch.RV32 => { return "Arch.RV32"; },
+            Arch.RV64 => { return "Arch.RV64"; },
             Arch.ARM => { return "Arch.ARM"; }
         }
     }
@@ -126,7 +128,7 @@ struct ExpandState {
     if (path == "target.pointerWidth") {
         let arch = configured("target.arch");
         let width = "64";
-        if (arch == "Arch.X86" || arch == "Arch.ARM") { width = "32"; }
+        if (arch == "Arch.X86" || arch == "Arch.ARM" || arch == "Arch.RV32") { width = "32"; }
         return setting("ELITE_TARGET_POINTER_WIDTH", width);
     }
     if (path == "host.abi" || path == "target.abi") {
