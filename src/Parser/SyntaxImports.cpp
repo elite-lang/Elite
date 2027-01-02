@@ -213,7 +213,7 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
             if (!identifier(part)) throw std::invalid_argument("Invalid syntax module name: " + name);
         // Each standard grammar travels with the compiler, but is
         // activated only in source scopes that explicitly import it.
-        const bool builtin = name == "library.variant" || name == "library.result";
+        const bool builtin = name == "library.variant" || name == "library.result" || name == "library.thread";
         auto path = builtin ? fs::path("library/" + name.substr(8) + ".sdf3") : locate(root, directory, name);
         auto [node, fresh] = graph.try_emplace(name, Extension{path, {}});
         if (node->second.path != path)
@@ -222,7 +222,8 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
         scopes[name].emplace_back(scope.begin, scope.end);
         if (fresh) {
             std::string source;
-            if (builtin) source = name == "library.result" ? resultSource : variantSource;
+            if (name == "library.thread") source = threadSource;
+            else if (builtin) source = name == "library.result" ? resultSource : variantSource;
             else {
                 std::ifstream input(path, std::ios::binary);
                 if (!input) throw std::runtime_error("Cannot open " + path.string());
@@ -261,6 +262,7 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
     apply.operator()<variantRules>("library.variant");
     apply.operator()<ooRules>("library.oo");
     apply.operator()<resultRules>("library.result");
+    apply.operator()<threadRules>("library.thread");
     return rootNode;
 }
 }

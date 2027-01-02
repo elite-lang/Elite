@@ -288,7 +288,7 @@ struct ScalarOptions {
         }
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
-            if (scalarFunctionPointer(inst.kind) || inst.kind == "String" || inst.kind == "Int64" || inst.kind == "Float" || inst.kind == "Void" || inst.kind == "*P" || inst.op == "Strings" || inst.op == "null") { return true; }
+            if (scalarFunctionPointer(inst.kind) || inst.kind == "String" || inst.kind == "Int64" || inst.kind == "Float" || inst.kind == "Void" || inst.kind == "*P" || inst.op == "Strings" || inst.op == "null" || inst.op == "HeapAlloc" || inst.op == "HeapFree") { return true; }
         }
     }
     return false;

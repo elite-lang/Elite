@@ -76,3 +76,11 @@ func main() -> Int {
     return 0;
 }
 ]=])
+compare([=[
+func apply(f: CFn(*Void, Int), p: *Void) -> Int { return f(p); }
+func code(p: *Void) -> Int { return 42; }
+func main() -> Int {
+    let p: *Void = null;
+    return apply(code, p);
+}
+]=])

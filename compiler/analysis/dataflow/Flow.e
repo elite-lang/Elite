@@ -147,14 +147,13 @@ func signatureIndex(signatures: Signatures, binding: Int) -> Int {
 }
 
 func flowValueType(kind: String) -> Bool {
-    if (scalar(kind) || kind == "Int64" || kind == "String" || kind == "Float") { return true; }
+    if (scalar(kind) || kind == "Int64" || kind == "String") { return true; }
     if (cSignature(kind)) { return true; }
     let parts = fnParts(kind);
     if (parts.size() == 0 || appliedName(parts, "Fn") != kind) { return false; }
     for (let i = 0; i < parts.size(); i++) {
         if (i + 1 == parts.size() && parts.getOr(i, "") == "Void") { continue; }
-        if (!flowValueType(parts.getOr(i, "")) && parts.getOr(i, "") != "Float" &&
-            !(i + 1 < parts.size() && addressType(parts.getOr(i, "")))) { return false; }
+        if (!flowValueType(parts.getOr(i, "")) && !(i + 1 < parts.size() && addressType(parts.getOr(i, "")))) { return false; }
     }
     return true;
 }
@@ -162,7 +161,7 @@ func flowValueType(kind: String) -> Bool {
 func addressType(ty: String) -> Bool {
     if (!startsWith(ty, "*") || len(ty) < 2 || len(ty) > 1025) { return false; }
     for (let i = 1; i < len(ty); i++) {
-        if (ty[i:i + 1] != "I" && ty[i:i + 1] != "B" && ty[i:i + 1] != "P" && ty[i:i + 1] != "F") { return false; }
+        if (ty[i:i + 1] != "I" && ty[i:i + 1] != "B" && ty[i:i + 1] != "P") { return false; }
     }
     return true;
 }
@@ -223,46 +222,6 @@ func addressType(ty: String) -> Bool {
         }
         return "";
     }
-    if (inst.op == "HeapAlloc") {
-        if (!addressType(inst.kind) || inst.arguments.size() != 1) { return "invalid heap allocation"; }
-        let count = inst.arguments.getOr(0, -1);
-        if (!available(blocks, code, count, inst.block, id) || types.getOr(count, "") != "Int") {
-            return "invalid heap allocation size";
-        }
-        return "";
-    }
-    if (inst.op == "RecordFree") {
-        if (inst.kind != "Int" || inst.arguments.size() != 1) { return "invalid record free"; }
-        let ptr = inst.arguments.getOr(0, -1);
-        if (!available(blocks, code, ptr, inst.block, id) || !addressType(types.getOr(ptr, ""))) {
-            return "invalid record free operand";
-        }
-        return "";
-    }
-    if (inst.op == "ArrayLoadPtr" || inst.op == "ArrayStorePtr") {
-        if (inst.op == "ArrayLoadPtr" && !addressType(inst.kind) && inst.kind != "Array") {
-            return "invalid pointer array load";
-        }
-        let expected = 2;
-        if (inst.op == "ArrayStorePtr") { expected = 3; }
-        if (inst.arguments.size() != expected) { return "invalid pointer array access"; }
-        let array = inst.arguments.getOr(0, -1);
-        let index = inst.arguments.getOr(1, -1);
-        if (!available(blocks, code, array, inst.block, id) || types.getOr(array, "") != "Array") {
-            return "invalid pointer array";
-        }
-        if (!available(blocks, code, index, inst.block, id) || types.getOr(index, "") != "Int") {
-            return "invalid pointer array index";
-        }
-        if (inst.op == "ArrayStorePtr") {
-            let value = inst.arguments.getOr(2, -1);
-            let ty = types.getOr(value, "");
-            if (!available(blocks, code, value, inst.block, id) || (!addressType(ty) && ty != "Array")) {
-                return "invalid pointer array store";
-            }
-        }
-        return "";
-    }
     if (inst.op == "DirectCall" || inst.op == "Closure" || inst.op == "IndirectCall") {
         if (inst.inputs.size() != 0 || inst.right != -1) { return "invalid call operands"; }
         let expected = makeSlotTypes();
@@ -297,7 +256,7 @@ func addressType(ty: String) -> Bool {
                 if (param == "..." && inst.op == "DirectCall" && i + 1 == sig.parameters.size()) {
                     for (let j = i; j < inst.arguments.size(); j++) {
                         let ty = types.getOr(inst.arguments.getOr(j, -1), "");
-                        if (!cScalar(ty) && !cSignature(ty) && ty != "Float") { return "invalid C variadic argument"; }
+                        if (!cAbi(ty) && !cSignature(ty) && ty != "Float") { return "invalid C variadic argument"; }
                         expected.push(ty);
                     }
                 } else { expected.push(param); }
@@ -352,10 +311,14 @@ func addressType(ty: String) -> Bool {
         if (!addressType(inst.kind) || inst.left != -1 || inst.right != 0) { return "invalid allocation"; }
         return "";
     }
-    if (inst.op == "HeapGEP") {
-        let ptr = types.getOr(inst.left, "");
-        if (!addressType(ptr) || !addressType(inst.kind) || inst.right < 0 ||
-            !available(blocks, code, inst.left, inst.block, id)) { return "invalid heap field offset"; }
+    if (inst.op == "HeapAlloc") {
+        if (!addressType(inst.kind) || inst.right != -1 || types.getOr(inst.left, "") != "Int" ||
+            !available(blocks, code, inst.left, inst.block, id)) { return "invalid heap allocation"; }
+        return "";
+    }
+    if (inst.op == "HeapFree") {
+        if (inst.kind != "Void" || inst.right != -1 || !addressType(types.getOr(inst.left, "")) ||
+            !available(blocks, code, inst.left, inst.block, id)) { return "invalid heap free"; }
         return "";
     }
     if (inst.op == "FieldGEP" || inst.op == "Load" || inst.op == "Store" ||
@@ -373,7 +336,7 @@ func addressType(ty: String) -> Bool {
         if (ptr == "*B") { leaf = "Bool"; }
         if (inst.op == "Load") {
             if (ptr == "*P") {
-                if (inst.right != -1 || (!addressType(inst.kind) && inst.kind != "Array")) { return "invalid load"; }
+                if (inst.right != -1 || !addressType(inst.kind)) { return "invalid load"; }
                 return "";
             }
             if (len(ptr) != 2 || inst.right != -1 || inst.kind != leaf) { return "invalid load"; }
@@ -383,7 +346,7 @@ func addressType(ty: String) -> Bool {
         let rhs = types.getOr(inst.right, "");
         if (inst.op == "Store") {
             if (ptr == "*P") {
-                if (inst.kind != "Void" || (!addressType(rhs) && rhs != "Array")) { return "invalid store"; }
+                if (inst.kind != "Void" || !addressType(rhs)) { return "invalid store"; }
             } else if (len(ptr) != 2 || inst.kind != "Void" || rhs != leaf) { return "invalid store"; }
         } else if (inst.op == "PointerDiff") {
             if (rhs != ptr || inst.kind != "Int64") { return "invalid pointer difference"; }
@@ -415,23 +378,6 @@ func addressType(ty: String) -> Bool {
     if (inst.op == "double") {
         if (inst.kind != "Float" || inst.right != -1 || inst.left < 0 || inst.left >= literalCount) {
             return "invalid floating literal";
-        }
-        return "";
-    }
-    if (inst.op == "floatLo" || inst.op == "floatHi") {
-        if (inst.kind != "Int" || inst.right != -1 || types.getOr(inst.left, "") != "Float") {
-            return "invalid float bit split";
-        }
-        if (!available(blocks, code, inst.left, inst.block, id)) { return "value unavailable at instruction"; }
-        return "";
-    }
-    if (inst.op == "joinFloat") {
-        if (inst.kind != "Float" || types.getOr(inst.left, "") != "Int" || types.getOr(inst.right, "") != "Int") {
-            return "invalid float bit join";
-        }
-        if (!available(blocks, code, inst.left, inst.block, id) ||
-            !available(blocks, code, inst.right, inst.block, id)) {
-            return "value unavailable at instruction";
         }
         return "";
     }
@@ -468,10 +414,6 @@ func addressType(ty: String) -> Bool {
     }
     let unary = unaryScalarType(inst.op);
     if (unary != "") {
-        if (inst.op == "Negate" && inst.kind == "Float" && types.getOr(inst.left, "") == "Float" && inst.right == -1) {
-            if (!available(blocks, code, inst.left, inst.block, id)) { return "value unavailable at instruction"; }
-            return "";
-        }
         if (inst.right != -1 || inst.kind != unary || types.getOr(inst.left, "") != unary) {
             return "invalid unary types or operands";
         }
@@ -486,10 +428,9 @@ func addressType(ty: String) -> Bool {
     let operand = types.getOr(inst.left, "");
     let equality = ((addressType(operand) || operand == "String") && comparison) || (operand == "Bool" && (inst.op == "Equal" || inst.op == "NotEqual"));
     if (arithmetic && operand == "Int64" && inst.op != "Add" && inst.op != "Subtract" && inst.op != "Multiply") { return "unsupported Int64 operator"; }
-    if (arithmetic && operand == "Float" && inst.op != "Add" && inst.op != "Subtract" && inst.op != "Multiply" && inst.op != "Divide") { return "unsupported Float operator"; }
     if ((arithmetic && inst.kind != operand) || (comparison && inst.kind != "Bool") ||
         (concat && (operand != "String" || inst.kind != "String")) ||
-        (!concat && operand != "Int" && operand != "Int64" && operand != "Float" && !equality) || types.getOr(inst.right, "") != operand) {
+        (!concat && operand != "Int" && operand != "Int64" && !equality) || types.getOr(inst.right, "") != operand) {
         return "invalid binary types";
     }
     if (!available(blocks, code, inst.left, inst.block, id) ||
@@ -508,12 +449,7 @@ func verifySSA(blocks: FlowBlocks, code: Instructions, result: String) -> FlowCh
 // A returned closure can carry a stack address indirectly through another
 // closure. Track the same origins across parameters, calls and phi nodes.
 func carriesAddress(kind: String) -> Bool {
-    if (addressType(kind) || startsWith(kind, "Fn(")) { return true; }
-    let width = tupleWidth(kind);
-    for (let i = 0; i < width; i++) {
-        if (carriesAddress(tupleElement(kind, i))) { return true; }
-    }
-    return false;
+    return addressType(kind) || startsWith(kind, "Fn(");
 }
 
 // Parameter instructions form the prefix of each body, so the first N bits
@@ -597,7 +533,8 @@ func verifySSAStructure(blocks: FlowBlocks, code: Instructions, result: String, 
         } else { started.add(inst.block); }
         let aggregate = (inst.op == "Pack" || inst.op == "DirectCall") && tupleWidth(inst.kind) > 0;
         let array = (inst.op == "Strings" || inst.op == "phi") && stringCount(inst.kind) > 0;
-        let voidCall = (inst.op == "DirectCall" || inst.op == "IndirectCall") && inst.kind == "Void";
+        let voidCall = ((inst.op == "DirectCall" || inst.op == "IndirectCall") && inst.kind == "Void") ||
+            (inst.op == "HeapFree" && inst.kind == "Void");
         if ((!flowValueType(inst.kind) && !(inst.kind == "Float" && (inst.op == "double" || startsWith(inst.op, "Float"))) && !aggregate && !array && !voidCall && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
             !types.push(inst.kind)) {
             return invalidFlow(inst.block, i, "invalid value type");

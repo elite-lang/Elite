@@ -74,6 +74,15 @@ struct Frontier {
     let packed: PackRules;
     let spareBegins: PackBegins;
     let spareNodes: PackNodes;
+    let scratchLeft: IdSet;
+    let scratchRight: IdSet;
+    let scratchEmpty: IdSet;
+    let scratchChildren: Ids;
+}
+
+func makeFrontier(pos: Int) -> Frontier {
+    return Frontier(pos, makeIntMap(), makePackRules(), makePackBegins(), makePackNodes(),
+                    makeIdSet(), makeIdSet(), makeIdSet(), makeIds());
 }
 
 @private func packedBucket(front: Frontier, id: Int, begin: Int) -> PackNodes {
@@ -116,11 +125,14 @@ func pack(t: LR, filters: Filters, forest: Forest, front: Frontier, id: Int, beg
         cost = 1;
         if (path.size() > 0) { skipped = 1; }
     }
-    let left = makeIdSet();
-    let right = makeIdSet();
-    let empty = makeIdSet();
+    let left = front.scratchLeft;
+    let right = front.scratchRight;
+    let empty = front.scratchEmpty;
+    left.clear();
+    right.clear();
+    front.scratchChildren.clear();
     let open = !r.lexical && !r.bracket && r.sort != "#root";
-    let children = makeIds();
+    let children = front.scratchChildren;
     for (let i = 0; i < path.size(); i++) {
         let index = path.getOr(path.size() - 1 - i, -1);
         if (index < 0) { open = false; right.clear(); continue; }
@@ -159,14 +171,14 @@ func pack(t: LR, filters: Filters, forest: Forest, front: Frontier, id: Int, beg
         for (let i = 0; i < node.alternatives.size(); i++) {
             if (samePath(node.alternatives.state.slots[i].box.value, children)) { return known; }
         }
-        node.alternatives.push(children);
+        node.alternatives.push(children.clone());
         return known;
     }
     let paths = makePaths();
-    paths.push(children);
+    paths.push(children.clone());
     let result = forest.size();
     rememberPacked(front, id, begin, result);
-    forest.push(Packed(id, begin, front.pos, left, right, cost, skipped, paths));
+    forest.push(Packed(id, begin, front.pos, left.clone(), right.clone(), cost, skipped, paths));
     return result;
 }
 

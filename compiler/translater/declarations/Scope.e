@@ -48,11 +48,11 @@ func signatureType(a: Analysis, id: Int, field: String) -> String {
 
 // Keep intermediates in Int64 and narrow only after checking the Int range.
 // Bindings are populated by expression checking for local array annotations.
-func constantInt(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes) -> ParsedInt {
+func constantInt(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypeTable) -> ParsedInt {
     return foldInt(t, id, refs, types, makeNodeRefs(), 0);
 }
 
-@private func foldInt(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes, cache: NodeRefs, depth: Int) -> ParsedInt {
+@private func foldInt(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypeTable, cache: NodeRefs, depth: Int) -> ParsedInt {
     let unknown = ParsedInt(false, 0);
     if (depth > 64) { return unknown; }
     let kind = kindOf(t, id);
@@ -106,7 +106,7 @@ func constantInt(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes) -> Parse
     return ParsedInt(true, Int(value));
 }
 
-func arraySyntax(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypes) -> String {
+func arraySyntax(t: AstTree, id: Int, refs: NodeRefs, types: NodeTypeTable) -> String {
     let element = childOf(t, id, "element");
     let base = "";
     if (kindOf(t, element) == "ArrayType" || kindOf(t, element) == "RectArrayType") {
@@ -131,9 +131,10 @@ func typeSyntax(t: AstTree, typeId: Int) -> String {
     if (typeId == 0) { return ""; }
     if (t.resolved.contains(typeId)) { return t.resolved.getOr(typeId, ""); }
     let kind = kindOf(t, typeId);
+    if (kind == "ConstType") { return typeSyntax(t, childOf(t, typeId, "base")); }
     if (kind == "PointerType") {
         let base = childOf(t, typeId, "base");
-        if (kindOf(t, base) == "ConstType") { return "*const " + annotation(t, base, "base"); }
+        if (kindOf(t, base) == "ConstType") { return "*const " + typeSyntax(t, childOf(t, base, "base")); }
         return "*" + typeSyntax(t, base);
     }
     if (kind == "ApplyType") {
@@ -148,7 +149,7 @@ func typeSyntax(t: AstTree, typeId: Int) -> String {
         return appliedName(parts, family);
     }
     if (kind == "ArrayType" || kind == "RectArrayType") {
-        return arraySyntax(t, typeId, makeNodeRefs(), makeNodeTypes());
+        return arraySyntax(t, typeId, makeNodeRefs(), makeNodeTypeTable());
     }
     if (kind == "RefType" || kind == "ConstType") { return typeSyntax(t, childOf(t, typeId, "base")); }
     if (kindOf(t, typeId) != "NamedType") { return "<unsupported type>"; }
@@ -421,11 +422,9 @@ func matchingFunctions(s: Scope, name: String) -> Symbols {
         let fn = declared.getOr(i, 0);
         if (matchesFunction(s, fn, name)) { considerFunction(found, seen, fn); }
     }
-    let prefix = toString(s.unit) + ":";
-    for (let i = 0; i < a.names.imports.size(); i++) {
-        let key = a.names.imports.keyOr(i, "");
-        if (!startsWith(key, prefix)) { continue; }
-        let qualifier = a.names.imports.getOr(key, "");
+    let qualifiers = a.names.importQualifiers.getOr(s.unit, makeQualifierList());
+    for (let i = 0; i < qualifiers.size(); i++) {
+        let qualifier = qualifiers.getOr(i, "");
         if (qualifier == "" || !startsWith(name, qualifier + ".")) { continue; }
         let suffix = name[len(qualifier) + 1:len(name)];
         let imported = indexedFunctions(a.names.overloads, suffix);

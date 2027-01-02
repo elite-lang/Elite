@@ -1,3 +1,4 @@
+import compiler.translater.declarations.Lifecycle;
 import compiler.translater.declarations.Objects;
 import compiler.translater.declarations.Layout;
 import compiler.translater.declarations.Reflection;
@@ -328,7 +329,13 @@ import std.strings;
     if (kind == "DeleteStmt") {
         let target = childOf(t, id, "target");
         let ty = inferExpr(s, target);
-        if (pointerBase(ty) == "") { reject(s, target, "delete requires a pointer"); }
+        let decl = s.analysis.bindings.getOr(target, 0);
+        if (pointerBase(ty) == "") {
+            reject(s, target, "Expected local allocation");
+        } else if (kindOf(t, recordFor(s, pointerBase(ty))) == "UnionDecl" &&
+            kindOf(t, childOf(t, decl, "initializer")) != "NewExpr") {
+            reject(s, target, "Expected local allocation");
+        }
         if (!ownsUnit(s.analysis, s.unit) && kindOf(t, target) == "Identifier") {
             s.assigned.erase(s.analysis.bindings.getOr(target, 0));
         }
@@ -726,6 +733,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
             let script = Scope(a, s.unit, visible, globals, ready, "Int", inference, true, loopPaths(false), s.arguments, s.hints);
             statement(script, id, 0);
         }
+        if (kind == "LifecycleDecl") { declareLifecycle(a, id); }
         if (kind == "EnumDecl") { checkEnum(s, id); }
         if (kind == "UnionDecl") {
             checkRecord(s, id);
@@ -756,6 +764,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
             }
             noteType(a, fn, annotation(t, fn, "result"));
             resolveSignature(signatureScope, fn);
+            bindLifecycle(a, fn);
         }
         if (a.issues.size() > 0) { return; }
     }

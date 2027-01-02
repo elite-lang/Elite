@@ -29,11 +29,19 @@ func cScalar(name: String) -> Bool {
     return name == "Int" || name == "Int64" || name == "String";
 }
 
+// C callbacks may carry opaque pointers. Void is allowed only as the result.
+func cAbi(name: String) -> Bool {
+    return cScalar(name) || pointerBase(name) != "";
+}
+
 func cSignature(name: String) -> Bool {
     if (!startsWith(name, "CFn(")) { return false; }
     let parts = typeParts(name);
     for (let i = 0; i < parts.size(); i++) {
-        if (!cScalar(parts.getOr(i, ""))) { return false; }
+        let part = parts.getOr(i, "");
+        if (i + 1 == parts.size()) {
+            if (part != "Void" && !cAbi(part)) { return false; }
+        } else if (!cAbi(part)) { return false; }
     }
     return parts.size() > 0 && appliedName(parts, "CFn") == name;
 }

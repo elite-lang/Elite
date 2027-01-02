@@ -4,6 +4,8 @@
 
 // The JIT and the native runtime must agree on the scalar C ABI.
 extern "C" {
+void* elite_thread_start(void (*)(void*), void*) noexcept;
+void elite_thread_join(void*) noexcept;
 int64_t elite_arena_epoch() noexcept;
 void elite_set_args(int32_t, char**) noexcept;
 using EliteEmit = int32_t (*)(void*, const char*);

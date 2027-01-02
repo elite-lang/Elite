@@ -84,63 +84,54 @@ func callValue(block: Int, kind: String, target: Int, args: CallArguments) -> In
     return Instruction(block, "DirectCall", kind, target, -1, makePhiInputs(), args);
 }
 
-@private func extendedTuple(kind: String) -> Bool {
-    if (kind[0:6] != "Tuple:" || len(kind) <= 6) { return false; }
-    for (let i = 6; i < len(kind); i++) {
-        let ch = kind[i:i + 1];
-        if (ch == "*" || ch == ",") { return true; }
-    }
-    return false;
-}
-
-@private func extendedElement(kind: String, index: Int) -> String {
-    let start = 6;
-    let current = 0;
-    for (let i = 6; i <= len(kind); i++) {
-        if (i == len(kind) || kind[i:i + 1] == ",") {
-            if (current == index) { return kind[start:i]; }
-            current++;
-            start = i + 1;
-        }
-    }
-    return "";
+@private func tupleLeafEnd(kind: String, start: Int) -> Int {
+    if (start >= len(kind)) { return start; }
+    if (kind[start:start + 1] != "{") { return start + 1; }
+    let i = start + 1;
+    while (i < len(kind) && kind[i:i + 1] != "}") { i++; }
+    if (i >= len(kind)) { return start; }
+    return i + 1;
 }
 
 // Only call results cross SSA boundaries as tuples. B6 checks nominal
 // identity. The internal ABI records flattened Int/Int64/Bool/String leaves in order.
-// Pointer leaves keep their address types, written as comma-separated SSA kinds.
+// Pointer leaves use braces so a record address keeps its full layout.
 func tupleElement(kind: String, index: Int) -> String {
     if (index < 0 || len(kind) < 6 || kind[0:6] != "Tuple:") { return ""; }
-    if (extendedTuple(kind)) { return extendedElement(kind, index); }
-    if (index >= len(kind) - 6) { return ""; }
-    let tag = kind[index + 6:index + 7];
-    if (tag == "I") { return "Int"; }
-    if (tag == "P") { return "Array"; }
-    if (tag == "B") { return "Bool"; }
-    if (tag == "L") { return "Int64"; }
-    if (tag == "S") { return "String"; }
-    if (tag == "F") { return "Float"; }
+    let pos = 6;
+    let i = 0;
+    while (pos < len(kind)) {
+        let end = tupleLeafEnd(kind, pos);
+        if (end <= pos) { return ""; }
+        if (i == index) {
+            if (kind[pos:pos + 1] == "{") { return kind[pos + 1:end - 1]; }
+            let tag = kind[pos:end];
+            if (tag == "I") { return "Int"; }
+            if (tag == "P") { return "Array"; }
+            if (tag == "B") { return "Bool"; }
+            if (tag == "L") { return "Int64"; }
+            if (tag == "S") { return "String"; }
+            return "";
+        }
+        i++;
+        pos = end;
+    }
     return "";
 }
 
 func tupleWidth(kind: String) -> Int {
     if (len(kind) < 6 || kind[0:6] != "Tuple:") { return 0; }
-    if (extendedTuple(kind)) {
-        let width = 1;
-        for (let i = 6; i < len(kind); i++) {
-            if (kind[i:i + 1] == ",") { width++; }
-        }
+    let width = 0;
+    let pos = 6;
+    while (pos < len(kind)) {
+        if (tupleElement(kind, width) == "") { return 0; }
+        let end = tupleLeafEnd(kind, pos);
+        if (end <= pos) { return 0; }
+        width++;
+        pos = end;
         if (width > 1024) { return 0; }
-        for (let i = 0; i < width; i++) {
-            if (tupleElement(kind, i) == "") { return 0; }
-        }
-        return width;
     }
-    let width = len(kind) - 6;
-    if (width <= 0 || width > 1024) { return 0; }
-    for (let i = 0; i < width; i++) {
-        if (tupleElement(kind, i) == "") { return 0; }
-    }
+    if (width <= 0) { return 0; }
     return width;
 }
 
