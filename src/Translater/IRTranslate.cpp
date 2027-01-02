@@ -1,3 +1,4 @@
+#include "IR/Builtin.h"
 #include "Diagnostic.h"
 #include "IRTranslate.h"
 #include "ValueFlow.h"
@@ -2182,10 +2183,18 @@ void Translation::prescan(A::Decl decl) {
     auto modifiers = fn.modifiers();
     std::set<std::string> seen;
     std::vector<std::string> hooks;
+    std::string builtin;
     for (auto item : modifiers) {
         auto tag = item.name();
         if (!seen.insert(tag).second)
             throw std::invalid_argument("Duplicate annotation: @" + tag);
+        if (tag.starts_with("$intrinsic:") || tag.starts_with("$asm:")) {
+            if (!builtin.empty() || fn.body() || name == "main")
+                throw std::invalid_argument("Expected one builtin on a bodyless function");
+            I::checkBuiltin(tag);
+            builtin = tag;
+            continue;
+        }
         if (tag == "native" && !fn.body()) continue;
         if (tag == "c" || tag == "$variadic" || tag == "public" || tag == "private" || tag == "comptime") continue;
         if (run.lifecycle.declared(tag)) hooks.push_back(tag);
@@ -2194,6 +2203,8 @@ void Translation::prescan(A::Decl decl) {
         else if (!fn.body())
             throw std::invalid_argument("Function annotation requires a body: @" + tag);
     }
+    if (!builtin.empty() && seen.size() != 1 + seen.count("public") + seen.count("private"))
+        throw std::invalid_argument("Conflicting builtin modifiers");
     if (seen.contains("public") && (seen.contains("private") || !hooks.empty()))
         throw std::invalid_argument("Conflicting visibility: " + name);
     I::Types params;
@@ -2210,7 +2221,7 @@ void Translation::prescan(A::Decl decl) {
     // The signature determines the ABI. Policy imports only rank conversions
     // and constraints. One direct Type slot can use the erased runtime ABI.
     auto formals = fn.parameters();
-    bool specializeTypes = run.counts[name] > 1;
+    bool specializeTypes = !builtin.empty() || run.counts[name] > 1;
     if (!formals.empty()) {
         auto first = formals.front();
         auto simple = [](A::TypeExpr t) { return t.is<A::NamedType>(); };
@@ -2239,7 +2250,7 @@ void Translation::prescan(A::Decl decl) {
     if (specializeTypes && declareGeneric(candidate, fn)) {
         std::vector<TypeSystem::Requirements> signature;
         for (const auto& variable : candidate.variables) signature.push_back(signatureRequirements(variable.second));
-        if (!fn.body() || name == "main" || !hooks.empty() || seen.size() > seen.count("public") + seen.count("private"))
+        if (builtin.empty() && (!fn.body() || name == "main" || !hooks.empty() || seen.size() > seen.count("public") + seen.count("private")))
             throw std::invalid_argument("Invalid generic function: " + name);
         auto duplicate = [&](const Callable& other) {
             if (&other == &candidate || !other.generic || other.parameters.size() != candidate.parameters.size() ||
@@ -2342,8 +2353,9 @@ void Translation::prescan(A::Decl decl) {
     auto linkName = op || run.counts[name] > 1 ? mangle(name, sig.parameters) : name;
     if (linkName != name && run.counts.contains(linkName))
         throw std::invalid_argument("Conflicting overload symbol: " + linkName);
+    if (!builtin.empty()) I::checkBuiltin(builtin, &sig);
     candidate.function = &context.create<I::FunctionSymbol>(source(fn), linkName, sig, run.module,
-                                                           nullptr, run.namespaces.scopes.at(fn.node()));
+                                                           nullptr, run.namespaces.scopes.at(fn.node()), builtin);
     if (linkName.starts_with("$call$"))
         exactDispatch[&context][{run.module, linkName}] = candidate.function;
     for (const auto& modifier : hooks) {
@@ -2390,8 +2402,14 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
         ? I::Convention::Elite : I::Convention::C;
     const auto& signature = builder.types.function(std::move(inputs), result, convention);
     auto name = fn.name().name() + "$generic" + std::to_string(unit.serial++);
+    std::string builtin;
+    if (!fn.body()) {
+        for (auto mod : fn.modifiers())
+            if (mod.name().starts_with("$")) builtin = mod.name();
+        I::checkBuiltin(builtin, &signature);
+    }
     const auto& symbol = context.create<I::FunctionSymbol>(source(fn), name, signature, unit.module,
-                                                            nullptr, unit.namespaces.scopes.at(fn.node()));
+                                                            nullptr, unit.namespaces.scopes.at(fn.node()), builtin);
     auto pending = functions.begin(std::move(key), &symbol, name);
     body.localOwner = body.function = &symbol;
     I::Parameters params;
@@ -2401,11 +2419,14 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
         body.symbols.emplace(p.name, &param);
         params.push_back(&param);
     }
-    auto block = fn.body().value();
-    SourceScope scope(body.builder, block);
-    auto& code = body.block(block.statements());
-    body.checkOwnership(code);
-    auto& decl = context.create<I::FunctionDecl>(source(fn), symbol, std::move(params), &code, false);
+    const I::BlockStmt* code = nullptr;
+    if (fn.body()) {
+        auto block = fn.body().value();
+        SourceScope scope(body.builder, block);
+        code = &body.block(block.statements());
+        body.checkOwnership(*code);
+    }
+    auto& decl = context.create<I::FunctionDecl>(source(fn), symbol, std::move(params), code, false);
     unit.definitions.emplace(&symbol, &decl);
     unit.generated.push_back(&decl);
     pending.publish(&symbol);

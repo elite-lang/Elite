@@ -1,0 +1,15 @@
+#case integer operations specialize by width and define zero counts
+<<< bits
+import std.bits;
+func main() -> Int {
+    if (countLeadingZeros(0) != 32) { return 1; }
+    if (countTrailingZeros(0) != 32) { return 2; }
+    if (swapBytes(65536) != 256) { return 3; }
+    if (reverseBits(1073741824) != 2) { return 4; }
+    if (rotateRight(8, 34) != 2) { return 5; }
+    if (popcount(Int64(255)) != Int64(8)) { return 6; }
+    return rotateLeft(5, 3) + popcount(9);
+}
+>>> --run
+exit 42
+#case end

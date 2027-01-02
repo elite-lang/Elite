@@ -21,7 +21,7 @@ void check(LLVMErrorRef error) {
 struct JitOwner {
     LLVMOrcLLJITRef ref = nullptr;
     JitOwner() {
-        static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter();
+        static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter() && !LLVMInitializeNativeAsmParser();
         if (!ready) throw std::runtime_error("LLVM native target unavailable");
     }
     JitOwner(const JitOwner&) = delete;
@@ -50,6 +50,9 @@ struct Engine::Impl {
         std::vector<Kind> args;
     };
     std::unordered_map<std::string, Signature> entries;
+    // LLVM can report an assembly error and still return an address.
+    // Keep the diagnostic alive until the last ORC context is released.
+    std::string codegenError;
     JitOwner jit;
     // LLVM 23 has no C bindings for LLJIT::initialize/deinitialize.
     std::unique_ptr<llvm::orc::LLJIT> lifecycleJit;
@@ -77,6 +80,11 @@ struct Engine::Impl {
                 LLVMOrcLLJITGetGlobalPrefix(jit.ref), nullptr, nullptr));
             LLVMOrcJITDylibAddGenerator(LLVMOrcLLJITGetMainJITDylib(jit.ref), generator);
         }
+        LLVMContextSetDiagnosticHandler(llvm::wrap(ctx.get()), [](LLVMDiagnosticInfoRef info, void* data) {
+            if (LLVMGetDiagInfoSeverity(info) != LLVMDSError) return;
+            CodeGen::LLVMMessage message(LLVMGetDiagInfoDescription(info), LLVMDisposeMessage);
+            *static_cast<std::string*>(data) = message.get();
+        }, &codegenError);
         install(std::move(module), std::move(ctx));
     }
 
@@ -277,6 +285,7 @@ std::uintptr_t Engine::lookup(std::string_view name, Kind result, std::vector<Ki
     if (impl->lifecycleJit) return unwrap(impl->lifecycleJit->lookup(name)).getValue();
     LLVMOrcExecutorAddress address = 0;
     check(LLVMOrcLLJITLookup(impl->jit.ref, &address, it->first.c_str()));
+    if (!impl->codegenError.empty()) throw std::runtime_error(impl->codegenError);
     return address;
 }
 }

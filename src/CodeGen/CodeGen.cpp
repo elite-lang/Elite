@@ -1,3 +1,4 @@
+#include "IR/Builtin.h"
 #include "Elite/CodeGen/CodeGen.h"
 #include <llvm-c/Transforms/PassBuilder.h>
 #include "IR/Traversal.h"
@@ -1798,7 +1799,7 @@ public:
         if (name == "calloc" || name == "free") fail(f, "reserved allocator symbol " + name);
         if (f.name.empty() || name.starts_with("llvm.") || module.getNamedValue(name))
             fail(f, "invalid or duplicate function " + f.name);
-        auto linkage = d.body && !d.isPublic ? LLVMInternalLinkage
+        auto linkage = !f.builtin.empty() || (d.body && !d.isPublic) ? LLVMInternalLinkage
                                              : LLVMExternalLinkage;
         if (!d.captures.empty()) closures.emplace(&f, &d);
         auto* fn = b.addFunction(signature(f.signature, !d.captures.empty()), linkage, name, module);
@@ -1836,7 +1837,57 @@ public:
         return unique ? found : nullptr;
     }
 
+    void emitBuiltin(const FunctionSymbol& f) {
+        const auto& sig = f.signature;
+        auto op = checkBuiltin(f.builtin, &sig);
+        auto fn = llvm::wrap(function(f));
+        current = &f;
+        b.SetInsertPoint(block("entry"));
+        std::vector<Value*> args;
+        for (unsigned i = 0; i < sig.parameters.size(); ++i)
+            args.push_back(llvm::unwrap(LLVMGetParam(fn, i)));
+        auto output = sig.result.kind != TypeKind::Void;
+        LLVMValueRef callee;
+        LLVMTypeRef ty;
+        if (op.name == "asm" || op.name.starts_with("arm.")) {
+            std::string constraints = output ? "=&r" : "";
+            for (size_t i = 0; i < args.size(); ++i)
+                constraints += constraints.empty() ? "r" : ",r";
+            if (!constraints.empty()) constraints += ",";
+            constraints += hostFamily == "x86" ? "~{flags},~{memory}" : "~{cc},~{memory}";
+            ty = LLVMGlobalGetValueType(fn);
+            std::string code(op.llvmName);
+            // AArch64 defaults to X registers even for i32 operands.
+            if (hostFamily == "arm" && sizeof(void*) == 8) {
+                for (size_t i = 0; i < code.size(); ++i) {
+                    if (code[i] != '$' || code[++i] == '$') continue;
+                    size_t index = code[i] - '0';
+                    auto t = output && !index ? &sig.result : sig.parameters[index - output];
+                    if (static_cast<const IntegerType*>(t)->bits == 32) {
+                        code.replace(i, 1, "{" + std::to_string(index) + ":w}");
+                        i += 4;
+                    }
+                }
+            }
+            callee = LLVMGetInlineAsm(ty, code.data(), code.size(),
+                constraints.data(), constraints.size(), true, false,
+                hostFamily == "x86" ? LLVMInlineAsmDialectIntel : LLVMInlineAsmDialectATT, false);
+        } else {
+            auto id = LLVMLookupIntrinsicID(op.llvmName.data(), op.llvmName.size());
+            if (!id) fail(f, "LLVM intrinsic unavailable: " + std::string(op.name));
+            auto result = LLVMGetReturnType(LLVMGlobalGetValueType(fn));
+            callee = LLVMGetIntrinsicDeclaration(llvm::wrap(&module), id, &result, op.arity ? 1 : 0);
+            ty = LLVMGlobalGetValueType(callee);
+            if (op.name == "clz" || op.name == "ctz") args.push_back(b.getFalse());
+            if (op.arity == 2) args = {args.front(), args.front(), args.back()};
+        }
+        auto value = b.CreateCall(llvm::cast<llvm::FunctionType>(llvm::unwrap(ty)), llvm::unwrap(callee), args);
+        if (output) b.CreateRet(value);
+        else b.CreateRetVoid();
+    }
+
     void define(const FunctionDecl& d) {
+        if (!d.function.builtin.empty()) return emitBuiltin(d.function);
         if (!d.body) return;
         current = &d.function;
         frame = d.body;
@@ -1932,7 +1983,7 @@ std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext&
             }
             auto* fn = dynamic_cast<const IR::FunctionDecl*>(member);
             if (!fn) fail(*member, "unsupported declaration");
-            gen.declare(*fn, fn->body ? prefix : "");
+            gen.declare(*fn, fn->body || !fn->function.builtin.empty() ? prefix : "");
             functions.push_back(fn);
         }
     };

@@ -36,11 +36,12 @@ struct LambdaScope final : Symbol { using Symbol::Symbol; };
 struct FunctionSymbol final : Symbol {
     const FunctionType& signature;
     const Symbol& frame;
+    const std::string builtin;
     FunctionSymbol(IRContext& c, Origin o, std::string n, const FunctionType& t,
                    const Symbol* parent = nullptr, const LambdaScope* scope = nullptr,
-                   SymbolScope lexical = {})
+                   SymbolScope lexical = {}, std::string operation = {})
         : Symbol(c, std::move(o), std::move(n), parent, lexical), signature(t),
-          frame(scope ? static_cast<const Symbol&>(*scope) : *this) {
+          frame(scope ? static_cast<const Symbol&>(*scope) : *this), builtin(std::move(operation)) {
         c.check(t);
         if (scope && scope->owner != parent) throw std::invalid_argument("Invalid lambda scope");
     }

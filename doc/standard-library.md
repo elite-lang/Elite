@@ -91,6 +91,7 @@ func main() -> Int {
 
 | 模块 | API | 约定 |
 | --- | --- | --- |
+| [std.bits](../library/std/modules/bits.e) | `popcount`、`countLeadingZeros`、`countTrailingZeros`、`swapBytes`、`reverseBits`、`rotateLeft`、`rotateRight` | [整数位操作](design/intrinsics.md)保留输入类型。零的前导和尾随零计数均为位宽。旋转量与输入同类型 |
 | [std.math](../library/std/modules/math.e) | `min(a, b)`、`max(a, b)`、`clamp(x, low, high)` | Int 与 Float 各有重载。调用者保证 low ≤ high。Float 比较遵循 IEEE：与 NaN 比较为假 |
 | std.math | `abs(x)`、`gcd(a, b)` | Int 的 abs 与 gcd 返回非负 Int64，可表示最小 Int 的绝对值。gcd(0, 0) 为 0。Float 的 abs 返回 Float |
 | std.math | `parseFloat(s)`、`toString(x)` | 解析十进制或科学计数 Float，拒绝空串、首尾空白和多余字符。读取前检查 `.ok`。`toString(Float)` 使用可往返的最短格式 |

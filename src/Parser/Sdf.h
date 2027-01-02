@@ -101,6 +101,7 @@ struct AstBinding {
     // Turn expression operands into a call to this Elite function.
     std::string callee = {};
     bool quotedString = false;
+    std::string stringPrefix = {};
 };
 
 struct AstBindings {

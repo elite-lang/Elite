@@ -7,6 +7,52 @@
 namespace {
 using namespace Elite;
 
+TEST_CASE("Native instruction declarations pass inputs and return a register") {
+#if defined(__x86_64__) || defined(__i386__)
+    auto source = R"(
+        @intrinsic("x86.pause") func relax() -> Void;
+        @intrinsic("x86.rdtsc") func ticks() -> UInt64;
+        @asm("x86:mov $0, $1\nadd $0, $2") func sum(a: Int, b: Int) -> Int;
+        func main() -> Int { relax(); ticks(); return sum(20, 22); }
+    )";
+#elif defined(__aarch64__) || defined(__arm__)
+    auto source = R"(
+        @intrinsic("arm.yield") func relax() -> Void;
+        @asm("arm:add $0, $1, $2") func sum(a: Int, b: Int) -> Int;
+        func main() -> Int { relax(); return sum(20, 22); }
+    )";
+#endif
+#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__arm__)
+    auto syntax = AST::Program(Sdf::eliteParser().parse(source));
+    IR::IRContext ctx;
+    JIT::Engine jit(Translater::IRTranslate{}.translate(ctx, syntax, "native"));
+    CHECK_EQ(jit.run(), 42);
+    std::string invalid = source;
+    auto begin = invalid.find(':', invalid.find("@asm")) + 1;
+    invalid.replace(begin, invalid.find('"', begin) - begin, "badmnemonic $0");
+    auto bad = AST::Program(Sdf::eliteParser().parse(invalid));
+    IR::IRContext other;
+    JIT::Engine broken(Translater::IRTranslate{}.translate(other, bad, "invalid"));
+    CHECK_THROWS(broken.run());
+#endif
+}
+
+TEST_CASE("Invalid builtin declarations fail before LLVM lowering") {
+    auto parser = Sdf::eliteParser();
+    auto check = [&](const char* source) {
+        IR::IRContext ctx;
+        Translater::IRTranslate{}.translate(ctx, AST::Program(parser.parse(source)), "invalid");
+        return true;
+    };
+    CHECK_THROWS(check(R"(@intrinsic("unknown") func bad() -> Void;)"));
+    CHECK_THROWS(check(R"(@intrinsic("popcount") func bad(x: Int) -> Float;)"));
+    CHECK_THROWS(check(R"(@intrinsic("bswap") func bad(x: UInt8) -> UInt8;)"));
+    CHECK_THROWS(check(R"(@intrinsic("clz") func bad(x: Int) -> Int { return x; })"));
+    CHECK_THROWS(check(R"(@asm("riscv:nop") func bad() -> Void;)"));
+    CHECK_THROWS(check(R"(@asm("x86:mov $0, $2") func bad(x: Int) -> Int;)"));
+    CHECK_THROWS(check(R"(@asm("arm:add $0, $1, $2") func bad(x: Int) -> Int;)"));
+}
+
 TEST_CASE("Loop assignments replace owned closures without invalidating older copies") {
     auto parser = Sdf::eliteParser();
     auto syntax = AST::Program(parser.parse(R"(
