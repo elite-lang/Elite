@@ -10,7 +10,7 @@ func main() -> Int {
         let b = square(4);
         let c = twice(4);
     }
-    let worker = spawn square(a - 6) else { return 1; };
+    let worker = thread square(a - 6) else { return 1; };
     let local = a + b + c;
     let remote = join worker;
     return local + remote;
