@@ -124,15 +124,6 @@ fs::path locate(const fs::path& root, const fs::path& directory, std::string nam
 
 // Bind extension constructors to the same typed IR rules as ordinary Elite expressions.
 void bindRules(const fs::path& file, const std::string& module, const std::string& text, AstBindings& bindings) {
-    if (module == "library.variant") {
-        bindings.constructors[module + ":Elite.Stmt.VariantDecl"] = {"Elite.VariantDecl"};
-        bindings.constructors[module + ":Elite.Stmt.VariantTrailing"] = {"Elite.VariantDecl"};
-        bindings.constructors[module + ":library.variant.Alternative.VariantCase"] = {"Elite.VariantCase"};
-    }
-    if (module == "library.oo") {
-        for (std::string kind : {"OOClassDecl", "OOInterfaceDecl"})
-            bindings.constructors[module + ":Elite.Stmt." + kind] = {"Elite." + kind};
-    }
     std::istringstream lines(text);
     std::string line;
     while (std::getline(lines, line)) {
@@ -211,10 +202,10 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
             throw std::invalid_argument("Invalid syntax module name: " + name);
         while (std::getline(parts, part, '.'))
             if (!identifier(part)) throw std::invalid_argument("Invalid syntax module name: " + name);
-        // Each standard grammar travels with the compiler, but is
-        // activated only in source scopes that explicitly import it.
-        const bool builtin = name == "library.variant" || name == "library.result";
-        auto path = builtin ? fs::path("library/" + name.substr(8) + ".sdf3") : locate(root, directory, name);
+        const char* builtin = nullptr;
+        for (const auto& item : bundledExtensions)
+            if (name == item.name) builtin = item.grammar;
+        auto path = builtin ? fs::path("<embedded>") / name : locate(root, directory, name);
         auto [node, fresh] = graph.try_emplace(name, Extension{path, {}});
         if (node->second.path != path)
             throw std::invalid_argument("Conflicting syntax module paths for " + name);
@@ -222,7 +213,7 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
         scopes[name].emplace_back(scope.begin, scope.end);
         if (fresh) {
             std::string source;
-            if (builtin) source = name == "library.result" ? resultSource : variantSource;
+            if (builtin) source = builtin;
             else {
                 std::ifstream input(path, std::ios::binary);
                 if (!input) throw std::runtime_error("Cannot open " + path.string());
@@ -253,14 +244,10 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
     auto rootNode = parser.parse(text, scopes);
     // Each imported rule set implements expand(Syntax) -> Syntax. Keep the
     // order explicit so later passes see the declarations of earlier ones.
-    auto apply = [&]<auto& data>(const char* name) {
-        if (!graph.contains(name)) return;
-        static const AST::Program rules(loadRules(data));
-        rootNode = Translater::expandEmbedded(parser.astRegistry(), rules, AST::Program(rootNode)).node();
-    };
-    apply.operator()<variantRules>("library.variant");
-    apply.operator()<ooRules>("library.oo");
-    apply.operator()<resultRules>("library.result");
+    for (const auto& item : bundledExtensions) {
+        if (graph.contains(item.name))
+            rootNode = Translater::expandEmbedded(parser.astRegistry(), item.program(), AST::Program(rootNode)).node();
+    }
     return rootNode;
 }
 }

@@ -1,15 +1,18 @@
+import compiler.translater.Extensions;
+import compiler.ir.typed.Model;
+import compiler.driver.CHeader;
+import compiler.codegen.llvm.Native;
 import compiler.elp.AstCodec;
 import compiler.package;
 import compiler.driver.SSA;
 import compiler.elp.Package;
-import compiler.sema.Project;
-import compiler.sema.Elite;
+import compiler.translater.Project;
 import std.fs;
-import compiler.implode;
+import compiler.parser.implode;
 import compiler.ast;
 import std.bitset;
-import compiler.parser;
-import compiler.grammar;
+import compiler.parser.sglr;
+import compiler.parser.grammar;
 import compiler.source;
 import std.io;
 import std.process;
@@ -21,7 +24,7 @@ import std.strings;
 }
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | [-O|-O0|-O1|-O2|-O3] --emit-llvm <grammar> <entry> | [-O|-O0|-O1|-O2|-O3] --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
+    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | [--diagnostics=plain|pretty] --check <entry> | --emit-c-header <entry> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | [-O|-O0|-O1|-O2|-O3] --run [--load library] <input> [-- args...] | --typed-ir <grammar> <entry> | --ssa <grammar> <entry> | [-O|-O0|-O1|-O2|-O3] --emit-llvm <grammar> <entry> | [-O|-O0|-O1|-O2|-O3] --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
 }
 
 @private func sources(root: String) -> Int {
@@ -63,9 +66,19 @@ import std.strings;
     return 0;
 }
 
-@private func parseFile(table: SdfTable, path: String, budget: Int, tree: Bool, ast: Bool, bindings: Bindings, ranges: SyntaxScopes, repairsOnly: Bool) -> Int {
+@private func parseFile(table: SdfTable, path: String, budget: Int, tree: Bool, ast: Bool, bindings: Bindings, ranges: SyntaxScopes, repairsOnly: Bool, base: String) -> Int {
     let file = loadSource(path);
     if (!file.ok) { return failure(path, "cannot read source"); }
+    if (ast && base != "" && find(view(file.text), "syntax") >= 0) {
+        let sites = makeSyntaxSites();
+        if (scanImports(view(file.text), makeSourceImports(), sites) < 0 && sites.size() > 0) {
+            let a = analysis(astTree());
+            let result = loadExtended(a, indexSource("Elite.sdf3", base), makeSdfNames(), file, 0, sites, "", makeSyntaxExtensions(), path, makeSourceFiles());
+            if (result.error != "") { return failure(path, result.error); }
+            if (!println(astPrint(a.tree, result.id))) { return 1; }
+            return 0;
+        }
+    }
     let parsed = parseScoped(buildLR(table, bitSet(0)), file.text, budget, ranges);
     if (parsed.roots.size() == 0) {
         return failure(formatLocation(file, locate(file, parsed.offset)), "unexpected input");
@@ -98,11 +111,13 @@ import std.strings;
 func runDriver() -> Int {
     let count = argCount();
     let cmd = argument(0).text;
+    let firstArg = count;
     let level = -1;
     let args = makeSourceNames();
-    if (cmd == "--build" || cmd == "--emit-llvm" || startsWith(cmd, "-O")) {
+    if (cmd == "--run" || cmd == "--build" || cmd == "--emit-llvm" || startsWith(cmd, "-O")) {
         for (let i = 0; i < count; i++) {
             let arg = argument(i).text;
+            if (arg == "--" && args.getOr(0, "") == "--run") { firstArg = i + 1; break; }
             if (arg == "-O0") { level = 0; }
             else if (arg == "-O" || arg == "-O1") { level = 1; }
             else if (arg == "-O2") { level = 2; }
@@ -112,7 +127,7 @@ func runDriver() -> Int {
                 return 2;
             } else {
                 args.push(arg);
-                if (arg == "-o" && i + 1 < count) {
+                if ((arg == "-o" || arg == "--load") && i + 1 < count) {
                     i++;
                     args.push(argument(i).text);
                 }
@@ -120,14 +135,35 @@ func runDriver() -> Int {
         }
         count = args.size();
         cmd = args.getOr(0, "");
-        if (cmd != "--build" && cmd != "--emit-llvm") { eprintln(usage()); return 2; }
+        if (cmd != "--run" && cmd != "--build" && cmd != "--emit-llvm") { eprintln(usage()); return 2; }
     }
     let build = count == 5 && cmd == "--build" && args.getOr(3, "") == "-o" && args.getOr(4, "") != "";
-    let implicit = cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types"));
-    if (build || implicit || (count == 3 && (cmd == "--ssa" || cmd == "--emit-llvm" || cmd == "--types"
+    let run = cmd == "--run";
+    let input = 1;
+    let style = "";
+    if (cmd == "--diagnostics=pretty" || cmd == "--diagnostics=plain") {
+        if (count != 3 || argument(1).text != "--check") { eprintln(usage()); return 2; }
+        style = "plain";
+        if (cmd == "--diagnostics=pretty") { style = "pretty"; }
+        cmd = "--check";
+        input = 2;
+    }
+    let library = "";
+    if (run) {
+        if (args.getOr(1, "") == "--load") {
+            library = args.getOr(2, "");
+            input = 3;
+        }
+        if (count != input + 1) {
+            eprintln(usage());
+            return 2;
+        }
+    }
+    let implicit = run || style != "" || (cmd == "--emit-c-header" && count == 2) || (cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types")));
+    if (build || implicit || (count == 3 && (cmd == "--typed-ir" || cmd == "--ssa" || cmd == "--emit-llvm" || cmd == "--types"
         || (cmd == "--check" && !startsWith(argument(2).text, "--"))))) {
         let grammar = indexSource("Elite.sdf3", "");
-        let entry = args.getOr(1, argument(1).text);
+        let entry = args.getOr(input, argument(input).text);
         if (implicit) { grammar = indexSource("Elite.sdf3", eliteGrammar()); }
         else {
             grammar = loadSource(entry);
@@ -139,11 +175,15 @@ func runDriver() -> Int {
         let error = loadSyntax(grammar, table, bindings);
         if (error != "") { return failure(grammar.path, error); }
         let lr = buildLR(table, bitSet(0));
-        if (build) { return processSSA(lr, bindings, entry, cmd, args.getOr(4, ""), level); }
-        if (cmd == "--ssa" || cmd == "--emit-llvm") {
-            return processSSA(lr, bindings, entry, cmd, "", level);
+        if (run || build || cmd == "--typed-ir" || cmd == "--ssa" || cmd == "--emit-llvm") {
+            let output = "";
+            if (build) { output = args.getOr(4, ""); }
+            return processSSA(lr, bindings, entry, ScalarOptions(cmd, output, library, firstArg, level), grammar);
         }
-        return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3));
+        if (cmd == "--emit-c-header") { return emitCHeader(lr, bindings, entry, grammar); }
+        let dump = cmd == "--types" || (implicit && input == 1 && count == 3);
+        if (style == "" && implicit && !dump) { style = "plain"; }
+        return analyzeEntry(lr, bindings, entry, dump, grammar, style);
     }
     if (count == 1 && cmd == "--help") {
         if (!println(usage())) { return 1; }
@@ -245,7 +285,9 @@ func runDriver() -> Int {
                 error = extensionBindings(bindings, scope, root, table, standalone);
                 if (error != "") { eprintln(error); return 1; }
             }
-            return parseFile(table, argument(2).text, budget, tree, ast, bindings, ranges, cmd == "--recover");
+            let base = "";
+            if (standalone && root.name == "Elite") { base = rootFile.text; }
+            return parseFile(table, argument(2).text, budget, tree, ast, bindings, ranges, cmd == "--recover", base);
         }
         if (cmd == "--lr") {
             if (!println(dumpLR(buildLR(table, bitSet(0))))) { return 1; }

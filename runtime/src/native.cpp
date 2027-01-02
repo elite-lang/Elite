@@ -70,7 +70,7 @@ void buildExecutable(const char* ir, const fs::path& output, int level) {
     std::vector<std::string> args{ELITE_LLC, "-filetype=obj", "-relocation-model=pic", source, "-o", object};
     if (level >= 0) args.push_back("-O" + std::to_string(level));
     runTool(std::move(args), true);
-    runTool({ELITE_CXX, object, "-Wl,--wrap=main", ELITE_RUNTIME,
+    runTool({ELITE_CXX, object, "-Wl,--wrap=main", ELITE_RUNTIME, "-pthread",
              "-Wl,--as-needed", ELITE_COMPILER, "-o", binary});
     fs::rename(binary, output);
 }

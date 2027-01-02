@@ -1,12 +1,10 @@
 name: CI
 
 on:
-  push:
-    branches: [master]
   pull_request:
     branches: [master]
-  merge_group:
-    types: [checks_requested]
+  push:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -43,10 +41,10 @@ jobs:
             -DCMAKE_PROJECT_Elite_INCLUDE="$PWD/build/enable-c.cmake"
 
       - name: Build Stage 0 and tests
-        run: cmake --build build --parallel 2
+        run: cmake --build build --parallel 4
 
       - name: Bootstrap checks
-        run: ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
+        run: ctest --test-dir build -L bootstrap --parallel 4 --output-on-failure --no-tests=error
 
       - name: Regression tests
-        run: ctest --test-dir build -LE bootstrap --parallel 2 --output-on-failure --no-tests=error
+        run: ctest --test-dir build -LE bootstrap --parallel 4 --output-on-failure --no-tests=error

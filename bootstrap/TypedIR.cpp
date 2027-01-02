@@ -23,7 +23,7 @@ static bool i64(const Type& t) {
 
 static bool pointer(const Type& t) {
     auto* fn = dynamic_cast<const FunctionType*>(&t);
-    return t.kind == TypeKind::Pointer || (fn && fn->convention == Convention::CPointer);
+    return t.kind == TypeKind::Pointer || t.kind == TypeKind::HeapArray || (fn && fn->convention == Convention::CPointer);
 }
 
 static bool scalar(const Type& t) {
@@ -86,6 +86,28 @@ const IRNode* elite_ir_pointee(const IRNode* node) {
     if (!ptr) return nullptr;
     if (ptr->element.kind == TypeKind::Struct) return recordOf(ptr->element);
     return &ptr->element;
+}
+
+const IRNode* elite_ir_allocated_type(const IRNode* node) {
+    auto* allocation = dynamic_cast<const AllocateExpr*>(node);
+    if (!allocation || allocation->dimensions.size() > 1 ||
+        (!scalar(allocation->element) && allocation->element.kind != TypeKind::Struct)) return nullptr;
+    if (allocation->element.kind == TypeKind::Struct) return recordOf(allocation->element);
+    return &allocation->element;
+}
+
+const IRNode* elite_ir_array_element(const IRNode* node) {
+    auto* index = dynamic_cast<const IndexExpr*>(node);
+    auto* array = index ? dynamic_cast<const HeapArrayType*>(&index->object.type) : nullptr;
+    if (!array || array->rank != 1 || index->indices.size() != 1 ||
+        (!scalar(array->element) && array->element.kind != TypeKind::Struct)) return nullptr;
+    if (array->element.kind == TypeKind::Struct) return recordOf(array->element);
+    return &array->element;
+}
+
+int elite_ir_allocation_rank(const IRNode* node) {
+    auto* allocation = dynamic_cast<const AllocateExpr*>(node);
+    return allocation ? static_cast<int>(allocation->dimensions.size()) : -1;
 }
 
 int elite_ir_c_abi(const IRNode* node) {
@@ -172,12 +194,19 @@ const char* elite_ir_op(const IRNode* node) {
     if (dynamic_cast<const StructDecl*>(node)) return "record";
     if (dynamic_cast<const ConstructExpr*>(node)) return "construct";
     if (dynamic_cast<const FieldRefExpr*>(node)) return "field";
+    if (dynamic_cast<const IndexExpr*>(node)) return elite_ir_array_element(node) ? "index" : "unsupported";
     if (dynamic_cast<const DereferenceExpr*>(node)) return "deref";
     if (dynamic_cast<const MaterializeExpr*>(node)) return "temporary";
     if (dynamic_cast<const BlockStmt*>(node)) return "statements";
     if (dynamic_cast<const CleanupStmt*>(node)) return "defer";
     if (dynamic_cast<const ReturnStmt*>(node)) return "return";
     if (dynamic_cast<const ExprStmt*>(node)) return "expression";
+    if (auto* release = dynamic_cast<const FreeStmt*>(node)) {
+        if (auto* array = dynamic_cast<const HeapArrayType*>(&release->target.type))
+            return array->rank == 1 && (scalar(array->element) || array->element.kind == TypeKind::Struct)
+                ? "free" : "unsupported";
+        return release->target.type.kind == TypeKind::Pointer ? "free" : "unsupported";
+    }
     if (dynamic_cast<const IfStmt*>(node)) return "if";
     if (dynamic_cast<const ForStmt*>(node)) return "for";
     if (auto* loop = dynamic_cast<const WhileStmt*>(node)) {
@@ -219,13 +248,21 @@ const char* elite_ir_op(const IRNode* node) {
     auto* value = dynamic_cast<const ValueExpr*>(node);
     if (!value || (!scalar(value->type) && value->type.kind != TypeKind::Struct)) return "unsupported";
     if (dynamic_cast<const AddressOfExpr*>(node)) return "address";
+    if (dynamic_cast<const AllocateExpr*>(node))
+        return elite_ir_allocated_type(node) ? "allocate" : "unsupported";
     if (dynamic_cast<const FunctionRefExpr*>(node)) return "function";
     if (dynamic_cast<const NullConstant*>(node) && pointer(value->type)) return "null";
     if (auto* call = dynamic_cast<const IndirectCallExpr*>(node))
         return call->signature.convention == Convention::CPointer ? "indirect" : "unsupported";
-    if (auto* cast = dynamic_cast<const ConversionExpr*>(node); cast && cast->operation == Conversion::Numeric &&
-        (i32(cast->type) || i64(cast->type)) && (i32(cast->operand.type) || i64(cast->operand.type)))
-        return "signedCast";
+    if (auto* cast = dynamic_cast<const ConversionExpr*>(node)) {
+        auto* from = dynamic_cast<const PointerType*>(&cast->operand.type);
+        auto* to = dynamic_cast<const PointerType*>(&cast->type);
+        if (cast->operation == Conversion::Upcast && from && to && from->writable &&
+            !to->writable && &from->element == &to->element) return "readonlyPointer";
+        if (cast->operation == Conversion::Numeric &&
+            (i32(cast->type) || i64(cast->type)) && (i32(cast->operand.type) || i64(cast->operand.type)))
+            return "signedCast";
+    }
     if (dynamic_cast<const IntegerConstant*>(node)) return "integer";
     if (dynamic_cast<const LoadExpr*>(node)) return "read";
     if (auto* block = dynamic_cast<const BlockExpr*>(node))
@@ -262,6 +299,13 @@ const IRNode* elite_ir_operand(const IRNode* node, int index) {
     if (auto* block = dynamic_cast<const BlockStmt*>(node))
         return index >= 0 && static_cast<size_t>(index) < block->statements.size() ? block->statements[index] : nullptr;
     if (auto* decl = dynamic_cast<const VariableDeclStmt*>(node)) return index == 0 ? decl->initializer : nullptr;
+    if (auto* allocation = dynamic_cast<const AllocateExpr*>(node))
+        return index == 0 ? allocation->initial : index == 1 && allocation->dimensions.size() == 1 ? allocation->dimensions[0] : nullptr;
+    if (auto* item = dynamic_cast<const IndexExpr*>(node)) {
+        if (index == 0) return &item->object;
+        return index == 1 && !item->indices.empty() ? item->indices[0] : nullptr;
+    }
+    if (auto* release = dynamic_cast<const FreeStmt*>(node)) return index == 0 ? &release->target : nullptr;
     if (auto* ret = dynamic_cast<const ReturnStmt*>(node)) return index == 0 ? ret->result : nullptr;
     if (auto* assign = dynamic_cast<const AssignExpr*>(node)) return index == 0 ? &assign->value : nullptr;
     if (auto* loop = dynamic_cast<const WhileStmt*>(node)) {

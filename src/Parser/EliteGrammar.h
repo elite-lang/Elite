@@ -3,10 +3,12 @@
 #include <set>
 
 namespace Elite::IR { class TypeContext; }
+namespace Elite::Translater { struct TemplateEvaluation; }
 namespace Elite::Sdf {
 void loadElite(Grammar& grammar, AstBindings& bindings);
 Grammar::Parser eliteParser();
 struct TemplateImports {
+    const Translater::TemplateEvaluation* evaluation = nullptr;
     std::map<std::string, std::vector<AST::NodeRef>> declarations;
     std::set<std::string> stablePackages;
     std::map<std::string, std::string> importedTypes;

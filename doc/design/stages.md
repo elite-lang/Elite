@@ -45,6 +45,10 @@ let b = square(readSensor())
 
 [检查示例](../../examples/compiler/inspect.e) 能从尚未解析目标的调用中读取实参。它不能据此断言重载选择或返回值类型。保留原始 `Syntax` 便于继续遍历和拼接，代价是描述值依赖编译上下文。通过 `TypeInfo.identity` 引用类型可以避免按字段递归展开自引用类型。宏来源和跨编译上下文的引用有效性仍需单独处理。
 
+**当前实现**　语法和 IR 的模式目录可从 Elite 直接读取，不必先构造节点。查询参数须在编译期确定。`syntaxKindCount`、`syntaxKind` 和 `syntaxField*` 按 [EliteNodes.def](../../src/AST/EliteNodes.def) 给出种类、字段类别、基数、目标和匹配方式。IR 一侧由 `irKindCount`、`irKind`、`irFieldCount` 和 `irFieldName` 给出 [Nodes.def](../../src/IR/Nodes.def) 的构造字段。节点上的 `fieldCard`、`fieldTarget`、`fieldMatch` 以及 IR 的 `fieldCount`、`fieldName`、`hasField` 读取同一份模式。[schema.e](../../examples/compiler/schema.e) 核对函数声明的语法字段和 IR 字段。目录只描述模式，不枚举当前模块里的函数，也不把符号或类型算进 IR 结构子节点。`compiler.model` 与 `compiler.ir` 继续作为公开导入。
+
+自举编译器用同一套公开名字回答目录查询。语法表由 [Schema.e](../../compiler/ast/Schema.e) 从 EliteNodes.def 生成，IR 字段表由 [IrSchema.e](../../compiler/ast/IrSchema.e) 从 Nodes.def 与 Fields.def 生成。[Catalog.e](../../compiler/ast/Catalog.e) 把内部种类名补上 `Elite.` 前缀，并给出与 Stage 0 相同的类别、基数和匹配方式。语法节点上的 `fieldCard`、`fieldTarget` 和 `fieldMatch` 也走这份表。`irOf` 以及 IR 节点上的 `fieldCount`、`fieldName`、`hasField` 仍由 Stage 0 提供；自举编译器尚未重建已绑定 IR 节点。
+
 <a id="bound-ir"></a>
 
 [compiler.ir](../../library/compiler/ir.e) 从 `irOf` 获取已绑定的函数。宿主按需完成定义并拒绝循环查询，提供节点访问、符号比较、常量构造和验证。Elite 结构体与函数组织签名、参数、返回值和调用实参。ELP 消费端在本次编译中取得节点，包中不保存宿主指针。
@@ -468,9 +472,15 @@ func squareFor(T: Type) -> Fn(T) -> T {
 
 - 编译期间调用 square(4) 得到 16。这次调用只计算值。
 - 将 `quote { next() }` 传给 squareExpr 得到一个块的语法。把这个块插回调用处并检查，就完成一次宏展开。若只是把结果交给格式化工具，程序没有发生展开。
-- 编译期间调用 squareFor(int32) 得到一个接收 int32 的函数。此后可以反复传入不同的 x。类模板同理，给定参数后返回 Type 即可。是否生成独立机器码仍由后端决定。
+- 编译期间调用 squareFor(int32) 得到一个接收 int32 的函数。此后可以反复传入不同的 x。仅需构造类型时，类型工厂可以返回 Type。是否生成独立机器码仍由后端决定。
 
 统一的关键在调用边界。普通函数接收语法值时，求出实参 `quote { next() }` 已经完成了正常的实参求值，next 本身仍是语法中的调用节点。若希望用户直接写宏调用，表面语法可以代为引用实参并插入结果。模板的简写则可代为推断和传入类型。两种便利写法是否引入、怎样拼写仍待讨论。
+
+**普通函数与声明模板**　普通函数可以接收运行时类型值。上例 squareFor 显式返回函数，而 `add(T, a, b)` 直接返回值。把所有这类调用改写为 `add(T)(a, b)` 会额外假设分阶段绑定，现已放弃这种统一解释。`numeric(T)` 同样直接返回 Bool。类型已知时可折叠纯调用。
+
+**生成时的实参**　[Buffer](../../examples/stdlib/template_values.e) 的方法用 `bitWidth(T)` 读取类型信息，字段用 `[T; n]` 决定布局。调用者可以传入类型工厂的结果、常量表达式和可求值的函数调用。生成声明需要先确定这些值，因此此处不能让 n 依赖运行时输入。普通函数仍可在运行时接收 Type。
+
+**声明生成原型**　`template` 是生成一组声明的简写。[内置 Elite 规则](../../library/template/src/rules.e) 分别处理类型应用、声明块生成和构造调用。宿主可以传入多个语法片段并接收一个节点，无需将它们包装成临时程序。例如 [Vector](../../library/std/templates/Vector.e) 的生成逻辑接收元素类型，建立内部记录、Self、方法和生命周期声明。生成的方法仍按普通函数规则调用。只返回一个 Type 难以表达整组声明的可见性和关联。实例身份、依赖解析和诊断位置仍由宿主维护。向普通生成器开放内部名称构造前，需要解决名称伪造和作用域隔离。
 
 **与绑定的关系**　squareExpr 执行时形参 e 绑定到语法对象。生成块中的 t 拥有新身份，插入的 next 保留使用处的绑定。squareFor 执行时 T 已确定，x 到调用返回的函数时才绑定。两条路径都沿用 [03.7 的环境规则](#environment)。
 

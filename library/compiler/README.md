@@ -30,6 +30,8 @@ let param = parameterAt(fn, 0);
 
 当前接口接受显式传入的 `Syntax` 和 `Type`，尚不能枚举当前模块的所有已绑定函数或访问 SSA。ELP 保留这些结构体和生成器的语法，导入后可在编译期调用。消费端示例使用推断出的描述值类型。
 
+语法模式目录不依赖具体节点，查询参数须在编译期确定。`syntaxKindCount()` 与 `syntaxKind(i)` 按 [EliteNodes.def](../../src/AST/EliteNodes.def) 的登记顺序给出种类名。`syntaxHasKind(kind)`、`syntaxFieldCount(kind)` 和 `syntaxFieldName(kind, i)` 读取字段表。`syntaxFieldType`、`syntaxFieldCard`、`syntaxFieldTarget` 和 `syntaxFieldMatch` 给出值类别、基数、目标和匹配方式。值类别为 `child`、`text`、`integer` 或 `reference`。基数为 `one`、`optional`、`many` 或 `oneOrMore`。匹配方式为 `category` 或 `exactKind`。已有节点也可用 `s.fieldCard(key)`、`s.fieldTarget(key)` 和 `s.fieldMatch(key)` 读取同一份模式。Stage 0 与自举编译器都提供这些查询。参见[模式示例](../../examples/compiler/schema.e)。
+
 ## compiler.ir
 
 用 `import compiler.ir;` 查询已绑定的函数。[typed.e](../../examples/compiler/typed.e) 展示如何检查实际调用目标、替换实参并比较两份函数体。
@@ -51,6 +53,8 @@ let copy = replaceIR(fn, irArgument(call, 0), irConstant(41));
 | `irCall(n)` | `IRCallInfo` | 调用节点、目标名、签名、结果类型、实参数量 |
 
 `irOf` 接受能唯一确定的具体运行时函数名，也可使用模块限定名。用 `call.node.sameBinding(irOf(increment))` 比较符号身份，名称只用于显示。用 `sameType` 比较类型。底层 `IRNode` 支持按结构顺序读取 `n[i]`，不沿符号引用递归。返回和调用可能附带其他信息，建议通过 `irReturnValue`、`irArgument` 读取。
+
+IR 模式目录按 [Nodes.def](../../src/IR/Nodes.def) 的登记顺序给出种类。`irKindCount()`、`irKind(i)`、`irHasKind(kind)`、`irFieldCount(kind)` 和 `irFieldName(kind, i)` 读取构造字段名，包括符号、类型和标量字段。查询参数须在编译期确定。Stage 0 与自举编译器都提供这些目录查询。节点上可用 `n.fieldCount`、`n.fieldName(i)` 和 `n.hasField(key)`；这三项依赖 `irOf`，目前由 Stage 0 提供。结构子节点仍按 `childCount` 与 `n[i]` 遍历，符号和类型不进入这条边。
 
 `irConstant` 从可折叠的标量表达式构造常量节点。`replaceIR` 按节点身份替换函数内的表达式，检查类型、值类别及完整函数的合法性。副本仅供编译期继续分析，生成机器码时仍使用原函数。节点只在本次编译上下文内有效，不支持检查正在构造的函数。
 
@@ -116,9 +120,9 @@ Elite 代码负责选择支持的值类型、聚合构造与路径写回、求�
 
 ### 用 Elite 执行普通 eval
 
-在调用方显式导入 [library.compiler.evaluator](evaluator.e) 后，当前作用域中返回整数、浮点数、Bool、String、定长数组或记录的内建 `eval` 会把已绑定的表达式交给 `evaluateBoundIR`。参见[循环求和](../../examples/compiler/eval.e)和[构造含数组的记录](../../examples/compiler/eval_aggregate.e)。函数体按调用方可见的模块和符号解析。求值失败直接报告诊断，宿主检查结果类型、数组长度和字段布局，逐层确认所有元素都是常量。未完整初始化的聚合值、联合体和需要运行时生命周期处理的结果均不支持。
+在调用方显式导入 [compiler.evaluator](evaluator.e) 后，当前作用域中返回整数、浮点数、Bool、String、定长数组或记录的内建 `eval` 会把已绑定的表达式交给 `evaluateBoundIR`。参见[循环求和](../../examples/compiler/eval.e)和[构造含数组的记录](../../examples/compiler/eval_aggregate.e)。函数体按调用方可见的模块和符号解析。求值失败直接报告诊断，宿主检查结果类型、数组长度和字段布局，逐层确认所有元素都是常量。未完整初始化的聚合值、联合体和需要运行时生命周期处理的结果均不支持。
 
-未导入该模块时（包括仅导入 `library.compiler.ir` 的情况），普通 `eval` 保留宿主路径。使用 ELP 时同时提供 `library/compiler/evaluator.elp` 和 `library/compiler/ir.elp`。
+未导入该模块时（包括仅导入 `compiler.ir` 的情况），普通 `eval` 保留宿主路径。使用 ELP 时同时提供 `compiler/evaluator.elp` 和 `compiler/ir.elp`，导入名仍是 `compiler.evaluator` 与 `compiler.ir`。
 
 ## 在编译期规划本地包依赖
 
@@ -155,10 +159,34 @@ build/bin/elite --build examples/compiler/link.e -o elite-link
 
 驱动依赖构建时记录的 `libEliteCompiler.so`、LLVM、llc、C++ 链接驱动和静态运行库路径。移动或删除这些文件会影响驱动。普通程序无需加载编译器库。
 
+## compiler.dispatch
+
+[独立示例](../../examples/compiler/receivers.e)用整数标识接收者和实现。先以 `registerReceiver` 注册父类型和本地方法，再用 `resolveMethod` 沿父链选择最近的实现。声明顺序不限，0 表示无父类型或未找到实现。调用方负责校验继承关系、方法签名和接收者可见性。
+
+自举后端通过同一接口构造目标表。调用方加载运行时标签后，`emitDispatch` 为已验证的闭合集合生成 LLVM 分支与直接调用，未识别的标签进入 trap。
+
 ## compiler.loader
 
 [加载器](loader.e)从入口目录向上查找最近的 `.elite-root`。没有标记时使用入口包的父目录。每个包只收录直接子目录项中的普通 `.e` 文件，按名称排序并跳过符号链接。导入目录内的 `.sdf3` 文件也使用同一枚举和分块读取接口。
 
-导入名按点分隔，每一段都必须是 ASCII 标识符。搜索顺序为导入者所在目录、入口包父目录、项目根目录，最后在有标记的项目中尝试 `library`。标准库名称和显式 `library.*` 路径跳过最后一步。每个目录内优先选择 `.e` 文件，然后是包目录、`.elp` 归档。规范路径越界会立即报错。磁盘上没有匹配时，宿主检查内嵌标准库。
+导入名按点分隔，每一段都必须是 ASCII 标识符。搜索顺序为导入者所在目录、入口包父目录、项目根目录，最后在有标记的项目中尝试 `library`。标准库名称和显式 `library.*` 路径跳过最后一步。每个目录内优先选择 `.e` 文件，然后是包目录、`.elp` 归档。只有直接包含 `.e` 文件的目录才算包；仅含子目录的命名空间会继续向后查找。因此仓库根下的 `compiler/ir` 不会挡住 `import compiler.ir`。规范路径越界会立即报错。磁盘上没有匹配时，宿主检查内嵌标准库。
 
 [依赖状态表](project.e)在一次同步编译中有效。首次进入模块时标记为访问中，再次进入会报告循环。成功完成后，其余导入者复用该模块。语法分析、作用域内导入的发现、ELP 解码和模板实例化仍在宿主中执行。
+
+## compiler.flow
+
+`import compiler.flow;` 提供控制流图、反向边、去重工作队列和前向状态传播。参见[分支汇合与自环](../../examples/compiler/flow/main.e)。运行 `elite --run examples/compiler/flow/main.e` 应返回 42。自举驱动目前可检查该示例，运行示例仍需 Stage 0 的容器代码生成支持。
+
+用 `makeEdges()` 建图，每个程序点追加一个 `makePoints()`，从 0 编号。用 `addEdge` 连接有效的点。调用 `propagate(graph, entry, budget, visit, merge)` 前由调用方初始化入口状态。
+
+- `visit(point)` 计算出边共用的状态。返回 false 会中止分析。
+- `merge(from, to, first)` 更新目标的入口状态。首次到达时保存新状态并自动调度，以后只有返回 true 才重新调度目标。
+- 成功收敛时返回 true。入口或边越界、超出访问预算、调用方中止都会返回 false。调用方负责诊断，不能将未收敛的结果当成检查通过。
+
+[所有权分析](../../compiler/translater/ownership/Check.e)使用同一套接口。活跃性计算沿反向边调度，资源状态沿正向边传播，具体的转移与合并由规则包提供。
+
+## compiler.propagation
+
+[独立的传播内核](propagation.e)只依赖定长工作空间和回调。`propagatePoints` 先接收点数、入口和访问预算，再接收后继数量、后继查询、访问与合并函数。图结构由调用方保存。`compiler.flow` 的 `propagate` 使用同一内核，提供基于向量的图适配。
+
+运行 `elite-bootstrap --run examples/compiler/propagation/main.e` 可验证分支汇合、自环收敛和预算耗尽。Stage 0 与自举驱动都应返回 42。
