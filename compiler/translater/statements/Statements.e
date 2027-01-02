@@ -369,7 +369,13 @@ import std.strings;
         return true;
     }
     if (kind == "MatchStmt") { return checkMatch(s, id); }
-    if (kind == "IfStmt") { return branch(s, id); }
+    if (kind == "IfStmt") {
+        let control = s.analysis.meta.ir.control;
+        control.push(id);
+        let stops = branch(s, id);
+        control.removeAt(control.size() - 1);
+        return stops;
+    }
     if (kind == "WhileStmt" || kind == "ForStmt" || kind == "DoWhileStmt" || kind == "DoUntilStmt") {
         let base = s.locals.size();
         let post = kind == "DoWhileStmt" || kind == "DoUntilStmt";
@@ -378,7 +384,10 @@ import std.strings;
         if (!post) { condition(s, test); }
         let paths = loopPaths(true);
         let body = nested(s, s.assigned.clone(), s.inference, paths);
+        let control = s.analysis.meta.ir.control;
+        control.push(id);
         let stops = statement(body, childOf(t, id, "body"), s.locals.size());
+        control.removeAt(control.size() - 1);
         if (!stops) { paths.repeats.push(body.assigned.clone()); }
         mergePaths(body.assigned, paths.repeats);
         if (kind == "ForStmt") { inferExpr(body, childOf(t, id, "step")); }
@@ -505,6 +514,10 @@ import std.strings;
 func checkFunction(a: Analysis, fn: Int, visible: Assigned, inference: Bool, actual: TypeArgs) -> Void {
     let t = a.tree;
     let params = parameters(t, fn);
+    if (hasModifier(t, fn, "runtime") && hasModifier(t, fn, "comptime")) {
+        report(a, fn, "Conflicting stages @runtime and @comptime");
+        return;
+    }
     if (dependentPrefix(a, fn, params) > 0) { return; }
     // Reflected predicates are validated at the constraint use site.
     if (hasModifier(t, fn, "comptime") && params.size() > 0 &&

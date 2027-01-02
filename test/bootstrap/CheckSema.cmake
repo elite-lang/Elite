@@ -201,3 +201,24 @@ endif()
 file(READ "${root}/examples/basics/slices.e" sample)
 compare("${sample}" ok)
 run_goldens(sema)
+compare("func main()->Int{let a=irNewFunction(Int);let b=irNewFunction(Int);let x=a.parameter(Int);b.ret(x);return 0;}"
+    "binding outside its scope" "expression from this FunctionBuilder")
+compare("func main()->Int{let a=irNewFunction(Int);a.branch(a.constant(true));a.ret(a.constant(1));return 0;}"
+    "Unclosed FunctionBuilder region")
+compare("func main()->Int{let a=irNewFunction(Int);a.ret(a.constant(false));return 0;}"
+    "Return type mismatch" "IR return type mismatch")
+compare("func f(n:Int)->Int{return n;}func main()->Int{let b=irNewFunction(Int);b.ret(b.inline(f));return 0;}"
+    "Wrong argument count" "Wrong IR argument count")
+compare("func main()->Int{let b=irNewFunction(Int);let f=b.build();return 0;}"
+    "requires a return" "Incomplete FunctionBuilder")
+compare("func main()->Int{let b=irNewFunction(Int);b.ret(b.constant(1));let x=b.parameter(Int);return 0;}"
+    "already completed" "FunctionBuilder is closed")
+compare("func main()->Int{let b=irNewFunction(Int);b.end();return 0;}" "No open FunctionBuilder region")
+compare("func main()->Int{let b=irNewFunction(Int);b.ret();return 0;}"
+    "Wrong argument count" "IR return type mismatch")
+compare("func main()->Int{let b=irNewFunction(Void);b.ret(b.constant(1));return 0;}"
+    "Wrong argument count" "IR return type mismatch")
+compare("func main()->Int{return eval(inc(41));} func inc(n:Int)->Int{return n+1;}" ok)
+compare("func inc(n:Int)->Int{return n+1;} func main()->Int{return $(inc(41));}" ok)
+compare("@runtime func inc(n:Int)->Int{return n+1;} func main()->Int{return eval(inc(41));}" "Cannot execute @runtime")
+compare("@runtime @comptime func bad(n:Int)->Int{return n;}" "Conflicting stages")

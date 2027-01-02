@@ -124,6 +124,9 @@ private:
     void constraintPolicy();
     const IR::ValueExpr& genericCall(const IR::FunctionSymbol&, const std::vector<AST::Expr>&);
     const IR::LabelSymbol* loop;
+    // A field expansion has a distinct continue target per generated iteration.
+    const IR::LabelSymbol* fieldIteration = nullptr;
+    bool specializing = false;
     const IR::LabelSymbol* region = nullptr;
     IR::Cleanups registered;
     std::map<const IR::LocalSymbol*, const IR::CleanupStmt*> owners;
@@ -147,7 +150,7 @@ private:
     using SyntaxValue = CT::Syntax;
     SyntaxValue quote(AST::Syntax);
     SyntaxValue literal(AST::Expr);
-    SyntaxValue splice(AST::SpliceExpr);
+    std::optional<SyntaxValue> splice(AST::SpliceExpr, const IR::ValueExpr*&);
     std::optional<SyntaxValue> syntaxCall(AST::MacroCall);
     template<class F> decltype(auto) withInsertion(const SyntaxValue&, AST::Expr, F);
     const IR::ValueExpr& insert(const SyntaxValue&, AST::Expr);
@@ -183,6 +186,8 @@ private:
     Meta irProperty(CT::Node, const std::string&);
     Meta irMethod(CT::Node, const std::string&, AST::CallExpr);
     void chargeIR();
+    Meta buildOperation(CT::FunctionBuilder&, AST::CallExpr);
+    bool runtimeOnly(const IR::FunctionSymbol&) const;
     bool shadowsBuiltin(const std::string&) const;
     const Meta* constant(const std::string&) const;
     const IR::Type* namedType(const std::string&);
@@ -190,6 +195,7 @@ private:
     bool lambdaFrame = false;
     bool expressionFrame = false;
     const IR::ValueExpr& blockValue(AST::Expr, const IR::Type* expected, bool lambdaBody = false);
+    std::optional<bool> staticCondition(const IR::ValueExpr&);
     const IR::ValueExpr& conditional(AST::IfExpr, const IR::Type* expected);
     IR::Parameters captures;
     IR::Values snapshots;

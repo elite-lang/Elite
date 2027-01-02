@@ -91,6 +91,10 @@ ctest --test-dir build -R '^BootstrapRecordIR$' --output-on-failure
 
 [类型表](translater/typed/Types.e) 先为结构体分配编号，再解析字段，允许通过指针递归。[表达式构造器](translater/typed/Build.e) 为 `--typed-ir` 和 [SSA 生成](translater/Source.e) 构造相同的类型、存储位置和表达式。转换节点显式记录目标类型。短路分支和 `defer` 的操作数按控制流求值，复合赋值复用已计算的目标地址。闭包和间接调用可由 SSA 解释器执行，LLVM 后端暂不支持闭包。
 
+[构造器与反射](translater/typed/Builders.e)按已绑定的声明检查函数草稿。使用 `functionOf` 后，[构造阶段](translater/typed/Build.e)把生成定义加入同一个 TypedModule。用 `elite-bootstrap --typed-ir src/Parser/Elite.e examples/compiler/compose.e` 可查看 `inline` 和普通 `call`，用 `--ssa` 检查内联后的调用数量。[内联区域](ir/ssa/Scalar.e)隔离局部绑定和返回边。[作用域清理](translater/Source.e)按登记顺序统一记录延迟表达式和托管局部变量，在每条退出边逆序执行。
+
+自举端支持具体函数的直接调用和内联、标量常量替换、分支和循环构造。带捕获闭包的编译期物化、构造器数值转换和字段循环仍需迁移。显式求值复用现有常量检查，完整 IRFrame 解释器尚未接入。
+
 ## 构建与运行
 
 在仓库根目录按[构建说明](../README.zh-CN.md#启用-llvm-和-jit)配置启用 LLVM 23、`llc` 和测试的 Linux 原生构建。默认构建会生成 `build/bin/elite-bootstrap`。也可以只构建这个目标。

@@ -158,6 +158,7 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOp
         }
         let f = program.bodies.getOr(i, scalarFlow());
         let name = "lambda";
+        if (a.meta.ir.nodes.contains(id)) { name = "$generated"; }
         if (kindOf(a.tree, id) == "FunctionDecl") { name = declName(a.tree, id); }
         println("func @" + toString(sig.binding) + " " + name + " -> " + sig.result);
         for (let j = 0; j < f.code.size(); j++) {

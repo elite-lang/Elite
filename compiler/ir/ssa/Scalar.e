@@ -45,8 +45,8 @@ specialize Events = std.SharedVector(Event);
 
 struct Register { let symbol: Int; let value: Int; }
 specialize Registers = std.SharedVector(Register);
-struct State { let locals: Registers; let stack: FlowQueue; }
-@private func snapshot(s: State) -> State { return State(s.locals.clone(), s.stack.clone()); }
+struct State { let locals: Registers; let stack: FlowQueue; let returns: Edges; }
+@private func snapshot(s: State) -> State { return State(s.locals.clone(), s.stack.clone(), s.returns); }
 @private func lookup(s: State, symbol: Int) -> Int {
     for (let i = 0; i < s.locals.size(); i++) {
         if (s.locals.getOr(i, Register(-1, -1)).symbol == symbol) { return i; }
@@ -424,7 +424,7 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
     let block = entry;
     while (i < events.size()) {
         let e = events.getOr(i, missing());
-        if (e.op == "else" || e.op == "end" || e.op == "body" || e.op == "step" || e.op == "back") { break; }
+        if (e.op == "inlineEnd" || e.op == "else" || e.op == "end" || e.op == "body" || e.op == "step" || e.op == "back") { break; }
         if (e.op == "fallthrough") {
             if (block < 0) {
                 while (i < events.size() && events.getOr(i, missing()).op != "finish") { i++; }
@@ -450,6 +450,37 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
             if (merged.next < 0) { return failure(); }
             block = merged.block;
             i = merged.next;
+            continue;
+        }
+        if (e.op == "inlineBegin") {
+            // Pop exactly the evaluated arguments. No caller locals, labels
+            // or pending values are visible in the copied body.
+            let inner = State(makeRegisters(), makeFlowQueue(), makeEdges());
+            let first = s.stack.size() - e.arg;
+            if (first < 0 || e.arg < 0) { return failure(); }
+            for (let j = first; j < s.stack.size(); j++) { inner.stack.push(s.stack.getOr(j, -1)); }
+            while (s.stack.size() > first) { popValue(s); }
+            let done = region(f, events, i + 1, block, inner, depth + 1, targets(-1));
+            if (done.block != -1 || done.next < 0 || events.getOr(done.next, missing()).op != "inlineEnd") { return failure(); }
+            let width = events.getOr(done.next, missing()).arg;
+            let result = State(makeRegisters(), makeFlowQueue(), makeEdges());
+            for (let j = 0; j < width; j++) { result.locals.push(Register(j, -1)); }
+            block = joinEdges(f, inner.returns, result, e.at);
+            if (block < 0) { return failure(); }
+            for (let j = 0; j < width; j++) {
+                let item = result.locals.getOr(j, Register(-1, -1));
+                if (item.value < 0 || !s.stack.push(item.value)) { return failure(); }
+            }
+            i = done.next + 1;
+            continue;
+        }
+        if (e.op == "inlineReturn") {
+            if (s.stack.size() != e.arg) { return failure(); }
+            let values = makeRegisters();
+            for (let j = 0; j < e.arg; j++) { values.push(Register(j, s.stack.getOr(j, -1))); }
+            if (!s.returns.push(Incoming(block, values))) { return failure(); }
+            block = -1;
+            i++;
             continue;
         }
         if (e.op == "arity") {
@@ -515,7 +546,7 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
 }
 
 @private func lowerBody(events: Events, f: ScalarFlow, signatures: Signatures, literalCount: Int = 0, linked: Bool = false) -> FlowCheck {
-    let state = State(makeRegisters(), makeFlowQueue());
+    let state = State(makeRegisters(), makeFlowQueue(), makeEdges());
     let exit = region(f, events, 1, newBlock(f), state, 0, targets(-1));
     if (exit.next != events.size()) {
         return FlowCheck(false, exit.block, -1, "invalid scalar control flow", 0);

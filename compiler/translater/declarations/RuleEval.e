@@ -256,6 +256,9 @@ func dependentPrefix(a: Analysis, fn: Int, params: Symbols) -> Int {
             selected = fn;
         }
     }
+    if (selected != 0 && hasModifier(t, selected, "runtime")) {
+        return invalid(f, id, "Cannot execute @runtime function at compile time: " + name);
+    }
     if (f.site != 0 && selected != 0 && childOf(t, selected, "body") == 0 && (name == "semanticInt" || name == "semanticText" || name == "semanticBuild")) {
         let x = expression(f, astGet(t, id, "arguments", 0).child);
         let y = expression(f, astGet(t, id, "arguments", 1).child);
@@ -1301,6 +1304,8 @@ func foldBody(s: Scope, body: Int) -> Void {
 
 @private func foldBodyAt(s: Scope, id: Int) -> Bool {
     let a = s.analysis;
+    // Reflected properties were resolved against the bound definition.
+    if (a.meta.ir.values.contains(id)) { return true; }
     let t = a.tree;
     let kind = kindOf(t, id);
     let ty = a.types.getOr(id, "");

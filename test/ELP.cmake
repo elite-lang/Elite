@@ -1373,6 +1373,32 @@ elite(1 --check client/fold_limit.e)
 if(NOT log MATCHES "step limit exceeded|IR inspection limit exceeded|Compile-time evaluation limit")
     message(FATAL_ERROR "Expected a bounded IR evaluation: ${log}")
 endif()
+foreach(example materialize fields multiply compose build_loop make_sum staged_control reuse staged_record staged_array dynamic_index staged_closure inline_return builder_void inline_cleanup)
+    configure_file("${root}/examples/compiler/${example}.e" "${work}/client/${example}.e" COPYONLY)
+    elite(0 --emit-ir client/${example}.e)
+    if(jit)
+        elite(42 --run client/${example}.e)
+    endif()
+endforeach()
+function(reject_builder body reason)
+    file(WRITE "${work}/client/invalid_builder.e" "func main() -> Int { ${body} return 0; }")
+    elite(1 --check client/invalid_builder.e)
+    if(NOT log MATCHES "${reason}")
+        message(FATAL_ERROR "Unexpected builder diagnostic: ${log}")
+    endif()
+endfunction()
+reject_builder("let a=irNewFunction(Int); let b=irNewFunction(Int); let x=a.parameter(Int); b.ret(x);" "binding outside its scope")
+reject_builder("let a=irNewFunction(Int); a.ret(a.constant(true));" "Return type mismatch")
+reject_builder("let a=irNewFunction(Int); let x=a.build();" "requires a return")
+reject_builder("let a=irNewFunction(Int); a.ret(a.constant(1)); let x=a.parameter(Int);" "already completed")
+reject_builder("let a=irNewFunction(Int); a.end();" "No open FunctionBuilder region")
+file(WRITE "${work}/producer/staged.e" "@runtime func inc(x: Int) -> Int { return x + 1; }")
+elite(0 --lib producer/staged.e -o staged.elp)
+file(WRITE "${work}/client/stage.e" "import staged; func main() -> Int { return eval(inc(41)); }")
+elite(1 --check client/stage.e)
+if(NOT log MATCHES "Cannot execute @runtime")
+    message(FATAL_ERROR "Lost runtime stage across package boundary: ${log}")
+endif()
 configure_file("${root}/examples/compiler/typed.e" "${work}/client/typed_ir.e" COPYONLY)
 elite(0 --emit-ir client/typed_ir.e)
 if(log MATCHES "IRFunctionInfo|IRCallInfo|::@replaceIR#")
@@ -1383,6 +1409,16 @@ func increment(n: Int) -> Int { return n + 1; }
 func compute() -> Int { return increment(40); }
 ]=])
 elite(0 --lib producer/typedOps.e -o typedOps.elp)
+file(WRITE "${work}/client/copy_import.e" [=[import typedOps;
+func main() -> Int {
+    let copy = functionOf(irOf(typedOps.compute));
+    return copy() + 1;
+}
+]=])
+elite(0 --emit-ir client/copy_import.e)
+if(jit)
+    elite(42 --run client/copy_import.e)
+endif()
 file(WRITE "${work}/client/fold_import.e" [=[import compiler.ir;
 import typedOps;
 func invoke() -> Int { return typedOps.increment(typedOps.compute()); }

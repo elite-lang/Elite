@@ -234,7 +234,7 @@ let value = P.create();
 | `Metadata` | 上述对象的可保留描述 | 描述可被裁剪，访问仍受权限约束 |
 | `Package` | 可供查询、链接或执行的软件交付单元 | 各种用途需要的内容可以不同 |
 
-[compiler.model](../library/compiler/README.md) 已用 Elite 结构体描述引用代码和已知类型。函数声明保留参数及返回类型的语法，记录字段保留可用于类型查询的身份。两类描述按需读取，修改描述值不会修改原程序。语法和 IR 的模式目录也可直接查询：种类按登记顺序枚举，字段给出名称、类别和基数。Stage 0 与自举编译器使用同一套目录查询名；自举侧从生成的语法表和 IR 字段表回答。`irOf` 以及 IR 节点上的字段查询仍由 Stage 0 提供。[compiler.ir](../library/compiler/ir.e) 已可读取具体函数的类型和直接调用的符号身份，支持构造常量和验证表达式替换后的函数副本。控制流图、SSA 和将副本写回编译流程仍待设计。公开导入保持 `compiler.model` 与 `compiler.ir`；只含子目录的 `compiler/ir` 命名空间不参与包匹配。
+[compiler.model](../library/compiler/README.md) 已用 Elite 结构体描述引用代码和已知类型。函数声明保留参数及返回类型的语法，记录字段保留可用于类型查询的身份。两类描述按需读取，修改描述值不会修改原程序。语法和 IR 的模式目录也可直接查询：种类按登记顺序枚举，字段给出名称、类别和基数。Stage 0 与自举编译器使用同一套目录查询名；自举侧从生成的语法表和 IR 字段表回答。`irOf` 以及 IR 节点上的字段查询仍由 Stage 0 提供。[compiler.ir](../library/compiler/ir.e) 已可读取具体函数的类型和直接调用的符号身份，支持构造常量和验证表达式替换后的函数副本。主编译器用 `functionOf` 将副本注册为新的可调用定义。控制流图和 SSA 保留在后续降低阶段。
 
 候选编译接口如下。每个可能失败的步骤还返回诊断，示意中略去。
 
@@ -251,6 +251,8 @@ run(Package, Entry, Arguments, Host)   → Value
 编译和链接的输出可以再次成为输入。程序可以调用这些接口生成新包，也可以只链接解析器或类型查询服务。命令行、编辑器、构建系统和语言前端共用接口。驱动程序负责选择工具链，编译库不隐式接管整个进程。
 
 ### 2.2　阶段与平台
+
+执行阶段由使用点决定，函数上的 `@comptime`、`@runtime` 限制实际执行阶段。自举编译器已能将[嵌套结构体](../examples/compiler/staged_record.e)和[定长数组](../examples/compiler/dynamic_index.e)传给运行时。主编译器支持[闭包工厂](../examples/compiler/staged_closure.e)和[字段筛选](../examples/compiler/staged_control.e)。详见[阶段规则](design/stages.md)与[函数物化](design/code-generation.md#typed-functions)。
 
 [讨论 03 · 语言如何描述编译时和运行时](design/stages.md)从同一函数的不同调用出发，讨论阶段要求如何表达与推断。[03.2 的指针表示例](design/stages.md#stage-target)将立即求值、构造目标代码和查询平台布局分开。宿主执行的生成器可以同时计算宿主与目标的布局，目标设备访问则保留到生成的程序中。
 
@@ -1056,6 +1058,8 @@ syntax function_decl {
 
 **当前实现**　终端诊断可显示报错单元、行列和源码范围，并为重复形参及借用冲突标出关联位置。用户宏、语法生成函数与声明展开可显示最多五步[来源记录](design/code-generation.md#生成诊断的空间开销)。详见[源码诊断](compiler-guide.md#source-diagnostics)。
 
+[重复物化](../examples/compiler/reuse.e)同一份定义时，主编译器在一次翻译内复用验证通过的函数。[函数内联](design/code-generation.md#typed-functions)为每次调用分配独立的局部变量和退出目标。按值捕获的闭包可以在构造函数时内联，实参只求值一次。自举 SSA 为每个内联点建立独立的局部变量表，并在[循环提前返回](../examples/compiler/inline_return.e)时合并返回值。[Void 函数](../examples/compiler/builder_void.e)在内联出口只合并控制流，提前返回后继续执行调用者的下一条语句。[托管实参和局部对象](../examples/compiler/inline_cleanup.e)在离开内联作用域前逆序清理，直接返回的局部对象由调用者接管。[模板与 TypedIR 的集成建议](design/code-generation.md#typed-integration)讨论了省略编译期参数后如何保留实例身份。
+
 [讨论 04 · 语法的衔接与编译时代码生成](design/code-generation.md)从平方宏的调用位置出发，研究何时把实参作为代码交给生成函数，以及如何把结果放回原表达式。
 
 [04.2 的 Rust 宏实验](design/code-generation.md#rust-splicing)区分片段分组、绑定卫生、求值次数与展开后检查。语法片段保留分组，重复插入仍可能重复执行。
@@ -1069,6 +1073,8 @@ syntax function_decl {
 当前实现按插入片段记录本次编译分配的 IR 节点编号区间。变量初始化与返回路径检查失败时，用节点编号找回[生成来源](design/code-generation.md#生成诊断的空间开销)，按实际出错的模块读取源码。
 
 ### 8.3　语法即库的具体形态
+
+语法扩展可调用普通生成函数。程序行为以保留绑定的函数为组合单位，库也可以使用 [TypedIR 构造接口](../library/compiler/README.md)直接生成函数。参见[由字段描述生成求和函数](../examples/compiler/make_sum.e)。
 
 **编译期声明查询**　传入的语法片段限定查询范围。`symbolCount` 统计直接成员，`symbol` 按节点种类与名字查找声明，重载可按序号逐个检查。Variant 用它查询分支，OO 用它沿继承链查找方法定义。接口与例子见[专题 04](design/code-generation.md#与可扩展语法的衔接)。
 
@@ -1702,7 +1708,7 @@ entry func main() { print("math") }
 | 编号 | 要作出的选择 | 取舍与判据 |
 |---|---|---|
 | D01 | 首次引导与常规编译各需固定哪些语义，库能否替换验证规则，如何升级引导种子并界定宿主依赖 | 用库定义循环后，退出清理和资源检查由谁保证 |
-| D02 | 显式求值已采用 `eval(expr)`，其余位置如何推断阶段，代码修改何时生效，布局查询默认面向谁 | T1 的宿主与目标差异能否从调用处判断 |
+| D02 | 已区分 `eval(expr)` 与 `$(expr)`，待验证跨目标布局和生成缓存 | T1 的宿主与目标差异能否从调用处判断 |
 | D03 | 对象指针默认指向 entry 或显式投影，字段默认内联或自动选择 | T2 中指针逃逸、ABI 稳定性及隐藏分配 |
 | D04 | 默认约束称为纯还是自身可写，const 是否限制全部外部写入 | 用只读对象向日志写入的例子确定术语与权限 |
 | D05 | 普通赋值是否允许隐式复制昂贵资源，标量转移如何诊断 | 能否从调用处判断分配、移动和析构 |
@@ -1904,6 +1910,8 @@ entry func main() { print("math") }
 **讨论 09.2（D02、D12）**　确认 ELP 不把代码分成运行时链接和编译时调用两类，阶段由调用方决定。第 11.7 节和[讨论 09](design/artifacts.md)据此改写链接根与裁剪规则。当前 `@comptime` 和“只供宿主求值”的实现限制单独记录，不作为包格式的分类。
 
 **讨论 09.1（D12、D14）**　新增[模板库的交付与链接产物](design/artifacts.md)。把 ELP、目标文件和可执行文件分成交付、缓存和最终程序三种职责，建议由链接会话拥有跨库实例。所有权、缓存格式和命令仍待验证。第 11 章增补 11.7。
+
+**D02、D10　函数生成与内联**　自举端在统一 TypedModule 中物化构造器和反射副本，内联与普通调用共享参数求值和清理规则。编译期求值暂时沿用主线入口，完整的 IRFrame 迁移仍待实现。
 
 **讨论 03.1（D02）**　确认采用 `eval(expr)` 替代候选前缀 `comptime`。括号明确求值范围，无须新增关键字。内建形式须在实参执行前指定阶段。第 2、6 节及[阶段专题](design/stages.md)同步更新。默认环境和布局查询仍待讨论。
 

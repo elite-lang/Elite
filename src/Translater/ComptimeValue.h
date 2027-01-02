@@ -33,6 +33,22 @@ struct IRFrame {
     std::map<const IR::VariableSymbol*, std::map<Path, Parts>> partial;
     IR::Values elements; // Temporary frame for left-to-right aggregate construction.
 };
+struct FunctionBuilder {
+    const IR::LambdaScope* scope;
+    const IR::Type* result;
+    IR::Parameters parameters;
+    struct Region {
+        const IR::ValueExpr* condition;
+        const IR::LabelSymbol* loop;
+        IR::Statements outer;
+    };
+    std::vector<Region> regions;
+    IR::Statements statements;
+    bool runtimeOnly = false;
+    const IR::FunctionDecl* completed = nullptr;
+};
+using BuilderRef = std::shared_ptr<FunctionBuilder>;
+
 using FrameRef = std::shared_ptr<IRFrame>;
 
 struct Syntax {
@@ -80,7 +96,7 @@ using Storage = std::shared_ptr<Aggregate>;
 // The interpreter uses native scalars while evaluating arithmetic.
 using Value = std::variant<std::monostate, int64_t, double, bool, std::string,
                            const IR::Type*, Syntax, const IR::FunctionSymbol*,
-                           Fields, Field, Node, FrameRef, Storage, const IR::ValueExpr*, ConstraintValue, ConstraintList, Domain>;
+                           Fields, Field, Node, FrameRef, BuilderRef, Storage, const IR::ValueExpr*, ConstraintValue, ConstraintList, Domain>;
 
 // A binding owns a value, including the permission to rebind it. Copies
 // made by quote retain the old value even after the original is assigned.
@@ -96,6 +112,8 @@ struct Aggregate {
     AST::NodeRef record;
     std::map<std::string, size_t> fields;
     const IR::Type* runtimeType = nullptr;
+    // A closure snapshot owns evaluated captures, never evaluator frame addresses.
+    const IR::ClosureExpr* closure = nullptr;
 };
 
 Value& writableElement(Storage&, size_t index, unsigned& budget);

@@ -1,3 +1,4 @@
+import compiler.translater.typed.Builders;
 import compiler.translater.declarations.Layout;
 import compiler.translater.declarations.RuleEval;
 import compiler.translater.declarations.Reflection;
@@ -2228,7 +2229,21 @@ func inferExpr(s: Scope, id: Int) -> String {
 }
 
 func inferExpected(s: Scope, id: Int, expected: String, initializerOwner: Int = 0) -> String {
-    let result = expressionType(s, id, expected, initializerOwner);
+    let result = "";
+    let nodeKind = kindOf(s.analysis.tree, id);
+    if (nodeKind == "SpliceExpr") {
+        let arg = childOf(s.analysis.tree, id, "expression");
+        result = inferExpr(s, arg);
+        if (s.checking && result != "") {
+            checkConstant(s, arg);
+            let folded = s.analysis.meta.folded.getOr(arg, RuleValue("", "", 0));
+            s.analysis.meta.folded.put(id, folded);
+        }
+    }
+    if (nodeKind == "CallExpr" || ((nodeKind == "MemberExpr" || nodeKind == "IndexExpr") && s.analysis.meta.ir.nodes.size() > 0)) {
+        result = builderType(s, id);
+    }
+    if (result == "") { result = expressionType(s, id, expected, initializerOwner); }
     if (sliceElement(result) != "") {
         let kind = kindOf(s.analysis.tree, id);
         if (kind == "IfExpr" || kind == "MatchExpr" || kind == "BlockExpr") {

@@ -26,6 +26,7 @@ struct Payloads { let views: PayloadViews; let layouts: PayloadLayouts; let offs
 
 // Source bindings and overload targets use B6 declaration IDs. Field slots are local to one function.
 struct Projection {
+    let inlineWidth: Int;
     let model: Analysis;
     let module: TypedModule;
     let file: SourceFile;
@@ -37,7 +38,6 @@ struct Projection {
     let literals: SlotTypes;
     let ids: FieldSlots;
     let payloads: Payloads;
-    let owners: Symbols;
     let moved: Assigned;
 }
 
@@ -1346,6 +1346,7 @@ struct ArrayPlace {
         emit(p, id, "end");
         return;
     }
+    if (op == "inline") { op = "call"; }
     if (op == "array" || op == "Slice" || op == "construct" || op == "call" || op == "indirect" || op == "closure") {
         let arity = 0;
         let start = 0;
@@ -1406,6 +1407,11 @@ struct ArrayPlace {
             if (stringCount(ty) == 0) { return; }
             if (stringCount(ty) != args.size()) { report(a, id, "Unsupported scalar array"); return; }
             emit(p, id, "Strings", args.size());
+            return;
+        }
+        if (v.op == "inline") {
+            inlineBody(p, v, arity);
+            for (let i = args.size(); i > 0; i--) { dropArgument(p, id, i - 1, valueAt(p.module, args.getOr(i - 1, 0))); }
             return;
         }
         emit(p, id, "arity", arity);
@@ -1702,20 +1708,19 @@ struct ArrayPlace {
     }
 }
 
-@private func dropOwners(p: Projection, id: Int, base: Int) -> Void {
-    for (let i = p.owners.size(); i > base; i--) {
-        let slot = p.owners.getOr(i - 1, 0);
+// A single registration order is essential when defer and managed bindings
+// interleave. Positive IDs denote deferred values, negative IDs owned slots.
+// Emitting an exit edge must not consume another branch's registrations.
+@private func cleanups(p: Projection, base: Int) -> Void {
+    for (let i = p.actions.size(); i > base; i--) {
+        let action = p.actions.getOr(i - 1, 0);
+        if (action > 0) { discard(p, action); continue; }
+        let slot = -action;
         if (p.moved.contains(slot)) { continue; }
         let ty = p.model.types.getOr(slot, "");
-        if (!managedDeep(p, fileOf(p.model.tree, id), ty)) { continue; }
-        transfer(p, id, slot, ty, "read");
-        dropValue(p, id, ty);
+        transfer(p, slot, slot, ty, "read");
+        dropValue(p, slot, ty);
     }
-    while (p.owners.size() > base) { p.owners.removeAt(p.owners.size() - 1); }
-}
-
-@private func cleanups(p: Projection, base: Int) -> Void {
-    for (let i = p.actions.size(); i > base; i--) { discard(p, p.actions.getOr(i - 1, 0)); }
 }
 
 @private func statement(p: Projection, key: Int, loop: Int, loopBase: Int) -> Void {
@@ -1730,12 +1735,10 @@ struct ArrayPlace {
     if (kind == "match") { lowerMatch(p, v, true, loop, loopBase); return; }
     if (kind == "block") {
         let base = p.actions.size();
-        let owned = p.owners.size();
         for (let i = 0; i < args.size(); i++) { statement(p, args.getOr(i, 0), loop, loopBase); }
-        if (p.actions.size() > base || p.owners.size() > owned) {
+        if (p.actions.size() > base) {
             emit(p, id, "fallthrough");
             cleanups(p, base);
-            dropOwners(p, id, owned);
             emit(p, id, "finish");
             while (p.actions.size() > base) { p.actions.removeAt(p.actions.size() - 1); }
         }
@@ -1755,11 +1758,6 @@ struct ArrayPlace {
             }
         }
         cleanups(p, 0);
-        let saved = makeSymbols();
-        for (let i = 0; i < p.owners.size(); i++) { saved.push(p.owners.getOr(i, 0)); }
-        dropOwners(p, id, 0);
-        while (p.owners.size() > 0) { p.owners.removeAt(p.owners.size() - 1); }
-        for (let i = 0; i < saved.size(); i++) { p.owners.push(saved.getOr(i, 0)); }
         if (first != 0) {
             let value = valueAt(p.module, first);
             if (value.op == "load") {
@@ -1767,7 +1765,8 @@ struct ArrayPlace {
                 if (loc.kind == "local") { p.moved.erase(loc.decl); }
             }
         }
-        emit(p, id, "return");
+        if (p.inlineWidth >= 0) { emit(p, id, "inlineReturn", p.inlineWidth); }
+        else { emit(p, id, "return"); }
     } else if (kind == "init") {
         let ty = typeAt(p.module, v.ty);
         // Expanded lambdas can capture records. Snapshot each capture at the
@@ -1805,7 +1804,7 @@ struct ArrayPlace {
             transfer(p, id, id, fieldInfo.name, "write", 0, ty.element);
         } else { transfer(p, id, id, ty.name, "write", 0, v.ty); }
         if (managedDeep(p, fileOf(a.tree, id), ty.name)) {
-            if (!p.owners.push(id)) { report(a, id, "Cannot register managed local"); return; }
+            if (!p.actions.push(-id)) { report(a, id, "Cannot register managed local"); return; }
             if (first != 0) {
                 let initializer = valueAt(p.module, first);
                 if (initializer.op == "load") { retainLocal(p, id, id, ty.name); }
@@ -1847,13 +1846,41 @@ struct ArrayPlace {
         emit(p, id, "back", id);
     } else if (kind == "BreakStmt" || kind == "ContinueStmt") {
         cleanups(p, loopBase);
-        let saved = makeSymbols();
-        for (let i = 0; i < p.owners.size(); i++) { saved.push(p.owners.getOr(i, 0)); }
-        dropOwners(p, id, loopBase);
-        while (p.owners.size() > 0) { p.owners.removeAt(p.owners.size() - 1); }
-        for (let i = 0; i < saved.size(); i++) { p.owners.push(saved.getOr(i, 0)); }
         emit(p, id, kind, loop);
     } else { report(a, id, "Unsupported scalar statement " + kind); }
+}
+
+// Actuals are already evaluated in the caller. The copied body shares the
+// module and literal pool, but never the caller's locals, cleanup or loop state.
+@private func inlineBody(p: Projection, v: Value, arity: Int) -> Void {
+    let m = p.module;
+    let id = v.source;
+    if (p.inlineWidth >= 0) { report(p.model, id, "Recursive inline expansion"); return; }
+    for (let i = 0; i < m.functions.size(); i++) {
+        let fn = m.functions.getOr(i, Function(0, "", 0, makeIRFields(), makeIRIds()));
+        if (fn.decl != v.decl) { continue; }
+        let result = typeAt(m, fn.result);
+        let width = 0;
+        if (result.name != "Void") { width = transfer(p, id, 0, result.name, "width", 0, fn.result); }
+        let inner = Projection(width, p.model, m, p.file, p.events, makeSymbols(), makeFieldSlots(), p.memory,
+            std.Vector(UInt8)(), p.literals, p.ids, Payloads(makePayloadViews(), makePayloadLayouts(), makeTypeIndex()), makeAssigned());
+        emit(p, id, "inlineBegin", arity);
+        for (let j = fn.params.size() - 1; j >= 0; j--) {
+            let param = fn.params.getOr(j, IRField(0, "", 0));
+            let ty = typeAt(m, param.ty);
+            transfer(inner, param.decl, param.decl, ty.name, "write", 0, param.ty);
+        }
+        for (let j = 0; j < fn.body.size(); j++) { statement(inner, fn.body.getOr(j, 0), 0, 0); }
+        if (result.name == "Void") {
+            emit(inner, id, "fallthrough");
+            cleanups(inner, 0);
+            emit(inner, id, "inlineReturn");
+            emit(inner, id, "finish");
+        }
+        emit(p, id, "inlineEnd", width);
+        return;
+    }
+    report(p.model, id, "Missing inline definition");
 }
 
 func sourceFunction(a: Analysis, index: Int) -> Int {
@@ -1864,6 +1891,7 @@ func sourceFunction(a: Analysis, index: Int) -> Int {
         if (slot == 0) { return fn; }
         slot--;
     }
+    if (slot >= a.captures.size()) { return a.meta.ir.functions.getOr(slot - a.captures.size(), 0); }
     return a.captures.keyOr(slot, 0);
 }
 
@@ -1894,8 +1922,8 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
         let file = files.getOr(fileOf(a.tree, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
         let ret = typeAt(module, item.result);
         let result = ret.name;
-        let p = Projection(a, module, file, makeEvents(), makeSymbols(), makeFieldSlots(), memory, std.Vector(UInt8)(), program.literals, ids,
-                           Payloads(makePayloadViews(), makePayloadLayouts(), makeTypeIndex()), makeSymbols(), makeAssigned());
+        let p = Projection(-1, a, module, file, makeEvents(), makeSymbols(), makeFieldSlots(), memory, std.Vector(UInt8)(), program.literals, ids,
+                           Payloads(makePayloadViews(), makePayloadLayouts(), makeTypeIndex()), makeAssigned());
         if (kindOf(a.tree, fn) == "LambdaExpr" && pointerBase(result) != "") {
             report(a, fn, "Pointer results may escape local storage");
             break;
@@ -1915,16 +1943,15 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
             // Parameters are borrowed. The caller keeps ownership until scope exit.
         }
         let external = "";
-        if (childOf(a.tree, fn, "body") == 0) {
+        if (childOf(a.tree, fn, "body") == 0 && !a.meta.ir.nodes.contains(fn)) {
             external = item.name;
             if (hasModifier(a.tree, fn, "$variadic")) { emit(p, fn, "param...", 0); }
         }
         program.externals.push(external);
         for (let j = 0; j < item.body.size(); j++) { statement(p, item.body.getOr(j, 0), 0, 0); }
-        if (p.actions.size() > 0 || p.owners.size() > 0) {
+        if (p.actions.size() > 0) {
             emit(p, fn, "fallthrough");
             cleanups(p, 0);
-            dropOwners(p, fn, 0);
             emit(p, fn, "finish");
         }
         if (!streams.push(p.events)) { report(a, fn, "Cannot allocate scalar function"); }
