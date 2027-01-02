@@ -15,6 +15,6 @@ inline const std::map<std::string, std::string> templateProviders{
     {"std.HashMap", "@std.hash"}, {"std.HashSet", "@std.hash"}, {"std.Arena", "@std.memory"}
 };
 inline const std::set<std::string_view> closedTemplates{
-    "std.Vector", "std.Deque", "std.Pair", "std.Option", "std.Result", "std.Map", "std.Set"
+    "std.Vector", "std.SharedVector", "std.Deque", "std.Pair", "std.Option", "std.Result", "std.Map", "std.Set"
 };
 }

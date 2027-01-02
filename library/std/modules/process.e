@@ -2,7 +2,7 @@ import std.bytes;
 
 @private func elite_arg_count() -> Int;
 @private func elite_arg(index: Int) -> String;
-@private func elite_get_env(name: String, found: *Int) -> String;
+@native @private func elite_get_env(name: String, found: *Int) -> String;
 @private func elite_command_create(program: String) -> *Void;
 @private func elite_command_arg(handle: *Void, arg: String) -> Int;
 @private func elite_command_cwd(handle: *Void, path: String) -> Int;

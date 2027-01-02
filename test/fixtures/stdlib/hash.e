@@ -9,6 +9,7 @@ specialize Groups = std.HashMap(String, Seen);
 func copySeen(s: Seen) -> Seen { return s.clone(); }
 func plusKey(n: Int) -> Int { return n + 1; }
 func main() -> Int {
+    if (hashKey("") != 0 || hashKey("猫") != 3982702) { return 30; }
     let m = makeIndex();
     if (m.reserve(-1) || !m.reserve(11)) { return 1; }
     for (let i = 0; i < 200; i++) {

@@ -29,7 +29,7 @@ func main() -> Int {
     }
     if (!isFile(input)) { eprintln("expected a regular LLVM IR file"); return 1; }
     let file = openRead(input);
-    let ir = stringBuilder();
+    let ir = std.Vector(UInt8)();
     let chunk = file.readChunk(65536);
     while (!chunk.eof) {
         if (!chunk.ok || !ir.append(chunk.text)) {

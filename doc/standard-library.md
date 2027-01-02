@@ -105,7 +105,7 @@ func main() -> Int {
 | std.strings | `toString` 用于 Int64、UInt64、Bool；`parseInt64`、`parseUInt64`、`parseHex`；`appendInt64` | 宽整数解析允许前导 `+`。`parseHex` 还接受可选 `0x`/`0X`。失败时 `.error` 为 1 空串、2 非法、3 溢出，`.position` 为字节位置 |
 | [std.utf8](../library/std/modules/utf8.e) | `validUtf8`、`utf8Count`、`decodeUtf8(text, offset)` | 偏移单位是字节。拒绝过长编码、代理项和超出 U+10FFFF 的序列。`utf8Count` 在非法输入时返回 -1。`decodeUtf8` 成功时 `.value` 为码点，`.next` 为下一字节偏移。不做 Unicode 规范化 |
 
-## StringView 和 StringBuilder
+## 不可变文本、切片与字节向量
 
 导入 `std.strings`。下面的程序从源文本借用数字片段，直接解析，再拼成诊断信息，输出 `line 42`。
 
@@ -115,29 +115,28 @@ import std.io;
 
 func main() -> Int {
     let text = view("line:42;");
-    let digits = text.subview(text.find(":") + 1, text.find(";"));
+    let digits = text[text.find(":") + 1:text.find(";")];
     let number = parseInt(digits);
     if (!number.ok) { return 1; }
-    let message = stringBuilder();
+    let message = std.Vector(UInt8)();
     if (!message.append("line ") || !message.appendInt(number.value)) { return 2; }
     if (!println(message.toString())) { return 3; }
     return 0;
 }
 ```
 
-**StringView**　`view(text)` 获取只读字节指针并计算一次长度。之后 `size()`、`byteAt(i)` 和 `subview(start, end)` 均为 O(1)。下标从零开始，区间左闭右开。空区间有效，越界或反向区间产生 `.ok == false` 的视图。越界读取返回 -1。偏移单位是字节，调用方负责 UTF-8 字符边界。
+**只读借用**　`view(text)` 取得只读的 `Slice(UInt8)`，长度直接从 String 读取。`len(v)`、`v.size()` 和 `v[i:j]` 均为 O(1)。子切片不复制字节，也不增减引用计数。直到最后一次使用切片及其子切片之前，不能移动或覆盖源字符串。临时结果可直接借用，例如 `parseInt(view(a + b))`。普通 `String` 的 `text[i:j]` 仍返回不可变字符串。
 
-- `find(text, start = 0)` 返回视图内的字节位置，找不到时返回 -1。空模式匹配合法的起始位置。`rfind(text)` 从右侧搜索整段，`rfind(text, start)` 要求匹配起点不超过 start。`contains(text)` 判断是否出现子串。
-- `startsWith(text)`、`endsWith(text)` 和 `trim()` 直接使用原始字节，trim 返回子视图。`parseInt(v)`、`parseInt64(v)`、`parseUInt64(v)` 和 `parseHex(v)` 无需先转成字符串。`compare` 可比较两个视图或字符串。
-- `toString()` 生成不可变字符串。无效视图和空视图都得到空串，须先检查 `.ok` 才能区分。普通字符串切片 `s[i:j]` 仍生成字符串。
-- 视图不延长外部存储的生命周期。Elite 字面量和驻留字符串有稳定存储，来自 C 的字符串必须在最后一次使用视图之前保持有效且不可变。请通过工厂创建视图，不要手动组合指针和长度。
+- `func count(v: Slice(UInt8)) -> Int` 可以接收视图。局部变量由初始化表达式推断类型。借用不能存入记录或作为拥有值返回。外部 C 字符串必须在最后一次读取前保持有效且不可变。
+- 区间左闭右开，允许空区间。旧的 `subview(i,j)` 和 `.ok` 已移除。先检查 `0 <= i`、`i <= j` 和 `j <= len(v)`，动态越界会触发运行时错误。`v.byteAt(i)` 越界返回 -1。偏移以字节计，调用者负责 UTF-8 边界。
+- `find(text, start = 0)` 返回字节位置，找不到时为 -1。`startsWith`、`endsWith` 和 `parseInt` 直接读取切片。`trim()` 与 `toString()` 返回不可变 String。
 
-**StringBuilder**　`stringBuilder()` 创建可增长字节缓冲区。赋值共享状态，`clone()` 复制当前内容并独立管理。最后一个持有者离开作用域时释放缓冲区。
+**构建文本**　使用 `std.Vector(UInt8)()` 代替原先的专用构建器和可写字符串。普通赋值复制字节，函数参数借用同一个向量，启用 ownership 后可用 `:=` 移动。
 
-- `append(text)`、`append(v)`、`appendByte(n)`、`appendInt(n)`、`appendInt64(n)` 成功返回 true。`appendByte` 接受 0 至 255。拒绝无效视图、长度溢出和范围外的字节。整数以十进制直接写入缓冲区。
-- 缓冲区含 NUL 时 `toString()` 返回空串。`builderText(b)` 在不含 NUL 时得到文本，含 NUL 时 `.ok` 为 false。二进制数据请使用 `Bytes`。
-- `size()` 返回已用字节数，`capacity()` 返回容量，`reserve(n)` 按需扩容，负数返回 false。`clear()` 保留容量。
-- `toString()` 得到不可变快照，后续修改不影响它。字符串仍会驻留到进程退出，建议在完成拼接时才取快照。要浏览快照可调用 `view(b.toString())`。
+- `append` 接受 String、只读字节切片或字节向量，支持自拼接。`appendByte(n)` 接受 1 至 255。`appendInt(n)` 直接追加十进制整数。这些操作返回 Bool，容量不足时按需增长。
+- `reserve(n)` 预留容量，`clear()` 清空并保留容量。普通向量的 `push` 和 `set` 可以写入任意字节。
+- `toString()` 复制当前内容生成不可变快照，后续修改向量不影响快照。String 使用以 NUL 结尾的 ABI，含 NUL 的向量转换时返回空串。二进制数据应保留在向量中。
+- 快照是独立的不可变字符串。最后一个引用释放后即可回收。逐字节用 `+` 追加仍需累计复制 O(n²) 个字节，建议在循环内复用向量，最后再转换。
 
 ## 字节缓冲区
 
@@ -160,7 +159,7 @@ func main() -> Int {
 ```
 
 - `bytes()` 创建空缓冲区。`bytes(n)` 创建 n 个零字节，n ≤ 0 时得到空缓冲区。
-- `size()`、`capacity()`、`reserve(n)`、`clear()` 与 StringBuilder 同类。`reserve` 拒绝负数。
+- `size()`、`capacity()`、`reserve(n)`、`clear()` 与字节向量同类。`reserve` 拒绝负数。
 - `get(i)` 返回 0 至 255，越界返回 -1。`set(i, byte)` 要求下标有效且字节在 0 至 255。
 - `append(byte)` 允许 0。`append(other)` 追加另一段字节。失败返回 false。
 - `copy()` 复制全部内容。`copy(start, end)` 与 `slice(start, end)` 复制左闭右开区间，非法区间得到空缓冲区。切片是独立副本，不借用可变存储。
@@ -195,7 +194,7 @@ func main() -> Int {
 
 [std.records](../library/std/modules/records.e) 提供 ValueResult(T) 和 ValuePair(A, B)。例如导入 `std.records` 后可以写 `let pair = ValuePair("name", 42);`，构造器从字段推导类型。直接构造的值使用泛型实例类型。需要区分用途时，使用具名特化并调用对应的构造器。
 
-ParsedInt、MapResult 和 VectorResult 共用 ValueResult(Int) 的字段定义，仍是三个不同的具名类型，可分别重载。已有的 `specialize X = std.Pair(A, B);` 仍通过 X 构造。Vector 与 Deque 复用内部的 ElementBox 和 ElementSlot，扩容时只移动槽位。启用 ownership 后，可用 `let dst := src;` 转移整个容器，普通赋值仍共享状态。
+ParsedInt、MapResult 和 VectorResult 共用 ValueResult(Int) 的字段定义，仍是三个不同的具名类型，可分别重载。已有的 `specialize X = std.Pair(A, B);` 仍通过 X 构造。Vector 直接连续存储元素，Deque 仍使用 ElementBox 和 ElementSlot。启用 ownership 后，可用 `let dst := src;` 转移整个容器，原变量在重新初始化前不可使用。
 
 ## 按类型特化的容器和结果
 
@@ -265,6 +264,7 @@ func main() -> Int {
 
 | 声明右侧 | 假设左侧名为 X，如何构造 | 操作 |
 |---|---|---|
+| `std.SharedVector(T)` | `makeX()` | 共享底层向量，适合需要共享修改的对象图 |
 | `std.Vector(T)` | `makeX()` | size、capacity、reserve、push、pop、insert、set、getOr、frontOr、backOr、removeAt、eraseIf、any、all、filter、clear、clone、cloneWith |
 | `std.HashMap(K, V)` | `makeX()` | size、capacity、reserve、put、getOr、keyOr、valueOr、contains、erase、clear、clone、cloneWith |
 | `std.HashSet(K)` | `makeX()` | size、capacity、reserve、add、getOr、contains、erase、unionWith、intersectWith、differenceWith、clear、clone、cloneWith |
@@ -277,7 +277,7 @@ func main() -> Int {
 
 - Option 和 Result 用标签加联合保存载荷。`none` 不要求 `T` 有默认值。`some(42)`、`ok(42)` 是内联值，复制它们不增加堆引用计数。载荷若本身是共享容器，复制 Option 或 Result 仍按该容器自己的共享语义处理。
 
-- 常规赋值共享容器。`clone()` 新建独立的容器，按元素自身的复制语义复制内容。记录内的共享对象仍然共享。Vector 和 Map 的 `cloneWith(fn)` 对元素或映射值应用复制函数，键仍按普通复制处理。函数签名分别为 `Fn(T, T)`、`Fn(V, V)`。原有的 IntVector 和 StringMap 也支持 `clone()`。
+- Vector 赋值复制连续存储，SharedVector 赋值共享存储。`clone()` 新建独立的容器，按元素自身的复制语义复制内容。记录内的共享对象仍然共享。Vector 和 Map 的 `cloneWith(fn)` 对元素或映射值应用复制函数，键仍按普通复制处理。函数签名分别为 `Fn(T, T)`、`Fn(V, V)`。原有的 IntVector 和 StringMap 也支持 `clone()`。
 - Vector 下标从 0 开始，`push(x)`、`insert(i,x)`、`set(i,x)`、`removeAt(i)`、`pop()`、`reserve(n)` 返回是否成功，越界不会修改内容。`frontOr` 与 `backOr` 在空向量时返回备用值。`eraseIf(predicate)` 删除匹配元素并返回删除个数，谓词不得修改正在遍历的向量。每个元素有一个独立分配的存储单元，扩容与移动只搬运指针，删除时触发元素的清理操作。代价是额外分配和间接访问。与手写连续数组的差距见[讨论 10](design/zero-cost.md)。
 - Map 和 Set 以严格弱序 `<` 进行二分查找。若两个键都不小于对方，则视为同一键。自定义键可定义 `operator <`，见[复合键和结果测试](../test/fixtures/stdlib/values.e)。键的排序依据在插入后必须保持稳定。查找为 O(log n)，插入和删除最坏 O(n)。Map 的 `put(key, value)` 新增和更新成功均返回 true；Set 的 `add(key)` 遇重复键返回 false。两者 `erase(key)` 返回是否删除成功。
 - Vector 和 Set 用 `getOr(index, fallback)` 按下标读取，Map 用 `getOr(key, fallback)` 查值、`keyOr(index, fallback)` 按升序读取键、`valueOr(index, fallback)` 按同一升序下标读取值。找不到时返回备用值。Option 的 `getOr(fallback)` 和 Result 的 `valueOr(fallback)`、`errorOr(fallback)` 只接收备用值。所有备用参数都会在调用前求值。
@@ -315,7 +315,7 @@ func main() -> Int {
 - `get(key)` 返回 `ok` 和 `value`，缺失键与值 0 可区分。`contains(key)` 判断键是否存在。
 - `erase(key)` 返回是否删除成功。`count()` 查询条目数，`clearMap()` 释放所有节点。
 
-容器和文件句柄的副本共享状态。修改任意副本会影响所有别名。最后一个持有者离开作用域时，生命周期钩子自动释放资源。请使用工厂函数创建对象，避免直接访问内部指针或修改引用计数。这些对象按单线程使用。
+旧版 IntVector、StringMap 和文件句柄的副本共享状态。修改任意副本会影响所有别名。最后一个持有者离开作用域时，生命周期钩子自动释放资源。请使用工厂函数创建对象，避免直接访问内部指针或修改引用计数。这些对象按单线程使用。
 
 ## 控制台与文件
 
@@ -339,7 +339,9 @@ func main() -> Int {
 | 逐行读到末尾且没有新数据 | false | true | 空串 |
 | 打开、读取失败或遇到 NUL | false | false | 空串 |
 
-`f.readChunk(limit)` 读取最多 limit 个字节，保留换行，可能在 UTF-8 字符内部切分。最后一块即使不足 limit 字节也返回成功，读不到更多内容才返回 eof。非正长度、文件关闭、只写文件、I/O 错误或块内含 NUL 均返回错误。出错时流可能已前进。二进制数据请用 `readByte`、`readBytes` 或 `Bytes`。各块字符串仍会驻留到进程退出。
+`f.readChunk(limit)` 读取最多 limit 个字节，保留换行，可能在 UTF-8 字符内部切分。最后一块即使不足 limit 字节也返回成功，读不到更多内容才返回 eof。非正长度、文件关闭、只写文件、I/O 错误或块内含 NUL 均返回错误。出错时流可能已前进。没有其他引用时，覆盖上一块就能释放它。
+
+大文件或二进制数据可用 `f.readInto(buffer)`。在循环外用 `let buffer = new UInt8[8192];` 分配一次，循环内复用，结束后执行 `delete[] buffer;`。返回正数 n 时，只有前 n 个字节是本次读取的数据，可以包含 NUL。返回 0 表示已到末尾，返回 -1 表示缓冲区为空、文件关闭、只写或读取出错。出错时缓冲区可能已被部分覆盖。此接口不创建字符串。
 
 `f.readBytes(limit)` 把最多 limit 个原始字节读入 `Bytes`，允许 NUL。规则与 `readChunk` 类似：短读成功，没有更多数据时 `.eof` 为 true。`f.writeBytes(data)` 写入全部字节。`readFileBytes(path)` 读取整个文件，空文件成功。`writeFileBytes(path, data)` 和 `appendFileBytes(path, data)` 返回 IoStatus，检查 `.ok` 后可读取 `.code`。
 
@@ -366,7 +368,7 @@ func main() -> Int {
 - `tell()` 返回当前字节偏移，失败返回 -1。`seek(offset, origin = 0)` 定位，origin 为 0、1、2 时分别相对文件开头、当前位置和末尾。`tellStatus` 与 `seekStatus` 返回 SeekResult。
 - `close()` 关闭所有别名共享的流，重复关闭返回 false。需要检查写入是否落到操作系统时，显式检查 `flush()` 和 `close()` 的结果。失败后仍可通过 `code()` 查看宿主错误码。不要假定不同平台的错误码数值相同。
 
-Elite 字符串以 NUL 结尾，二进制内容请使用 `Bytes` 与字节 API。运行时会保留不同的字符串结果直到进程退出。逐行读取不需要一次读入整个文件，但大量不同文本仍可能持续占用内存。
+Elite 字符串以 NUL 结尾，二进制内容请使用字节 API。最多 14 字节的内容内联保存，长动态字符串按原子引用计数回收。长期保存小片段时，可用 `toString()` 复制片段，让原文本尽早释放。
 
 ## Result 错误传播
 

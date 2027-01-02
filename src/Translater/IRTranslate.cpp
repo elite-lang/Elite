@@ -572,7 +572,7 @@ static bool cPointer(const I::Type& t) {
 }
 
 static bool aggregate(const I::Type* t) {
-    return t->kind == I::TypeKind::Struct || t->kind == I::TypeKind::Array ||
+    return t->kind == I::TypeKind::String || t->kind == I::TypeKind::Slice || t->kind == I::TypeKind::Struct || t->kind == I::TypeKind::Array ||
            (t->kind == I::TypeKind::Function && !cPointer(*t));
 }
 
@@ -2186,6 +2186,7 @@ void Translation::prescan(A::Decl decl) {
         auto tag = item.name();
         if (!seen.insert(tag).second)
             throw std::invalid_argument("Duplicate annotation: @" + tag);
+        if (tag == "native" && !fn.body()) continue;
         if (tag == "c" || tag == "$variadic" || tag == "public" || tag == "private" || tag == "comptime") continue;
         if (run.lifecycle.declared(tag)) hooks.push_back(tag);
         else if (!run.annotations.contains(tag))
@@ -2286,8 +2287,22 @@ void Translation::prescan(A::Decl decl) {
         auto syntax = p.type();
         if (syntax.is<A::ConstType>()) syntax = syntax.as<A::ConstType>().base();
         if (generic && p.defaultValue()) throw std::invalid_argument("Generic defaults are unsupported");
-        const auto& t = generic && params.empty() ? builder.types.primitive(I::TypeKind::RuntimeType)
-                                                  : signatureType(syntax);
+        // Slice parameters only borrow for the duration of a call. Keep the
+        // type out of owning fields, return types and external signatures.
+        auto parameterType = [&]() -> const I::Type& {
+            if (syntax.is<A::ApplyType>() && syntax.as<A::ApplyType>().name() == "Slice") {
+                auto args = syntax.as<A::ApplyType>().arguments();
+                if (args.size() != 1 || !fn.body() || p.defaultValue() || generic || seen.contains("c"))
+                    throw std::invalid_argument("Expected a borrowed Slice(T) parameter on an Elite function");
+                const auto& element = type(args.front());
+                if (element.kind == I::TypeKind::Void || managed(element))
+                    throw std::invalid_argument("Invalid slice element");
+                return builder.types.slice(element, false);
+            }
+            return generic && params.empty() ? builder.types.primitive(I::TypeKind::RuntimeType)
+                                             : signatureType(syntax);
+        };
+        const auto& t = parameterType();
         if (generic && (syntax.is<A::RefType>() || managed(t)))
             throw std::invalid_argument("Generic arguments must be plain values");
         params.push_back(&t);
@@ -2309,7 +2324,10 @@ void Translation::prescan(A::Decl decl) {
     if (generic && managed(result)) throw std::invalid_argument("Generic result must be a plain value");
     // Aggregate values retain the native Elite ABI. Use @c for by-value exports.
     const bool scalar = !aggregate(&result) && !std::any_of(params.begin(), params.end(), aggregate);
-    const auto cc = seen.contains("$variadic") ? I::Convention::CVariadic :
+    if (seen.contains("native") && (seen.contains("c") || seen.contains("$variadic")))
+        throw std::invalid_argument("Conflicting calling conventions");
+    const auto cc = seen.contains("native") ? I::Convention::Elite :
+                    seen.contains("$variadic") ? I::Convention::CVariadic :
                     seen.contains("c") || !fn.body() || (!generic && isPublic && scalar) ? I::Convention::C : I::Convention::Elite;
     const auto& sig = builder.types.function(std::move(params), result, cc);
     for (const auto& previous : set)
@@ -2331,7 +2349,8 @@ void Translation::prescan(A::Decl decl) {
     for (const auto& modifier : hooks) {
         auto record = sig.parameters.size() == 1 ? dynamic_cast<const I::StructType*>(sig.parameters[0]) : nullptr;
         if (!record || record->symbol.owner != run.module || !fn.body() ||
-            result.kind != I::TypeKind::Void || metadata.front().fallback)
+            (result.kind != I::TypeKind::Void && !(run.lifecycle.copying(modifier) && &result == record)) ||
+            metadata.front().fallback)
             throw std::invalid_argument("Expected @" + modifier + " on func(local record) -> Void");
         run.lifecycle.bind(modifier, *record, *candidate.function);
     }
@@ -2385,7 +2404,7 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
     auto block = fn.body().value();
     SourceScope scope(body.builder, block);
     auto& code = body.block(block.statements());
-    if (!unit.ownershipProvider.empty()) body.checkOwnership(code);
+    body.checkOwnership(code);
     auto& decl = context.create<I::FunctionDecl>(source(fn), symbol, std::move(params), &code, false);
     unit.definitions.emplace(&symbol, &decl);
     unit.generated.push_back(&decl);
@@ -2710,6 +2729,7 @@ int Translation::overloadRank(int cost, int converted, int defaults, int generic
 }
 
 void Translation::checkOwnership(const I::IRNode& node) {
+    if (run.ownershipProvider.empty()) return run.ownership.checkViews(node);
     run.ownership.check(node, [&](const char* rule, int state, int slot) {
         auto& package = visible.imported(rule, &Run::exports, "ownership rule", run.ownershipProvider);
         const auto& rules = package.exports.at(rule);
@@ -2797,7 +2817,7 @@ const I::FunctionDecl* Translation::define(A::FunctionDecl fn, const I::Function
         }
         try {
             code = &body.block(block.statements(), std::move(prefix));
-            if (!run.ownershipProvider.empty()) body.checkOwnership(*code);
+            body.checkOwnership(*code);
         } catch (const RequiredLocal&) {
             if (interpreting || !known.empty()) throw;
             definitions.erase(entry);
@@ -2992,7 +3012,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
             located(d, [&] {
                 auto tag = rule.name().name();
                 auto event = rule.event().name();
-                if (tag == "c" || tag == "$variadic" || tag == "public" || tag == "private" || tag == "comptime")
+                if (tag == "native" || tag == "c" || tag == "$variadic" || tag == "public" || tag == "private" || tag == "comptime")
                     throw std::invalid_argument("Reserved modifier: @" + tag);
                 if (event != "onEnter" && event != "onExit")
                     throw std::invalid_argument("Unknown function event: " + event);
@@ -3772,7 +3792,7 @@ const I::Module& Translation::script(A::Program program) {
     for (auto s : items)
         if (!s.is<A::MacroDecl>()) itemsToLower.push_back(s);
     const auto& body = t.block(itemsToLower);
-    if (!run.ownershipProvider.empty()) t.checkOwnership(body);
+    t.checkOwnership(body);
     auto code = body.statements;
     code.push_back(&ctx.create<I::ReturnStmt>({}, main, &t.builder.integer(integer, 0), body.onFallthrough));
     const auto& block = ctx.create<I::BlockStmt>({}, std::move(code));
@@ -3880,6 +3900,16 @@ const I::Stmt& Translation::lifetime(const I::PlaceExpr& place, Event event) {
         return context.create<I::ForStmt>(origin, label, init, cond, step, body);
     }
     const auto& record = dynamic_cast<const I::StructType&>(place.type);
+    const auto& handlers = run.lifecycle.handlers(place.type, event);
+    // A copy constructor owns the entire result, including its fields. The
+    // destination still holds borrowed bits, even for a const subobject.
+    if (event == Event::Copied && !handlers.empty()) {
+        auto* fn = handlers.begin()->second;
+        if (fn->signature.result.kind != I::TypeKind::Void) {
+            auto& copy = builder.call(*fn, {&builder.load(place)});
+            return context.create<I::ExprStmt>(origin, builder.assign(place, copy));
+        }
+    }
     const auto& layout = context.definition(record.symbol);
     I::Statements actions;
     auto appendHandlers = [&] {
@@ -3944,7 +3974,15 @@ const I::Stmt& Translation::lifetime(const I::PlaceExpr& place, Event event) {
             actions.push_back(&context.create<I::IfStmt>(origin, cond, *yes));
     };
     if (event != Event::Exit) {
-        appendFields();
+        if (event == Event::Copied && !tagged && std::any_of(fields.begin(), fields.end(), [&](auto field) {
+                return !field->writable && managed(field->type, event);
+            })) {
+            I::Values values;
+            for (auto field : fields)
+                values.push_back(&own(builder.load(builder.field(place, field->name))));
+            auto& init = builder.construct(record, std::move(values));
+            actions.push_back(&context.create<I::ExprStmt>(origin, builder.assign(place, init)));
+        } else appendFields();
         appendPayload();
     }
     appendHandlers();
@@ -4065,7 +4103,7 @@ const I::ValueExpr& Translation::own(const I::ValueExpr& value) {
 const I::ValueExpr& Translation::notifyBinding(const I::ValueExpr& value, Event event) {
     if (!managed(value.type, event)) return value;
     auto origin = value.origin;
-    const auto& tmp = context.create<I::LocalSymbol>(origin, "binding", value.type, false, localOwner);
+    const auto& tmp = context.create<I::LocalSymbol>(origin, "binding", value.type, event == Event::Copied, localOwner);
     const auto& place = builder.local(tmp);
     const auto& action = lifetime(place, event);
     const auto& body = context.create<I::BlockStmt>(origin, I::Statements{&action});
@@ -4481,6 +4519,18 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
                 return builder.let(next, own(incoming), builder.let(old, take, result));
             });
         }
+        if ((name == "view" || name == "stringFromBytes") && !shadowsBuiltin(name)) {
+            auto args = syntax.arguments();
+            if (args.size() != 1) throw std::invalid_argument("Expected one argument to " + name);
+            auto& value = expression(args.front());
+            auto& text = builder.types.primitive(I::TypeKind::String);
+            auto& bytes = builder.types.slice(builder.types.integer(8, false), false);
+            bool borrow = name == "view";
+            if (borrow ? &value.type != &text : &value.type != &bytes)
+                throw std::invalid_argument(borrow ? "Expected String for view" : "Expected read-only Slice(UInt8)");
+            const I::Type& result = borrow ? static_cast<const I::Type&>(bytes) : text;
+            return context.create<I::SliceExpr>(source(syntax), result, value, nullptr, nullptr);
+        }
         if (name == "len" && !shadowsBuiltin(name)) {
             auto args = syntax.arguments();
             if (args.size() != 1) throw std::invalid_argument("Expected one argument to len");
@@ -4822,7 +4872,7 @@ const I::ValueExpr& Translation::apply(const Callable& target, const std::vector
         if (arg.is<A::NamedArg>()) arg = arg.as<A::NamedArg>().value();
         if (index >= params.size() && function && function->signature.convention == I::Convention::CVariadic) {
             auto* extra = prepared.empty() ? &expression(arg) : prepared.at(index);
-            if (!extra || aggregate(&extra->type) || extra->type.kind == I::TypeKind::Void ||
+            if (!extra || (aggregate(&extra->type) && extra->type.kind != I::TypeKind::String) || extra->type.kind == I::TypeKind::Void ||
                 extra->type.kind == I::TypeKind::Slice || extra->type.kind == I::TypeKind::HeapArray)
                 throw std::invalid_argument("Expected scalar C variadic argument");
             values.push_back(extra);
@@ -5703,6 +5753,49 @@ IRTranslate::IRTranslate() {
     });
     onStmt(A::ExprStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto input = s.as<A::ExprStmt>().expression();
+        // Only the embedded Vector template emits these unspellable operations.
+        // Heap capacity is raw storage: only the occupied prefix owns elements.
+        if (input.is<A::CallExpr>() && input.as<A::CallExpr>().callee().is<A::Identifier>()) {
+            auto call = input.as<A::CallExpr>();
+            auto name = identifier(call.callee());
+            if (name.starts_with("$storage_")) {
+                auto args = call.arguments();
+                auto at = source(s);
+                auto& dst = t.place(args.at(0));
+                I::Statements steps;
+                auto store = [&](const I::PlaceExpr& slot, const I::ValueExpr& value) {
+                    steps.push_back(&t.context.create<I::ExprStmt>(at, t.builder.assign(slot, value)));
+                };
+                // An unused slot must not pin the removed text until the next
+                // write or deallocation of the entire backing array.
+                auto clearText = [&](const I::PlaceExpr& slot) {
+                    if (slot.type.kind == I::TypeKind::String)
+                        store(slot, t.context.create<I::StringConstant>(at, slot.type, ""));
+                };
+                if (name == "$storage_drop") {
+                    if (t.managed(dst.type, Translation::Event::Exit))
+                        steps.push_back(&t.lifetime(dst, Translation::Event::Exit));
+                    clearText(dst);
+                } else if (name == "$storage_replace") {
+                    auto& update = t.replace(dst, t.expression(args.at(1)), false);
+                    steps.push_back(&t.context.create<I::ExprStmt>(at, update));
+                } else if (name == "$storage_init") {
+                    store(dst, t.own(t.expression(args.at(1))));
+                } else {
+                    auto& src = t.place(args.at(1));
+                    if (name == "$storage_swap") {
+                        auto& tmp = t.context.create<I::LocalSymbol>(at, "swap", dst.type, false, t.localOwner);
+                        steps.push_back(&t.context.create<I::VariableDeclStmt>(at, tmp, &t.builder.load(dst)));
+                        store(dst, t.builder.load(src));
+                        store(src, t.builder.load(t.builder.local(tmp)));
+                    } else if (name == "$storage_move") {
+                        store(dst, t.builder.load(src));
+                        clearText(src);
+                    } else throw std::invalid_argument("Unknown storage operation");
+                }
+                return t.context.create<I::BlockStmt>(at, std::move(steps));
+            }
+        }
         std::optional<Translation::SyntaxValue> syntax;
         if (input.is<A::SpliceExpr>()) syntax = t.splice(input.as<A::SpliceExpr>());
         if (input.is<A::MacroCall>()) syntax = t.syntaxCall(input.as<A::MacroCall>());

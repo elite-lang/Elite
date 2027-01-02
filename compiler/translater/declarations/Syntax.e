@@ -10,9 +10,9 @@ import std.strings;
 // Syntax and arrays are arena snapshots. Scalars are ordinary literal nodes
 // so the existing type checker can consume a folded query directly.
 struct FragmentValue { let id: Int; let tag: String; let error: String; }
-specialize FragmentArgs = std.Vector(FragmentValue);
+specialize FragmentArgs = std.SharedVector(FragmentValue);
 struct FragmentBinding { let name: String; let value: FragmentValue; }
-specialize FragmentBindings = std.Vector(FragmentBinding);
+specialize FragmentBindings = std.SharedVector(FragmentBinding);
 struct Expansion {
     let names: Names;
     let records: Symbols;
@@ -244,7 +244,7 @@ struct SyntaxEdit {
     }
     if (op == "symbol" || op == "symbolCount") {
         if (!startsWith(key, "Elite.")) { return invalidSyntax("expected named syntax kind"); }
-        let kind = view(key).subview(6, len(key)).toString();
+        let kind = view(key)[6:len(key)].toString();
         let schema = nodeSchema(t, kind);
         if (view(schema).find("|name:Identifier!|") < 0) { return invalidSyntax("expected named syntax kind"); }
         if (kindOf(t, second.id) != "StringLiteral" || second.tag == "Syntax") {

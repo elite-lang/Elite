@@ -1145,14 +1145,17 @@ func typeOperand(s: Scope, id: Int) -> String {
         checkCopied(s, args.getOr(1, 0), ty);
         return ty;
     }
-    if (found == 0 && record == 0 && name != "len" && numericWidth(canonicalType(name)) == 0) {
+    let storageOp = name == "$storage_drop" || name == "$storage_move" || name == "$storage_swap" ||
+        name == "$storage_init" || name == "$storage_replace";
+    let builtin = storageOp || name == "view" || name == "len" || numericWidth(canonicalType(name)) > 0;
+    if (found == 0 && record == 0 && !builtin) {
         let reflected = reflectionResult(name);
         if (reflected != "") { return reflectionCall(s, id, name, args, reflected); }
         return reject(s, callee, "Unknown function: " + name);
     }
     let explicit = makeTypeParts();
     let runtimeArgs = args;
-    if (record == 0 && name != "len" && numericWidth(canonicalType(name)) == 0) {
+    if (record == 0 && !builtin) {
         // A leading type is an explicit specialization argument for a
         // generic overload, but a value for a metadata overload.
         while (runtimeArgs.size() > 0) {
@@ -1168,7 +1171,6 @@ func typeOperand(s: Scope, id: Int) -> String {
         a.bindings.put(callee, record);
         return checkRecordArgs(s, id, record, args);
     }
-    let builtin = name == "len" || numericWidth(canonicalType(name)) > 0;
     for (let i = 0; i < args.size(); i++) {
         let arg = args.getOr(i, 0);
         if (!builtin && kindOf(t, arg) == "NamedArg") {
@@ -1198,6 +1200,15 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (kindOf(t, recordFor(s, src)) == "EnumDecl" && !floating(canonicalType(name))) { return canonicalType(name); }
         if (numericWidth(src) == 0) { return reject(s, id, "Invalid conversion"); }
         return canonicalType(name);
+    }
+    if (name == "view" && args.size() == 1 && a.types.getOr(args.getOr(0, 0), "") == "String") {
+        return "[]const UInt8";
+    }
+    if (storageOp) {
+        let count = 2;
+        if (name == "$storage_drop") { count = 1; }
+        if (args.size() == count && (count == 1 ||
+            a.types.getOr(args.getOr(0, 0), "") == a.types.getOr(args.getOr(1, 0), ""))) { return "Void"; }
     }
     if (name == "len" && args.size() == 1) {
         let ty = a.types.getOr(args.getOr(0, 0), "");

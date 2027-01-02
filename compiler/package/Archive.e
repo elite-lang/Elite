@@ -6,7 +6,7 @@ import std.strings;
 
 // Optionally retain scalar export declarations for semantic checks. No IR or syntax is executed.
 struct ArchiveUnit { let name: String; let imports: SourceNames; let declarations: SourceNames; }
-specialize ArchiveUnits = std.Vector(ArchiveUnit);
+specialize ArchiveUnits = std.SharedVector(ArchiveUnit);
 specialize RecordKeys = std.Set(String);
 
 struct Cursor { let pos: Int; let end: Int; let remaining: Int; }
@@ -41,7 +41,7 @@ struct Cursor { let pos: Int; let end: Int; let remaining: Int; }
 @private func text(file: File, c: *Cursor, limit: Int) -> String {
     let n = number(file, c);
     if (n <= 0 || n > limit || n > c.end - c.pos) { return ""; }
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     for (let i = 0; i < n; i++) {
         if (!out.appendByte(byte(file, c))) { return ""; }
     }
@@ -59,7 +59,7 @@ struct Cursor { let pos: Int; let end: Int; let remaining: Int; }
 // Read the scalar subset of src/IR/Binary/Codec.cpp. Walk the graph in
 // wire order, retaining only the metadata needed to check bindings.
 struct WireNode { let tag: String; let type: String; let params: SourceNames; }
-specialize WireNodes = std.Vector(WireNode);
+specialize WireNodes = std.SharedVector(WireNode);
 specialize WireIds = std.Set(Int);
 struct ImageReader {
     let file: File;
@@ -216,7 +216,7 @@ struct ImageReader {
         if (!reader.defined.contains(symbol) || (exported == 1 && !reader.published.contains(symbol))) { return false; }
         if (!wireName(name) || fn.tag != "Function" || exported < 0 || exported > 1 ||
             host != 0 || n != fn.params.size()) { return false; }
-        let line = stringBuilder();
+        let line = std.Vector(UInt8)();
         line.append("func " + name + "(");
         for (let j = 0; j < n; j++) {
             let param = text(file, c, 1024);

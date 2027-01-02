@@ -33,7 +33,7 @@ struct Projection {
     let actions: Symbols;
     let fields: FieldSlots;
     let memory: FieldSlots;
-    let layout: StringBuilder;
+    let layout: std.Vector(UInt8);
     let literals: SlotTypes;
     let ids: FieldSlots;
     let payloads: Payloads;
@@ -312,7 +312,7 @@ union DoubleBits { real: Float; raw: Int64; }
         if (count <= 0 || count > 1024 || count * len(item) > 1024) {
             report(p.model, id, "Unsupported addressable array size"); return "";
         }
-        let shape = stringBuilder();
+        let shape = std.Vector(UInt8)();
         for (let i = 0; i < count; i++) { shape.append(item); }
         return shape.toString();
     }
@@ -1570,7 +1570,7 @@ struct ArrayPlace {
     return n;
 }
 
-@private func notifyLife(p: Projection, id: Int, ty: String, event: String) -> Void {
+@private func notifyLife(p: Projection, id: Int, ty: String, event: String, destination: Int = 0) -> Void {
     let a = p.model;
     let unit = fileOf(a.tree, id);
     let list = lifePriorities(a, unit, ty, event);
@@ -1597,7 +1597,10 @@ struct ArrayPlace {
         if (handler == 0) { continue; }
         for (let j = 0; j < arity; j++) { emit(p, id, "read", fieldSlot(p, serial, -40000 - j)); }
         emit(p, id, "arity", arity);
-        emit(p, id, "callVoid", handler);
+        if (event == "onBindingCopied" && annotation(a.tree, handler, "result") == ty) {
+            emit(p, id, "call" + resultKind(p, id, ty), handler);
+            transfer(p, id, destination, ty, "write");
+        } else { emit(p, id, "callVoid", handler); }
     }
 }
 
@@ -1685,7 +1688,7 @@ struct ArrayPlace {
     if (managedType(p.model, unit, ty)) {
         requireCopyHandler(p.model, id, ty);
         transfer(p, id, slot, ty, "read");
-        notifyLife(p, id, ty, "onBindingCopied");
+        notifyLife(p, id, ty, "onBindingCopied", slot);
         return;
     }
     if (!managedDeep(p, unit, ty)) { return; }
@@ -1891,7 +1894,7 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
         let file = files.getOr(fileOf(a.tree, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
         let ret = typeAt(module, item.result);
         let result = ret.name;
-        let p = Projection(a, module, file, makeEvents(), makeSymbols(), makeFieldSlots(), memory, stringBuilder(), program.literals, ids,
+        let p = Projection(a, module, file, makeEvents(), makeSymbols(), makeFieldSlots(), memory, std.Vector(UInt8)(), program.literals, ids,
                            Payloads(makePayloadViews(), makePayloadLayouts(), makeTypeIndex()), makeSymbols(), makeAssigned());
         if (kindOf(a.tree, fn) == "LambdaExpr" && pointerBase(result) != "") {
             report(a, fn, "Pointer results may escape local storage");

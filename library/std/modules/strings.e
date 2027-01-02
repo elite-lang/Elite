@@ -1,6 +1,6 @@
 import std.records;
 
-@private func elite_format_int(value: Int) -> String;
+@native @private func elite_format_int(value: Int) -> String;
 func toString(value: Int) -> String { return elite_format_int(value); }
 
 func startsWith(s: String, prefix: String) -> Bool {
@@ -39,14 +39,14 @@ func isIdentContinue(c: Int) -> Bool { return isIdentStart(c) || isDigit(c); }
 @private func space(c: Int) -> Bool { return isSpace(c); }
 
 func trim(s: String) -> String {
-    return toString(trim(view(s)));
+    return trim(view(s));
 }
 
 specialize ParsedInt = ValueResult(Int);
 
 func parseInt(s: String) -> ParsedInt { return parseInt(view(s)); }
 
-func parseInt(s: StringView) -> ParsedInt {
+func parseInt(s: Slice(UInt8)) -> ParsedInt {
     let parsed = parseIntDetail(s);
     return ParsedInt(parsed.ok, parsed.value);
 }
@@ -54,19 +54,18 @@ func parseInt(s: StringView) -> ParsedInt {
 // error: 0 ok, 1 empty, 2 invalid, 3 overflow. position is a byte offset.
 struct ParsedIntDetail { let ok: Bool; let value: Int; let error: Int; let position: Int; }
 
-func parseIntDetail(s: StringView) -> ParsedIntDetail {
-    if (!s.ok) { return ParsedIntDetail(false, 0, 2, 0); }
-    let n = s.length;
+func parseIntDetail(s: Slice(UInt8)) -> ParsedIntDetail {
+    let n = len(s);
     if (n == 0) { return ParsedIntDetail(false, 0, 1, 0); }
-    let negative = Int(s.data[0]) == 45;
+    let negative = Int(s[0]) == 45;
     let i = 0;
-    if (negative || Int(s.data[0]) == 43) { i++; }
+    if (negative || Int(s[0]) == 43) { i++; }
     if (i == n) { return ParsedIntDetail(false, 0, 2, i); }
     let value = Int64(0);
     let limit = Int64(2147483647);
     if (negative) { limit += Int64(1); }
     while (i < n) {
-        let digit = Int(s.data[i]) - 48;
+        let digit = Int(s[i]) - 48;
         if (digit < 0 || digit > 9) { return ParsedIntDetail(false, 0, 2, i); }
         value = value * Int64(10) + Int64(digit);
         if (value > limit) { return ParsedIntDetail(false, 0, 3, i); }
@@ -78,57 +77,32 @@ func parseIntDetail(s: StringView) -> ParsedIntDetail {
 
 func parseIntDetail(s: String) -> ParsedIntDetail { return parseIntDetail(view(s)); }
 
-// A view borrows immutable bytes. A subview never enters the string pool.
-@private func elite_text_data(text: String) -> *const UInt8;
-@private func elite_text_copy(data: *const UInt8, length: Int) -> String;
-struct StringView {
-    let data: const *const UInt8;
-    let length: const Int;
-    let ok: const Bool;
+func size(v: Slice(UInt8)) -> Int { return len(v); }
+func byteAt(v: Slice(UInt8), index: Int) -> Int {
+    if (index < 0 || index >= len(v)) { return -1; }
+    return Int(v[index]);
 }
+func toString(v: Slice(UInt8)) -> String { return stringFromBytes(v); }
 
-func view(text: String) -> StringView {
-    return StringView(elite_text_data(text), len(text), true);
-}
-
-func size(v: StringView) -> Int { return v.length; }
-
-func subview(v: StringView, start: Int, end: Int) -> StringView {
-    if (!v.ok || start < 0 || end < start || end > v.length) {
-        return StringView(null, 0, false);
-    }
-    return StringView(v.data + start, end - start, true);
-}
-
-func byteAt(v: StringView, index: Int) -> Int {
-    if (!v.ok || index < 0 || index >= v.length) { return -1; }
-    return Int(v.data[index]);
-}
-
-func toString(v: StringView) -> String {
-    if (!v.ok || v.length == 0) { return ""; }
-    return elite_text_copy(v.data, v.length);
-}
-
-@private func matches(v: StringView, index: Int, needle: StringView) -> Bool {
-    if (!v.ok || !needle.ok || index < 0 || index > v.length - needle.length) { return false; }
-    for (let i = 0; i < needle.length; i++) {
-        if (v.data[index + i] != needle.data[i]) { return false; }
+@private func matches(v: Slice(UInt8), index: Int, needle: Slice(UInt8)) -> Bool {
+    if (index < 0 || index > len(v) - len(needle)) { return false; }
+    for (let i = 0; i < len(needle); i++) {
+        if (v[index + i] != needle[i]) { return false; }
     }
     return true;
 }
 
-func startsWith(v: StringView, prefix: String) -> Bool { return matches(v, 0, view(prefix)); }
-func endsWith(v: StringView, suffix: String) -> Bool {
+func startsWith(v: Slice(UInt8), prefix: String) -> Bool { return matches(v, 0, view(prefix)); }
+func endsWith(v: Slice(UInt8), suffix: String) -> Bool {
     let needle = view(suffix);
-    return matches(v, v.length - needle.length, needle);
+    return matches(v, len(v) - len(needle), needle);
 }
 
-func find(v: StringView, text: String, start: Int = 0) -> Int {
+func find(v: Slice(UInt8), text: String, start: Int = 0) -> Int {
     let needle = view(text);
-    if (!v.ok || start < 0 || start > v.length) { return -1; }
-    if (needle.length == 0) { return start; }
-    for (let i = start; i <= v.length - needle.length; i++) {
+    if (start < 0 || start > len(v)) { return -1; }
+    if (len(needle) == 0) { return start; }
+    for (let i = start; i <= len(v) - len(needle); i++) {
         if (matches(v, i, needle)) { return i; }
     }
     return -1;
@@ -138,15 +112,14 @@ func find(s: String, text: String, start: Int = 0) -> Int {
     return find(view(s), text, start);
 }
 
-func rfind(v: StringView, text: String, start: Int) -> Int {
+func rfind(v: Slice(UInt8), text: String, start: Int) -> Int {
     let needle = view(text);
-    if (!v.ok || !needle.ok) { return -1; }
     let from = start;
-    if (from < 0) { from = v.length; }
-    if (from > v.length) { return -1; }
-    if (needle.length == 0) { return from; }
+    if (from < 0) { from = len(v); }
+    if (from > len(v)) { return -1; }
+    if (len(needle) == 0) { return from; }
     let last = from;
-    if (last > v.length - needle.length) { last = v.length - needle.length; }
+    if (last > len(v) - len(needle)) { last = len(v) - len(needle); }
     let i = last;
     while (i >= 0) {
         if (matches(v, i, needle)) { return i; }
@@ -155,7 +128,7 @@ func rfind(v: StringView, text: String, start: Int) -> Int {
     return -1;
 }
 
-func rfind(v: StringView, text: String) -> Int { return rfind(v, text, v.size()); }
+func rfind(v: Slice(UInt8), text: String) -> Int { return rfind(v, text, v.size()); }
 
 func rfind(s: String, text: String, start: Int) -> Int {
     return rfind(view(s), text, start);
@@ -163,29 +136,26 @@ func rfind(s: String, text: String, start: Int) -> Int {
 
 func rfind(s: String, text: String) -> Int { return rfind(view(s), text); }
 
-func contains(v: StringView, text: String) -> Bool { return find(v, text) >= 0; }
+func contains(v: Slice(UInt8), text: String) -> Bool { return find(v, text) >= 0; }
 func contains(s: String, text: String) -> Bool { return find(view(s), text) >= 0; }
 
-func compare(a: StringView, b: StringView) -> Int {
-    if (!a.ok && !b.ok) { return 0; }
-    if (!a.ok) { return -1; }
-    if (!b.ok) { return 1; }
-    let n = a.length;
-    if (b.length < n) { n = b.length; }
+func compare(a: Slice(UInt8), b: Slice(UInt8)) -> Int {
+    let n = len(a);
+    if (len(b) < n) { n = len(b); }
     for (let i = 0; i < n; i++) {
-        let x = Int(a.data[i]);
-        let y = Int(b.data[i]);
+        let x = Int(a[i]);
+        let y = Int(b[i]);
         if (x < y) { return -1; }
         if (x > y) { return 1; }
     }
-    if (a.length < b.length) { return -1; }
-    if (a.length > b.length) { return 1; }
+    if (len(a) < len(b)) { return -1; }
+    if (len(a) > len(b)) { return 1; }
     return 0;
 }
 
 func compare(a: String, b: String) -> Int { return compare(view(a), view(b)); }
-func compare(a: StringView, b: String) -> Int { return compare(a, view(b)); }
-func compare(a: String, b: StringView) -> Int { return compare(view(a), b); }
+func compare(a: Slice(UInt8), b: String) -> Int { return compare(a, view(b)); }
+func compare(a: String, b: Slice(UInt8)) -> Int { return compare(view(a), b); }
 
 // Copies share storage. Standard modules cannot instantiate std.Vector.
 struct StringListState { let refs: Int; let used: Int; let items: [String;]; }
@@ -244,17 +214,17 @@ func split(s: String, sep: String) -> StringList {
     while (true) {
         let at = v.find(sep, start);
         if (at < 0) {
-            parts.push(v.subview(start, v.size()).toString());
+            parts.push(v[start:v.size()].toString());
             break;
         }
-        parts.push(v.subview(start, at).toString());
+        parts.push(v[start:at].toString());
         start = at + len(sep);
     }
     return parts;
 }
 
 func join(parts: StringList, sep: String) -> String {
-    let b = stringBuilder();
+    let b = std.Vector(UInt8)();
     for (let i = 0; i < parts.size(); i++) {
         if (i > 0 && !b.append(sep)) { return ""; }
         if (!b.append(parts.getOr(i, ""))) { return ""; }
@@ -265,15 +235,15 @@ func join(parts: StringList, sep: String) -> String {
 func replace(s: String, from: String, to: String) -> String {
     if (len(from) == 0) { return s; }
     let v = view(s);
-    let b = stringBuilder();
+    let b = std.Vector(UInt8)();
     let start = 0;
     while (true) {
         let at = v.find(from, start);
         if (at < 0) {
-            if (!b.append(v.subview(start, v.size()))) { return ""; }
+            if (!b.append(v[start:v.size()])) { return ""; }
             break;
         }
-        if (!b.append(v.subview(start, at)) || !b.append(to)) { return ""; }
+        if (!b.append(v[start:at]) || !b.append(to)) { return ""; }
         start = at + len(from);
     }
     return b.toString();
@@ -285,7 +255,7 @@ func replace(s: String, from: String, to: String) -> String {
 }
 
 func escape(s: String) -> String {
-    let b = stringBuilder();
+    let b = std.Vector(UInt8)();
     let v = view(s);
     for (let i = 0; i < v.size(); i++) {
         let c = v.byteAt(i);
@@ -311,7 +281,7 @@ func escape(s: String) -> String {
 struct UnescapeResult { let ok: Bool; let value: String; let position: Int; }
 
 func unescape(s: String) -> UnescapeResult {
-    let b = stringBuilder();
+    let b = std.Vector(UInt8)();
     let v = view(s);
     let i = 0;
     while (i < v.size()) {
@@ -350,104 +320,56 @@ func unescape(s: String) -> UnescapeResult {
     return UnescapeResult(true, b.toString(), v.size());
 }
 
-func trim(v: StringView) -> StringView {
+func trim(v: Slice(UInt8)) -> String {
     let i = 0;
-    let j = v.length;
-    while (i < j && space(Int(v.data[i]))) { i++; }
-    while (j > i && space(Int(v.data[j - 1]))) { j--; }
-    return subview(v, i, j);
+    let j = len(v);
+    while (i < j && space(Int(v[i]))) { i++; }
+    while (j > i && space(Int(v[j - 1]))) { j--; }
+    return toString(v[i:j]);
 }
 
-// No borrowed access to mutable storage. toString takes an immutable snapshot.
-struct BuilderState { let refs: Int; let used: Int; let bytes: [UInt8;]; }
-struct StringBuilder { let state: const *BuilderState; }
+// Text operations on the standard contiguous byte vector. Only the final
+// conversion takes a snapshot. Keep capacity growth geometric for small writes.
+@native @private func elite_text_copy(data: *const UInt8, length: Int) -> String;
 
-func stringBuilder() -> StringBuilder {
-    return StringBuilder(new BuilderState(1, 0, new UInt8[32]));
+@private func room(b: std.Vector(UInt8), n: Int) -> Bool {
+    if (n > 2147483647 - b.size()) { return false; }
+    let needed = b.size() + n;
+    let cap = b.capacity();
+    if (needed <= cap) { return true; }
+    if (cap <= 1073741823 && needed < cap * 2) { return b.reserve(cap * 2); }
+    return b.reserve(needed);
 }
 
-lifecycle @shareBuilder = onBindingCopied(exclusive, 0);
-lifecycle @dropBuilder = onScopeExit(exclusive, 0);
-
-@shareBuilder func retainBuilder(b: StringBuilder) -> Void {
-    b.state.refs += 1;
+func appendByte(b: std.Vector(UInt8), byte: Int) -> Bool {
+    return byte > 0 && byte <= 255 && b.push(UInt8(byte));
 }
 
-@dropBuilder func releaseBuilder(b: StringBuilder) -> Void {
+func append(b: std.Vector(UInt8), v: Slice(UInt8)) -> Bool {
+    if (!room(b, len(v))) { return false; }
     let p = b.state;
-    p.refs -= 1;
-    if (p.refs == 0) {
-        delete[] p.bytes;
-        delete p;
-    }
-}
-
-func size(b: StringBuilder) -> Int { return b.state.used; }
-func capacity(b: StringBuilder) -> Int { return len(b.state.bytes); }
-func clear(b: StringBuilder) -> Void { b.state.used = 0; }
-
-func reserve(b: StringBuilder, n: Int) -> Bool {
-    if (n < 0) { return false; }
-    let cap = capacity(b);
-    if (n <= cap) { return true; }
-    while (cap < n) {
-        if (cap > 1073741823) { cap = n; }
-        else { cap *= 2; }
-    }
-    let p = b.state;
-    let next = new UInt8[cap];
-    for (let i = 0; i < p.used; i++) { next[i] = p.bytes[i]; }
-    delete[] p.bytes;
-    p.bytes = next;
+    for (let i = 0; i < len(v); i++) { p.slots[p.used + i] = v[i]; }
+    p.used += len(v);
     return true;
 }
 
-func appendByte(b: StringBuilder, byte: Int) -> Bool {
+func append(b: std.Vector(UInt8), text: String) -> Bool { return append(b, view(text)); }
+
+func append(b: std.Vector(UInt8), other: std.Vector(UInt8)) -> Bool {
+    let n = other.size();
+    if (!room(b, n)) { return false; }
     let p = b.state;
-    if (byte < 0 || byte > 255 || p.used == 2147483647) { return false; }
-    reserve(b, p.used + 1);
-    p.bytes[p.used] = UInt8(byte);
-    p.used += 1;
+    for (let i = 0; i < n; i++) { p.slots[p.used + i] = other.state.slots[i]; }
+    p.used += n;
     return true;
 }
 
-func append(b: StringBuilder, v: StringView) -> Bool {
-    let p = b.state;
-    if (!v.ok || v.length > 2147483647 - p.used) { return false; }
-    reserve(b, p.used + v.length);
-    for (let i = 0; i < v.length; i++) { p.bytes[p.used + i] = v.data[i]; }
-    p.used += v.length;
-    return true;
-}
-
-func append(b: StringBuilder, text: String) -> Bool { return append(b, view(text)); }
-struct BuilderText { let ok: Bool; let text: String; }
-
-func builderText(b: StringBuilder) -> BuilderText {
-    for (let i = 0; i < size(b); i++) {
-        if (Int(b.state.bytes[i]) == 0) { return BuilderText(false, ""); }
-    }
-    if (size(b) == 0) { return BuilderText(true, ""); }
-    return BuilderText(true, elite_text_copy(&b.state.bytes[0], size(b)));
-}
-
-func toString(b: StringBuilder) -> String {
-    let text = builderText(b);
-    if (!text.ok) { return ""; }
-    return text.text;
-}
-
-func clone(b: StringBuilder) -> StringBuilder {
-    let copy = stringBuilder();
-    reserve(copy, size(b));
-    let p = copy.state;
-    for (let i = 0; i < size(b); i++) { p.bytes[i] = b.state.bytes[i]; }
-    p.used = size(b);
-    return copy;
+func toString(b: std.Vector(UInt8)) -> String {
+    return elite_text_copy(&b.state.slots[0], b.size());
 }
 
 // Format in reverse on the stack, then append in one pass without interning.
-func appendInt(b: StringBuilder, value: Int) -> Bool {
+func appendInt(b: std.Vector(UInt8), value: Int) -> Bool {
     let digits: [UInt8; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let n = Int64(value);
     if (value < 0) { n = Int64(0) - n; }
@@ -462,17 +384,26 @@ func appendInt(b: StringBuilder, value: Int) -> Bool {
         count++;
     }
     let p = b.state;
-    if (count > 2147483647 - p.used) { return false; }
-    reserve(b, p.used + count);
+    if (!room(b, count)) { return false; }
     while (count > 0) {
         count--;
-        p.bytes[p.used] = digits[count];
+        p.slots[p.used] = digits[count];
         p.used += 1;
     }
     return true;
 }
 
-@private func appendUnsigned(b: StringBuilder, value: UInt64, negative: Bool) -> Bool {
+struct BuilderText { let ok: Bool; let text: String; }
+
+func builderText(b: std.Vector(UInt8)) -> BuilderText {
+    for (let i = 0; i < size(b); i++) {
+        if (Int(b.state.slots[i]) == 0) { return BuilderText(false, ""); }
+    }
+    if (size(b) == 0) { return BuilderText(true, ""); }
+    return BuilderText(true, elite_text_copy(&b.state.slots[0], size(b)));
+}
+
+@private func appendUnsigned(b: std.Vector(UInt8), value: UInt64, negative: Bool) -> Bool {
     let digits: [UInt8; 21] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let n = value;
     let count = 0;
@@ -490,26 +421,26 @@ func appendInt(b: StringBuilder, value: Int) -> Bool {
     reserve(b, p.used + count);
     while (count > 0) {
         count--;
-        p.bytes[p.used] = digits[count];
+        p.slots[p.used] = digits[count];
         p.used += 1;
     }
     return true;
 }
 
-func appendInt64(b: StringBuilder, value: Int64) -> Bool {
+func appendInt64(b: std.Vector(UInt8), value: Int64) -> Bool {
     if (value >= Int64(0)) { return appendUnsigned(b, UInt64(value), false); }
     let magnitude = UInt64(0) - UInt64(value);
     return appendUnsigned(b, magnitude, true);
 }
 
 func toString(value: Int64) -> String {
-    let b = stringBuilder();
+    let b = std.Vector(UInt8)();
     if (!b.appendInt64(value)) { return ""; }
     return b.toString();
 }
 
 func toString(value: UInt64) -> String {
-    let b = stringBuilder();
+    let b = std.Vector(UInt8)();
     if (!appendUnsigned(b, value, false)) { return ""; }
     return b.toString();
 }
@@ -531,13 +462,12 @@ struct ParsedUInt64 { let ok: Bool; let value: UInt64; let error: Int; let posit
     return ParsedUInt64(false, UInt64(0), error, position);
 }
 
-func parseInt64(s: StringView) -> ParsedInt64 {
-    if (!s.ok) { return parsedInt64Fail(2, 0); }
-    let n = s.length;
+func parseInt64(s: Slice(UInt8)) -> ParsedInt64 {
+    let n = len(s);
     if (n == 0) { return parsedInt64Fail(1, 0); }
-    let negative = Int(s.data[0]) == 45;
+    let negative = Int(s[0]) == 45;
     let i = 0;
-    if (negative || Int(s.data[0]) == 43) { i++; }
+    if (negative || Int(s[0]) == 43) { i++; }
     if (i == n) { return parsedInt64Fail(2, i); }
     let value = UInt64(0);
     let limit = UInt64(9223372036854775807);
@@ -545,7 +475,7 @@ func parseInt64(s: StringView) -> ParsedInt64 {
     let cap = limit;
     if (negative) { cap = maxLimit; }
     while (i < n) {
-        let digit = Int(s.data[i]) - 48;
+        let digit = Int(s[i]) - 48;
         if (digit < 0 || digit > 9) { return parsedInt64Fail(2, i); }
         if (value > cap / UInt64(10) || (value == cap / UInt64(10) && UInt64(digit) > cap % UInt64(10))) {
             return parsedInt64Fail(3, i);
@@ -564,18 +494,17 @@ func parseInt64(s: StringView) -> ParsedInt64 {
 
 func parseInt64(s: String) -> ParsedInt64 { return parseInt64(view(s)); }
 
-func parseUInt64(s: StringView) -> ParsedUInt64 {
-    if (!s.ok) { return parsedUInt64Fail(2, 0); }
-    let n = s.length;
+func parseUInt64(s: Slice(UInt8)) -> ParsedUInt64 {
+    let n = len(s);
     if (n == 0) { return parsedUInt64Fail(1, 0); }
     let i = 0;
-    if (Int(s.data[0]) == 43) { i++; }
+    if (Int(s[0]) == 43) { i++; }
     if (i == n) { return parsedUInt64Fail(2, i); }
-    if (Int(s.data[0]) == 45) { return parsedUInt64Fail(2, 0); }
+    if (Int(s[0]) == 45) { return parsedUInt64Fail(2, 0); }
     let value = UInt64(0);
     let cap = UInt64(18446744073709551615);
     while (i < n) {
-        let digit = Int(s.data[i]) - 48;
+        let digit = Int(s[i]) - 48;
         if (digit < 0 || digit > 9) { return parsedUInt64Fail(2, i); }
         if (value > cap / UInt64(10) || (value == cap / UInt64(10) && UInt64(digit) > cap % UInt64(10))) {
             return parsedUInt64Fail(3, i);
@@ -588,21 +517,20 @@ func parseUInt64(s: StringView) -> ParsedUInt64 {
 
 func parseUInt64(s: String) -> ParsedUInt64 { return parseUInt64(view(s)); }
 
-func parseHex(s: StringView) -> ParsedUInt64 {
-    if (!s.ok) { return parsedUInt64Fail(2, 0); }
-    let n = s.length;
+func parseHex(s: Slice(UInt8)) -> ParsedUInt64 {
+    let n = len(s);
     if (n == 0) { return parsedUInt64Fail(1, 0); }
     let i = 0;
-    if (Int(s.data[0]) == 43) { i++; }
+    if (Int(s[0]) == 43) { i++; }
     if (i == n) { return parsedUInt64Fail(2, i); }
-    if (i + 1 < n && Int(s.data[i]) == 48 && (Int(s.data[i + 1]) == 120 || Int(s.data[i + 1]) == 88)) {
+    if (i + 1 < n && Int(s[i]) == 48 && (Int(s[i + 1]) == 120 || Int(s[i + 1]) == 88)) {
         i += 2;
     }
     if (i == n) { return parsedUInt64Fail(2, i); }
     let value = UInt64(0);
     let cap = UInt64(18446744073709551615);
     while (i < n) {
-        let digit = hexDigit(Int(s.data[i]));
+        let digit = hexDigit(Int(s[i]));
         if (digit < 0) { return parsedUInt64Fail(2, i); }
         if (value > cap / UInt64(16) || (value == cap / UInt64(16) && UInt64(digit) > cap % UInt64(16))) {
             return parsedUInt64Fail(3, i);
@@ -619,18 +547,18 @@ func parseHex(s: String) -> ParsedUInt64 { return parseHex(view(s)); }
 // A mismatched placeholder count returns an empty string.
 func format(pattern: String, values: StringList) -> String {
     let v = view(pattern);
-    let b = stringBuilder();
+    let b = std.Vector(UInt8)();
     let used = 0;
     let i = 0;
-    while (i < v.length) {
+    while (i < len(v)) {
         let c = byteAt(v, i);
-        if (c == 123 && i + 1 < v.length && byteAt(v, i + 1) == 123) {
+        if (c == 123 && i + 1 < len(v) && byteAt(v, i + 1) == 123) {
             if (!b.appendByte(123)) { return ""; }
             i += 2;
-        } else if (c == 125 && i + 1 < v.length && byteAt(v, i + 1) == 125) {
+        } else if (c == 125 && i + 1 < len(v) && byteAt(v, i + 1) == 125) {
             if (!b.appendByte(125)) { return ""; }
             i += 2;
-        } else if (c == 123 && i + 1 < v.length && byteAt(v, i + 1) == 125) {
+        } else if (c == 123 && i + 1 < len(v) && byteAt(v, i + 1) == 125) {
             if (used >= values.size() || !b.append(values.getOr(used, ""))) { return ""; }
             used += 1;
             i += 2;

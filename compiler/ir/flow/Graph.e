@@ -31,8 +31,8 @@ func returnSlot(write: Store, slot: Int) -> Block {
     return Block(write, "return", slot, -1, -1);
 }
 
-specialize FlowBlocks = std.Vector(Block);
-specialize SlotTypes = std.Vector(String);
+specialize FlowBlocks = std.SharedVector(Block);
+specialize SlotTypes = std.SharedVector(String);
 func branchValue(condition: Int, yes: Int, no: Int) -> Block {
     return branch(noStore(), condition, yes, no);
 }

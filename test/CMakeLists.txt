@@ -326,7 +326,7 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             DEPENDS elite_cli "${lower}" "${PROJECT_SOURCE_DIR}/compiler/codegen/llvm/api/Core.e" VERBATIM)
         add_executable(bootstrap_codegen bootstrap/TypedIR.cpp lower.o)
         target_include_directories(bootstrap_codegen SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
-        target_link_libraries(bootstrap_codegen PRIVATE Elite ${llvm_libs})
+        target_link_libraries(bootstrap_codegen PRIVATE Elite runtime ${llvm_libs})
         add_test(NAME BootstrapTypedIR COMMAND ${CMAKE_COMMAND} -DARCH=${CMAKE_SYSTEM_PROCESSOR}
             -DGEN=$<TARGET_FILE:bootstrap_codegen> -DELITE=$<TARGET_FILE:elite_cli>
             -DJIT=$<TARGET_FILE:elite-jit> -DLLC=${ELITE_LLC} -DCC=${ELITE_CC}
@@ -341,7 +341,7 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_executable(emit_interop CInterop.cpp)
         target_link_libraries(emit_interop PRIVATE EliteCodeGen)
         add_test(NAME CInterop COMMAND ${CMAKE_COMMAND} -DARCH=${CMAKE_SYSTEM_PROCESSOR} -DGEN=$<TARGET_FILE:emit_interop> -DELITE=$<TARGET_FILE:elite_cli>
-            -DLLC=${ELITE_LLC} -DCC=${ELITE_CC} -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/CInterop.cmake")
+            -DRUNTIME=$<TARGET_FILE:runtime> -DLLC=${ELITE_LLC} -DCC=${ELITE_CC} -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/CInterop.cmake")
     endif()
 endif()
 

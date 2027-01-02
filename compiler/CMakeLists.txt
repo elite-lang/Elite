@@ -13,7 +13,7 @@ file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.e")
 add_custom_command(OUTPUT driver.o BYPRODUCTS driver.ll
     COMMAND "${seed}" --emit-llvm "${CMAKE_CURRENT_SOURCE_DIR}" > driver.ll
     COMMAND "${ELITE_LLC}" -filetype=obj -relocation-model=pic driver.ll -o driver.o
-    DEPENDS ${seed_dependency} ${sources} "${PROJECT_SOURCE_DIR}/library/compiler/loader.e" "${PROJECT_SOURCE_DIR}/library/inference/rules.e"
+    DEPENDS ${seed_dependency} ${sources} "${PROJECT_SOURCE_DIR}/library/compiler/flow.e" "${PROJECT_SOURCE_DIR}/library/compiler/loader.e" "${PROJECT_SOURCE_DIR}/library/inference/rules.e"
     COMMENT "Building the Elite bootstrap driver"
     VERBATIM)
 add_executable(elite_bootstrap driver.o Run.cpp)
@@ -28,6 +28,6 @@ add_dependencies(elite_bootstrap EliteCompiler)
 set_target_properties(elite_bootstrap PROPERTIES OUTPUT_NAME elite-bootstrap LINKER_LANGUAGE CXX)
 # Let ORC resolve the runtime calls emitted by the textual string lowering.
 target_link_options(elite_bootstrap PRIVATE "LINKER:--wrap=main"
-    "LINKER:--export-dynamic-symbol=elite_string_concat"
-    "LINKER:--export-dynamic-symbol=elite_string_slice")
+    "LINKER:--export-dynamic-symbol=elite_bootstrap_concat"
+    "LINKER:--export-dynamic-symbol=elite_bootstrap_slice")
 target_link_libraries(elite_bootstrap PRIVATE runtime ${llvm_libs})

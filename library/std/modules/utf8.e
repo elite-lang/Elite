@@ -5,9 +5,9 @@ struct Utf8Decode { let ok: Bool; let value: Int; let next: Int; }
 
 @private func continuation(c: Int) -> Bool { return c >= 128 && c <= 191; }
 
-func decodeUtf8(text: StringView, offset: Int) -> Utf8Decode {
+func decodeUtf8(text: Slice(UInt8), offset: Int) -> Utf8Decode {
     let fail = Utf8Decode(false, 0, offset);
-    if (!text.ok || offset < 0 || offset >= text.size()) { return fail; }
+    if (offset < 0 || offset >= text.size()) { return fail; }
     let b0 = text.byteAt(offset);
     if (b0 < 128) { return Utf8Decode(true, b0, offset + 1); }
     if (b0 < 194) { return fail; }
@@ -44,8 +44,7 @@ func decodeUtf8(text: String, offset: Int) -> Utf8Decode {
     return decodeUtf8(view(text), offset);
 }
 
-func validUtf8(text: StringView) -> Bool {
-    if (!text.ok) { return false; }
+func validUtf8(text: Slice(UInt8)) -> Bool {
     let i = 0;
     while (i < text.size()) {
         let decoded = decodeUtf8(text, i);
@@ -57,8 +56,7 @@ func validUtf8(text: StringView) -> Bool {
 
 func validUtf8(text: String) -> Bool { return validUtf8(view(text)); }
 
-func utf8Count(text: StringView) -> Int {
-    if (!text.ok) { return -1; }
+func utf8Count(text: Slice(UInt8)) -> Int {
     let i = 0;
     let n = 0;
     while (i < text.size()) {

@@ -51,7 +51,7 @@ func invalidFlow(id: Int, slot: Int, message: String) -> FlowCheck {
     return "";
 }
 
-specialize FlowQueue = std.Vector(Int);
+specialize FlowQueue = std.SharedVector(Int);
 
 // For slot >= 0, follow only paths that have not yet defined the slot.
 // A store kills that path before the terminator reads its operand.
@@ -135,7 +135,7 @@ struct ScalarSignature {
     let result: String;
     let parameters: SlotTypes;
 }
-specialize Signatures = std.Vector(ScalarSignature);
+specialize Signatures = std.SharedVector(ScalarSignature);
 
 func signatureIndex(signatures: Signatures, binding: Int) -> Int {
     let absent = ScalarSignature(-1, "", makeSlotTypes());
@@ -454,7 +454,7 @@ func carriesAddress(kind: String) -> Bool {
 
 // Parameter instructions form the prefix of each body, so the first N bits
 // also describe which formal parameters can reach the returned address.
-specialize ReturnOrigins = std.Vector(BitSet);
+specialize ReturnOrigins = std.SharedVector(BitSet);
 
 func seedReturns(blocks: FlowBlocks, origins: BitSet) -> Void {
     for (let i = 0; i < blocks.size(); i++) {

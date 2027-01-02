@@ -12,8 +12,8 @@ specialize TemplateDecls = std.Map(String, Int);
 specialize TemplateTypes = std.Map(String, Int);
 specialize TemplateNames = std.Map(String, String);
 specialize ActiveTemplates = std.Set(String);
-specialize EmittedDecls = std.Vector(Int);
-specialize EnclosingStack = std.Vector(TemplateTypes);
+specialize EmittedDecls = std.SharedVector(Int);
+specialize EnclosingStack = std.SharedVector(TemplateTypes);
 
 struct ExpandState {
     let analysis: Analysis;

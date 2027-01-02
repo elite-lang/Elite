@@ -35,8 +35,8 @@ func resolveMethod(model: DispatchModel, tag: Int, name: String) -> Int {
 
 // A closed set of receivers can dispatch directly to statically bound
 // functions. The caller loads the tag and supplies the typed arguments.
-func emitDispatch(out: StringBuilder, targets: DispatchTargets, tagValue: String, ty: String, args: String) -> Void {
-    let cases = stringBuilder();
+func emitDispatch(out: std.Vector(UInt8), targets: DispatchTargets, tagValue: String, ty: String, args: String) -> Void {
+    let cases = std.Vector(UInt8)();
     out.append("  switch i32 " + tagValue + ", label %invalid [\n");
     for (let i = 0; i < targets.size(); i++) {
         let leaf = targets.keyOr(i, 0);

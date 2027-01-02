@@ -9,7 +9,7 @@ import std.strings;
 import std.bitset;
 
 struct Frame { let node: Int; let first: Int; let finish: Bool; }
-specialize Frames = std.Vector(Frame);
+specialize Frames = std.SharedVector(Frame);
 
 @private func factory(site: BuildSite, slots: AstSlots) -> AstResult {
     let local = namedNode(site, "Identifier", "$data");
@@ -119,7 +119,7 @@ func implode(tree: AstTree, parsed: ParseResult, text: String, file: Int, bindin
         if (startsWith(r.sort, "#layout.")) { continue; }
         if (r.lexical) {
             let slot = makeParts();
-            slot.push(Part(0, source.subview(node.begin, node.end).toString(), r.sort, span));
+            slot.push(Part(0, source[node.begin:node.end].toString(), r.sort, span));
             values.push(slot);
             continue;
         }
@@ -129,7 +129,7 @@ func implode(tree: AstTree, parsed: ParseResult, text: String, file: Int, bindin
                 pending.push(Frame(frame.node, values.size(), true));
             }
             if (node.alternatives.size() == 0) { continue; }
-            let path = node.alternatives.state.slots[0].box.value;
+            let path = node.alternatives.handle.items.state.slots[0];
             for (let i = path.size() - 1; i >= 0; i--) {
                 pending.push(Frame(path.getOr(i, -1), 0, false));
             }

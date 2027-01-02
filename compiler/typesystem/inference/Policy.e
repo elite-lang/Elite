@@ -2,7 +2,7 @@
 import std.strings;
 
 func inferencePolicy() -> String {
-    let source = stringBuilder();
+    let source = std.Vector(UInt8)();
     source.append("// Prefer widening within a family, then signed widening, then exact floating conversion.\n");
     source.append("@comptime func implicitCost(src: Type, dst: Type) -> Int {\n");
     source.append("    let bits = bitWidth(src);\n");

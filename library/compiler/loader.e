@@ -15,7 +15,7 @@ func projectRoot(entry: String) -> String {
 }
 
 // The host consumes each chunk before the next read. Empty files are valid.
-func readSource(path: String, context: *Void, emit: CFn(*Void, String, Int)) -> Int {
+@c func readSource(path: String, context: *Void, emit: CFn(*Void, String, Int)) -> Int {
     let file = openRead(path);
     let chunk = file.readChunk(65536);
     while (!chunk.eof) {
@@ -27,7 +27,7 @@ func readSource(path: String, context: *Void, emit: CFn(*Void, String, Int)) -> 
 }
 
 // listDirectory returns a sorted snapshot. Nested directories and links are not members.
-func packageFiles(path: String, suffix: String, context: *Void, emit: CFn(*Void, String, Int)) -> Int {
+@c func packageFiles(path: String, suffix: String, context: *Void, emit: CFn(*Void, String, Int)) -> Int {
     if (isFile(path) && extension(path) == suffix) { return emit(context, path); }
     let files = listDirectory(path);
     if (!files.ok) { return 1; }
@@ -44,7 +44,7 @@ func packageFiles(path: String, suffix: String, context: *Void, emit: CFn(*Void,
 
 @private func modulePath(name: String) -> String {
     let text = view(name);
-    let path = stringBuilder();
+    let path = std.Vector(UInt8)();
     let first = true;
     for (let i = 0; i < text.size(); i++) {
         let c = text.byteAt(i);
@@ -109,7 +109,7 @@ func packageFiles(path: String, suffix: String, context: *Void, emit: CFn(*Void,
     return file;
 }
 
-func locateImport(root: String, local: String, parent: String, name: String) -> String {
+@c func locateImport(root: String, local: String, parent: String, name: String) -> String {
     return locateModule(root, local, parent, name, false);
 }
 
