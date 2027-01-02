@@ -4,6 +4,8 @@
 #include <algorithm>
 #include "SyntaxEditor.h"
 #include "AST/Rewrite.h"
+#include "AST/TypeSyntax.h"
+#include "AST/ValueBindings.h"
 #include "AST/Print.h"
 
 namespace Elite::Translater {
@@ -346,7 +348,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                 if (auto fields = std::get_if<Fields>(&*base)) return appendField(*fields, call);
             return {};
         }
-        if (!methods.contains(op)) return {};
+        if (!methods.contains(op) && !(embeddedSyntax() && (op == "renameNames" || op == "asType" || op == "bindValues"))) return {};
         auto base = object(member.object());
         if (!base) return {};
         auto tree = std::get_if<SyntaxValue>(&*base);
@@ -415,6 +417,79 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             auto& r = edit.registry();
             return A::SpliceExpr(r, A::Identifier(r, id)).node();
         };
+        if (op == "bindValues") {
+            if (args.size() != 2) throw std::invalid_argument("Expected names and arguments");
+            auto sequence = [&](A::Expr e) {
+                auto value = evaluate(e);
+                if (!value || !std::holds_alternative<SyntaxValue>(*value))
+                    throw std::invalid_argument("Expected syntax sequence");
+                return std::get<SyntaxValue>(*value).fragment.as<A::Sequence>().items();
+            };
+            auto names = sequence(args[0]), values = sequence(args[1]);
+            if (names.size() != values.size()) throw std::invalid_argument("Mismatched syntax bindings");
+            A::ValueBindings bindings;
+            for (size_t i = 0; i < values.size(); ++i) {
+                auto name = names[i].as<A::Identifier>().name();
+                if (values[i].is<A::ValueArgument>())
+                    bindings.emplace(name, values[i].as<A::ValueArgument>().expression());
+                else
+                    bindings.emplace(name, A::TypeLiteral(SyntaxEditor::registry(), A::TypeExpr(values[i].node())));
+            }
+            auto result = *tree;
+            result.fragment = A::Syntax(A::bindValues(SyntaxEditor::registry(), tree->fragment, std::move(bindings)));
+            return result;
+        }
+        if (op == "asType") {
+            if (!args.empty()) throw std::invalid_argument("Expected Syntax.asType()");
+            auto result = *tree;
+            result.fragment = A::typeSyntax(SyntaxEditor::registry(), tree->fragment.as<A::Expr>());
+            return result;
+        }
+        // Bundled generators can introduce internal spellings. Match each
+        // original name once, including names on type applications and labels.
+        if (op == "renameNames") {
+            if (args.size() < 4 || (args.size() - 1) % 3)
+                throw std::invalid_argument("Expected protected types and name rewrite triples");
+            auto list = evaluate(args[0]);
+            auto syntax = list ? std::get_if<SyntaxValue>(&*list) : nullptr;
+            if (!syntax || !syntax->fragment.is<A::Sequence>())
+                throw std::invalid_argument("Expected a sequence of type parameter names");
+            std::set<std::string> protectedTypes;
+            for (auto id : syntax->fragment.as<A::Sequence>().items())
+                protectedTypes.insert(id.as<A::Identifier>().name());
+            struct Rule { std::string mode, pattern, replacement; };
+            std::vector<Rule> rules;
+            auto stringArg = [&](size_t i) {
+                auto value = dynamic_cast<const I::StringConstant*>(&fold(expression(args[i])));
+                if (!value) throw std::invalid_argument("Expected constant name rewrite string");
+                return value->value;
+            };
+            for (size_t i = 1; i < args.size(); i += 3) {
+                Rule rule{stringArg(i), stringArg(i + 1), stringArg(i + 2)};
+                if (rule.pattern.empty() || (rule.mode != "prefix" && rule.mode != "suffix" && rule.mode != "infix"))
+                    throw std::invalid_argument("Invalid name rewrite pattern");
+                rules.push_back(std::move(rule));
+            }
+            A::Rewrite walk{SyntaxEditor::registry()};
+            walk.after = [&](A::Syntax current, A::Rewrite::Edge) {
+                auto n = current.node();
+                if (!current.is<A::Identifier>() && !current.is<A::NamedType>() &&
+                    !current.is<A::ApplyType>() && !current.is<A::NamedArg>()) return n;
+                auto name = n->one("name").asText();
+                if (current.is<A::NamedType>() && protectedTypes.contains(name)) return n;
+                for (const auto& [mode, pattern, replacement] : rules) {
+                    auto pos = mode == "suffix" ? name.rfind(pattern) : name.find(pattern);
+                    if (pos == std::string::npos || (mode == "prefix" && pos != 0) ||
+                        (mode == "suffix" && pos + pattern.size() != name.size())) continue;
+                    name.replace(pos, pattern.size(), replacement);
+                    return walk.registry.replace(*n, "name", {A::Value(name)});
+                }
+                return n;
+            };
+            auto result = *tree;
+            result.fragment = A::Syntax(walk.visit(node));
+            return result;
+        }
         if (op == "rewrite") {
             if (args.size() < 2 || !args[1].is<A::Identifier>())
                 throw std::invalid_argument("Expected Syntax.rewrite(kind, rule)");

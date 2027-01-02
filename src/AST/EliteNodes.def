@@ -341,7 +341,23 @@ ELITE_NODE(RecordSpecialization, Decl,
     (family, Family, Identifier, One),
     (arguments, Arguments, TypeExpr, OneOrMore))
 
+// Preserve the category at the boundary between type and value syntax.
+// Internal index into the defining translation unit, never persisted.
+ELITE_NODE(BoundConstant, Expr,
+    (slot, Slot, std::int64_t, One))
+
+ELITE_NODE(TypedConstant, Expr,
+    (type, Type, TypeExpr, One),
+    (value, Value, Expr, One))
+
+ELITE_NODE(TypeLiteral, Expr,
+    (type, Type, TypeExpr, One))
+
+ELITE_NODE(ValueArgument, TypeExpr,
+    (expression, Expression, Expr, One))
+
+// Older ELPs store type-only parameters as bare identifiers.
 ELITE_NODE(TemplateDecl, Decl,
     (name, Name, Identifier, One),
-    (parameters, Parameters, Identifier, OneOrMore),
+    (parameters, Parameters, Syntax, OneOrMore),
     (body, Body, Block, One))

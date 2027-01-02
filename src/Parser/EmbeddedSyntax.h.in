@@ -5,6 +5,7 @@
 
 namespace Elite::Sdf {
 #ifdef ELITE_SOURCE_RULES
+inline constexpr char templateRules[] = R"elite(@TEMPLATE_RULES@)elite";
 inline constexpr char resultRules[] = R"elite(@RESULT_RULES@)elite";
 inline constexpr char variantRules[] = R"elite(@VARIANT_RULES@)elite";
 inline constexpr char ooRules[] = R"elite(@OO_RULES@)elite";

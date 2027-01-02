@@ -67,10 +67,11 @@ file(READ library/result.sdf3 RESULT_SOURCE)
 if(CMAKE_CROSSCOMPILING)
     # Target executables may not run on the build host.
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        library/variant/src/rules.e library/oo/src/rules.e library/result/src/rules.e)
+        library/variant/src/rules.e library/oo/src/rules.e library/result/src/rules.e library/template/src/rules.e)
     file(READ library/variant/src/rules.e VARIANT_RULES)
     file(READ library/oo/src/rules.e OO_RULES)
     file(READ library/result/src/rules.e RESULT_RULES)
+    file(READ library/template/src/rules.e TEMPLATE_RULES)
     target_compile_definitions(Elite PRIVATE ELITE_SOURCE_RULES)
 else()
     add_executable(elite_embed_syntax tools/EmbedSyntax.cpp)
@@ -80,8 +81,9 @@ else()
         COMMAND elite_embed_syntax "${rule_data}"
             variantRules "${CMAKE_CURRENT_SOURCE_DIR}/library/variant/src/rules.e"
             ooRules "${CMAKE_CURRENT_SOURCE_DIR}/library/oo/src/rules.e"
+            templateRules "${CMAKE_CURRENT_SOURCE_DIR}/library/template/src/rules.e"
             resultRules "${CMAKE_CURRENT_SOURCE_DIR}/library/result/src/rules.e"
-        DEPENDS elite_embed_syntax library/variant/src/rules.e library/oo/src/rules.e library/result/src/rules.e
+        DEPENDS elite_embed_syntax library/variant/src/rules.e library/oo/src/rules.e library/result/src/rules.e library/template/src/rules.e
         VERBATIM)
     target_sources(Elite PRIVATE "${rule_data}")
 endif()

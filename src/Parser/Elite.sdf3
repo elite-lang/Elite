@@ -1,6 +1,6 @@
 module Elite
 context-free start-symbols Program
-context-free sorts ValueBody ValuePrefix PlusToken MinusToken Program Stmt Expr Scoped MacroName TemplateName TypeParameterName TypeArg Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
+context-free sorts ValueBody ValuePrefix PlusToken MinusToken Program Stmt Expr Scoped MacroName TemplateName ScalarArg TypeArg Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
 lexical syntax
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -67,13 +67,10 @@ context-free syntax
   Stmt.OperatorDecl = Modifier* OperatorName "(" {Param ","}* ")" "->" Type Body
   Expr = Name
   Expr.IntLiteral = INT
-  Expr.FloatLiteral = FLOAT
-  Expr.StringLiteral = TEXT
-  Expr.True = "true"
-  Expr.False = "false"
+  ScalarArg.FloatLiteral = FLOAT
   Expr.NullLiteral = "null"
-  Expr = "(" Expr ")" {bracket}
-  Expr.ListNode = "[" {Expr ","}+ "]"
+  Expr = ScalarArg
+  ScalarArg.ListNode = "[" {Expr ","}+ "]"
   Expr.EmptyList = "[" "]" {group EmptyList}
   Expr.MemberExpr = Expr "." Name {group Call}
   Expr.SliceExpr = Expr "[" Expr? ":" Expr? "]" {group Call}
@@ -97,6 +94,11 @@ context-free syntax
   Type.NamedType = PATH
   TypeArg = Type
   TypeArg.NamedType = INT
+  TypeArg.ValueArgument = ScalarArg
+  ScalarArg = "(" Expr ")" {bracket}
+  ScalarArg.StringLiteral = TEXT
+  ScalarArg.True = "true"
+  ScalarArg.False = "false"
   Type.ApplyType = PATH "(" {TypeArg ","}* ")"
   Type.PointerType = "*" Type
   Type.ConstType = ConstKeyword Type
@@ -129,10 +131,9 @@ context-free syntax
   Stmt.MatchStmtTrailing = "match" Expr "{" {BlockArm ","}+ "," "}"
   BlockArm.MatchStmtArm = Expr "=>" Body
   TemplateName.Identifier = PATH
-  TypeParameterName.Identifier = ID ":" "Type"
   Stmt.GenericStructDecl = "struct" Name "(" {Param ","}+ ")" Body
-  Stmt.TemplateDecl = "template" Name "(" {TypeParameterName ","}+ ")" Body
-  Stmt.RecordSpecialization = "specialize" Name "=" TemplateName "(" {Type ","}+ ")" ";"
+  Stmt.TemplateDecl = "template" Name "(" {Param ","}+ ")" Body
+  Stmt.RecordSpecialization = "specialize" Name "=" TemplateName "(" {TypeArg ","}+ ")" ";"
   Stmt = Scoped
   Stmt.VisibleDecl = Modifier Scoped
   Scoped.NamespaceDecl = "namespace" Name? Body
@@ -179,30 +180,30 @@ context-free syntax
   Expr.Decrement = Expr "--" {group Post}
   Expr.Address = "&" Expr {group Unary}
   Expr.Deref = "*" Expr {group Unary}
-  Expr.Negate = MinusToken Expr {group Unary}
-  Expr.Positive = PlusToken Expr {group Unary}
-  Expr.Not = "!" Expr {group Unary}
-  Expr.Complement = "~" Expr {group Unary}
+  ScalarArg.Negate = MinusToken Expr {group Unary}
+  ScalarArg.Positive = PlusToken Expr {group Unary}
+  ScalarArg.Not = "!" Expr {group Unary}
+  ScalarArg.Complement = "~" Expr {group Unary}
   MultiplyToken = "*"
-  Expr.Multiply = Expr MultiplyToken Expr {group Product, left}
-  Expr.Divide = Expr "/" Expr {group Product, left}
-  Expr.Remainder = Expr "%" Expr {group Product, left}
-  Expr.Add = Expr PlusToken Expr {group Sum, left}
-  Expr.Subtract = Expr MinusToken Expr {group Sum, left}
-  Expr.ShiftLeft = Expr "<<" Expr {group Shift, left}
-  Expr.ShiftRight = Expr ">>" Expr {group Shift, left}
-  Expr.Less = Expr "<" Expr {group Compare, non-assoc}
-  Expr.LessEqual = Expr "<=" Expr {group Compare, non-assoc}
-  Expr.Greater = Expr ">" Expr {group Compare, non-assoc}
-  Expr.GreaterEqual = Expr ">=" Expr {group Compare, non-assoc}
-  Expr.Equal = Expr "==" Expr {group Equality, non-assoc}
-  Expr.Different = Expr "!=" Expr {group Equality, non-assoc}
+  ScalarArg.Multiply = Expr MultiplyToken Expr {group Product, left}
+  ScalarArg.Divide = Expr "/" Expr {group Product, left}
+  ScalarArg.Remainder = Expr "%" Expr {group Product, left}
+  ScalarArg.Add = Expr PlusToken Expr {group Sum, left}
+  ScalarArg.Subtract = Expr MinusToken Expr {group Sum, left}
+  ScalarArg.ShiftLeft = Expr "<<" Expr {group Shift, left}
+  ScalarArg.ShiftRight = Expr ">>" Expr {group Shift, left}
+  ScalarArg.Less = Expr "<" Expr {group Compare, non-assoc}
+  ScalarArg.LessEqual = Expr "<=" Expr {group Compare, non-assoc}
+  ScalarArg.Greater = Expr ">" Expr {group Compare, non-assoc}
+  ScalarArg.GreaterEqual = Expr ">=" Expr {group Compare, non-assoc}
+  ScalarArg.Equal = Expr "==" Expr {group Equality, non-assoc}
+  ScalarArg.Different = Expr "!=" Expr {group Equality, non-assoc}
   AndToken = "&"
-  Expr.BitAnd = Expr AndToken Expr {group BitAnd, left}
-  Expr.BitXor = Expr "^" Expr {group BitXor, left}
-  Expr.BitOr = Expr "|" Expr {group BitOr, left}
-  Expr.And = Expr "&&" Expr {group And, left}
-  Expr.Or = Expr "||" Expr {group Or, left}
+  ScalarArg.BitAnd = Expr AndToken Expr {group BitAnd, left}
+  ScalarArg.BitXor = Expr "^" Expr {group BitXor, left}
+  ScalarArg.BitOr = Expr "|" Expr {group BitOr, left}
+  ScalarArg.And = Expr "&&" Expr {group And, left}
+  ScalarArg.Or = Expr "||" Expr {group Or, left}
   Expr.Assign = Expr "=" Expr {group Assign, right}
   Expr.AddAssign = Expr "+=" Expr {group Assign, right}
   Expr.SubAssign = Expr "-=" Expr {group Assign, right}

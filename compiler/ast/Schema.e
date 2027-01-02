@@ -86,6 +86,10 @@ func astSchema(kind: String) -> String {
     if (kind == "ExpansionDecl") { return "Decl|scope:Text!|callee:Identifier!|arguments:Syntax*|"; }
     if (kind == "GenericStructDecl") { return "Decl|name:Identifier!|parameters:Identifier+|body:Block!|"; }
     if (kind == "RecordSpecialization") { return "Decl|name:Identifier!|family:Identifier!|arguments:TypeExpr+|"; }
-    if (kind == "TemplateDecl") { return "Decl|name:Identifier!|parameters:Identifier+|body:Block!|"; }
+    if (kind == "BoundConstant") { return "Expr|slot:Integer!|"; }
+    if (kind == "TypedConstant") { return "Expr|type:TypeExpr!|value:Expr!|"; }
+    if (kind == "TypeLiteral") { return "Expr|type:TypeExpr!|"; }
+    if (kind == "ValueArgument") { return "TypeExpr|expression:Expr!|"; }
+    if (kind == "TemplateDecl") { return "Decl|name:Identifier!|parameters:Syntax+|body:Block!|"; }
     return "";
 }

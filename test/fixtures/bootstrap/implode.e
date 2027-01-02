@@ -22,7 +22,7 @@ func check(lr: LR, bindings: Bindings) -> Int {
     let plus = astNode(nodes, value.child);
     if (plus.kind != "BinaryExpr" || plus.span.file != 17 || plus.span.begin != 13 || plus.span.end != 23) { return 2; }
     let origin = astOrigin(nodes, value.child);
-    if (origin.constructor != "Elite.Expr.Add" || origin.moduleName != "Elite" ||
+    if (origin.constructor != "Elite.ScalarArg.Add" || origin.moduleName != "Elite" ||
         origin.start >= origin.end || origin.generated) { return 3; }
     let path = makeAstIds();
     path.push(0);
