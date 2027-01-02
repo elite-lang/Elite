@@ -480,7 +480,18 @@ import std.strings;
             declareLocal(s, 0, param, "Type", true);
             continue;
         }
-        if (ty == "Void" || !knownType(s, ty)) { reject(s, childOf(t, param, "type"), "Unknown type: " + ty); }
+        if (startsWith(ty, "[]const ")) {
+            let element = ty[8:len(ty)];
+            if (childOf(t, fn, "body") == 0 || childOf(t, param, "defaultValue") != 0 ||
+                s.arguments.size() != 0 || hasModifier(t, fn, "c")) {
+                reject(s, param, "Expected a borrowed Slice(T) parameter on an Elite function");
+            }
+            if (element == "Void" || !knownType(s, element) || managedType(a, s.unit, element)) {
+                reject(s, param, "Invalid slice element");
+            }
+        } else if (ty == "Void" || !knownType(s, ty)) {
+            reject(s, childOf(t, param, "type"), "Unknown type: " + ty);
+        }
         let init = childOf(t, param, "defaultValue");
         if (init != 0) {
             optional = true;

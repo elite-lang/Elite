@@ -42,6 +42,12 @@ func annotation(t: AstTree, id: Int, field: String) -> String {
 
 func signatureType(a: Analysis, id: Int, field: String) -> String {
     let syntax = childOf(a.tree, id, field);
+    // Slice(T) parameters borrow the same read-only view produced by view().
+    if (kindOf(a.tree, id) == "Parameter" && kindOf(a.tree, syntax) == "ApplyType" &&
+        textOf(a.tree, syntax, "name") == "Slice") {
+        let parts = typeParts(typeSyntax(a.tree, syntax));
+        if (parts.size() == 1) { return "[]const " + parts.getOr(0, ""); }
+    }
     if (a.types.contains(syntax)) { return a.types.getOr(syntax, ""); }
     return typeSyntax(a.tree, syntax);
 }
@@ -654,6 +660,11 @@ func declareLocal(s: Scope, start: Int, id: Int, typeName: String, ready: Bool) 
 
 func argumentCost(s: Scope, id: Int, src: String, dst: String) -> Int {
     if (src == dst) { return 0; }
+    if (startsWith(src, "$template") && startsWith(dst, "$template")) {
+        let key = s.analysis.names.imports.getOr("template:" + src, "");
+        // Prefer methods emitted alongside the local specialization.
+        if (key != "" && key == s.analysis.names.imports.getOr("template:" + dst, "")) { return 1; }
+    }
     let owner = recordFor(s, src);
     if (objectKind(kindOf(s.analysis.tree, owner)) && projectsTo(s.analysis, owner, recordFor(s, dst))) { return 1; }
     if (startsWith(dst, "*const ") && src == "*" + pointerBase(dst)) { return 1; }

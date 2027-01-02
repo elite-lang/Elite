@@ -6,6 +6,8 @@ import compiler.parser.implode;
 import compiler.parser.sglr;
 import compiler.source;
 import compiler.translater.declarations.Scope;
+import compiler.typesystem.types.Types;
+import compiler.typesystem.inference.Shapes;
 import std.strings;
 
 specialize TemplateDecls = std.Map(String, Int);
@@ -149,15 +151,21 @@ struct ExpandState {
         if (rewritten == 0) { return ""; }
         args.push(rewritten);
     }
+    // Anonymous declarations are local to a file. Only standard templates
+    // with primitive arguments have a file-independent identity here.
+    let shared = startsWith(path, "std.");
     let key = path + "(";
     for (let i = 0; i < args.size(); i++) {
         if (i > 0) { key = key + ","; }
-        key = key + typeSyntax(t, args.getOr(i, 0));
+        let ty = typeSyntax(t, args.getOr(i, 0));
+        if (!scalarType(ty)) { shared = false; }
+        key = key + ty;
     }
     key = key + ")";
     if (state.anonymous.contains(key)) { return state.anonymous.getOr(key, ""); }
     let name = "$template" + toString(fileOf(t, app)) + "_" + toString(nextSerial(state));
     state.anonymous.put(key, name);
+    if (shared) { state.analysis.names.imports.put("template:" + name, key); }
     if (!expandInto(state, path, name, args, span)) { return ""; }
     return name;
 }
