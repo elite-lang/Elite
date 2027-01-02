@@ -112,12 +112,12 @@ func expandBlock(block: Syntax, program: Syntax) -> Syntax {
         if (field == "") { out = out.appendChild("statements", stmt); continue; }
         if (stmt.fieldSize(field) > 0) {
             let init = stmt.child(field);
-            if (hasOp(init, "Elite.BinaryExpr", "spawn")) {
-                if (stmt.fieldSize("type") > 0) { return syntaxError("spawn requires an inferred binding"); }
+            if (hasOp(init, "Elite.BinaryExpr", "thread")) {
+                if (stmt.fieldSize("type") > 0) { return syntaxError("thread requires an inferred binding"); }
                 let failure = init.child("right").child("body");
-                if (failure.childCount != 1) { return syntaxError("spawn else must return"); }
+                if (failure.childCount != 1) { return syntaxError("thread else must return"); }
                 if (failure[0].kind != "Elite.ReturnStmt") {
-                    return syntaxError("spawn else must return");
+                    return syntaxError("thread else must return");
                 }
                 let name = stmt.child("name").text("name");
                 let job = syntaxIdentifier("$worker$" + name);
