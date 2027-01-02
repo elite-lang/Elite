@@ -465,3 +465,7 @@ compare("func inc(n:Int)->Int{return n+1;} func main()->Int{return $(inc(41));}"
 compare("@runtime func inc(n:Int)->Int{return n+1;} func main()->Int{return eval(inc(41));}" "Cannot execute @runtime")
 compare("@runtime @comptime func bad(n:Int)->Int{return n;}" "Conflicting stages")
 compare("func bad(n:Int)->Int{return eval(n+1);}" "cannot access runtime storage")
+set(short_circuit "@runtime func read()->Int{return 9;} @comptime func choose(n:Int)->Int{if(n>0 || read()>0){return 42;}return 0;}")
+compare("${short_circuit} func main()->Int{return choose(1);}" ok)
+compare("${short_circuit} func main()->Int{return choose(0);}" "Cannot execute @runtime")
+compare("func forever()->Int{while(true){}return 0;}func main()->Int{return eval(forever());}" "step limit exceeded" "evaluation limit exceeded")

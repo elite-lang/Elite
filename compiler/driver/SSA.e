@@ -1,3 +1,4 @@
+import compiler.analysis;
 import compiler.backend;
 import compiler.parser;
 import compiler.implode;
@@ -40,6 +41,7 @@ import std.strings;
     let entry = 0;
     for (let i = 0; i < a.functions.size(); i++) {
         let fn = a.functions.getOr(i, 0);
+        if (hasModifier(a.tree, fn, "comptime")) { continue; }
         if (declName(a.tree, fn) != "main") { continue; }
         let file = files.getOr(fileOf(a.tree, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
         if (file.path != root && !(directory && parentPath(file.path) == root)) { continue; }
@@ -70,7 +72,8 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, outp
     }
     if (cmd != "--ssa") { return emitModule(a, files, program, path, output); }
     for (let i = 0; i < program.bodies.size(); i++) {
-        let id = a.functions.getOr(i, 0);
+        let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
+        let id = sig.binding;
         let f = program.bodies.getOr(i, scalarFlow());
         println("func @" + toString(id) + " " + declName(a.tree, id) + " -> " + annotation(a.tree, id, "result"));
         for (let j = 0; j < f.code.size(); j++) {

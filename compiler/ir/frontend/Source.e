@@ -273,6 +273,8 @@ func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> Flo
     let t = a.tree;
     for (let i = 0; i < a.functions.size() && a.issues.size() == 0; i++) {
         let fn = a.functions.getOr(i, 0);
+        // Direct compile-time calls have already been replaced by scalar values.
+        if (hasModifier(t, fn, "comptime")) { continue; }
         let file = files.getOr(fileOf(t, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
         let p = Projection(a, file, makeEvents(), makeFieldSlots(), stringBuilder());
         let result = annotation(t, fn, "result");

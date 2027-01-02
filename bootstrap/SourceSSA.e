@@ -1,3 +1,4 @@
+import compiler.ir.flow;
 import std.bitset;
 import compiler.parser;
 import compiler.implode;
@@ -25,8 +26,9 @@ func main() -> Int {
     let program = scalarProgram();
     let check = lowerSource(a, files, program);
     if (!check.ok) { eprintln(check.message); return 3; }
-    for (let i = 0; i < a.functions.size(); i++) {
-        if (declName(a.tree, a.functions.getOr(i, 0)) == "main") {
+    for (let i = 0; i < program.signatures.size(); i++) {
+        let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
+        if (declName(a.tree, sig.binding) == "main") {
             return executeProgram(program, i, makeFlowQueue());
         }
     }
