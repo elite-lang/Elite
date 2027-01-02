@@ -84,6 +84,7 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
             values.set(i, v);
         }
         let term = f.blocks.getOr(block, jump(noStore(), -1));
+        if (term.op == "return" && term.operand == -1) { return 0; }
         let result = values.getOr(term.operand, -1002);
         if (term.op == "trap") { fuel.set(0, -1); return -1010; }
         if (term.op == "return") { return result; }

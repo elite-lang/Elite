@@ -489,3 +489,8 @@ compare("func main()->Int{let b=irNewFunction(Int);b.end();return 0;}" "No open 
 compare("@runtime func offset(n:Int)->Fn(Int,Int){return (x:Int)=>x+n;}
     func main()->Int {let b=irNewFunction(Int);let x=b.parameter(Int);b.ret(b.inline(offset(2),x));return 0;}"
     "Cannot execute @runtime")
+
+compare("func main()->Int{let b=irNewFunction(Int);b.ret();return 0;}"
+    "Wrong argument count" "IR return type mismatch")
+compare("func main()->Int{let b=irNewFunction(Void);b.ret(b.constant(1));return 0;}"
+    "Wrong argument count" "IR return type mismatch")

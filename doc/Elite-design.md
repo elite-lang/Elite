@@ -1042,7 +1042,7 @@ syntax function_decl {
 
 **当前实现**　终端诊断可显示报错单元、行列和源码范围，并为重复形参及借用冲突标出关联位置。用户宏、语法生成函数与声明展开可显示最多五步[来源记录](design/code-generation.md#生成诊断的空间开销)。详见[源码诊断](compiler-guide.md#source-diagnostics)。
 
-[重复物化](../examples/compiler/reuse.e)同一份定义时，主编译器在一次翻译内复用验证通过的函数。[函数内联](design/code-generation.md#typed-functions)为每次调用分配独立的局部变量和退出目标。按值捕获的闭包可以在构造函数时内联，实参只求值一次。自举 SSA 为每个内联点建立独立的局部变量表，并在[循环提前返回](../examples/compiler/inline_return.e)时合并返回值。
+[重复物化](../examples/compiler/reuse.e)同一份定义时，主编译器在一次翻译内复用验证通过的函数。[函数内联](design/code-generation.md#typed-functions)为每次调用分配独立的局部变量和退出目标。按值捕获的闭包可以在构造函数时内联，实参只求值一次。自举 SSA 为每个内联点建立独立的局部变量表，并在[循环提前返回](../examples/compiler/inline_return.e)时合并返回值。[Void 函数](../examples/compiler/builder_void.e)在内联出口只合并控制流，提前返回后继续执行调用者的下一条语句。
 
 [讨论 04 · 语法的衔接与编译时代码生成](design/code-generation.md)从平方宏的调用位置出发，研究何时把实参作为代码交给生成函数，以及如何把结果放回原表达式。
 
@@ -1995,3 +1995,5 @@ entry func main() { print("math") }
 ### B7　后续精读记录格式
 
 每读一项资料，记录版本、章节或页码、原文主张、成立条件、最小复现实验、与 Elite 的差异、反例及关联 D 编号。对工具文档另记实现版本和目标平台。优先补全会改变决策的证据。例如 D07 需要的关键证据是改造两个独立容器所需的公开契约及失败恢复机制，展示一个能运行的合并示例仍然不够。
+
+**D02、D10　无返回值函数**　补充自举端 Void 调用和内联的退出规则，保留调用产生的副作用。

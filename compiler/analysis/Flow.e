@@ -31,7 +31,8 @@ struct FlowCheck {
     }
     if (b.op == "return") {
         if (b.first != -1 || b.second != -1) { return "return has successors"; }
-        if (slots.getOr(b.operand, "") != result) { return "return type mismatch"; }
+        if (result == "Void" && b.operand == -1) { return ""; }
+        if (result == "Void" || slots.getOr(b.operand, "") != result) { return "return type mismatch"; }
         return "";
     }
     if (b.op != "jump" && b.op != "branch") { return "unknown terminator"; }
@@ -169,7 +170,7 @@ func signatureIndex(signatures: Signatures, binding: Int) -> Int {
         for (let i = 0; i < inst.arguments.size(); i++) {
             let arg = inst.arguments.getOr(i, -1);
             if (!available(blocks, code, arg, inst.block, id)) { return "call argument unavailable"; }
-            if (types.getOr(arg, "") != sig.parameters.getOr(i, "")) { return "call argument type mismatch"; }
+            if (types.getOr(arg, "") == "Void" || types.getOr(arg, "") != sig.parameters.getOr(i, "")) { return "call argument type mismatch"; }
         }
         return "";
     }
@@ -225,7 +226,7 @@ func verifySSA(blocks: FlowBlocks, code: Instructions, result: String) -> FlowCh
 
 func verifyLinkedSSA(blocks: FlowBlocks, code: Instructions, result: String, signatures: Signatures) -> FlowCheck {
     if (blocks.size() == 0) { return invalidFlow(-1, -1, "missing entry"); }
-    if (!scalar(result) && tupleWidth(result) == 0) { return invalidFlow(-1, -1, "invalid result type"); }
+    if (result != "Void" && !scalar(result) && tupleWidth(result) == 0) { return invalidFlow(-1, -1, "invalid result type"); }
     let types = makeSlotTypes();
     let started = bitSet(blocks.size());
     let parameters = true;
@@ -241,7 +242,8 @@ func verifyLinkedSSA(blocks: FlowBlocks, code: Instructions, result: String, sig
             if (started.contains(inst.block)) { return invalidFlow(inst.block, i, "late phi"); }
         } else { started.add(inst.block); }
         let aggregate = (inst.op == "Pack" || inst.op == "DirectCall") && tupleWidth(inst.kind) > 0;
-        if ((!scalar(inst.kind) && !aggregate) || !types.push(inst.kind)) {
+        let effect = inst.op == "DirectCall" && inst.kind == "Void";
+        if ((!scalar(inst.kind) && !aggregate && !effect) || !types.push(inst.kind)) {
             return invalidFlow(inst.block, i, "invalid value type");
         }
     }

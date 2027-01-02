@@ -5,6 +5,7 @@ import compiler.ir.lowering;
 import std.strings;
 
 @private func llvmType(kind: String) -> String {
+    if (kind == "Void") { return "void"; }
     if (kind == "Bool") { return "i1"; }
     let width = tupleWidth(kind);
     if (width == 0) { return "i32"; }
@@ -64,7 +65,8 @@ import std.strings;
         }
         return true;
     }
-    if (!out.append("  %v" + toString(id) + " = ")) { return false; }
+    if (inst.kind == "Void") { out.append("  "); }
+    else if (!out.append("  %v" + toString(id) + " = ")) { return false; }
     if (inst.op == "Extract") {
         return out.append("extractvalue " + typed(f, inst.left) + ", " + toString(inst.right) + "\n");
     }
@@ -91,6 +93,7 @@ import std.strings;
 
 @private func terminator(out: StringBuilder, f: ScalarFlow, block: Block) -> Bool {
     if (block.op == "trap") { return out.append("  call void @llvm.trap()\n  unreachable\n"); }
+    if (block.op == "return" && block.operand == -1) { return out.append("  ret void\n"); }
     if (block.op == "return") { return out.append("  ret " + typed(f, block.operand) + "\n"); }
     if (block.op == "jump") { return out.append("  br label %b" + toString(block.first) + "\n"); }
     return block.op == "branch" && out.append("  br " + typed(f, block.operand) +

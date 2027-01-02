@@ -394,4 +394,4 @@ let check = lowerProgram(sources, program);
 
 [组合示例](../examples/compiler/compose.e)同时使用 call 和 inline。[字段求和](../examples/compiler/make_sum.e)由只接收类型参数的工厂生成。构造器支持参数、标量常量、函数级局部变量、读写、字段与数组访问、加减乘、比较、一元负号、逻辑非、条件、循环和有值返回。构造结果通过 functionOf 显式物化。[反向检查生成结果](../examples/compiler/inspect_generated.e)演示了物化之前如何读取参数、返回表达式与常量。自举端拒绝在普通运行时分支或循环内修改外层构造器。需要生成条件和循环时，在同一构造器上调用 branch、loop 和 end。
 
-[SSA 降低](ir/lowering/Scalar.e)在独立的内联区域绑定实参。区域中的分支和循环共享本次调用的返回边集合。多个返回值按标量位置合并，出口仍需通过常规 SSA 验证。[提前返回示例](../examples/compiler/inline_return.e)分别覆盖循环中途返回和正常结束。当前只支持可展开为 Int、Bool 的有值函数，尚不支持托管析构、通用数值转换和任意节点替换。
+[SSA 降低](ir/lowering/Scalar.e)在独立的内联区域绑定实参。区域中的分支和循环共享本次调用的返回边集合。多个返回值按标量位置合并，出口仍需通过常规 SSA 验证。[提前返回示例](../examples/compiler/inline_return.e)分别覆盖循环中途返回和正常结束。[Void 示例](../examples/compiler/builder_void.e)同时覆盖反射物化、普通调用和内联。Void 调用保留在指令流中，求值栈上不产生结果。当前数据布局限于可展开为 Int、Bool 的类型，尚不支持托管析构、通用数值转换和任意节点替换。

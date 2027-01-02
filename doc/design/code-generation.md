@@ -166,4 +166,6 @@ func squareExpr(e: Expr) -> Expr {
 
 构造器的操作按源码顺序登记。参数和局部变量属于一个草稿，未闭合的控制流区域、跨函数引用和参数或返回类型不匹配都会阻止物化。类型工厂的每个实例独立保存操作和字段绑定。内联时，实参先在调用者中求值，再绑定到单独的局部变量表。每个返回点跳到本次内联的出口，多条路径用 SSA 的 phi 指令合并。即使返回发生在[循环内部](../../examples/compiler/inline_return.e)，后续计算也在调用者中继续。
 
-**验证**　[阶段回归](../../test/golden/jit/staged_codegen.golden)覆盖实参求值次数与嵌套循环提前返回。[构造循环](../../examples/compiler/build_loop.e)组合了局部存储、循环和分支。[自举对照测试](../../bootstrap/CheckSourceSSA.cmake)对比同一源码的执行结果，并检查保留调用数量和返回合并。当前自举范围限于能展开成 Int、Bool 的布局。完整的托管清理、数值转换、Void 调用及通用 IR 改写仍待实现。
+[无返回值函数](../../examples/compiler/builder_void.e)用 `irNewFunction(Void)` 创建，构造器通过 `fn.emit(fn.call(check, n))` 或 `fn.emit(fn.inline(check, n))` 执行调用，最后以 `fn.ret()` 闭合。普通 Void 函数允许直接走到函数末尾。内联时，显式返回和自然结束都跳到本次调用的出口，只合并控制流。调用仍可能触发越界检查，所以即使没有结果也必须保留执行顺序。自举端拒绝将 Void 调用绑定为局部值。
+
+**验证**　[阶段回归](../../test/golden/jit/staged_codegen.golden)覆盖实参求值次数与嵌套循环提前返回。[构造循环](../../examples/compiler/build_loop.e)组合了局部存储、循环和分支。[自举对照测试](../../bootstrap/CheckSourceSSA.cmake)对比同一源码的执行结果，并检查保留调用数量和返回合并。当前自举范围限于能展开成 Int、Bool 的布局。完整的托管清理、数值转换及通用 IR 改写仍待实现。

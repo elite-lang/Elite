@@ -35,6 +35,7 @@ echo $?
 | 已绑定代码 | [核对调用目标并替换副本中的实参](compiler/typed.e) | 返回 42 |
 | 已绑定代码 | [检查条件分支和二元表达式](compiler/reflect_branch.e) | 返回 42 |
 | 已绑定代码 | [反射刚刚构造的函数](compiler/inspect_generated.e) | 返回 42 |
+| 函数生成 | [反射、构造和内联无返回值函数](compiler/builder_void.e) | 返回 42 |
 | 函数生成 | [内联循环并保留提前返回](compiler/inline_return.e) | 返回 42 |
 | 代码描述 | [检查函数、表达式和字段](compiler/inspect.e) | 返回 42 |
 | 基础语法 | [循环求和](basics/sum.e) · [切片](basics/slices.e) · [变体](basics/variant.e) | 各返回 42 |

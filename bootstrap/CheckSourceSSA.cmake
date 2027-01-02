@@ -379,7 +379,7 @@ func main()->Int { return sum(3); }
 
 # Use the original project paths so reflection imports resolve exactly as
 # they do in Stage 0. Inspect the generated body as well as the exit code.
-foreach(example compose build_loop reuse inline_return typed materialize make_sum reflect_branch inspect_generated)
+foreach(example compose build_loop reuse inline_return typed materialize make_sum reflect_branch inspect_generated builder_void)
     set(entry "${root}/examples/compiler/${example}.e")
     execute_process(COMMAND "${DRIVER}" --ssa "${grammar}" "${entry}"
         OUTPUT_VARIABLE ir COMMAND_ERROR_IS_FATAL ANY)
@@ -394,6 +394,13 @@ foreach(example compose build_loop reuse inline_return typed materialize make_su
         list(LENGTH definitions count)
         if(NOT count EQUAL 1)
             message(FATAL_ERROR "Duplicate materialization: ${ir}")
+        endif()
+    elseif(example STREQUAL "builder_void")
+        string(REGEX MATCH "generated -> Void.*" generated "${ir}")
+        string(REGEX MATCHALL "DirectCall" calls "${generated}")
+        list(LENGTH calls count)
+        if(NOT count EQUAL 1 OR NOT generated MATCHES "trap" OR generated MATCHES "return %")
+            message(FATAL_ERROR "Expected one Void call and inlined bounds checks: ${ir}")
         endif()
     elseif(example STREQUAL "inline_return")
         string(REGEX MATCH "generated -> Int.*" generated "${ir}")
@@ -483,3 +490,21 @@ list(LENGTH calls count)
 if(NOT count EQUAL 2)
     message(FATAL_ERROR "Expected one input call and one generated call: ${ir}")
 endif()
+
+# Both forms must execute the bounds check even without a result.
+foreach(operation call inline)
+    file(WRITE "${path}" "
+        func check(n:Int)->Void{let a=[40,42];let v=a[n];}
+        func main()->Int{
+            let b=irNewFunction(Void);
+            b.emit(b.${operation}(check,b.constant(2)));
+            b.ret();
+            let run=functionOf(b.build());
+            run();
+            return 0;
+        }")
+    execute_process(COMMAND "${runner}" "${grammar}" "${path}" RESULT_VARIABLE status)
+    if(NOT status STREQUAL "14")
+        message(FATAL_ERROR "Void ${operation} lost bounds trap: ${status}")
+    endif()
+endforeach()

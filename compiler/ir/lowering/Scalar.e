@@ -357,7 +357,7 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
             if (!startsWith(call.op, "call")) { return failure(); }
             let kind = call.op[4:len(call.op)];
             let width = tupleWidth(kind);
-            if (kind != "Int" && kind != "Bool" && width == 0) { return failure(); }
+            if (kind != "Int" && kind != "Bool" && kind != "Void" && width == 0) { return failure(); }
             if (e.arg < 0 || e.arg > s.stack.size() || call.arg < 0) { return failure(); }
             // Nested calls consume only the top arity values, in source order.
             let args = makeCallArguments();
@@ -367,7 +367,7 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
             }
             while (s.stack.size() > first) { popValue(s); }
             let value = emitValue(f, callValue(block, kind, call.arg, args), call.at);
-            if (value < 0 || (width == 0 && !s.stack.push(value))) { return failure(); }
+            if (value < 0 || (kind != "Void" && width == 0 && !s.stack.push(value))) { return failure(); }
             for (let j = 0; j < width; j++) {
                 let field = extractValue(block, tupleElement(kind, j), value, j);
                 let part = emitValue(f, field, call.at);
@@ -389,7 +389,8 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
             let result = events.getOr(0, missing()).op;
             let width = tupleWidth(result);
             let id = -1;
-            if (width == 0) { id = popValue(s); }
+            if (result == "Void") { id = -1; }
+            else if (width == 0) { id = popValue(s); }
             else {
                 if (s.stack.size() != width) { return failure(); }
                 let fields = makeCallArguments();
@@ -399,7 +400,7 @@ struct LoopTargets { let label: Int; let repeats: Edges; let leaves: Edges; }
                 while (s.stack.size() > 0) { popValue(s); }
                 id = emitValue(f, packValue(block, result, fields), e.at);
             }
-            if (id < 0 || s.stack.size() != 0 || !f.blocks.set(block, returnValueId(id))) { return failure(); }
+            if ((result != "Void" && id < 0) || s.stack.size() != 0 || !f.blocks.set(block, returnValueId(id))) { return failure(); }
             block = -1;
         } else if (!emitEvent(f, s, block, e)) { return failure(); }
         i++;

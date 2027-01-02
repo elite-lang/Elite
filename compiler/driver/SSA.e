@@ -84,6 +84,10 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, cmd: String, outp
         }
         for (let j = 0; j < f.code.size(); j++) {
             let inst = f.code.getOr(j, intValue(-1, 0));
+            if (inst.kind == "Void") {
+                println("  b" + toString(inst.block) + " Void " + inst.op + operands(inst));
+                continue;
+            }
             println("  b" + toString(inst.block) + " %" + toString(j) + " " + inst.kind +
                 " = " + inst.op + operands(inst));
         }

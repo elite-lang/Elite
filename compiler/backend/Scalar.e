@@ -17,6 +17,7 @@ struct Backend {
 }
 
 @private func scalarType(ctx: *Void, kind: String) -> *Void {
+    if (kind == "Void") { return LLVMVoidTypeInContext(ctx); }
     if (kind == "Bool") { return LLVMInt1TypeInContext(ctx); }
     let width = tupleWidth(kind);
     if (width == 0) { return LLVMInt32TypeInContext(ctx); }
@@ -112,7 +113,8 @@ struct Backend {
     for (let i = 0; i < f.blocks.size(); i++) {
         LLVMPositionBuilderAtEnd(e.builder, blocks[i].value);
         let t = f.blocks.getOr(i, jump(noStore(), -1));
-        if (t.op == "return") { LLVMBuildRet(e.builder, values[t.operand].value); }
+        if (t.op == "return" && t.operand == -1) { LLVMBuildRetVoid(e.builder); }
+        else if (t.op == "return") { LLVMBuildRet(e.builder, values[t.operand].value); }
         else if (t.op == "trap") {
             let trap = LLVMGetNamedFunction(e.module, "llvm.trap");
             if (trap == null) {

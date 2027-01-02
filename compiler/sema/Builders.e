@@ -150,7 +150,7 @@ import std.strings;
         // Checked after both argument handles have been resolved.
     } else if ((op == "local" || op == "emit" || op == "branch" || op == "loop" || op == "ret") && count == 1) {
         effect = true;
-    } else if ((op == "end" && count == 0) || (op == "store" && count == 2)) {
+    } else if (((op == "end" || op == "ret") && count == 0) || (op == "store" && count == 2)) {
         effect = true;
     } else { return invalidIR(s, id, "Unsupported FunctionBuilder operation or arity: " + op); }
 
@@ -159,7 +159,7 @@ import std.strings;
         let arg = args.getOr(i, 0);
         let key = handleOf(s, arg);
         let input = ir.nodes.getOr(key, emptyHandle());
-        if (input.owner != owner || input.ty == "" || input.op == "builder" || input.op == "definition") {
+        if (input.owner != owner || (input.ty == "Void" && op != "emit") || input.ty == "" || input.op == "builder" || input.op == "definition") {
             return invalidIR(s, arg, "Expected an expression from this FunctionBuilder");
         }
         if (op == "inline" || op == "call") {
@@ -197,7 +197,7 @@ import std.strings;
         ir.regions.put(owner, depth - 1);
     } else if (op == "ret") {
         if (depth != 0) { return invalidIR(s, id, "Unclosed FunctionBuilder region"); }
-        if (x.ty != draft.ty) { return invalidIR(s, id, "IR return type mismatch"); }
+        if ((draft.ty == "Void" && count != 0) || (draft.ty != "Void" && x.ty != draft.ty)) { return invalidIR(s, id, "IR return type mismatch"); }
         ir.closed.add(owner);
     }
     let key = remember(s, id, IRHandle(token, ty, owner, target, inputs));
@@ -409,7 +409,7 @@ import std.strings;
     let first = args.getOr(0, 0);
     if (name == "irNewFunction" && args.size() == 1) {
         let ty = substitute(s, callName(t, first));
-        if (!knownType(s, ty) || ty == "Void") { return invalidIR(s, id, "Invalid IR result type"); }
+        if (!knownType(s, ty)) { return invalidIR(s, id, "Invalid IR result type"); }
         return remember(s, id, IRHandle("builder", ty, id, ir.control.getOr(ir.control.size() - 1, 0), makeSymbols()));
     }
     if (name == "irConstant" && args.size() == 1) { return scalarLiteral(s, id, first, 0); }
