@@ -8,6 +8,7 @@ import compiler.ast.Tree;
 import compiler.parser.grammar;
 import compiler.translater.Source;
 import compiler.ir.ssa.Scalar;
+import compiler.ir.flow;
 import compiler.ir.typed.Model;
 import compiler.translater.declarations.Scope;
 import compiler.translater.Project;
@@ -27,8 +28,11 @@ func main() -> Int {
     let program = scalarProgram();
     let check = lowerSource(a, files, program);
     if (!check.ok) { eprintln(check.message); return 3; }
-    for (let i = 0; i < a.functions.size(); i++) {
-        if (declName(a.tree, a.functions.getOr(i, 0)) == "main") {
+    // Generic templates and metadata have no runtime body. Use the bound
+    // signature, since declaration order need not match the emitted program.
+    for (let i = 0; i < program.signatures.size(); i++) {
+        let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
+        if (declName(a.tree, sig.binding) == "main") {
             return executeProgram(program, i, makeFlowQueue());
         }
     }

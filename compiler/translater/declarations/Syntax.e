@@ -682,6 +682,12 @@ struct SyntaxEdit {
         }
         let value = expandNode(s, expr, false);
         if (value.error != "") { return value; }
+        // Preserve the demand until the callee and its argument types are bound.
+        if (!quoted && !s.rules && s.depth == 0 && value.tag == "" && kindOf(t, value.id) == "CallExpr") {
+            let parts = makeAstValues();
+            parts.push(astChild("expression", value.id));
+            return built(astMake(t, kind, node.span, parts), "");
+        }
         if (value.tag != "Syntax") { return invalidSyntax("splice expects Syntax"); }
         if (quoted) { return plain(value.id); }
         return insertFragment(s, value.id);

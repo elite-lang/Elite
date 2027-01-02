@@ -212,3 +212,22 @@ execute_process(COMMAND "${work}/sync" RESULT_VARIABLE status TIMEOUT 10)
 if(NOT status STREQUAL "42")
     message(FATAL_ERROR "Sync example returned ${status}")
 endif()
+
+# Exercise the same staged definitions through AOT, independent of JIT availability.
+foreach(example materialize fields multiply compose build_loop make_sum staged_control reuse staged_record staged_array dynamic_index staged_closure inline_return builder_void inline_cleanup)
+    set(input "${CMAKE_CURRENT_LIST_DIR}/../examples/compiler/${example}.e")
+    execute_process(COMMAND "${ELITE}" --build "${input}" -o "${work}/${example}"
+        COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${work}/${example}" RESULT_VARIABLE status)
+    if(NOT status EQUAL 42)
+        message(FATAL_ERROR "${example} returned ${status}")
+    endif()
+endforeach()
+
+execute_process(COMMAND "${ELITE}" --emit-ir "${CMAKE_CURRENT_LIST_DIR}/../examples/compiler/reuse.e"
+    OUTPUT_VARIABLE ir COMMAND_ERROR_IS_FATAL ANY)
+string(REGEX MATCHALL "FunctionDecl [^\n]*@[$]generated[0-9]+" definitions "${ir}")
+list(LENGTH definitions count)
+if(NOT count EQUAL 1)
+    message(FATAL_ERROR "Expected one shared generated function, got ${count}")
+endif()

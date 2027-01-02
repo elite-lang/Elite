@@ -1,0 +1,165 @@
+#case spliced target with dynamic input and computed scalar
+<<< staged
+@runtime func increment(n: Int) -> Int { return n + 1; }
+func twice(n: Int) -> Int { return n * 2; }
+func run(x: Int) -> Int { return $(increment)(x) + $(twice(10)); }
+func main() -> Int { return run(21); }
+>>> --run
+exit 42
+#case end
+#case select a runtime function without executing it
+<<< select
+@runtime func increment(n: Int) -> Int { return n + 1; }
+@runtime func twice(n: Int) -> Int { return n * 2; }
+func pick(flag: Bool) -> Fn(Int, Int) {
+    if (flag) { return twice; }
+    return increment;
+}
+func main() -> Int {
+    let selected = $(pick(true));
+    return selected(21);
+}
+>>> --run
+exit 42
+#case end
+#case closure snapshots have independent captures
+<<< closures
+func multiply(n: Int) -> Fn(Int, Int) { return (x: Int) => x * n; }
+func main() -> Int {
+    let twice = eval(multiply(2));
+    let triple = $(multiply(3));
+    return twice(6) + triple(10);
+}
+>>> --run
+exit 42
+#case end
+#case compile time indirect calls
+<<< indirect
+func inc(x: Int) -> Int { return x + 1; }
+func apply(f: Fn(Int, Int), x: Int) -> Int { return f(x); }
+func main() -> Int { return eval(apply(inc, 41)); }
+>>> --run
+exit 42
+#case end
+#case splice statement consumes void
+<<< effect
+func check() -> Void { return; }
+func main() -> Int { $(check()); return 42; }
+>>> --run
+exit 42
+#case end
+#case runtime restriction survives indirect calls
+<<< forbidden
+@runtime func inc(x: Int) -> Int { return x + 1; }
+func apply(f: Fn(Int, Int), x: Int) -> Int { return f(x); }
+func main() -> Int { return eval(apply(inc, 41)); }
+>>> --check
+exit 1
+stderr:
+{input}: 3:29: Cannot execute @runtime function at compile time: inc
+#case end
+#case conflicting stages
+<<< conflict
+@comptime @runtime func inc(x: Int) -> Int { return x + 1; }
+func main() -> Int { return inc(41); }
+>>> --check
+exit 1
+stderr:
+{input}: 1:1: Conflicting stages @runtime and @comptime: inc
+#case end
+#case copied recursion uses the independent entry
+<<< recursion
+func count(n: Int) -> Int {
+    if (n == 0) { return 40; }
+    return count(n - 1) + 1;
+}
+func main() -> Int {
+    let clone = functionOf(irOf(count));
+    if (irOf(clone).sameBinding(irOf(count))) { return 0; }
+    return clone(2);
+}
+>>> --run
+exit 42
+#case end
+#case argument evaluated once even with two parameter uses
+<<< once
+func putchar(n: Int) -> Int;
+func next() -> Int { putchar(65); putchar(10); return 21; }
+func twice(n: Int) -> Int { return n + n; }
+func main() -> Int {
+    let fn = irNewFunction(Int);
+    let result = fn.inline(twice, fn.call(next));
+    fn.ret(result);
+    let generated = functionOf(fn.build());
+    return generated();
+}
+>>> --run
+exit 42
+stdout:
+A
+#case end
+#case inlined nested return exits only the callee
+<<< nested
+func find(n: Int) -> Int {
+    let i = 0;
+    while (i < n) {
+        if (i == 3) { return 40; }
+        i++;
+    }
+    return 0;
+}
+func main() -> Int {
+    let fn = irNewFunction(Int);
+    let arg = fn.parameter(Int);
+    let found = fn.inline(find, arg);
+    fn.ret(fn.binary("+", found, fn.constant(2)));
+    let generated = functionOf(fn.build());
+    return generated(10);
+}
+>>> --run
+exit 42
+#case end
+#case type generator builds a callable function
+<<< factory
+func makeAdd(T: Type) -> Fn(T, T, T) {
+    let fn = irNewFunction(T);
+    let a = fn.parameter(T);
+    let b = fn.parameter(T);
+    let result = fn.binary("+", a, b);
+    fn.ret(result);
+    return functionOf(fn.build());
+}
+func main() -> Int {
+    let add = makeAdd(Int);
+    return add(20, 22);
+}
+>>> --run
+exit 42
+#case end
+#case spliced scalar propagates demand without literal wrapper
+<<< demand
+func offset(x: Int, stride: Int) -> Int { return x * $(stride + 1); }
+func main() -> Int { let x = 7; return offset(x, 5); }
+>>> --run
+exit 42
+#case end
+#case cross stage aggregate snapshots do not share storage
+<<< aggregate
+struct Pair { let a: Int; let b: Int; }
+func main() -> Int {
+    let values = $([20, 22]);
+    let pair = $(Pair(20, 22));
+    values[0] = 0;
+    return pair.a + values[1];
+}
+>>> --run
+exit 42
+#case end
+#case evaluator calls a captured function
+<<< captured
+func choose(n: Int) -> Fn(Int, Int) { return (x: Int) => x + n; }
+func apply(x: Int) -> Int { let f = choose(1); return f(x); }
+func main() -> Int { return eval(apply(41)); }
+>>> --run
+exit 42
+#case end

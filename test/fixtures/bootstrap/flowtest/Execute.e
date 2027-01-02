@@ -13,6 +13,7 @@ specialize WideValues = std.Vector(Int64);
 specialize FloatValues = std.Vector(Float);
 specialize PackedResults = std.Vector(FlowQueue);
 
+union SingleBits { real: Float32; raw: Int; }
 union DoubleBits { real: Float; raw: Int64; }
 
 @private func parseFloat(text: String) -> Float {
@@ -226,18 +227,42 @@ func executeProgram(program: ScalarProgram, index: Int, args: FlowQueue) -> Int 
                     (op == "Less" && l < r) || (op == "LessEqual" && l <= r) ||
                     (op == "Greater" && l > r) || (op == "GreaterEqual" && l >= r)) { v = 1; }
             }
-            else if (op == "int64" || op == "Extend") {
+            else if (op == "Truncate") { v = Int(wide.getOr(x, Int64(0))); }
+            else if (op == "ZeroExtend") { v = wide.size(); wide.push(Int64(UInt32(x))); }
+            else if (op == "PackSingle") {
+                let bits = SingleBits(real: Float32(floats.getOr(x, 0.0)));
+                v = bits.raw;
+            } else if (op == "UnpackSingle") {
+                let bits = SingleBits(raw: x);
+                v = floats.size();
+                floats.push(Float(bits.real));
+            } else if (op == "SignedToReal" || op == "UnsignedToReal") {
+                let n = Int64(x);
+                if (lhs.kind == "Int64") { n = wide.getOr(x, Int64(0)); }
+                else if (op == "UnsignedToReal") { n = Int64(UInt32(x)); }
+                v = floats.size();
+                if (op == "UnsignedToReal") { floats.push(Float(UInt64(n))); }
+                else { floats.push(Float(n)); }
+            } else if (op == "RealToSigned" || op == "RealToUnsigned") {
+                let n = floats.getOr(x, 0.0);
+                if (inst.kind == "Int64") {
+                    v = wide.size();
+                    if (op == "RealToUnsigned") { wide.push(Int64(UInt64(n))); }
+                    else { wide.push(Int64(n)); }
+                } else if (op == "RealToUnsigned") { v = Int(UInt32(n)); }
+                else { v = Int(n); }
+            } else if (op == "int64" || op == "Extend") {
                 v = wide.size();
                 if (op == "Extend") { wide.push(Int64(x)); }
                 else { wide.push(wideLiteral(inst)); }
             } else if (op == "double") {
                 v = floats.size();
                 floats.push(parseFloat(program.literals.getOr(inst.left, "0.0")));
-            } else if (op == "floatLo" || op == "floatHi") {
+            } else if (op == "floatLo" || op == "floatHi" || op == "FloatLow" || op == "FloatHigh") {
                 let bits = DoubleBits(real: floats.getOr(x, 0.0));
-                if (op == "floatLo") { v = Int(bits.raw); }
+                if (op == "floatLo" || op == "FloatLow") { v = Int(bits.raw); }
                 else { v = Int(UInt64(bits.raw) >> UInt64(32)); }
-            } else if (op == "joinFloat") {
+            } else if (op == "joinFloat" || op == "FloatJoin") {
                 let raw = Int64(UInt32(x)) + (Int64(UInt32(y)) << Int64(32));
                 v = floats.size();
                 floats.push(DoubleBits(raw: raw).real);

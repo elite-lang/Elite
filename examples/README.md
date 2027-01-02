@@ -20,7 +20,24 @@ echo $?
 | 编译期求值 | [用 Elite 递归折叠整数 IR](compiler/fold.e) | 返回 42 |
 | 编译期求值 | [用 Elite 求值带局部变量和分支的调用](compiler/fold_call.e) | 返回 42 |
 | 编译期求值 | [用独立调用帧执行循环和嵌套调用](compiler/fold_loop.e) | 返回 42 |
+| 函数生成 | [按字段类型选择分支，再内联闭包](compiler/staged_control.e) | 返回 42 |
+| 函数生成 | [复用同一份函数定义](compiler/reuse.e) | 返回 42 |
+| 函数生成 | [编译时生成嵌套结构体，运行时读取](compiler/staged_record.e) | 返回 42 |
+| 函数生成 | [运行时下标与复合赋值](compiler/dynamic_index.e) | 返回 42 |
+| 函数生成 | [从同一工厂生成两个闭包](compiler/staged_closure.e) | 返回 42 |
+| 函数生成 | [编译时循环修改定长数组副本](compiler/staged_array.e) | 返回 42 |
+| 函数生成 | [遍历类型字段生成求和函数](compiler/make_sum.e) | 返回 42 |
+| 函数生成 | [从已验证副本生成新函数](compiler/materialize.e) | 返回 42 |
+| 函数生成 | [逐字段选择重载](compiler/fields.e) | 返回 42 |
+| 函数生成 | [分别捕获两个倍数](compiler/multiply.e) | 返回 42 |
+| 函数生成 | [组合内联表达式和普通调用](compiler/compose.e) | 返回 42 |
+| 函数生成 | [构造循环和分支](compiler/build_loop.e) | 返回 42 |
 | 已绑定代码 | [核对调用目标并替换副本中的实参](compiler/typed.e) | 返回 42 |
+| 已绑定代码 | [检查条件分支和二元表达式](compiler/reflect_branch.e) | 返回 42 |
+| 已绑定代码 | [反射刚刚构造的函数](compiler/inspect_generated.e) | 返回 42 |
+| 函数生成 | [内联提前返回时的清理顺序](compiler/inline_cleanup.e) | 输出 XCDBAEF，返回 42 |
+| 函数生成 | [反射、构造和内联无返回值函数](compiler/builder_void.e) | 返回 42 |
+| 函数生成 | [内联循环并保留提前返回](compiler/inline_return.e) | 返回 42 |
 | 代码描述 | [检查函数、表达式和字段](compiler/inspect.e) | 返回 42 |
 | 代码描述 | [读取语法和 IR 模式目录](compiler/schema.e) | 返回 42 |
 | 基础语法 | [循环求和](basics/sum.e) · [切片](basics/slices.e) · [变体](basics/variant.e) | 各返回 42 |

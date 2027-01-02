@@ -290,7 +290,8 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         set(ssa_runner "${CMAKE_CURRENT_BINARY_DIR}/bootstrap_ssa_runner")
         add_test(NAME BootstrapBuildSSA COMMAND $<TARGET_FILE:elite_cli>
             --build "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/bootstrap/SourceSSA.e" -o "${ssa_runner}")
-        set_tests_properties(BootstrapBuildSSA PROPERTIES LABELS "bootstrap" TIMEOUT 180
+        # The runner compiles the complete translator and TypedIR evaluator.
+        set_tests_properties(BootstrapBuildSSA PROPERTIES LABELS "bootstrap" TIMEOUT 360
             FIXTURES_SETUP bootstrap_ssa)
         foreach(suite IN ITEMS SourceSSA Arrays Slices EnumUnion Captures)
             add_test(NAME Bootstrap${suite} COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>

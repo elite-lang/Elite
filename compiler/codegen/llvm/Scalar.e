@@ -240,7 +240,6 @@ func scalarFunctionPointer(kind: String) -> Bool {
         return out.append("  " + tmp + ".hi = lshr i64 " + tmp + ".bits, 32\n" +
             dest + "trunc i64 " + tmp + ".hi to i32\n");
     }
-    if (inst.op == "FloatFromInt") { return out.append(dest + "sitofp " + typed(f, inst.left) + " to double\n"); }
     if (inst.op == "FloatToInt") { return out.append(dest + "fptosi " + typed(f, inst.left) + " to i32\n"); }
     if (startsWith(inst.op, "Float")) {
         let op = inst.op[5:];
@@ -256,6 +255,27 @@ func scalarFunctionPointer(kind: String) -> Bool {
         if (op == "Greater") { code = "fcmp ogt"; }
         if (op == "GreaterEqual") { code = "fcmp oge"; }
         return code != "" && out.append(dest + code + " " + typed(f, inst.left) + ", " + value(f, inst.right) + "\n");
+    }
+    if (inst.op == "ZeroExtend") { return out.append(dest + "zext " + typed(f, inst.left) + " to i64\n"); }
+    if (inst.op == "SignedToReal" || inst.op == "UnsignedToReal") {
+        let code = "sitofp ";
+        if (inst.op == "UnsignedToReal") { code = "uitofp "; }
+        return out.append(dest + code + typed(f, inst.left) + " to double\n");
+    }
+    if (inst.op == "RealToSigned" || inst.op == "RealToUnsigned") {
+        let code = "fptosi ";
+        let target = "i32";
+        if (inst.op == "RealToUnsigned") { code = "fptoui "; }
+        if (inst.kind == "Int64") { target = "i64"; }
+        return out.append(dest + code + typed(f, inst.left) + " to " + target + "\n");
+    }
+    if (inst.op == "UnpackSingle") {
+        return out.append("  " + tmp + " = bitcast " + typed(f, inst.left) + " to float\n" +
+            dest + "fpext float " + tmp + " to double\n");
+    }
+    if (inst.op == "PackSingle") {
+        return out.append("  " + tmp + " = fptrunc " + typed(f, inst.left) + " to float\n" +
+            dest + "bitcast float " + tmp + " to i32\n");
     }
     if (inst.op == "Truncate") { return out.append(dest + "trunc " + typed(f, inst.left) + " to i32\n"); }
     if (inst.op == "Extend") { return out.append(dest + "sext " + typed(f, inst.left) + " to i64\n"); }

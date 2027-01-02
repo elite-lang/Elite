@@ -286,10 +286,6 @@ func addressType(ty: String) -> Bool {
     if (startsWith(inst.op, "Float")) {
         let input = types.getOr(inst.left, "");
         if (!available(blocks, code, inst.left, inst.block, id)) { return "missing floating operand"; }
-        if (inst.op == "FloatFromInt") {
-            if (input != "Int" || inst.right != -1 || inst.kind != "Float") { return "invalid floating conversion"; }
-            return "";
-        }
         if (inst.op == "FloatLow" || inst.op == "FloatHigh" || inst.op == "FloatToInt") {
             if (input != "Float" || inst.right != -1 || inst.kind != "Int") { return "invalid floating conversion"; }
             return "";
@@ -367,11 +363,23 @@ func addressType(ty: String) -> Bool {
         if (inst.kind != "Int64") { return "invalid wide integer"; }
         return "";
     }
-    if (inst.op == "Truncate" || inst.op == "Extend" || inst.op == "Count" || inst.op == "Index") {
+    if (inst.op == "SignedToReal" || inst.op == "UnsignedToReal" || inst.op == "RealToSigned" ||
+        inst.op == "RealToUnsigned" || inst.op == "UnpackSingle" || inst.op == "PackSingle") {
+        let src = types.getOr(inst.left, "");
+        if (inst.right != -1 || !available(blocks, code, inst.left, inst.block, id)) { return "invalid numeric operand"; }
+        if (inst.op == "UnpackSingle" && src == "Int" && inst.kind == "Float") { return ""; }
+        if (inst.op == "PackSingle" && src == "Float" && inst.kind == "Int") { return ""; }
+        if ((inst.op == "SignedToReal" || inst.op == "UnsignedToReal") &&
+            (src == "Int" || src == "Int64") && inst.kind == "Float") { return ""; }
+        if ((inst.op == "RealToSigned" || inst.op == "RealToUnsigned") &&
+            src == "Float" && (inst.kind == "Int" || inst.kind == "Int64")) { return ""; }
+        return "invalid numeric conversion";
+    }
+    if (inst.op == "Truncate" || inst.op == "ZeroExtend" || inst.op == "Extend" || inst.op == "Count" || inst.op == "Index") {
         let source = types.getOr(inst.left, "");
         if (!available(blocks, code, inst.left, inst.block, id)) { return "unavailable operand"; }
         if (inst.op == "Truncate" && source == "Int64" && inst.kind == "Int" && inst.right == -1) { return ""; }
-        if (inst.op == "Extend" && source == "Int" && inst.kind == "Int64" && inst.right == -1) { return ""; }
+        if ((inst.op == "Extend" || inst.op == "ZeroExtend") && source == "Int" && inst.kind == "Int64" && inst.right == -1) { return ""; }
         if (stringCount(source) > 0) {
             if (inst.op == "Count" && inst.kind == "Int" && inst.right == -1) { return ""; }
             if (inst.op == "Index" && inst.kind == "String" && types.getOr(inst.right, "") == "Int" &&
@@ -539,7 +547,9 @@ func verifySSAStructure(blocks: FlowBlocks, code: Instructions, result: String, 
         let array = (inst.op == "Strings" || inst.op == "phi") && stringCount(inst.kind) > 0;
         let voidCall = ((inst.op == "DirectCall" || inst.op == "IndirectCall") && inst.kind == "Void") ||
             (inst.op == "HeapFree" && inst.kind == "Void");
-        if ((!flowValueType(inst.kind) && !(inst.kind == "Float" && (inst.op == "double" || startsWith(inst.op, "Float"))) && !aggregate && !array && !voidCall && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
+        let real = inst.kind == "Float" && (inst.op == "double" || startsWith(inst.op, "Float") ||
+            inst.op == "SignedToReal" || inst.op == "UnsignedToReal" || inst.op == "UnpackSingle");
+        if ((!flowValueType(inst.kind) && !real && !aggregate && !array && !voidCall && !addressType(inst.kind) && !(inst.op == "Store" && inst.kind == "Void")) ||
             !types.push(inst.kind)) {
             return invalidFlow(inst.block, i, "invalid value type");
         }
