@@ -1,4 +1,4 @@
-// Intrinsics available during @semantic check and @semantic rewrite.
+// Intrinsics available during bind semantic check and bind semantic rewrite.
 // Handles are valid only during the current invocation.
 func semanticText(node: Int, key: String) -> String;
 func semanticInt(node: Int, key: String, index: Int) -> Int;

@@ -62,9 +62,10 @@ static IRTranslate::SemanticRules semanticRules(const Sdf::Extensions& extension
             words >> capability;
             if (capability == "ownership" && !(words >> extra)) {
                 rules.ownership = true;
-            } else if ((capability == "check" || capability == "rewrite") && (words >> predicate) && !(words >> extra) &&
+            } else if ((capability == "check" || capability == "rewrite" || capability == "generate") && (words >> predicate) && !(words >> extra) &&
                        std::regex_match(predicate, std::regex("[A-Za-z_][A-Za-z_0-9]*"))) {
-                rules.checks.emplace(capability == "rewrite", predicate);
+                if (capability == "generate") rules.generators.insert(predicate);
+                else rules.checks.emplace(capability == "rewrite", predicate);
             } else {
                 throw std::invalid_argument(name + ": unsupported semantic capability " + capability);
             }
@@ -339,6 +340,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     };
     if (loader) io.visit = loader->visit;
     io.publishing = publishing;
+    io.archived = [&](const std::string& name) { return owners.contains(name); };
     io.loadIR = [&](const std::string& unit) -> std::string_view {
         if (!owners.contains(unit)) return {};
         return archive(owners.at(unit)).ir(fs::path(unit).filename().string());

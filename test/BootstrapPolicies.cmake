@@ -173,3 +173,20 @@ if(driver_name STREQUAL "elite")
         message(FATAL_ERROR "Lost semantic rewrite during package publication: ${ir}")
     endif()
 endif()
+
+# The generated record participates in a signature declared in the client.
+file(MAKE_DIRECTORY "${root}/flow")
+file(READ "${sample}/flow/Flow.e" flow_grammar)
+file(READ "${sample}/flow/rules.e" flow_rules)
+file(READ "${sample}/generated/main.e" flow_program)
+file(WRITE "${root}/flow/Flow.e" "${flow_grammar}")
+file(WRITE "${root}/flow/rules.e" "${flow_rules}")
+policy(0 "" "${flow_program}")
+expect_run(42)
+policy(1 "FlowInput" "func bad(x: FlowInput) -> Int { return 0; }")
+file(WRITE "${root}/flow/rules.e" [=[
+@public func buildFlow(unit: Syntax) -> Syntax {
+    return quote { func invalid() -> Int { return true; } };
+}
+]=])
+policy(1 "mismatch|expected Int|Expected Int" "import flow; func main() -> Int { return 0; }")

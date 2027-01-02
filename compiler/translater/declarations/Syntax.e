@@ -953,7 +953,7 @@ struct SyntaxEdit {
             let item = astAt(t, result.id, j);
             let decl = astNode(t, item.child);
             if (decl.category != "Decl") { return AstResult(0, "expected generated declaration"); }
-            let copy = insertFragment(s, item.child);
+            let copy = insertFragment(s, item.child, fileOf(t, root));
             if (copy.error != "") { return AstResult(0, copy.error); }
             fields.push(astChild("statements", copy.id));
         }
@@ -1030,7 +1030,7 @@ func expandSyntax(a: Analysis, root: Int, files: SourceFiles) -> AstResult {
         for (let i = root; i > 0; i--) {
             let node = astNode(t, i);
             if (node.span.file != program.span.file) { break; }
-            if (node.kind == "QuoteExpr" || node.kind == "SpliceExpr") { needed = true; break; }
+            if (node.kind == "QuoteExpr" || node.kind == "SpliceExpr" || node.kind == "ExpansionDecl") { needed = true; break; }
             if (node.kind == "CallExpr" && catalogResult(callName(t, childOf(t, i, "callee"))) != "") {
                 needed = true;
                 break;

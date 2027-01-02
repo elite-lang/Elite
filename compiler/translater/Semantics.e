@@ -27,7 +27,7 @@ func registeredChecks(a: Analysis) -> SemanticRegistry {
     return SemanticRegistry(checks, makeNodeTypes());
 }
 
-func registerProvider(registry: SemanticRegistry, client: Int, provider: Int, path: String) -> String {
+func registerProvider(registry: SemanticRegistry, client: Int, provider: Int, path: String, qualifier: String, generators: QualifierList) -> String {
     let checks = registry.checks;
     let packagePath = parentPath(path);
     let source = loadSource(path);
@@ -43,9 +43,11 @@ func registerProvider(registry: SemanticRegistry, client: Int, provider: Int, pa
         let directive = line.subview(14, line.size()).trim();
         let name = directive.toString();
         let rewrite = name == "rewrite" || (directive.startsWith("rewrite") && isSpace(directive.byteAt(7)));
-        if (rewrite || name == "check" || (directive.startsWith("check") && isSpace(directive.byteAt(5)))) {
+        let generate = name == "generate" || (directive.startsWith("generate") && isSpace(directive.byteAt(8)));
+        if (generate || rewrite || name == "check" || (directive.startsWith("check") && isSpace(directive.byteAt(5)))) {
             let prefix = "check";
             if (rewrite) { prefix = "rewrite"; }
+            if (generate) { prefix = "generate"; }
             let token = directive.subview(len(prefix), directive.size()).trim();
             let error = path + ": unsupported semantic capability " + prefix;
             if (token.size() == 0 || !isIdentStart(token.byteAt(0))) { return error; }
@@ -53,6 +55,18 @@ func registerProvider(registry: SemanticRegistry, client: Int, provider: Int, pa
                 if (!isIdentContinue(token.byteAt(j))) { return error; }
             }
             let predicate = token.toString();
+            if (generate) {
+                let qualified = qualifier + "." + predicate;
+                let pos = 0;
+                while (pos < generators.size() && compare(generators.getOr(pos, ""), qualified) < 0) { pos++; }
+                if (generators.getOr(pos, "") != qualified) {
+                    let j = generators.size();
+                    generators.push(qualified);
+                    while (j > pos) { generators.set(j, generators.getOr(j - 1, "")); j--; }
+                    generators.set(pos, qualified);
+                }
+                continue;
+            }
             // Several grammars and source units may describe the same package.
             name = prefix + "/" + packagePath + "/" + predicate;
             if (!checks.contains(name)) {
@@ -199,4 +213,26 @@ func runChecks(a: Analysis, registry: SemanticRegistry, roots: NodeRefs) -> Void
             inspectNode(scope, fn, childOf(a.tree, client, "body"), contextual, rewrite);
         }
     }
+}
+
+// Use the declaration expander so generated types are in scope before any
+// client signature is resolved. Qualifiers pin each rule to its provider.
+func requestGenerators(t: AstTree, root: Int, generators: QualifierList) -> AstResult {
+    if (generators.size() == 0) { return AstResult(root, ""); }
+    let node = astNode(t, root);
+    let fields = makeAstValues();
+    for (let i = 0; i < node.count; i++) { fields.push(astAt(t, root, i)); }
+    for (let i = 0; i < generators.size(); i++) {
+        let names = makeAstValues();
+        names.push(astText("name", generators.getOr(i, "")));
+        let name = astMake(t, "Identifier", node.span, names);
+        if (name.error != "") { return name; }
+        let args = makeAstValues();
+        args.push(astText("scope", "module"));
+        args.push(astChild("callee", name.id));
+        let request = astMake(t, "ExpansionDecl", node.span, args);
+        if (request.error != "") { return request; }
+        fields.push(astChild("statements", request.id));
+    }
+    return astRebuild(t, root, fields);
 }

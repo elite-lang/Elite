@@ -44,11 +44,13 @@ public:
                                    const Providers&, const TemplateEvaluation&)> expand;
         VisitUnit visit;
         std::function<std::string_view(const std::string&)> loadIR;
+        std::function<bool(const std::string&)> archived;
         std::function<bool(const std::string&)> publishing;
         std::function<void(const std::string&, std::string, const std::vector<AST::Decl>&)> publish;
     };
     struct SemanticRules {
         bool ownership = false;
+        std::set<std::string> generators;
         std::set<std::pair<bool, std::string>> checks; // rewrite, function
     };
     using SemanticProviders = std::map<std::string, SemanticRules>;

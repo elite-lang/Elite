@@ -188,6 +188,7 @@ struct Translation::Run {
     std::string ownershipProvider;
     // File imports only. A provider package can span several source units.
     std::map<std::tuple<bool, std::string, std::string>, std::set<std::string>> checks;
+    std::set<std::pair<std::string, std::string>> moduleGenerators;
     std::vector<A::NodeRef> checkedBodies;
     SemanticContext semantic;
     A::NodeRef root;
@@ -2817,10 +2818,10 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
     // symbols so a generated type can occur even in an earlier signature.
     auto& expanded = run.expanded;
     expanded.reserve(input.size());
-    auto expand = [&](A::ExpansionDecl request, const A::Block* module) {
+    auto expand = [&](A::ExpansionDecl request, const A::Block* module, const std::string& package = "") {
         located(request, [&] {
             auto name = request.callee().name();
-            auto& owner = visible.imported(name, &Run::syntaxExports, "declaration generator");
+            auto& owner = visible.imported(name, &Run::syntaxExports, "declaration generator", package);
             auto fn = owner.generators.at(name);
             if (!metaType(fn.result(), true) || !std::ranges::all_of(fn.parameters(),
                     [](auto param) { return metaType(param.type(), true); }))
@@ -2863,13 +2864,25 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
     }
     // All module generators see the same snapshot, including ordinary
     // expansions but excluding imports, requests and one another's output.
-    if (!deferred.empty()) {
+    if (!deferred.empty() || !run.moduleGenerators.empty()) {
         SyntaxEditor edit;
         std::vector<A::Stmt> items;
         for (auto d : expanded)
             if (!d.is<A::ImportDecl>()) items.emplace_back(edit.adopt(d.node()));
         A::Block snapshot(edit.registry(), items);
         for (auto request : deferred) expand(request, &snapshot);
+        for (const auto& [package, name] : run.moduleGenerators) {
+            auto callee = A::Identifier(edit.registry(), name);
+            expand(A::ExpansionDecl(edit.registry(), "module", callee, {}), &snapshot, package);
+        }
+        if (!run.moduleGenerators.empty()) {
+            std::vector<A::Stmt> all;
+            for (auto& d : expanded) {
+                d = A::Decl(edit.adopt(d.node()));
+                all.emplace_back(d.node());
+            }
+            run.root = A::Program(edit.registry(), all).node();
+        }
     }
     auto declarations = run.namespaces.bind(context, *run.module, expanded);
     // Propagate compile-time-only layout through nested records before
@@ -3420,6 +3433,8 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
                             throw std::invalid_argument("Conflicting ownership providers");
                         run.ownershipProvider = path;
                     }
+                    for (auto& generator : it->second.generators)
+                        run.moduleGenerators.emplace(path, generator);
                     for (const auto& [rewrite, predicate] : it->second.checks)
                         run.checks[{rewrite, directory(unit), predicate}].insert(unit);
                 }
@@ -3566,6 +3581,9 @@ IRTranslate::Modules IRTranslate::translateUnits(I::IRContext& ctx, const Units&
                 run.install(image);
                 restored = image.runtime;
             }
+            // An archive already includes its generated declarations.
+            if (restored || (io && io->archived && io->archived(name)))
+                run.moduleGenerators.clear();
             Translation t(run);
             auto result = restored;
             if (!restored || !declarations.empty()) {
