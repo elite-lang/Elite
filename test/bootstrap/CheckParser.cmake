@@ -95,6 +95,20 @@ parse(0 " {\tab\tcd\t} " "${inner}")
 parse(1 "{ ab\tcd }" "${inner}")
 parse(1 "{abcd}" "${inner}")
 
+# Nullable reductions add predecessors while other paths are traversing
+# the same frontier. Exercise both unique trees and shared alternatives.
+check_grammar([=[syntax Nullable
+sorts S A
+start S
+rules
+  S.Many = A A A A A A A A
+  A.Empty =
+  A.X = "x"
+]=])
+parse(0 "")
+parse(1 "xxx")
+parse(0 "xxxxxxxx")
+
 check_grammar([=[syntax Long
 start ID
 tokens ID = [a-z]+

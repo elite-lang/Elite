@@ -113,11 +113,17 @@ func makeFrontier(pos: Int) -> Frontier {
     begins.getOr(begin, front.spareNodes).push(node);
 }
 
+// Published boundaries are read-only. Only nonempty scratch sets need
+// a private snapshot before the next reduction clears them.
+@private func freezeBoundary(boundary: IdSet, empty: IdSet) -> IdSet {
+    if (boundary.size() == 0) { return empty; }
+    return boundary.clone();
+}
+
 // Paths run backwards along GSS edges. Boundaries must be part of the
 // packing key because a parent can exclude only one of two equal spans.
-func pack(t: LR, filters: Filters, forest: Forest, front: Frontier, id: Int, begin: Int,
-          path: Ids, budget: Int) -> Int {
-    let r = sdfRuleAt(t.grammar.rules, id);
+func pack(t: LR, filters: Filters, forest: Forest, front: Frontier, id: Int, r: SdfRule,
+          begin: Int, path: Ids, budget: Int) -> Int {
     let slots = slotsAt(filters, id);
     let cost = 0;
     let skipped = 0;
@@ -149,9 +155,8 @@ func pack(t: LR, filters: Filters, forest: Forest, front: Frontier, id: Int, beg
         if (child.left.size() > 0 && conflict(t, r, child.left, slots.right.contains(i),
             prefix, "left")) { return -1; }
         if (!r.lexical && !r.bracket && r.sort != "#root") {
-            let rule = sdfRuleAt(t.grammar.rules, child.rule);
             if (open) { mergeBoundary(left, child.left); }
-            if (child.begin != child.end && !startsWith(rule.sort, "#layout.")) {
+            if (child.begin != child.end && !startsWith(t.grammar.rules.handle.items.state.slots[child.rule].sort, "#layout.")) {
                 open = false;
                 right.clear();
             }
@@ -178,7 +183,8 @@ func pack(t: LR, filters: Filters, forest: Forest, front: Frontier, id: Int, beg
     paths.push(children.clone());
     let result = forest.size();
     rememberPacked(front, id, begin, result);
-    forest.push(Packed(id, begin, front.pos, left.clone(), right.clone(), cost, skipped, paths));
+    forest.push(Packed(id, begin, front.pos, freezeBoundary(left, empty),
+                       freezeBoundary(right, empty), cost, skipped, paths));
     return result;
 }
 
@@ -323,23 +329,27 @@ func retainReachable(forest: Forest, roots: Ids) -> Forest {
     let pending = roots.clone();
     let remap = makeIds();
     for (let i = 0; i < forest.size(); i++) { remap.push(-1); }
-    let kept = makeForest();
+    // Collect only indices until we know whether any nodes need pruning.
+    let order = makeIds();
     while (pending.size() > 0) {
         let top = pending.size() - 1;
         let id = pending.getOr(top, -1);
         pending.removeAt(top);
         if (remap.getOr(id, -1) >= 0) { continue; }
-        let n = nodeAt(forest, id);
-        remap.set(id, kept.size());
-        kept.push(n);
-        for (let j = 0; j < n.alternatives.size(); j++) {
-            let path = n.alternatives.handle.items.state.slots[j];
+        remap.set(id, order.size());
+        order.push(id);
+        let paths = forest.handle.items.state.slots[id].alternatives;
+        for (let j = 0; j < paths.size(); j++) {
+            let path = paths.handle.items.state.slots[j];
             for (let k = 0; k < path.size(); k++) { pending.push(path.getOr(k, -1)); }
         }
     }
-    if (kept.size() == forest.size()) { return forest; }
-    for (let i = 0; i < kept.size(); i++) {
-        let n = nodeAt(kept, i);
+    if (order.size() == forest.size()) { return forest; }
+    let kept = makeForest();
+    kept.handle.items.reserve(order.size());
+    for (let i = 0; i < order.size(); i++) {
+        let n = nodeAt(forest, order.getOr(i, -1));
+        kept.push(n);
         for (let j = 0; j < n.alternatives.size(); j++) {
             let path = n.alternatives.handle.items.state.slots[j];
             for (let k = 0; k < path.size(); k++) {

@@ -6,9 +6,11 @@ import compiler.parser.sglr.Forest;
 import std.strings;
 import std.bitset;
 
-struct StackEdge { let prev: Int; let node: Int; }
+// All GSS edges live in one append-only vector. Indices remain valid
+// across recursive reductions, even when the backing store grows.
+struct StackEdge { let prev: Int; let node: Int; let next: Int; }
 specialize Edges = std.SharedVector(StackEdge);
-struct StackTop { let state: Int; let pos: Int; let edges: Edges; }
+struct StackTop { let state: Int; let pos: Int; let first: Int; }
 specialize StackNodes = std.SharedVector(StackTop);
 
 // A module absent from scopes is active everywhere. Multiple half-open
@@ -35,6 +37,7 @@ struct Machine {
     let table: LR;
     let filters: Filters;
     let stacks: StackNodes;
+    let edges: Edges;
     let forest: Forest;
     let budget: Int;
     let follow: FollowMap;
@@ -62,40 +65,40 @@ struct Machine {
     return follow;
 }
 
-@private func stackAt(m: Machine, index: Int) -> StackTop {
-    if (index < 0 || index >= m.stacks.size()) {
-        return StackTop(-1, -1, makeEdges());
-    }
-    return m.stacks.handle.items.state.slots[index];
-}
-
 @private func connect(m: Machine, front: Frontier, state: Int, prev: Int, node: Int) -> Bool {
     let index = front.stacks.getOr(state, -1);
     if (index < 0) {
         index = m.stacks.size();
         front.stacks.put(state, index);
-        m.stacks.push(StackTop(state, front.pos, makeEdges()));
+        m.stacks.push(StackTop(state, front.pos, -1));
     }
-    let top = stackAt(m, index);
-    let i = 0;
-    while (i < top.edges.size()) {
-        let edge = top.edges.handle.items.state.slots[i];
+    // Preserve the lexicographic traversal order and suppress duplicate edges.
+    let before = -1;
+    let at = m.stacks.handle.items.state.slots[index].first;
+    while (at >= 0) {
+        let edge = m.edges.handle.items.state.slots[at];
         if (edge.prev == prev && edge.node == node) { return false; }
         if (edge.prev > prev || (edge.prev == prev && edge.node > node)) { break; }
-        i++;
+        before = at;
+        at = edge.next;
     }
-    top.edges.insert(i, StackEdge(prev, node));
+    let added = m.edges.size();
+    m.edges.push(StackEdge(prev, node, at));
+    if (before < 0) { m.stacks.handle.items.state.slots[index].first = added; }
+    else { m.edges.handle.items.state.slots[before].next = added; }
     return true;
 }
 
 @private func reducePath(m: Machine, input: Slice(UInt8), front: Frontier, id: Int, r: SdfRule, top: Int, path: Ids) -> Bool {
-    let stack = stackAt(m, top);
+    let stack = m.stacks.handle.items.state.slots[top];
     if (path.size() < r.rhs.size()) {
         let changed = false;
         // New edges may arrive during a nullable reduction. The outer fixed
         // point revisits this stack even if an insertion precedes our cursor.
-        for (let i = 0; i < stack.edges.size(); i++) {
-            let edge = stack.edges.handle.items.state.slots[i];
+        let at = stack.first;
+        while (at >= 0) {
+            let edge = m.edges.handle.items.state.slots[at];
+            at = edge.next;
             path.push(edge.node);
             if (reducePath(m, input, front, id, r, edge.prev, path)) { changed = true; }
             path.removeAt(path.size() - 1);
@@ -103,8 +106,7 @@ struct Machine {
         return changed;
     }
     if (!inScope(m.scopes, r.loc.moduleName, stack.pos, front.pos)) { return false; }
-    let row = rowAt(m.table.rows, stack.state);
-    let target = row.jumps.getOr(id, -1);
+    let target = m.table.rows.handle.items.state.slots[stack.state].jumps.getOr(id, -1);
     if (target < 0) { return false; }
     if (m.filters.rejected.contains(r.sort)) {
         let key = std.Vector(UInt8)();
@@ -112,21 +114,20 @@ struct Machine {
         for (let j = stack.pos; j < front.pos; j++) { key.append(" " + toString(input.byteAt(j))); }
         if (m.table.grammar.rejected.contains(key.toString())) { return false; }
     }
-    let node = pack(m.table, m.filters, m.forest, front, id, stack.pos, path, m.budget);
+    let node = pack(m.table, m.filters, m.forest, front, id, r, stack.pos, path, m.budget);
     return node >= 0 && connect(m, front, target, top, node);
 }
 
-@private func saturate(m: Machine, input: Slice(UInt8), front: Frontier, byte: Int) -> Void {
-    let path = makeIds();
+@private func saturate(m: Machine, input: Slice(UInt8), front: Frontier, byte: Int, path: Ids) -> Void {
     let changed = true;
     while (changed) {
         changed = false;
         for (let i = 0; i < front.stacks.size(); i++) {
             let state = front.stacks.keyOr(i, -1);
             let top = front.stacks.getOr(state, -1);
-            let row = rowAt(m.table.rows, state);
-            for (let j = 0; j < row.reductions.size(); j++) {
-                let id = row.reductions.getOr(j, -1);
+            let reductions = m.table.rows.handle.items.state.slots[state].reductions;
+            for (let j = 0; j < reductions.size(); j++) {
+                let id = reductions.getOr(j, -1);
                 let r = sdfRuleAt(m.table.grammar.rules, id);
                 if (byte >= 0 && m.follow.contains(r.sort) && contains(m.follow.getOr(r.sort, m.spareFollow), byte)) { continue; }
                 if (reducePath(m, input, front, id, r, top, path)) { changed = true; }
@@ -143,9 +144,11 @@ struct Machine {
         let state = front.stacks.keyOr(i, -1);
         let row = rowAt(m.table.rows, state);
         if (!row.accept) { continue; }
-        let top = stackAt(m, front.stacks.getOr(state, -1));
-        for (let j = 0; j < top.edges.size(); j++) {
-            let edge = top.edges.handle.items.state.slots[j];
+        let top = front.stacks.getOr(state, -1);
+        let at = m.stacks.handle.items.state.slots[top].first;
+        while (at >= 0) {
+            let edge = m.edges.handle.items.state.slots[at];
+            at = edge.next;
             if (edge.prev != 0) { continue; }
             let n = nodeAt(m.forest, edge.node);
             if (cost < 0 || n.cost < cost || (n.cost == cost && n.skipped < skipped)) {
@@ -161,14 +164,16 @@ struct Machine {
 
 func runSglr(t: LR, text: String, budget: Int, scopes: SyntaxScopes) -> ParseResult {
     let input = view(text);
-    let m = Machine(scopes, t, prepareFilters(t), makeStackNodes(), makeForest(), budget,
+    let m = Machine(scopes, t, prepareFilters(t), makeStackNodes(), makeEdges(), makeForest(), budget,
                     buildFollow(t.grammar.forbidden), bitSet(0));
+    // reducePath balances every push, so all frontiers can reuse this buffer.
+    let path = makeIds();
     let active = makeFrontier(0);
     active.stacks.put(0, 0);
-    m.stacks.push(StackTop(0, 0, makeEdges()));
+    m.stacks.push(StackTop(0, 0, -1));
     for (let pos = 0; pos <= len(text); pos++) {
         let byte = input.byteAt(pos);
-        saturate(m, input, active, byte);
+        saturate(m, input, active, byte, path);
         if (pos == len(text)) {
             let roots = bestRoots(m, active);
             if (roots.size() > 0) {
@@ -179,8 +184,7 @@ func runSglr(t: LR, text: String, budget: Int, scopes: SyntaxScopes) -> ParseRes
         let next = makeFrontier(pos + 1);
         for (let i = 0; i < active.stacks.size(); i++) {
             let state = active.stacks.keyOr(i, -1);
-            let row = rowAt(t.rows, state);
-            let target = row.shifts.getOr(byte, -1);
+            let target = t.rows.handle.items.state.slots[state].shifts.getOr(byte, -1);
             if (target >= 0) { connect(m, next, target, active.stacks.getOr(state, -1), -1); }
         }
         if (next.stacks.size() == 0) { return ParseResult(t, pos, makeIds(), makeForest()); }
