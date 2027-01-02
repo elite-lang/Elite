@@ -50,3 +50,20 @@ check(callbackRule "" "import safety; ${callback} let protect = safety.forbidDur
 func go(p: *Int) -> Int { return apply(p, read); }")
 check(callbackConflict "forbidden nested call" "import safety; ${callback} let protect = safety.forbidDuring(apply, read);
 func go(p: *Int) -> Int { return apply(p, read); }")
+set(wrappers "${copy}
+@private func pass(x: Slice(Int), y: Slice(Int)) -> Int { return copy(1, y, x); }
+@private func relay(x: Slice(Int), y: Slice(Int)) -> Int { return pass(y, x); }")
+check(infer "" "${wrappers} func go(v: Slice(Int)) -> Int { return relay(v[0:4], v[4:8]); }")
+check(inferredConflict "overlapping slices" "${wrappers} func go(v: Slice(Int)) -> Int { return relay(v[0:5], v[4:8]); }")
+file(READ "${SOURCE}/examples/iterator_safety/main.e" iterator)
+check(vector "" "${iterator}")
+string(REPLACE "traverse(row, read)" "traverse(row, invalidate)" invalid "${iterator}")
+check(invalidation "forbidden nested call" "${invalid}")
+file(MAKE_DIRECTORY "${root}/buffers")
+file(WRITE "${root}/buffers/main.e" [=[
+import safety;
+func copy(a: Slice(Int), b: Slice(Int)) -> Int { return a[0] + b[0]; }
+let protect = safety.separateBuffers(copy);
+]=])
+check(imported "overlapping slices" "import buffers;
+func go(v: Slice(Int)) -> Int { return buffers.copy(v[0:5], v[4:8]); }")

@@ -20,3 +20,5 @@ func overlap(v: Slice(Int)) -> Int { return copy(v[0:4], v[2:6]); }
 func sameBase(v: Slice(Int)) -> Int { return copy(v[0:4], v[4:8]); }
 func twoBases(v: Slice(Int), w: Slice(Int)) -> Int { return copy(v[0:4], w[4:8]); }
 func shifted(v: Slice(Int)) -> Int { return copy(v[0:8][0:4], v[2:10][4:8]); }
+func identity(p: *Int) -> *Int { return p; }
+func returnSecond(a: *Int, b: *Int) -> *Int { identity(a); return identity(b); }

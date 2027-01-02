@@ -46,6 +46,10 @@ TEST_CASE("CallSafety.TypedSource") {
         CHECK(verdict("opaque") == Verdict::Unknown);
         CHECK(verdict("apply") == Verdict::Unknown);
         CHECK(throwsInvalidArgument([&] { policies.verify(*decls.at("opaque"), *first); }));
+        auto forwarded = decls.at("returnSecond");
+        auto& aliases = first->functions.at(&forwarded->function).effects;
+        CHECK(aliases.contains(Access{Effect::ReturnAlias, forwarded->parameters[1]}));
+        CHECK(!aliases.contains(Access{Effect::ReturnAlias, forwarded->parameters[0]}));
         const auto& bad = first->functions.at(symbol("bad"));
         CHECK(bad.effects.contains(Access{Effect::Write, decls.at("bad")->parameters[0]}));
         CHECK(!bad.effects.contains(Access{Effect::Write, decls.at("bad")->parameters[1]}));

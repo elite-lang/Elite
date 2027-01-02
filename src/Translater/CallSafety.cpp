@@ -98,6 +98,7 @@ bool mayAlias(const ValueExpr& value) {
 struct Edge {
     Function target;
     Values actuals;
+    bool returned = false;
 };
 struct Body {
     const FunctionDecl* decl;
@@ -112,9 +113,10 @@ void scan(Body& body, std::span<const Contract> contracts) {
         s.unknown = true;
         return;
     }
+    std::set<const DirectCallExpr*> returned;
     walk(*body.decl->body, [&](const IRNode& n) {
         if (auto c = dynamic_cast<const DirectCallExpr*>(&n)) {
-            body.edges.push_back({&c->function, c->arguments});
+            body.edges.push_back({&c->function, c->arguments, returned.contains(c)});
         } else if (auto c = dynamic_cast<const GenericCallExpr*>(&n)) {
             Values args{&c->descriptor};
             args.insert(args.end(), c->arguments.begin(), c->arguments.end());
@@ -158,7 +160,10 @@ void scan(Body& body, std::span<const Contract> contracts) {
         } else if (auto f = dynamic_cast<const FreeStmt*>(&n)) {
             s.effects.insert({Effect::Release, root(f->target)});
         } else if (auto r = dynamic_cast<const ReturnStmt*>(&n); r && r->result && mayAlias(*r->result)) {
-            s.effects.insert({Effect::ReturnAlias, root(*r->result)});
+            // Preorder visits the return before its operand. Only expose
+            // callee return aliases if the wrapper actually returns the value.
+            if (auto call = dynamic_cast<const DirectCallExpr*>(r->result)) returned.insert(call);
+            else s.effects.insert({Effect::ReturnAlias, root(*r->result)});
         }
     });
     for (const auto& edge : body.edges) {
@@ -172,7 +177,7 @@ void scan(Body& body, std::span<const Contract> contracts) {
 // a call boundary. Do not conflate local variables in distinct invocations.
 template<class Resolve>
 void propagate(Summary& out, const FunctionDecl& callee, const Summary& in,
-               const std::vector<Binding>& args, Resolve resolve) {
+               const std::vector<Binding>& args, Resolve resolve, bool returned = false) {
     auto replace = [&](Binding b) -> Binding {
         auto it = std::ranges::find(callee.parameters, b);
         if (it == callee.parameters.end()) return dynamic_cast<const GlobalSymbol*>(b);
@@ -180,7 +185,7 @@ void propagate(Summary& out, const FunctionDecl& callee, const Summary& in,
     };
     out.unknown |= in.unknown;
     for (auto effect : in.effects) {
-        if (effect.kind != Effect::ReturnAlias)
+        if (returned || effect.kind != Effect::ReturnAlias)
             out.effects.insert({effect.kind, replace(effect.root)});
     }
     for (auto call : in.calls) {
@@ -271,7 +276,7 @@ static Results analyzeImpl(std::span<const Module* const> modules, size_t limit,
                     next.callbacks.insert({p, std::move(bindings)});
                 } else next.unknown = true;
             };
-            propagate(next, *it->second.decl, result.functions.at(e.target), args, resolve);
+            propagate(next, *it->second.decl, result.functions.at(e.target), args, resolve, e.returned);
             if (next.calls.size() + next.effects.size() + next.callbacks.size() > limit) break;
         }
         if (next.calls.size() + next.effects.size() + next.callbacks.size() > limit) {
@@ -334,10 +339,7 @@ void Constraints::verify(const FunctionDecl& fn, const Results& results) const {
     throw std::invalid_argument(fn.function.name + (verdict == Verdict::Conflict
         ? ": forbidden nested call on protected storage" : ": cannot prove nested call safety"));
 }
-}
 
-
-namespace Elite::Translater::Safety {
 namespace {
 // Only facts about immutable parameters survive intervening calls. A comparison
 // made in one branch must never justify a call in the other branch.
@@ -371,12 +373,53 @@ void visitGuarded(const IRNode& node, Guards& guards,
     }
     forEachChild(node, [&](const IRNode& child) { visitGuarded(child, guards, visit); });
 }
+// Infer pairwise obligations only through private wrappers. Public signatures
+// need an explicit contract because their callers may be compiled separately.
+using Pair = std::pair<size_t, size_t>;
+using Obligations = std::map<Function, std::set<Pair>>;
+void inferForwarding(std::span<const Module* const> modules, Obligations& required) {
+    if (required.empty()) return;
+    struct Use {
+        const FunctionDecl* caller;
+        const DirectCallExpr* call;
+    };
+    std::map<Function, std::vector<Use>> uses;
+    for (auto m : modules) for (auto d : m->members) {
+        auto fn = dynamic_cast<const FunctionDecl*>(d);
+        if (!fn || fn->isPublic || !fn->body) continue;
+        walk(*fn->body, [&](const IRNode& node) {
+            if (auto call = dynamic_cast<const DirectCallExpr*>(&node))
+                uses[&call->function].push_back({fn, call});
+        });
+    }
+    std::deque<std::pair<Function, Pair>> queue;
+    for (auto& [fn, pairs] : required)
+        for (auto pair : pairs) queue.emplace_back(fn, pair);
+    while (!queue.empty()) {
+        auto [target, slots] = queue.front();
+        queue.pop_front();
+        for (auto [fn, call] : uses[target]) {
+            auto& params = fn->parameters;
+            auto index = [&](size_t i) -> size_t {
+                auto arg = immutableParameter(call->arguments.at(i));
+                return std::ranges::find(params, arg) - params.begin();
+            };
+            auto a = index(slots.first), b = index(slots.second);
+            if (a == b || a == params.size() || b == params.size()) continue;
+            Pair pair = std::minmax(a, b);
+            if (required[&fn->function].insert(pair).second)
+                queue.emplace_back(&fn->function, pair);
+        }
+    }
+}
+
 }
 
 void verifyContracts(std::span<const Module* const> modules, std::span<const Contract> contracts) {
     if (contracts.empty()) return;
     Constraints rules;
-    FunctionSet separated;
+    FunctionSet constrained;
+    Obligations required;
     bool nested = false;
     for (auto& contract : contracts) {
         if (contract.targets.inverted || (contract.kind == Contract::During && contract.forbidden.inverted))
@@ -385,12 +428,22 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
             rules.add({contract.targets.finite, contract.forbidden.finite});
             nested = true;
         } else {
-            for (auto f : contract.targets.finite)
-                if (contract.kind == Contract::Disjoint && f->signature.parameters.size() <= std::max(contract.first, contract.second))
-                    throw std::invalid_argument("Disjoint constraint needs two arguments");
-            separated = separated | contract.targets.finite;
+            if (contract.kind == Contract::Member) {
+                constrained = constrained | contract.targets.finite;
+                continue;
+            }
+            for (auto f : contract.targets.finite) {
+                auto& params = f->signature.parameters;
+                auto [a, b] = std::minmax(contract.first, contract.second);
+                if (a == b || b >= params.size() || params[a]->kind != TypeKind::Slice ||
+                    params[b]->kind != TypeKind::Slice)
+                    throw std::invalid_argument("Disjoint constraint needs two distinct slice parameters");
+                required[f].emplace(a, b);
+            }
         }
     }
+    inferForwarding(modules, required);
+    auto restricted = [&](Function f) { return required.contains(f) || constrained.contains(f); };
     auto facts = nested ? analyzeImpl(modules, 4096, contracts) : Results{};
     for (auto m : modules) for (auto d : m->members) {
         auto fn = dynamic_cast<const FunctionDecl*>(d);
@@ -399,32 +452,33 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
             try { rules.verify(*fn, facts); }
             catch (const std::invalid_argument& error) { throw LocatedError(*fn, error.what()); }
         }
-        if (!fn->body || separated.empty()) continue;
+        if (!fn->body || (required.empty() && constrained.empty())) continue;
         Guards guards;
         visitGuarded(*fn->body, guards, [&](const IRNode& node) {
-            if (auto ref = dynamic_cast<const FunctionRefExpr*>(&node); ref && separated.contains(&ref->function))
+            if (auto ref = dynamic_cast<const FunctionRefExpr*>(&node); ref && restricted(&ref->function))
                 throw LocatedError(node, "Cannot erase call precondition through a function reference");
             auto call = dynamic_cast<const DirectCallExpr*>(&node);
-            if (!call || !separated.contains(&call->function)) return;
+            if (!call || !restricted(&call->function)) return;
             for (auto& rule : contracts) {
-                if (rule.kind == Contract::During || !rule.targets.finite.contains(&call->function)) continue;
-                auto& arg = *call->arguments.at(rule.first);
-                if (rule.kind == Contract::Member) {
-                    auto ref = dynamic_cast<const FunctionRefExpr*>(&arg);
-                    if (!ref || rule.forbidden.finite.contains(&ref->function) == rule.forbidden.inverted)
-                        throw LocatedError(node, call->function.name + ": cannot prove callback membership");
-                    continue;
-                }
-                auto& other = *call->arguments.at(rule.second);
+                if (rule.kind != Contract::Member || !rule.targets.finite.contains(&call->function)) continue;
+                auto ref = dynamic_cast<const FunctionRefExpr*>(call->arguments.at(rule.first));
+                if (!ref || rule.forbidden.finite.contains(&ref->function) == rule.forbidden.inverted)
+                    throw LocatedError(node, call->function.name + ": cannot prove callback membership");
+            }
+            auto obligations = required.find(&call->function);
+            if (obligations == required.end()) return;
+            for (auto [first, second] : obligations->second) {
+                auto& arg = *call->arguments.at(first);
+                auto& other = *call->arguments.at(second);
                 auto v = disjoint(arg, other);
                 if (v == Verdict::Unknown && guarded(arg, other, guards)) continue;
                 if (v == Verdict::Unknown) {
                     // A wrapper can forward a declared precondition, including
                     // after reordering parameters. All its callers must prove it.
                     auto x = immutableParameter(&arg), y = immutableParameter(&other);
-                    for (auto& outer : contracts) {
-                        if (outer.kind != Contract::Disjoint || !outer.targets.finite.contains(&fn->function)) continue;
-                        auto a = fn->parameters.at(outer.first), b = fn->parameters.at(outer.second);
+                    auto outer = required.find(&fn->function);
+                    if (outer != required.end()) for (auto [i, j] : outer->second) {
+                        auto a = fn->parameters.at(i), b = fn->parameters.at(j);
                         if ((x == a && y == b) || (x == b && y == a)) v = Verdict::Proven;
                     }
                 }
