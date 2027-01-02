@@ -154,3 +154,21 @@ xy
 >>> bootstrap
 0
 #case end
+#case Interleaved
+<<< first
+a!
+>>> bootstrap
+0
+<<< later
+y?
+>>> bootstrap
+0
+<<< shared
+xy
+>>> bootstrap
+0
+<<< wrong_sort
+y!
+>>> bootstrap
+1
+#case end

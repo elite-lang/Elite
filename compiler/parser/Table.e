@@ -30,8 +30,16 @@ struct LR {
     let recovery: BitSet;
 }
 
+// Each dot position is visited by many closures. Resolve the symbol once.
+struct NextSymbol {
+    let completedRule: Int;
+    let terminal: Bool;
+    let targets: Ids;
+}
+specialize NextSymbols = std.Vector(NextSymbol);
+
 struct Items {
-    let rules: Ids;
+    let next: NextSymbols;
     let first: Ids;
     let kernels: Work;
     let numbers: NamesToId;
@@ -73,49 +81,71 @@ struct Items {
     let accept = false;
     let pending = makeIds();
     for (let i = 0; i < kernel.size(); i++) { pending.push(kernel.getOr(i, -1)); }
-    let expanded = makeSdfNames();
+    let expanded = makeIdSet();
+    let empty = NextSymbol(-1, false, makeIds());
     while (pending.size() > 0) {
         let index = pending.size() - 1;
         let item = pending.getOr(index, -1);
         pending.removeAt(index);
-        let id = items.rules.getOr(item, -1);
-        let dot = item - items.first.getOr(id, -1);
-        let rule = sdfRuleAt(t.grammar.rules, id);
-        if (dot == rule.rhs.size()) {
+        let symbol = items.next.getOr(item, empty);
+        let targets = symbol.targets;
+        if (symbol.terminal) {
+            for (let j = 0; j < targets.size(); j++) {
+                advance(shifts, targets.getOr(j, -1), item);
+            }
+        } else if (targets.size() > 0) {
+            // Every production of this sort has the same goto kernel. The
+            // smallest rule ID preserves the original state numbering.
+            let first = targets.getOr(0, -1);
+            advance(jumps, first, item);
+            if (expanded.add(first)) {
+                for (let j = 0; j < targets.size(); j++) {
+                    pending.push(items.first.getOr(targets.getOr(j, -1), -1));
+                }
+            }
+        } else if (symbol.completedRule >= 0) {
+            let id = symbol.completedRule;
             if (id == 0) { accept = true; }
             else { reductions.push(id); }
-            continue;
-        }
-        let symbol = rule.rhs.getOr(dot, reference(""));
-        if (symbol.sort == "") {
-            for (let c = 0; c < 256; c++) {
-                if (symbol.bytes.contains(c)) { advance(shifts, c, item); }
-            }
-        } else {
-            let children = t.bySort.getOr(symbol.sort, makeIds());
-            let fresh = expanded.add(symbol.sort);
-            for (let j = 0; j < children.size(); j++) {
-                let child = children.getOr(j, -1);
-                advance(jumps, child, item);
-                if (fresh) { pending.push(items.first.getOr(child, -1)); }
-            }
         }
     }
     let bytes = transitions(items, shifts);
-    let gotos = transitions(items, jumps);
+    let gotos = makeIntMap();
+    for (let i = 0; i < jumps.size(); i++) {
+        let first = jumps.keyOr(i, -1);
+        let dest = intern(items, jumps.getOr(first, makeIdSet()));
+        let rule = sdfRuleAt(t.grammar.rules, first);
+        let ids = t.bySort.getOr(rule.sort, makeIds());
+        for (let j = 0; j < ids.size(); j++) { gotos.put(ids.getOr(j, -1), dest); }
+    }
     return Row(bytes, gotos, reductions, accept);
 }
 
 func buildLR(grammar: SdfTable, recovery: BitSet) -> LR {
     let t = LR(grammar, makeRows(), makeNameIds(), recovery);
-    let items = Items(makeIds(), makeIds(), makeWork(), makeNamesToId());
+    let items = Items(makeNextSymbols(), makeIds(), makeWork(), makeNamesToId());
     for (let i = 0; i < grammar.rules.size(); i++) {
         let r = sdfRuleAt(grammar.rules, i);
         let ids = t.bySort.getOr(r.sort, makeIds());
         if (ids.size() == 0) { t.bySort.put(r.sort, ids); }
         ids.push(i);
-        items.first.push(items.rules.size());
-        for (let j = 0; j <= r.rhs.size(); j++) { items.rules.push(i); }
+    }
+    for (let i = 0; i < grammar.rules.size(); i++) {
+        let r = sdfRuleAt(grammar.rules, i);
+        items.first.push(items.next.size());
+        for (let j = 0; j < r.rhs.size(); j++) {
+            let symbol = r.rhs.getOr(j, reference(""));
+            if (symbol.sort != "") {
+                items.next.push(NextSymbol(-1, false, t.bySort.getOr(symbol.sort, makeIds())));
+            } else {
+                let bytes = makeIds();
+                for (let c = 0; c < 256; c++) {
+                    if (symbol.bytes.contains(c)) { bytes.push(c); }
+                }
+                items.next.push(NextSymbol(-1, true, bytes));
+            }
+        }
+        items.next.push(NextSymbol(i, false, makeIds()));
     }
     let initial = makeIdSet();
     initial.add(0);
