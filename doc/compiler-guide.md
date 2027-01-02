@@ -111,10 +111,12 @@ but runs without Elite or LLVM. The driver uses build-time paths for the tools a
 runtime archive. Keep them available when compiling. JIT library loading via
 `--load` is only available with `--run`.
 
-`--build` reuses a cache of LLVM IR and object files when the compiler, entry and
-imported sources are unchanged. The default cache directory is `.elite-cache`
-under the project root. Pass `--cache` to choose another directory, or `--rebuild`
-to ignore existing entries.
+`--build` reuses a cache of LLVM IR and object files when the compiler, entry,
+optimization level and imported sources are unchanged. The default cache directory
+is `.elite-cache` under the project root. Pass `--cache` to choose another
+directory, or `--rebuild` to ignore existing entries. `-O0` through `-O3` select
+the LLVM optimization level for `--build`, `--watch` and `--serve`; `-O` means
+`-O1`. Omitting the flag preserves the original LLVM defaults.
 
 ```sh
 build/bin/elite --serve --cache /tmp/elite-cache .

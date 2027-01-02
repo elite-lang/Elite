@@ -68,11 +68,11 @@ import std.strings;
         let bodies = scalarLLVM(program, -1);
         if (bodies == "") { eprintln(path + ": cannot emit object bodies"); return 1; }
         let moduleText = bodies + objectLLVM(objectIR(a), program, entry);
-        if (options.command != "--emit-llvm") { return compileText(moduleText, options); }
+        if (options.command != "--emit-llvm" || options.level > 0) { return compileText(moduleText, options); }
         if (!print(moduleText)) { return 1; }
         return 0;
     }
-    if (options.command != "--emit-llvm") { return compileScalar(program, entry, options); }
+    if (options.command != "--emit-llvm" || options.level > 0) { return compileScalar(program, entry, options); }
     let ir = scalarLLVM(program, entry);
     if (ir == "" || !print(ir)) { eprintln(path + ": cannot emit LLVM IR"); return 1; }
     return 0;

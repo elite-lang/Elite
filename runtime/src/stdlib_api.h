@@ -16,7 +16,8 @@ using EliteVisit = int32_t (*)(void*, const char*, int32_t);
 const char* elite_compile_project(const char*, const char*, EliteRead, EliteFiles, EliteLocate,
                                   void*, EliteVisit) noexcept;
 int32_t elite_build_executable(const char*, const char*) noexcept;
-int32_t elite_emit_object(const char*, const char*) noexcept;
+int32_t elite_build_executable_opt(const char*, const char*, int32_t) noexcept;
+int32_t elite_emit_object(const char*, const char*, int32_t) noexcept;
 int32_t elite_link_executable(const char*, const char*) noexcept;
 int32_t elite_arg_count() noexcept;
 const char* elite_arg(int32_t) noexcept;

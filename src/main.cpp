@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <string_view>
 #include <thread>
 #ifdef _WIN32
 #include <io.h>
@@ -94,9 +95,9 @@ static int reportError(const char* path, bool pretty, const std::exception& erro
 }
 
 static void usage() {
-    std::cerr << "Usage: elite [--diagnostics=pretty|plain] [--check|--run [--load library]|--emit-ir|--emit-llvm|--emit-c-header] <input>\n"
-                 "       elite --run [--load library] <input> -- [args...]\n"
-                 "       elite --build <package-directory|file.e> [-o executable] [--cache directory] [--rebuild]\n"
+    std::cerr << "Usage: elite [--diagnostics=pretty|plain] [--check|--run [--load library]|--emit-ir|--emit-llvm [-O[0-3]]|--emit-c-header] <input>\n"
+                 "       elite [-O[0-3]] --run [--load library] <input> -- [args...]\n"
+                 "       elite [-O|-O0|-O1|-O2|-O3] --build <package-directory|file.e> [-o executable] [--cache directory] [--rebuild]\n"
                  "       elite --lib <package-directory|file.e> [-o package.elp]\n"
                  "       elite --inspect <package.elp>\n"
                  "       elite --serve [--cache directory] [project]\n"
@@ -104,6 +105,29 @@ static void usage() {
 }
 
 int main(int argc, char* argv[]) {
+    int level = -1;
+    int kept = 1;
+    for (int i = 1; i < argc; ++i) {
+        std::string_view arg(argv[i]);
+        if (arg == "--") {
+            while (i < argc) argv[kept++] = argv[i++];
+            break;
+        }
+        if (arg.starts_with("-O")) {
+            if (arg == "-O") level = 1;
+            else if (arg.size() == 3 && arg[2] >= '0' && arg[2] <= '3') level = arg[2] - '0';
+            else {
+                std::cerr << "Expected -O or -O0 through -O3\n";
+                return 2;
+            }
+        } else {
+            argv[kept++] = argv[i];
+            if ((arg == "-o" || arg == "--load" || arg == "--cache") && i + 1 < argc)
+                argv[kept++] = argv[++i];
+        }
+    }
+    argc = kept;
+    argv[argc] = nullptr;
     bool pretty = terminalDiagnostics();
     if (argc > 1 && std::string_view(argv[1]).starts_with("--diagnostics=")) {
         auto option = std::string_view(argv[1]);
@@ -182,6 +206,9 @@ int main(int argc, char* argv[]) {
         else path = argv[1];
     }
 
+    if (level >= 0 && mode != "--build" && mode != "--watch" && mode != "--serve" &&
+        mode != "--run" && mode != "--emit-llvm")
+        valid = false;
     if (!valid || (mode != "--inspect" && mode != "--run" && mode != "--check" &&
                    mode != "--emit-ir" && mode != "--emit-llvm" && mode != "--emit-c-header" &&
                    mode != "--build" && mode != "--lib" && mode != "--serve" && mode != "--watch")) {
@@ -202,7 +229,7 @@ int main(int argc, char* argv[]) {
 #endif
     try {
         if (mode == "--serve") {
-            Build::CompileSession session(cache, rebuild);
+            Build::CompileSession session(cache, rebuild, level);
             std::cerr << "elite serve ready\n";
             std::string line;
             while (std::getline(std::cin, line)) {
@@ -288,7 +315,7 @@ int main(int argc, char* argv[]) {
         }
 #ifdef ELITE_LLC
         if (mode == "--build" || mode == "--watch") {
-            Build::CompileSession session(cache, rebuild);
+            Build::CompileSession session(cache, rebuild, level);
             auto destination = fs::absolute(output);
             if (destination.extension() == ".e" || (fs::exists(destination) &&
                 (!fs::is_regular_file(destination) || fs::equivalent(entry, destination))))
@@ -336,11 +363,11 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         if (mode == "--emit-llvm") {
-            std::cout << CodeGen::emitIR(*root, dependencies);
+            std::cout << CodeGen::emitIR(*root, dependencies, std::max(level, 0));
             return 0;
         }
         const auto library = load ? fs::canonical(argv[3]).string() : std::string{};
-        JIT::Engine engine(*root, dependencies, library);
+        JIT::Engine engine(*root, dependencies, library, std::max(level, 0));
         return engine.run();
 #endif
     } catch (const std::exception& e) {

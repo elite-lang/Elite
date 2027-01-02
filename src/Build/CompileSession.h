@@ -20,7 +20,7 @@ struct Snapshot {
 // directory is locked while it is read or published.
 class CompileSession {
 public:
-    explicit CompileSession(std::filesystem::path cacheRoot = {}, bool rebuild = false);
+    explicit CompileSession(std::filesystem::path cacheRoot = {}, bool rebuild = false, int level = -1);
 
     Snapshot snapshot(const std::filesystem::path& entry) const;
     std::filesystem::path cacheDirectory(const Snapshot&) const;
@@ -45,6 +45,7 @@ public:
 private:
     std::filesystem::path cacheRoot;
     bool rebuild;
+    int level;
     Sdf::Grammar::Parser parser;
     std::string lastCheck;
     std::string lastIRKey;

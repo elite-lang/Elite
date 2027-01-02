@@ -44,3 +44,26 @@ func main() -> Int {
     return 42;
 }
 ]=])
+compare([=[
+lifecycle @share = onBindingCopied(exclusive, 0);
+lifecycle @drop = onScopeExit(exclusive, 0);
+struct Tag { let code: Int; let hits: *Int; }
+@share func shareTag(tag: Tag) -> Void { *tag.hits = *tag.hits + 1; }
+@drop func closeTag(tag: Tag) -> Void { *tag.hits = *tag.hits + 10; }
+struct Box { let tag: Tag; }
+func read(tag: Tag) -> Int { return tag.code; }
+func echo(tag: Tag) -> Tag { return tag; }
+func make(hits: *Int) -> Tag { return Tag(7, hits); }
+func named(tag: Tag) -> Int { return tag.code; }
+func main() -> Int {
+    let hits = new Int(0);
+    let a = Tag(7, hits);
+    if (read(a) != 7 || named(tag: a) != 7 || *hits != 0) { return 1; }
+    let echoed = echo(a);
+    if (echoed.code != 7 || *hits != 1) { return 2; }
+    let box = Box(a);
+    if (box.tag.code != 7 || *hits != 2) { return 3; }
+    if (read(make(hits)) != 7 || *hits != 12) { return 4; }
+    return 42;
+}
+]=])

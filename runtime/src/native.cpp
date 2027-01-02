@@ -52,7 +52,7 @@ void runTool(std::vector<std::string> args, bool llvm = false) {
             std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status)) + ")");
 }
 
-void emitObject(const char* ir, const fs::path& object) {
+void emitObject(const char* ir, const fs::path& object, int level) {
     if (object.extension() == ".e" || (fs::exists(object) && !fs::is_regular_file(object)))
         throw std::invalid_argument("Invalid object output path");
     fs::create_directories(object.parent_path());
@@ -73,7 +73,9 @@ void emitObject(const char* ir, const fs::path& object) {
     file.open(source);
     file << ir;
     file.close();
-    runTool({ELITE_LLC, "-filetype=obj", "-relocation-model=pic", source, "-o", staged}, true);
+    std::vector<std::string> args{ELITE_LLC, "-filetype=obj", "-relocation-model=pic", source, "-o", staged};
+    if (level >= 0) args.push_back("-O" + std::to_string(level));
+    runTool(std::move(args), true);
     fs::rename(staged, object);
 }
 
@@ -99,7 +101,7 @@ void linkExecutable(const fs::path& object, const fs::path& output) {
     fs::rename(binary, output);
 }
 
-void buildExecutable(const char* ir, const fs::path& output) {
+void buildExecutable(const char* ir, const fs::path& output, int level) {
     if (output.extension() == ".e" || (fs::exists(output) && !fs::is_regular_file(output)))
         throw std::invalid_argument("Invalid executable output path");
     auto pattern = (output.parent_path() / ".elite-XXXXXX").string();
@@ -113,7 +115,7 @@ void buildExecutable(const char* ir, const fs::path& output) {
         }
     } temp{pattern};
     const auto object = temp.path / "program.o";
-    emitObject(ir, object);
+    emitObject(ir, object, level);
     linkExecutable(object, output);
 }
 
@@ -132,15 +134,17 @@ int32_t nativeStatus(Action action) noexcept {
 }
 #endif
 
-int32_t elite_emit_object(const char* ir, const char* path) noexcept {
+int32_t elite_emit_object(const char* ir, const char* path, int32_t level) noexcept {
 #ifdef ELITE_LLC
     return EliteNative::nativeStatus([&] {
         if (!ir || !path || !*path) throw std::invalid_argument("Missing IR or output path");
-        EliteNative::emitObject(ir, std::filesystem::absolute(path));
+        if (level < -1 || level > 3) throw std::invalid_argument("Invalid optimization level");
+        EliteNative::emitObject(ir, std::filesystem::absolute(path), level);
     });
 #else
     (void)ir;
     (void)path;
+    (void)level;
     std::fputs("Native build requires Linux and LLVM 23 llc\n", stderr);
     return 1;
 #endif
@@ -161,14 +165,20 @@ int32_t elite_link_executable(const char* object, const char* path) noexcept {
 }
 
 int32_t elite_build_executable(const char* ir, const char* path) noexcept {
+    return elite_build_executable_opt(ir, path, -1);
+}
+
+int32_t elite_build_executable_opt(const char* ir, const char* path, int32_t level) noexcept {
 #ifdef ELITE_LLC
     return EliteNative::nativeStatus([&] {
         if (!ir || !path || !*path) throw std::invalid_argument("Missing IR or output path");
-        EliteNative::buildExecutable(ir, std::filesystem::absolute(path));
+        if (level < -1 || level > 3) throw std::invalid_argument("Invalid optimization level");
+        EliteNative::buildExecutable(ir, std::filesystem::absolute(path), level);
     });
 #else
     (void)ir;
     (void)path;
+    (void)level;
     std::fputs("Native build requires Linux and LLVM 23 llc\n", stderr);
     return 1;
 #endif

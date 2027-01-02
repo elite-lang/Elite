@@ -267,8 +267,8 @@ std::string sha256File(const fs::path& path) {
     return hexDigest(readFile(path));
 }
 
-CompileSession::CompileSession(fs::path cacheRoot, bool rebuild)
-    : cacheRoot(std::move(cacheRoot)), rebuild(rebuild), parser(Sdf::eliteParser()) {}
+CompileSession::CompileSession(fs::path cacheRoot, bool rebuild, int level)
+    : cacheRoot(std::move(cacheRoot)), rebuild(rebuild), level(level), parser(Sdf::eliteParser()) {}
 
 void CompileSession::note(bool hit) {
     if (hit) ++hitCount;
@@ -299,7 +299,8 @@ Snapshot CompileSession::snapshot(const fs::path& entryPath) const {
     manifest << cacheFormat << '\n'
              << "compiler " << compilerIdentity() << '\n'
              << "root " << snapshot.root.generic_string() << '\n'
-             << "entry " << snapshot.entry.generic_string() << '\n';
+             << "entry " << snapshot.entry.generic_string() << '\n'
+             << "level " << level << '\n';
 
     auto addFile = [&](const fs::path& file) {
         auto canonical = fs::canonical(file);
@@ -423,7 +424,7 @@ std::string CompileSession::llvmIR(const fs::path& entry, bool* cacheHit) {
         IR::IRContext context;
         auto modules = Translater::compileSource(context, snap.entry, parser);
         auto [root, dependencies] = CodeGen::selectProgram(snap.entry, modules, true, true, snap.root);
-        auto ir = CodeGen::emitIR(*root, dependencies);
+        auto ir = CodeGen::emitIR(*root, dependencies, std::max(level, 0));
         if (snapshot(entry).fingerprint != snap.fingerprint) continue;
         writeFile(irPath, ir);
         writeFile(directory / "check", snap.fingerprint);
@@ -462,7 +463,7 @@ int CompileSession::build(const fs::path& entry, const fs::path& output, bool* c
         }
 
         if (!fs::is_regular_file(object) || !irHit || !cacheKeyMatches(keyPath, snap.fingerprint)) {
-            if (elite_emit_object(ir.c_str(), object.c_str())) return 1;
+            if (elite_emit_object(ir.c_str(), object.c_str(), level)) return 1;
         }
         if (snapshot(entry).fingerprint != snap.fingerprint) continue;
         if (elite_link_executable(object.c_str(), destination.c_str())) return 1;

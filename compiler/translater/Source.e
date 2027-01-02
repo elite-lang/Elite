@@ -1378,6 +1378,10 @@ struct ArrayPlace {
             }
             let widths = op == "call";
             arity += lowerNamedOperands(p, id, args, start, widths);
+            if (op == "call") {
+                // Named operands are already on the stack, last argument on top.
+                for (let i = args.size(); i > 0; i--) { saveTemporary(p, id, i - 1, valueAt(p.module, args.getOr(i - 1, 0))); }
+            }
         } else {
             for (let i = start; i < args.size(); i++) {
                 let arg = args.getOr(i, 0);
@@ -1386,15 +1390,17 @@ struct ArrayPlace {
                     let item = valueAt(p.module, arg);
                     let typeInfo = typeAt(p.module, item.ty);
                     if (item.op == "double") { arity++; continue; }
-                    if (item.op == "load" && managedType(a, fileOf(a.tree, id), typeInfo.name)) {
-                        let loc = placeAt(p.module, item.place);
-                        if (loc.kind == "local") { retainLocal(p, id, loc.decl, typeInfo.name); }
-                    }
+                    // A closure owns its captures. Ordinary calls borrow loads.
+                    if (op == "closure") { ownLoaded(p, id, item); }
+                    if (op == "call" || op == "indirect") { saveTemporary(p, id, i, item); }
                     arity += transfer(p, item.source, item.source, typeInfo.name, "width", 0, item.ty);
                 }
             }
         }
-        if (op == "construct") { return; }
+        if (op == "construct") {
+            for (let i = 0; i < args.size(); i++) { ownLoaded(p, id, valueAt(p.module, args.getOr(i, 0))); }
+            return;
+        }
         if (op == "Slice") { emit(p, id, op, args.size()); return; }
         if (op == "array") {
             if (stringCount(ty) == 0) { return; }
@@ -1406,6 +1412,11 @@ struct ArrayPlace {
         if (op == "call" || start == 1) { emit(p, id, "call" + resultKind(p, id, ty), target); }
         else if (op == "closure") { emit(p, id, op + storage(p, id, ty), v.decl); }
         else { emit(p, id, op + ty, v.decl); }
+        if (op == "call" || op == "indirect") {
+            let begin = 0;
+            if (op == "indirect") { begin = 1; }
+            for (let i = args.size(); i > begin; i--) { dropArgument(p, id, i - 1, valueAt(p.module, args.getOr(i - 1, 0))); }
+        }
         return;
     }
     let left = valueAt(p.module, first);
@@ -1633,6 +1644,42 @@ struct ArrayPlace {
     return false;
 }
 
+// Loads stay borrowed until a new owner is created. Temporaries already own
+// their value and are released by the caller after a borrowing call.
+@private func ownLoaded(p: Projection, id: Int, value: Value) -> Void {
+    if (value.op != "load") { return; }
+    let info = typeAt(p.module, value.ty);
+    if (!managedDeep(p, fileOf(p.model.tree, id), info.name)) { return; }
+    retainLocal(p, id, place(p, value.place), info.name);
+}
+
+@private func temporarySlot(p: Projection, call: Int, index: Int) -> Int {
+    return fieldSlot(p, call, -20000 - index);
+}
+
+@private func borrowedTemporary(p: Projection, value: Value) -> Bool {
+    if (value.op == "load" || value.op == "double") { return false; }
+    let info = typeAt(p.module, value.ty);
+    return managedDeep(p, fileOf(p.model.tree, value.source), info.name);
+}
+
+// The call consumes stack values. Keep each owned temporary in a slot so it
+// can be released after the borrowed call returns.
+@private func saveTemporary(p: Projection, call: Int, index: Int, value: Value) -> Void {
+    if (!borrowedTemporary(p, value)) { return; }
+    let info = typeAt(p.module, value.ty);
+    let slot = temporarySlot(p, call, index);
+    transfer(p, call, slot, info.name, "write", 0, value.ty);
+    transfer(p, call, slot, info.name, "read", 0, value.ty);
+}
+
+@private func dropArgument(p: Projection, call: Int, index: Int, value: Value) -> Void {
+    if (!borrowedTemporary(p, value)) { return; }
+    let info = typeAt(p.module, value.ty);
+    transfer(p, call, temporarySlot(p, call, index), info.name, "read", 0, value.ty);
+    dropValue(p, value.source, info.name);
+}
+
 @private func retainLocal(p: Projection, id: Int, slot: Int, ty: String) -> Void {
     let unit = fileOf(p.model.tree, id);
     if (managedType(p.model, unit, ty)) {
@@ -1699,6 +1746,10 @@ struct ArrayPlace {
                 if (loc.kind == "local") { p.moved.add(loc.decl); }
             }
             expression(p, first);
+            // Returning a local moves it. A parameter or field is still borrowed.
+            if (value.op != "load" || placeAt(p.module, value.place).kind != "local") {
+                ownLoaded(p, id, valueAt(p.module, first));
+            }
         }
         cleanups(p, 0);
         let saved = makeSymbols();

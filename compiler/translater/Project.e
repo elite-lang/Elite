@@ -271,8 +271,15 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             result = expandRules(a, result.id, root, files);
             if (result.error != "") { eprintln(item.name + ": " + result.error); return 1; }
         }
-        result = expandTemplates(a, result.id, files, grammar, bindings, entry);
+        // Expand standard templates here so syntax and macros see the
+        // specialized declarations. StdExpand also records imports such as
+        // std.records; the earlier file expander dropped those imports.
+        let needed = makeSourceNames();
+        result = expandTemplates(a, grammar, bindings, files, result.id, needed);
         if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
+        let attached = attachTemplateImports(graph, order, name, needed);
+        if (attached != "") { eprintln(attached); return 1; }
+        unit = graph.getOr(unitIndex(graph, name), empty);
         result = expandSyntax(a, result.id, files);
         if (result.error != "") { eprintln(result.error); return 1; }
         if (!embedded && file.path == canonicalPath(entry).path) {

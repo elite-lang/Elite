@@ -14,7 +14,7 @@ class Engine {
 public:
     explicit Engine(std::string_view assembly);
     explicit Engine(const IR::Module& module, std::span<const IR::Module* const> dependencies = {},
-                    std::string_view library = {});
+                    std::string_view library = {}, int level = 0);
     ~Engine();
 
     template<class Result = std::int32_t, class... Args>

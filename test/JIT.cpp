@@ -206,6 +206,68 @@ TEST_CASE("JIT executes parsed records, named constructors and nested field upda
     CHECK_EQ(jit.run(), 44);
 }
 
+TEST_CASE("JIT preserves struct return values while eliding copies") {
+    auto parser = Sdf::eliteParser();
+    auto run = [&](const char* source) {
+        auto syntax = AST::Program(parser.parse(source));
+        IR::IRContext ctx;
+        JIT::Engine jit(Translater::IRTranslate{}.translate(ctx, syntax, "returns"));
+        return jit.run();
+    };
+    CHECK_EQ(run(R"(
+        struct Point { let x: Int; let y: Int; }
+        func make(n: Int) -> Point { let p = Point(n, n + 1); return p; }
+        func pass(p: Point) -> Int { return p.x + p.y; }
+        func main() -> Int {
+            let q = make(10);
+            let r = q;
+            q.x = 1;
+            return pass(r) + make(3).x;
+        }
+    )"), 24);
+    CHECK_EQ(run(R"(
+        struct Big { let a: Int; let b: Int; let c: Int; let d: Int; let e: Int; }
+        func make(n: Int) -> Big { let v = Big(n, n + 1, n + 2, n + 3, n + 4); return v; }
+        func wrap(n: Int) -> Big { return make(n); }
+        func id(v: Big) -> Big { return v; }
+        func pick(flag: Bool) -> Big {
+            let x = Big(1, 1, 1, 1, 1);
+            let y = Big(2, 2, 2, 2, 2);
+            if (flag) { return x; }
+            return y;
+        }
+        func main() -> Int {
+            let q = wrap(10);
+            q = id(q);
+            q = make(8);
+            return q.a + wrap(1).e + pick(true).a + pick(false).a;
+        }
+    )"), 16);
+    CHECK_EQ(run(R"(
+        struct Buf { let p: *Int; }
+        func make() -> Buf { let b = Buf(new Int(7)); return b; }
+        func id(v: Buf) -> Buf { return v; }
+        func main() -> Int {
+            let b = make();
+            let c = id(b);
+            let n = *c.p;
+            delete b.p;
+            return n;
+        }
+    )"), 7);
+    CHECK_EQ(run(R"(
+        struct Big { let a: Int; let b: Int; let c: Int; let d: Int; let e: Int; }
+        func first(T: Type, x: T) -> T { return x; }
+        func invoke(f: Fn(Big, Big), x: Big) -> Big { return f(x); }
+        func main() -> Int {
+            let n = 4;
+            let f: Fn(Big) = () => Big(n, n, n, n, n);
+            let v = Big(9, 8, 7, 6, 5);
+            return f().a + invoke(first(Big), v).e;
+        }
+    )"), 9);
+}
+
 TEST_CASE("JIT reads a recursive record's default null pointer") {
     auto parser = Sdf::eliteParser();
     auto syntax = AST::Program(parser.parse(

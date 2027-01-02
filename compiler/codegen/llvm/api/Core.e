@@ -87,3 +87,7 @@ func LLVMBuildBitCast(b: *Void, value: *Void, ty: *Void, name: String) -> *Void;
 func LLVMBuildTrunc(b: *Void, value: *Void, ty: *Void, name: String) -> *Void;
 func LLVMBuildLShr(b: *Void, left: *Void, right: *Void, name: String) -> *Void;
 func LLVMBuildZExt(b: *Void, value: *Void, ty: *Void, name: String) -> *Void;
+func LLVMCreatePassBuilderOptions() -> *Void;
+func LLVMDisposePassBuilderOptions(options: *Void) -> Void;
+func LLVMRunPasses(m: *Void, pipeline: String, machine: *Void, options: *Void) -> *Void;
+func LLVMConsumeError(error: *Void) -> Void;
