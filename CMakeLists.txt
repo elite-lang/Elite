@@ -40,8 +40,8 @@ target_sources(Elite PRIVATE
 target_sources(Elite PRIVATE src/TypeSystem/InferenceContext.cpp src/TypeSystem/ConstraintSolver.cpp src/Translater/Namespace.cpp src/Translater/Requirements.cpp)
 target_include_directories(Elite PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/Parser>")
 
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/Parser/Elite.sdf3)
-file(READ src/Parser/Elite.sdf3 ELITE_SOURCE)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/Parser/Elite.e)
+file(READ src/Parser/Elite.e ELITE_SOURCE)
 # Embed source modules so an installed compiler needs no checkout or search path.
 function(embed_elite_sources output directory prefix)
     file(GLOB sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${directory}/*.e")
@@ -60,10 +60,10 @@ file(READ library/inference/rules.e ELITE_CONSTRAINT_RULES)
 embed_elite_sources(ELITE_STD_TEMPLATES library/std/templates "")
 target_sources(Elite PRIVATE src/Parser/StdSpecialization.cpp)
 configure_file(src/Translater/StandardLibrary.h.in generated/StandardLibrary.h @ONLY)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS library/variant.sdf3)
-file(READ library/variant.sdf3 VARIANT_SOURCE)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS library/result.sdf3)
-file(READ library/result.sdf3 RESULT_SOURCE)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS library/variant.e)
+file(READ library/variant.e VARIANT_SOURCE)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS library/result.e)
+file(READ library/result.e RESULT_SOURCE)
 if(CMAKE_CROSSCOMPILING)
     # Target executables may not run on the build host.
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(root "${CMAKE_CURRENT_LIST_DIR}/..")
-set(grammar "${root}/src/Parser/Elite.sdf3")
+set(grammar "${root}/src/Parser/Elite.e")
 set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap semantic checks")
 file(MAKE_DIRECTORY "${work}/app" "${work}/lib" "${work}/inference")
 configure_file("${root}/library/inference/rules.e" "${work}/inference/rules.e" COPYONLY)

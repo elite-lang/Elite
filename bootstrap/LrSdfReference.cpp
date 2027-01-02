@@ -108,12 +108,12 @@ struct SdfReference {
 
 int main(int argc, char** argv) {
     std::string_view cmd = argc > 1 ? argv[1] : "";
-    if (argc >= 3 && (cmd == "--link-sdf" || cmd == "--sdf-imports" || cmd == "--lr" || cmd == "--parse")) {
+    if (argc >= 3 && (cmd == "--link-syntax" || cmd == "--syntax-imports" || cmd == "--lr" || cmd == "--parse")) {
         if (cmd == "--parse" && argc < 4) return 2;
         try {
             Elite::Sdf::Grammar grammar;
             auto root = grammar.loadFile(argv[2]);
-            if (std::string_view(argv[1]) == "--sdf-imports") {
+            if (std::string_view(argv[1]) == "--syntax-imports") {
                 for (auto& name : grammar.extensionImports(root)) std::cout << name << '\n';
                 return 0;
             }

@@ -1,8 +1,7 @@
 set(root "${CMAKE_CURRENT_BINARY_DIR}/oo-validation")
 file(MAKE_DIRECTORY "${root}/library/oo")
-file(COPY "${SOURCE}/library/oo.sdf3" DESTINATION "${root}/library")
 file(COPY "${SOURCE}/library/oo/views.e" DESTINATION "${root}/library/oo")
-set(imports "import syntax library.oo;\nimport library.oo.views;\n")
+set(imports "import library.oo.views;\n")
 
 function(reject pattern program)
     file(WRITE "${root}/invalid.e" "${imports}${program}")

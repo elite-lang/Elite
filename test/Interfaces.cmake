@@ -1,8 +1,7 @@
 set(root "${CMAKE_CURRENT_BINARY_DIR}/oo-views")
 file(MAKE_DIRECTORY "${root}/library/oo")
-file(COPY "${SOURCE}/library/oo.sdf3" DESTINATION "${root}/library")
 file(COPY "${SOURCE}/library/oo/views.e" DESTINATION "${root}/library/oo")
-set(imports "import syntax library.oo;\nimport library.oo.views;\n")
+set(imports "import library.oo.views;\n")
 
 function(check file expected)
     execute_process(COMMAND "${ELITE}" --run "${file}" RESULT_VARIABLE status ERROR_VARIABLE error)
@@ -170,8 +169,8 @@ func main() -> Int {
 check("${root}/defaults.e" 42)
 
 file(WRITE "${root}/combined.e" "${imports}" [=[
-import syntax library.variant;
-import syntax library.result;
+import library.variant;
+import library.result;
 specialize Number = std.Result(Int, String);
 variant Choice { Some(n: Int), None }
 class Reader {

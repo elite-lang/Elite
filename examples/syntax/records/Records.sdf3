@@ -1,7 +1,0 @@
-module Records
-imports Elite
-// @ir Record declarations makeRecord
-context-free syntax
-  Stmt.Record = "record" Name "(" Type ")" "via" Name ";"
-// @ir Getter module makeGetter
-  Stmt.Getter = "getter" Name "." Name "as" Name ";"

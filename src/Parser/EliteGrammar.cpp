@@ -4,7 +4,7 @@
 namespace Elite::Sdf {
 void loadElite(Grammar& grammar, AstBindings& bindings)
 {
-    grammar.loadSource({"Elite.sdf3", eliteSource});
+    grammar.loadSource({"Elite.e", eliteSource});
     bindings.constructors["Elite.Expr.IntLiteral"] = {"Elite.IntLiteral", {}, {}, {}, "Elite.WideIntLiteral"};
     bindings.constructors["Elite.Expr.StringLiteral"] = {"Elite.StringLiteral", {}, {}, {}, {}, {}, true};
     auto bind = [&](std::string name, std::string kind, std::string op) {

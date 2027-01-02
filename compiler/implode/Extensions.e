@@ -23,8 +23,8 @@ import std.strings;
     while (i < line.size()) {
         if (line.byteAt(i) <= 32) { i++; continue; }
         let start = i;
-        // The constant in an @node directive is the rest of the line.
-        if (words.size() == 5 && words.getOr(1, "") == "@node") { i = line.size(); }
+        // The constant in a node binding is the rest of the line.
+        if (words.size() == 5 && words.getOr(1, "") == "node") { i = line.size(); }
         else { while (i < line.size() && line.byteAt(i) > 32) { i++; } }
         words.push(line.subview(start, i).toString());
     }
@@ -44,30 +44,30 @@ import std.strings;
 
 @private func bindDirective(b: BindingMap, owners: SdfNames, moduleName: String, w: SdfWords) -> String {
     let action = w.getOr(1, "");
-    if (w.getOr(0, "") != "//" || (action != "@ir" && action != "@node")) { return ""; }
+    if (w.getOr(0, "") != "bind" || (action != "ir" && action != "node")) { return ""; }
     let ctor = w.getOr(2, "");
     let kind = w.getOr(3, "");
     let target = w.getOr(4, "");
     let key = moduleName + ":" + ctor;
     let binding = bindKind("");
-    if (action == "@node") {
-        if (!startsWith(kind, "Elite.") || w.size() == 5) { return "invalid @node binding"; }
+    if (action == "node") {
+        if (!startsWith(kind, "Elite.") || w.size() == 5) { return "invalid node binding"; }
         let name = afterDotName(kind);
         if (kind != "Elite." + name || astSchema(name) == "") { return "unknown AST kind " + kind; }
-        if (target != "" && !scalarField(name, target)) { return "invalid @node field " + target; }
+        if (target != "" && !scalarField(name, target)) { return "invalid node field " + target; }
         binding = bindKind(name, target, w.getOr(5, ""));
     } else {
-        if (w.size() != 5 || !identifier(ctor)) { return "invalid @ir directive"; }
+        if (w.size() != 5 || !identifier(ctor)) { return "invalid ir directive"; }
         key = moduleName + ":Elite.Expr." + ctor;
         if (kind == "binary") { binding = bindKind("BinaryExpr", "op", target); }
         else if (kind == "unary") { binding = bindKind("UnaryExpr", "op", target); }
-        else if (!identifier(target)) { return "invalid @ir target"; }
+        else if (!identifier(target)) { return "invalid ir target"; }
         else if (kind == "call") { binding = bindKind("CallExpr", "", "", "", "", target); }
         else if (kind == "macro") { binding = bindKind("MacroCall", "", "", "body", "", target); }
         else if (kind == "declarations" || kind == "module") {
             key = moduleName + ":Elite.Stmt." + ctor;
             binding = bindKind("ExpansionDecl", "scope", kind, "", "", target);
-        } else { return "unsupported @ir rule " + kind; }
+        } else { return "unsupported ir rule " + kind; }
     }
     if (!owners.contains(key)) { return "unknown AST constructor binding " + key; }
     if (b.contains(key)) { return "duplicate AST constructor binding " + key; }
@@ -102,7 +102,7 @@ func extensionBindings(b: Bindings, scope: SdfScope, root: SdfModule, table: Sdf
             let end = text.find("\n", start);
             if (end < 0) { end = text.size(); }
             let line = text.subview(start, end).trim();
-            if (line.startsWith("//")) {
+            if (line.startsWith("bind")) {
                 let error = bindDirective(b.actions, owners, name, directiveWords(line));
                 if (error != "") { return origin(m, start) + ": " + error; }
             }

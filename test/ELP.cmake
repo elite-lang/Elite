@@ -10,10 +10,36 @@ function(elite expected)
     set(log "${error}${output}" PARENT_SCOPE)
 endfunction()
 
+# One import brings the code and syntax of a module into scope together.
+file(READ "${root}/test/fixtures/Power.e" power)
+file(WRITE "${work}/combined/Power.e" "struct Number { let value: Int; }\n${power}\nfunc base() -> Int { return Number(2).value; }")
+elite(0 --check combined/Power.e)
+file(WRITE "${work}/combined/mixed.e" "import Power; func main() -> Int { return base() ** 5; }")
+elite(32 --run combined/mixed.e)
+file(APPEND "${work}/combined/Power.e" [=[
+
+func local() -> Int { return base() ** 3; }
+// syntax Ignored { }
+syntax Twice {
+    use Elite
+    bind ir Twice call twice
+    rules
+        Expr.Twice = "twice!" "(" Expr ")" {group Call}
+}
+func twice(x: Int) -> Int { return x + x; }
+]=])
+elite(0 --lib combined/Power.e -o packed.elp)
+file(WRITE "${work}/client/usePacked.e" "import packed; func main() -> Int { return twice!(base() ** 4) + local(); }")
+elite(40 --run client/usePacked.e)
+file(WRITE "${work}/combined/Old.sdf3" "syntax Old\nuse Elite\n")
+elite(1 --check combined/Old.sdf3)
+file(WRITE "${work}/combined/legacy.e" "import Old; func main() -> Int { return 0; }")
+elite(1 --check combined/legacy.e)
+
 # The consumer's import root has no source copy of any published module.
 elite(0 --lib "${root}/library/ownership" -o loans.elp)
 elite(0 --inspect loans.elp)
-foreach(key ir/check.e grammar/Ownership.sdf3 semantic/ownership)
+foreach(key ir/check.e grammar/Ownership.e semantic/ownership)
     if(NOT log MATCHES "${key}")
         message(FATAL_ERROR "Missing record ${key}: ${log}")
     endif()
@@ -34,11 +60,12 @@ elite(0 --check client/main.e)
 
 # A new spelling and its runtime implementation both come from this package.
 file(WRITE "${work}/extension/demo.e" "func twice(x: Int) -> Int { return x + x; }")
-file(WRITE "${work}/extension/Double.sdf3" [=[module Double
-imports Elite
-// @ir Twice call twice
-context-free syntax
+file(WRITE "${work}/extension/Double.e" [=[syntax Double {
+use Elite
+bind ir Twice call twice
+rules
   Expr.Twice = "twice!" "(" Expr ")" {group Call}
+}
 ]=])
 elite(0 --lib extension -o extra.elp)
 file(WRITE "${work}/client/custom.e" "import extra; func main() -> Int { return twice!(21); }")
@@ -93,11 +120,12 @@ if(NOT log MATCHES "Unknown getter field: Answer.other")
 endif()
 # Invalid generator output must fail at expansion, before ordinary translation.
 file(MAKE_DIRECTORY "${work}/invalidGenerator")
-file(WRITE "${work}/invalidGenerator/Bad.sdf3" [=[module Bad
-imports Elite
-// @ir BadDecl declarations badDecl
-context-free syntax
+file(WRITE "${work}/invalidGenerator/Notation.e" [=[syntax Bad {
+use Elite
+bind ir BadDecl declarations badDecl
+rules
   Stmt.BadDecl = "badDecl!" Name ";"
+}
 ]=])
 file(WRITE "${work}/invalidGenerator/bad.e" [=[
 func badDecl(n: Syntax) -> Syntax { return quote { 1; }; }
@@ -720,7 +748,7 @@ elite(0 --emit-ir client/fold.e)
 if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "::@foldIRInt#")
     message(FATAL_ERROR "Expected a folded Int from packaged compiler.ir: ${log}")
 endif()
-configure_file("${root}/test/fixtures/Power.sdf3" "${work}/Power.sdf3" COPYONLY)
+configure_file("${root}/test/fixtures/Power.e" "${work}/Power.e" COPYONLY)
 configure_file("${root}/examples/compiler/fold_match.e" "${work}/client/fold_match.e" COPYONLY)
 file(WRITE "${work}/client/fold_once.e" [=[import compiler.ir;
 func f() -> Int {
@@ -897,7 +925,7 @@ if(NOT log MATCHES "FloatConstant : Float64 42")
     message(FATAL_ERROR "Expected a Float64 result from String and UInt16 operands: ${log}")
 endif()
 file(WRITE "${work}/client/fold_widths.e" [=[import compiler.ir;
-import syntax Power;
+import Power;
 func bump(x: UInt64) -> UInt64 {
     let i = x;
     i++;
@@ -961,7 +989,7 @@ if(NOT log MATCHES "numeric conversion out of range")
     message(FATAL_ERROR "Expected a numeric conversion diagnostic: ${log}")
 endif()
 file(WRITE "${work}/client/fold_power.e" [=[import compiler.ir;
-import syntax Power;
+import Power;
 func power() -> Int { return 3 ** 20; }
 func main() -> Int {
     let fn = irFunction(irOf(power));

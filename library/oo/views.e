@@ -1,3 +1,15 @@
+syntax library.oo.views {
+use Elite
+sorts Parent Contracts
+tokens
+  LAYOUT = [\ \t\r\n]
+rules
+  Parent = "extends" Name
+  Contracts = "implements" {Name ","}+
+  Stmt.OOClassDecl = "class" Name Parent? Contracts? Body
+  Stmt.OOInterfaceDecl = "interface" Name Body
+}
+
 // Every projection owns one reference to the same concrete state.
 // The finalizer captures its typed pointer, so no erased cast is needed.
 struct OOOwner {

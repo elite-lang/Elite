@@ -1,6 +1,6 @@
 # Elite 自举编译器
 
-[自举驱动](../doc/design/bootstrap.md#roadmap)能枚举源码文件、定位字节区间、解析源码依赖，链接多模块 SDF3 文法并解析单个输入文件。B6 已接入部分类型推导和语义检查。标量程序可经 B8 SSA 和 LLVM C API 编译为原生程序。构建驱动本身仍需 Stage 0。
+[自举驱动](../doc/design/bootstrap.md#roadmap)能枚举源码文件、定位字节区间、解析源码依赖，链接多模块 Elite 文法并解析单个输入文件。B6 已接入部分类型推导和语义检查。标量程序可经 B8 SSA 和 LLVM C API 编译为原生程序。构建驱动本身仍需 Stage 0。
 
 [B5 AST 模块](ast/README.md)已支持内建节点构造、校验、遍历和局部改写，已通过 `--ast` 接入驱动，覆盖部分内建构造器。
 
@@ -13,8 +13,8 @@ cmake --build build --target elite_bootstrap
 build/bin/elite-bootstrap --help
 build/bin/elite-bootstrap --sources compiler/source
 build/bin/elite-bootstrap --deps compiler
-build/bin/elite-bootstrap --sdf src/Parser/Elite.sdf3
-build/bin/elite-bootstrap --check src/Parser/Elite.sdf3 compiler/sema/Types.e
+build/bin/elite-bootstrap --syntax src/Parser/Elite.e
+build/bin/elite-bootstrap --check src/Parser/Elite.e compiler/sema/Types.e
 build/bin/elite-bootstrap --locate compiler/main.e 0
 build/bin/elite-bootstrap --span compiler/main.e 0 6
 cmake --build build --target sdf_reference lr_reference
@@ -29,11 +29,11 @@ CMake 用种子编译器的 `--emit-llvm` 生成驱动 IR，再用 llc 编译并
 
 ```sh
 printf '%s\n' 'func main() -> Int { let n = 0; while (n < 6) { n++; } return n * 7; }' > answer.e
-build/bin/elite-bootstrap --build src/Parser/Elite.sdf3 answer.e -o answer-native
+build/bin/elite-bootstrap --build src/Parser/Elite.e answer.e -o answer-native
 ./answer-native
 echo "$?"  # 42
 
-build/bin/elite-bootstrap --emit-llvm src/Parser/Elite.sdf3 answer.e > answer.ll
+build/bin/elite-bootstrap --emit-llvm src/Parser/Elite.e answer.e > answer.ll
 opt -passes=verify -disable-output answer.ll
 llc -filetype=obj -relocation-model=pic answer.ll -o answer.o
 cc answer.o -o answer
@@ -125,7 +125,7 @@ ctest --test-dir build -R 'Bootstrap(LrSema|GrammarSource)' --output-on-failure
 
 [检查器](sema/Project.e)按依赖顺序解析源码，先收集声明和签名，再检查函数体。默认按严格类型检查，导入仓库的 `inference` 后可使用数值拓宽和部分类型推断。每个重载候选独立求解泛型参数和约束。`--types` 输出节点位置、名称、类型和已解析的声明位置，便于核对重载选择。泛型实例使用独立的类型和绑定表。
 
-目前不支持内置标准库模块、二进制包和自定义推断策略。跨语句推断和复杂控制流仍有差异。修改 `src/Parser/Elite.sdf3` 或 `library/inference/rules.e` 后运行 `python3 tools/bootstrap_grammar.py` 更新内置文法和策略文本。策略文本仅用于识别标准版本，检查器不执行策略脚本。
+目前不支持内置标准库模块、二进制包和自定义推断策略。跨语句推断和复杂控制流仍有差异。修改 `src/Parser/Elite.e` 或 `library/inference/rules.e` 后运行 `python3 tools/bootstrap_grammar.py` 更新内置文法和策略文本。策略文本仅用于识别标准版本，检查器不执行策略脚本。
 
 [差分测试](../bootstrap/LrCheckSema.cmake)对同一份源码分别运行 Stage 0 和自举驱动，检查退出状态及关键诊断，并通过声明位置验证跨包重载选择。
 
@@ -136,7 +136,7 @@ ctest --test-dir build -R 'Bootstrap(LrSema|GrammarSource)' --output-on-failure
 `--check <grammar> <entry>` 从源码文件或包目录开始，按依赖顺序加载源码，使用指定文法构造 AST，再检查声明和函数体。成功输出 `checked`，失败返回 1 并报告首个诊断。`--types` 使用相同流程，成功时按节点编号输出声明的路径、行、字节列、名称与类型。函数行显示返回类型，直接调用还显示选中声明的位置。两个入口都在原生自举驱动中执行，不调用 Stage 0。
 
 ```sh
-build/bin/elite-bootstrap --types src/Parser/Elite.sdf3 compiler/sema/Types.e
+build/bin/elite-bootstrap --types src/Parser/Elite.e compiler/sema/Types.e
 ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 ```
 
@@ -151,21 +151,21 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 
 当前范围不含嵌入式标准库、ELP、用户自定义推导策略、带值参数的结构体和通用编译期函数求值。闭包、指针和控制流检查仍只覆盖部分形式。语义表尚未降低为可执行 IR。`--check` 适合验证上述子集，不能替代发布前的完整检查。
 
-## SDF3 文法读取
+## Elite 文法读取
 
-`--sdf FILE` 读取单个模块，先输出模块名、去重排序的导入、按声明顺序排列的起始符号和按名称排序的非重复文法符号（sort），再按原文顺序输出声明。例如 `lex` 表示词法产生式，`syntax` 表示上下文无关产生式，`restrictions` 和 `priorities` 分别表示后继限制和优先级。每条声明以半开字节区间开头，随后是节名和逐个带字节长度的词元，保留引号、字符类和转义。
+`--syntax FILE` 读取单个模块，先输出模块名、去重排序的导入、按声明顺序排列的起始符号和按名称排序的非重复文法符号（sort），再按原文顺序输出声明。例如 `lex` 表示词法产生式，`syntax` 表示上下文无关产生式，`restrictions` 和 `priorities` 分别表示后继限制和优先级。每条声明以半开字节区间开头，随后是节名和逐个带字节长度的词元，保留引号、字符类和转义。
 
-[读取器](grammar/Reader.e) 的 `readSdf(file)` 返回 `SdfModule`。每条 `SdfLine` 持有源码范围 `[start, end)` 和模块词元池中的范围 `[first, limit)`。调用 [validateSdf](grammar/Validate.e) 检查读取错误、产生式结构、属性、分隔列表、优先级链和字符范围。返回空串才可继续处理。[链接器](grammar/Link.e) 从入口文法所在目录按 `模块名.sdf3` 加载传递依赖。共享依赖只加载一次。导入环、缺失模块、模块名不符、重复构造器和优先级环均会导致链接失败。不同模块声明同名符号时用 `模块名.符号` 限定。
+[读取器](grammar/Reader.e) 的 `readSdf(file)` 返回 `SdfModule`。每条 `SdfLine` 持有源码范围 `[start, end)` 和模块词元池中的范围 `[first, limit)`。调用 [validateSdf](grammar/Validate.e) 检查读取错误、产生式结构、属性、分隔列表、优先级链和字符范围。返回空串才可继续处理。[链接器](grammar/Link.e) 从入口文法所在目录按 `模块名.e` 加载传递依赖。共享依赖只加载一次。导入环、缺失模块、模块名不符、重复构造器和优先级环均会导致链接失败。不同模块声明同名符号时用 `模块名.符号` 限定。
 
 [BootstrapGrammar](../bootstrap/CheckGrammar.cmake) 从仓库外启动原生驱动，与直接调用 Stage 0 读取器的 `sdf_reference` 对比输出和诊断。该对照程序只用于测试，独立驱动运行时无需加载它。
 
 [BootstrapGoldenAst](../bootstrap/CheckGoldenAst.cmake) 复用 `golden_test` 读取每个 AST 用例，包括显式指定 Power 的输入。先比较 Stage 0 的打印结果和黄金文件，再用相同的输入逐字比较自举驱动的 `--ast` 输出。失败时保留输入和预期结果，文件名中的数字为黄金文件中预期输出的行号。运行 `ctest --test-dir build -R '^BootstrapGoldenAst$' -V` 可查看对照数量。
 
-## SDF3 文法链接
+## Elite 文法链接
 
-`--link-sdf ROOT [MODULE...] [--start SORT]` 以第一个文件为根，按声明的模块名解析导入。调用方显式列出依赖文件，顺序不限。省略 `--start` 时根模块必须声明唯一的起始符号。重名符号可用模块名限定，例如 `Elite.Program`。输出按顺序列出普通规则、恢复规则、拒绝词、后继限制和优先级传递闭包。规则保留来源模块和半开字节区间，字符集合用十进制字节表示，`!` 标记可插入的标点。
+`--link-syntax ROOT [MODULE...] [--start SORT]` 以第一个文件为根，按声明的模块名解析导入。调用方显式列出依赖文件，顺序不限。省略 `--start` 时根模块必须声明唯一的起始符号。重名符号可用模块名限定，例如 `Elite.Program`。输出按顺序列出普通规则、恢复规则、拒绝词、后继限制和优先级传递闭包。规则保留来源模块和半开字节区间，字符集合用十进制字节表示，`!` 标记可插入的标点。
 
-`--sdf-imports FILE` 检查局部语法扩展并输出排序去重的直接依赖。局部扩展可使用现有优先级组，不能定义影响整个文法的优先级、后继限制或拒绝词。
+`--syntax-imports FILE` 检查局部语法扩展并输出排序去重的直接依赖。局部扩展可使用现有优先级组，不能定义影响整个文法的优先级、后继限制或拒绝词。
 
 在 Elite 中用 `makeScope()` 创建模块表，逐个调用 [registerSdf](grammar/Link.e) 注册读取结果。将根模块、起始符号（空串表示默认值）和新的 `makeSdfTable()` 传入 [compileSdf(scope, root, start, table)](grammar/Compile.e)。检查每次返回的错误串，失败时丢弃结果。链接器只处理根模块可达的声明，先[展开产生式](grammar/Lower.e)，再解析构造器引用和优先级，检查未定义符号和零宽递归。生成的 `SdfTable` 是 B4 建立 LR 状态前的输入。
 
@@ -173,20 +173,20 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 
 ## SGLR
 
-`--parse ROOT FILE [MODULE...] [--start SORT] [--recover N] [--tree | --ast] [--scope MODULE BEGIN END]...` 使用与 `--link-sdf` 相同的模块加载和校验流程。上下文无关符号需要在 `context-free sorts` 中声明。零宽递归会在建表前报错。
+`--parse ROOT FILE [MODULE...] [--start SORT] [--recover N] [--tree | --ast] [--scope MODULE BEGIN END]...` 使用与 `--link-syntax` 相同的模块加载和校验流程。上下文无关符号需要在 `sorts` 中声明。零宽递归会在建表前报错。
 
 在仓库根目录运行以下示例，可检查完整 Elite 文法、查看自举入口的语法树，或以表达式为起点组合 Power 扩展。
 
 ```sh
-build/bin/elite-bootstrap --lr src/Parser/Elite.sdf3
-build/bin/elite-bootstrap --parse src/Parser/Elite.sdf3 compiler/main.e --tree
-build/bin/elite-bootstrap --parse src/Parser/Elite.sdf3 compiler/main.e --ast
+build/bin/elite-bootstrap --lr src/Parser/Elite.e
+build/bin/elite-bootstrap --parse src/Parser/Elite.e compiler/main.e --tree
+build/bin/elite-bootstrap --parse src/Parser/Elite.e compiler/main.e --ast
 printf '2 ** 3 ** 4 + 1' > build/expr.txt
-build/bin/elite-bootstrap --parse test/fixtures/Power.sdf3 build/expr.txt src/Parser/Elite.sdf3 --start Expr --tree
+build/bin/elite-bootstrap --parse test/fixtures/Power.e build/expr.txt src/Parser/Elite.e --start Expr --tree
 ```
 
 - 严格解析成功输出 `accepted`。指定 `--tree` 时输出构造器和词法文本，省略布局和透明产生式。歧义或拒绝返回 1，诊断给出文件名、行和字节列。参数错误返回 2。
-- `--scope` 限定某个模块的产生式可归约的半开字节区间。同一模块可以重复指定多个区间，整个归约必须落在其中一个区间内。未指定的模块全局生效。调用方负责预先用 `--sdf-imports` 检查局部扩展的全局约束。
+- `--scope` 限定某个模块的产生式可归约的半开字节区间。同一模块可以重复指定多个区间，整个归约必须落在其中一个区间内。未指定的模块全局生效。调用方负责预先用 `--syntax-imports` 检查局部扩展的全局约束。
 - 默认修复预算为 0。严格解析失败且预算大于 0 时，[恢复器](parser/Recovery.e) 单独建表，允许插入指定标点、在布局处跳过字节、使用显式 `recover` 规则。先最小化修复数，再最小化非空修复数。修复成功返回 0，首行 `recovered OFFSET` 保留原始失败偏移，随后按源码顺序输出一条最优路径的 `BEGIN-END EXPECTED`。此时即使指定 `--tree` 也输出修复记录。超出预算保留严格模式的错误。
 - `--lr ROOT [MODULE...] [--start SORT]` 输出完整 LR(0) 表。每行以状态号开头，`s字节:状态` 表示移入，`g产生式:状态` 表示归约后的跳转，`r产生式` 表示可归约项，`accept` 表示可接受。编号从 0 开始。
 
@@ -203,19 +203,20 @@ build/bin/elite-bootstrap --parse test/fixtures/Power.sdf3 build/expr.txt src/Pa
 用 `--parse <grammar> <file>` 单独验证文法和输入。下面的示例在仓库根目录运行。
 
 ```sh
-cat > build/sum.sdf3 <<'SDF'
-module Sum
-context-free sorts Expr
-context-free start-symbols Expr
-lexical syntax
+cat > build/sum.e <<'SDF'
+syntax Sum {
+sorts Expr
+start Expr
+tokens
   LAYOUT = [\ \t\r\n]
   Number = [0-9]+
-context-free syntax
+rules
   Expr.Add = Expr "+" Expr
   Expr = Number
+}
 SDF
 printf '12 + 3\n' > build/sum.txt
-build/bin/elite-bootstrap --parse build/sum.sdf3 build/sum.txt
+build/bin/elite-bootstrap --parse build/sum.e build/sum.txt
 ```
 
 唯一解析输出 `accepted`，退出码为 0。把输入换成 `1+2+3` 时，两种结合顺序都成立，驱动报告歧义节点的起点。输入 `1+` 时报告文件末尾的错误位置。歧义、语法错误和不支持的文法均返回 1。
@@ -229,9 +230,9 @@ build/bin/elite-bootstrap --parse build/sum.sdf3 build/sum.txt
 在仓库根目录用完整文法解析自举入口，或用菱形导入样例检查构造器树。
 
 ```sh
-build/bin/elite-bootstrap --ast src/Parser/Elite.sdf3 compiler/main.e
+build/bin/elite-bootstrap --ast src/Parser/Elite.e compiler/main.e
 printf '(r)' > build/sample.txt
-build/bin/elite-bootstrap --tree doc/design/grammar-cases/sdf3/Both.sdf3 build/sample.txt
+build/bin/elite-bootstrap --tree doc/design/grammar-cases/sdf3/Both.e build/sample.txt
 ```
 
 `--recover` 先严格解析。失败后从同一张表派生恢复表，启用标点插入、布局处逐字节跳过和显式恢复规则。最多修复两处，优先选择修复数少、跳过次数少的路径。每行输出原始字节区间 `begin-end`、空格和期望内容。严格通过时输出 `accepted`，超过预算时返回原始错误。恢复只报告一条路径，不生成 AST。
@@ -321,7 +322,7 @@ func main() -> Int {
 
 ```sh
 printf 'func main() -> Int { let n = 0; while (n < 6) { n++; } return n * 7; }\n' > answer.e
-build/bin/elite-bootstrap --ssa src/Parser/Elite.sdf3 answer.e
+build/bin/elite-bootstrap --ssa src/Parser/Elite.e answer.e
 ```
 
 [源码转换器](ir/frontend/Source.e)读取 B6 的类型和声明绑定，按求值顺序生成事件，交给 B8 构造控制流图并验证 SSA。Stage 0 只需预先构建驱动。处理输入时无需 Stage 0 的 IR 反射或外部编译器。输出中的 `@N` 是本次分析的函数声明编号，`bN` 和 `%N` 分别是函数内的基本块和值编号。phi 的每一对编号给出前驱块和对应的值。整个程序验证通过后才输出。

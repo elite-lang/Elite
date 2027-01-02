@@ -84,8 +84,8 @@ func builtinBindings() -> Bindings {
     b.put("library.variant:Elite.Stmt.VariantDecl", bindKind("VariantDecl"));
     b.put("library.variant:Elite.Stmt.VariantTrailing", bindKind("VariantDecl"));
     b.put("library.variant:library.variant.Alternative.VariantCase", bindKind("VariantCase"));
-    b.put("library.oo:Elite.Stmt.OOClassDecl", bindKind("OOClassDecl"));
-    b.put("library.oo:Elite.Stmt.OOInterfaceDecl", bindKind("OOInterfaceDecl"));
+    b.put("library.oo.views:Elite.Stmt.OOClassDecl", bindKind("OOClassDecl"));
+    b.put("library.oo.views:Elite.Stmt.OOInterfaceDecl", bindKind("OOInterfaceDecl"));
     return Bindings(b, makeRuleLocations());
 }
 

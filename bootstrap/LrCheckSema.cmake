@@ -126,7 +126,7 @@ check(shared_instance "import inference;
 
 # Changing how the same grammar is supplied must not change resolution,
 # selected declarations, source locations or diagnostics.
-set(grammar "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.sdf3")
+set(grammar "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.e")
 foreach(name IN ITEMS cross qualified_private package_namespace shared_instance partial)
     set(entry "${root}/app/${name}.e")
     execute_process(COMMAND "${DRIVER}" --check "${entry}" --types WORKING_DIRECTORY "/"

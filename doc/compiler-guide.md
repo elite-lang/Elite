@@ -76,7 +76,7 @@ echo $?  # 42
 
 Only the last run needs LLVM. Use `--lib library/ownership` to publish a
 directory. The default output is the input stem plus `.elp` in the working
-directory. Directory packages publish direct .e files and .sdf3 grammars.
+directory. Packages publish code and top-level `syntax` declarations from their direct `.e` files.
 Publish dependencies separately, keeping the import hierarchy. Each search
 location prefers a .e file, then a source directory, then an .elp archive.
 A top-level import enables the package's grammar for that file.
@@ -341,7 +341,7 @@ with lifecycle handlers are unsupported. See the [tree example](../examples/stdl
 
 #### Propagating Result errors
 
-Import `syntax library.result` with `import syntax library.result;` to use
+Use `import library.result;` to enable
 `let text = readSource(path)?;` in a function block. The operation runs once.
 On success the local receives the payload. Failure returns through the normal
 cleanup path. For a function returning a named Result specialization R, the
@@ -354,11 +354,10 @@ Use `isError()` to inspect a result explicitly.
 
 Run `build/bin/elite --run examples/oo/interfaces.e` from the repository root.
 The [complete example](../examples/oo/interfaces.e) exits with 42. Import the
-[grammar](../library/oo.sdf3) before the declarations and the
-[Elite ownership helpers](../library/oo/views.e) in the same source file.
+[grammar](../library/oo/views.e) and the
+[Elite ownership helpers](../library/oo/views.e) together before the declarations.
 
 ```elite
-import syntax library.oo;
 import library.oo.views;
 
 interface Readable { func value() -> Int; }
@@ -760,8 +759,8 @@ the usual compile-time evaluation budget.
 
 ### Bind an expression grammar to a generator
 
-The [Transform grammar](../examples/syntax/transform/Transform.sdf3) uses
-`// @ir TrimCalls macro trimCalls` to translate an expression constructor into
+The [Transform grammar](../examples/syntax/transform/Transform.e) uses
+`bind ir TrimCalls macro trimCalls` to translate an expression constructor into
 `@trimCalls(...)`. The [Elite generator](../examples/syntax/transform/rules.e)
 receives unevaluated Syntax operands. The existing `call` binding produces an
 ordinary call. Target names follow normal macro lookup at the use site.
@@ -802,7 +801,7 @@ with `syntaxIdentifier`. Ordinary packages use the public hooks below.
 
 ### Generate module declarations
 
-The [records grammar](../examples/syntax/records/Records.sdf3) binds two
+The [records grammar](../examples/syntax/records/Records.e) binds two
 statement constructors to [public Elite functions](../examples/syntax/records/rules.e)
 from a directly imported package.
 
@@ -816,9 +815,9 @@ record Answer(Int) via answer;
 
 Run `build/bin/elite --run examples/syntax/declarations.e` and expect exit code 42.
 
-1. `// @ir Record declarations makeRecord` passes the grammar arguments as
+1. `bind ir Record declarations makeRecord` passes the grammar arguments as
    `Syntax` values. The returned block replaces the request in place.
-2. `// @ir Getter module makeGetter` prepends a `Syntax` block containing
+2. `bind ir Getter module makeGetter` prepends a `Syntax` block containing
    the resulting declarations to the grammar arguments. All module generators
    see the same snapshot, excluding imports and expansion requests. Their
    results are appended, so the getter can inspect a later record.

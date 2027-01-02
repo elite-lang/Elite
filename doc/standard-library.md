@@ -238,10 +238,10 @@ Elite 字符串以 NUL 结尾，二进制内容请使用字节 API。运行时�
 
 ## Result 错误传播
 
-通过 `import syntax library.result;` 启用局部声明的问号写法。[示例](../examples/stdlib/results.e)展示读取源码和错误转换。
+通过 `import library.result;` 启用局部声明的问号写法。[示例](../examples/stdlib/results.e)展示读取源码和错误转换。
 
 ```elite
-import syntax library.result;
+import library.result;
 specialize Text = std.Result(String, String);
 specialize Size = std.Result(Int, String);
 

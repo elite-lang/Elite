@@ -4,6 +4,12 @@
 
 namespace Elite::IR { class TypeContext; }
 namespace Elite::Sdf {
+struct SyntaxDeclaration {
+    std::string name, source;
+    size_t after;
+};
+// Extract top-level declarations, leaving byte offsets intact in the code.
+std::vector<SyntaxDeclaration> extractSyntax(std::string& code);
 void loadElite(Grammar& grammar, AstBindings& bindings);
 Grammar::Parser eliteParser();
 struct TemplateImports {
@@ -18,7 +24,8 @@ AST::NodeRef standardInstance(const Grammar::Parser&, const std::string&, IR::Ty
 
 using Extensions = std::map<std::string, std::string>;
 struct PackageImport { std::string name; size_t offset; };
-std::vector<PackageImport> packageImportSites(std::string text);
+std::vector<PackageImport> packageImportSites(std::string text, const std::filesystem::path& root = {},
+                                              const std::filesystem::path& file = {});
 std::vector<std::string> packageImports(std::string text);
 AST::NodeRef parseSource(const Grammar::Parser&, std::string text,
                          const std::filesystem::path& root, const std::filesystem::path& file,

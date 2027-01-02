@@ -116,7 +116,7 @@ func registerImports(scope: SdfScope, root: SdfModule, directory: String) -> Str
     for (let i = 0; i < root.imports.size(); i++) {
         let name = root.imports.getOr(i, "");
         if (scope.modules.contains(name)) { continue; }
-        let path = resolveWithin(directory, name + ".sdf3");
+        let path = resolveWithin(directory, name + ".e");
         if (!path.ok) { return "unknown module " + name; }
         let file = loadSource(path.path);
         if (!file.ok) { return "cannot read module " + name; }
