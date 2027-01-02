@@ -1,4 +1,5 @@
 #include "Elite/CodeGen/CodeGen.h"
+#include <llvm-c/IRReader.h>
 #include <llvm-c/Transforms/PassBuilder.h>
 #include "IR/Traversal.h"
 #include "Translater/IRTranslate.h"
@@ -9,6 +10,7 @@
 #include <memory>
 #include <unordered_map>
 #include <algorithm>
+#include <cstring>
 #include <limits>
 
 namespace Elite::CodeGen {
@@ -1732,23 +1734,44 @@ std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext&
     return module;
 }
 
-void optimize(llvm::Module& module, int level) {
+void optimize(std::unique_ptr<llvm::Module>& module, int level) {
     if (level == 0) return;
     if (level < 0 || level > 3) throw std::invalid_argument("Invalid optimization level");
+    // Freshly lowered modules can make SimplifyCFG allocate without bound.
+    // Reprinting rebuilds use-list order; the printed IR itself optimizes normally.
+    LLVMMessage printed(LLVMPrintModuleToString(llvm::wrap(module.get())), LLVMDisposeMessage);
+    if (!printed) throw std::runtime_error("LLVM failed to print module");
+    auto* context = llvm::wrap(&module->getContext());
+    auto buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(
+        printed.get(), std::strlen(printed.get()), module->getModuleIdentifier().c_str());
+    LLVMModuleRef parsed = nullptr;
+    char* message = nullptr;
+    const auto invalid = LLVMParseIRInContext2(context, buffer, &parsed, &message);
+    LLVMDisposeMemoryBuffer(buffer);
+    LLVMMessage diagnostics(message, LLVMDisposeMessage);
+    if (invalid) {
+        if (parsed) LLVMDisposeModule(parsed);
+        throw std::runtime_error(message ? message : "LLVM failed to parse module");
+    }
+    const auto layout = module->getDataLayoutStr();
+    const auto triple = module->getTargetTriple();
+    module.reset(llvm::unwrap(parsed));
+    if (module->getDataLayoutStr().empty() && !layout.empty()) module->setDataLayout(layout);
+    if (module->getTargetTriple().str().empty() && !triple.str().empty()) module->setTargetTriple(triple);
     auto pipeline = "default<O" + std::to_string(level) + ">";
     auto options = LLVMCreatePassBuilderOptions();
-    auto error = LLVMRunPasses(llvm::wrap(&module), pipeline.c_str(), nullptr, options);
+    auto error = LLVMRunPasses(llvm::wrap(module.get()), pipeline.c_str(), nullptr, options);
     LLVMDisposePassBuilderOptions(options);
     if (error) {
-        LLVMMessage message(LLVMGetErrorMessage(error), LLVMDisposeErrorMessage);
-        throw std::runtime_error(message.get());
+        LLVMMessage failure(LLVMGetErrorMessage(error), LLVMDisposeErrorMessage);
+        throw std::runtime_error(failure.get());
     }
 }
 
 std::string emitIR(const IR::Module& source, std::span<const IR::Module* const> dependencies, int level) {
     llvm::LLVMContext context;
     auto module = lower(source, context, dependencies);
-    optimize(*module, level);
+    optimize(module, level);
     LLVMMessage result(LLVMPrintModuleToString(llvm::wrap(module.get())), LLVMDisposeMessage);
     if (!result) throw std::runtime_error("LLVM failed to print module");
     return result.get();

@@ -4,6 +4,7 @@ func LLVMParseIRInContext2(ctx: *Void, buffer: *Void, moduleOut: **Void, message
 // LLVM 23 handles are borrowed unless created here.
 func LLVMContextCreate() -> *Void;
 func LLVMContextDispose(ctx: *Void) -> Void;
+func LLVMGetModuleContext(m: *Void) -> *Void;
 func LLVMModuleCreateWithNameInContext(name: String, ctx: *Void) -> *Void;
 func LLVMDisposeModule(m: *Void) -> Void;
 func LLVMCreateBuilderInContext(ctx: *Void) -> *Void;

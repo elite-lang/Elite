@@ -10,6 +10,7 @@ import std.io;
 
 func elite_build_executable_opt(ir: *Int8, path: String, level: Int) -> Int;
 @private func puts(text: *Int8) -> Int;
+@private func elite_owned_text(text: *Int8) -> String;
 
 struct Ref { let value: *Void; }
 struct Backend {
@@ -343,21 +344,25 @@ func compileScalar(program: ScalarProgram, entry: Int, options: ScalarOptions) -
     return finishModule(m, shared, options);
 }
 
-@private func finishModule(m: *Void, shared: *Void, options: ScalarOptions) -> Int {
+@private func rebuildModule(m: *Void) -> *Void {
+    let printed = LLVMPrintModuleToString(m);
+    if (printed == null) { return null; }
+    defer LLVMDisposeMessage(printed);
+    let ir = elite_owned_text(printed);
+    let buffer = LLVMCreateMemoryBufferWithMemoryRangeCopy(ir, Int64(len(ir)), "rebuild");
+    defer LLVMDisposeMemoryBuffer(buffer);
+    let parsed: *Void = null;
     let message: *Int8 = null;
-    let invalid = LLVMVerifyModule(m, 2, &message) != 0;
+    let invalid = LLVMParseIRInContext2(LLVMGetModuleContext(m), buffer, &parsed, &message) != 0;
     if (message != null) { LLVMDisposeMessage(message); }
-    if (invalid) { eprintln("LLVM module verification failed"); return 1; }
-    if (options.level > 0) {
-        let passOptions = LLVMCreatePassBuilderOptions();
-        defer LLVMDisposePassBuilderOptions(passOptions);
-        let error = LLVMRunPasses(m, "default<O" + toString(options.level) + ">", null, passOptions);
-        if (error != null) {
-            LLVMConsumeError(error);
-            eprintln("LLVM optimization failed");
-            return 1;
-        }
+    if (invalid) {
+        if (parsed != null) { LLVMDisposeModule(parsed); }
+        return null;
     }
+    return parsed;
+}
+
+@private func emitReady(m: *Void, shared: *Void, options: ScalarOptions) -> Int {
     if (options.command == "--run") { return runScalar(m, shared, options.library, options.firstArg); }
     let text = LLVMPrintModuleToString(m);
     defer LLVMDisposeMessage(text);
@@ -366,4 +371,26 @@ func compileScalar(program: ScalarProgram, entry: Int, options: ScalarOptions) -
         return 0;
     }
     return elite_build_executable_opt(text, options.output, options.level);
+}
+
+@private func finishModule(m: *Void, shared: *Void, options: ScalarOptions) -> Int {
+    let message: *Int8 = null;
+    let invalid = LLVMVerifyModule(m, 2, &message) != 0;
+    if (message != null) { LLVMDisposeMessage(message); }
+    if (invalid) { eprintln("LLVM module verification failed"); return 1; }
+    if (options.level <= 0) { return emitReady(m, shared, options); }
+    let rebuilt = rebuildModule(m);
+    if (rebuilt == null) { eprintln("Cannot rebuild LLVM module"); return 1; }
+    let passOptions = LLVMCreatePassBuilderOptions();
+    let error = LLVMRunPasses(rebuilt, "default<O" + toString(options.level) + ">", null, passOptions);
+    LLVMDisposePassBuilderOptions(passOptions);
+    if (error != null) {
+        LLVMConsumeError(error);
+        LLVMDisposeModule(rebuilt);
+        eprintln("LLVM optimization failed");
+        return 1;
+    }
+    let status = emitReady(rebuilt, shared, options);
+    LLVMDisposeModule(rebuilt);
+    return status;
 }

@@ -116,7 +116,8 @@ optimization level and imported sources are unchanged. The default cache directo
 is `.elite-cache` under the project root. Pass `--cache` to choose another
 directory, or `--rebuild` to ignore existing entries. `-O0` through `-O3` select
 the LLVM optimization level for `--build`, `--watch` and `--serve`; `-O` means
-`-O1`. Omitting the flag preserves the original LLVM defaults.
+`-O1`. `-O1` through `-O3` reprint the module and parse it again before running
+the default LLVM pipeline. Omitting the flag preserves the original LLVM defaults.
 
 ```sh
 build/bin/elite --serve --cache /tmp/elite-cache .
