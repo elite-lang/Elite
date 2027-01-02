@@ -239,7 +239,7 @@ func main() -> Int {
 | `std.Result(T, U)` | `okX(value)`、`errX(error)` | isOk、isError、valueOr、errorOr |
 
 - 常规赋值共享容器。`clone()` 新建独立的容器，按元素自身的复制语义复制内容。记录内的共享对象仍然共享。Vector 和 Map 的 `cloneWith(fn)` 对元素或映射值应用复制函数，键仍按普通复制处理。函数签名分别为 `Fn(T, T)`、`Fn(V, V)`。原有的 IntVector 和 StringMap 也支持 `clone()`。
-- Vector 下标从 0 开始，`push(x)`、`insert(i,x)`、`set(i,x)`、`removeAt(i)`、`pop()`、`reserve(n)` 返回是否成功，越界不会修改内容。`frontOr` 与 `backOr` 在空向量时返回备用值。`eraseIf(predicate)` 删除匹配元素并返回删除个数，谓词不得修改正在遍历的向量。每个元素有一个独立分配的存储单元，扩容与移动只搬运指针，删除时触发元素的清理操作。代价是额外分配和间接访问。
+- Vector 下标从 0 开始，`push(x)`、`insert(i,x)`、`set(i,x)`、`removeAt(i)`、`pop()`、`reserve(n)` 返回是否成功，越界不会修改内容。`frontOr` 与 `backOr` 在空向量时返回备用值。`eraseIf(predicate)` 删除匹配元素并返回删除个数，谓词不得修改正在遍历的向量。每个元素有一个独立分配的存储单元，扩容与移动只搬运指针，删除时触发元素的清理操作。代价是额外分配和间接访问。与手写连续数组的差距见[讨论 10](design/zero-cost.md)。
 - Map 和 Set 以严格弱序 `<` 进行二分查找。若两个键都不小于对方，则视为同一键。自定义键可定义 `operator <`，见[复合键和结果测试](../test/fixtures/stdlib/values.e)。键的排序依据在插入后必须保持稳定。查找为 O(log n)，插入和删除最坏 O(n)。Map 的 `put(key, value)` 新增和更新成功均返回 true；Set 的 `add(key)` 遇重复键返回 false。两者 `erase(key)` 返回是否删除成功。
 - Vector 和 Set 用 `getOr(index, fallback)` 按下标读取，Map 用 `getOr(key, fallback)` 查值、`keyOr(index, fallback)` 按升序读取键、`valueOr(index, fallback)` 按同一升序下标读取值。找不到时返回备用值。Option 的 `getOr(fallback)` 和 Result 的 `valueOr(fallback)`、`errorOr(fallback)` 只接收备用值。所有备用参数都会在调用前求值。
 - 模板实现在 [Elite 源码](../library/std/templates) 中。[编译器](../src/Parser/StdSpecialization.cpp) 解析模板和实参后，调用[内置 Elite 规则](../library/template/src/rules.e) 生成内部名字并替换类型节点。标准库提供上述模板。用户可声明 `struct Box(T: Type) { let value: T; }`，再用 `specialize IntBox = Box(Int);` 得到可导出的记录。导入模板后也可用 `Box(42)` 从字段推导类型。嵌套容器可以直接组合，跨文件共享时请导入具名特化。不要修改容器内部状态、手工释放内部指针或构造引用环。
