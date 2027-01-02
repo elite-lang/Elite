@@ -173,7 +173,16 @@ struct Space {
             if (target == "") { target = name; }
             s.names.put(prefix + name, target);
         }
-        out.push(astChild("statements", result.id));
+        let emitted = result.id;
+        if (global && kindOf(t, raw) == "VisibleDecl") {
+            let fields = makeAstValues();
+            fields.push(astAt(t, raw, 0));
+            fields.push(astChild("declaration", result.id));
+            let wrapped = astMake(t, "VisibleDecl", astNode(t, raw).span, fields);
+            if (wrapped.error != "") { return wrapped.error; }
+            emitted = wrapped.id;
+        }
+        out.push(astChild("statements", emitted));
     }
     return "";
 }

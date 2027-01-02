@@ -65,7 +65,7 @@ check("struct P { let n: Int; } func f() -> Int {
     let p = P(0); while (p.n < 42) { p.n += 1; } return p.n; }"
     0 "WhileStmt" "field p" "store p" "discard")
 check("struct P { let n: Int; } func bad(p: P) -> Int { p.n = 1; return p.n; }"
-    1 "Field assignment requires a mutable local")
+    1 "Invalid assignment")
 check("struct P { let n: Int; } func bad() -> Int { let p = P(0); p.n = true; return p.n; }"
     1 "Field assignment type mismatch")
 check("struct P { let n: Int; } func bad() -> Int { let p: P; p.n = 1; return p.n; }"

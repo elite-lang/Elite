@@ -369,9 +369,26 @@ func scalarFunctionPointer(kind: String) -> Bool {
         }
         return out.append(")\n");
     }
-    if (inst.op == "Negate") { return out.append("sub i32 0, " + value(f, inst.left) + "\n"); }
+    if (inst.op == "Negate") {
+        if (inst.kind == "Float") { return out.append("fneg double " + value(f, inst.left) + "\n"); }
+        return out.append("sub i32 0, " + value(f, inst.left) + "\n");
+    }
     if (inst.op == "Complement" || inst.op == "Not") {
         return out.append("xor " + typed(f, inst.left) + ", -1\n");
+    }
+    if (lhs.kind == "Float") {
+        let op = "";
+        if (inst.op == "Add") { op = "fadd"; }
+        if (inst.op == "Subtract") { op = "fsub"; }
+        if (inst.op == "Multiply") { op = "fmul"; }
+        if (inst.op == "Divide") { op = "fdiv"; }
+        if (inst.op == "Equal") { op = "fcmp oeq"; }
+        if (inst.op == "NotEqual") { op = "fcmp one"; }
+        if (inst.op == "Greater") { op = "fcmp ogt"; }
+        if (inst.op == "GreaterEqual") { op = "fcmp oge"; }
+        if (inst.op == "Less") { op = "fcmp olt"; }
+        if (inst.op == "LessEqual") { op = "fcmp ole"; }
+        return op != "" && out.append(op + " " + typed(f, inst.left) + ", " + value(f, inst.right) + "\n");
     }
     let op = opcode(inst.op);
     if (addressType(lhs.kind) && startsWith(op, "icmp s")) { op = "icmp u" + op[6:]; }

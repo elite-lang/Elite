@@ -92,16 +92,17 @@ struct RuleFrame {
         a.meta.lists.push(list);
         return RuleValue("Fields", "", a.meta.lists.size()-1);
     }
-    // Forward calls from file initializers may precede the body check.
-    // Resolve only an unambiguous declaration in the defining file.
-    if (selected == 0 && f.depth > 0) {
-        for (let i = 0; i < a.functions.size(); i++) {
-            let fn = a.functions.getOr(i, 0);
-            if (fileOf(t, fn) == fileOf(t, id) && declName(t, fn) == name && parameters(t, fn).size() == count &&
-                a.names.metadata.contains(fn) && annotation(t, fn, "result") != "Constraint") {
-                if (selected != 0) { return invalid(f, id, "Ambiguous compile-time call"); }
-                selected = fn;
-            }
+    // Type annotations can evaluate calls before the surrounding body binds them.
+    if (selected == 0) {
+        let callees = matchingFunctions(f.scope, name);
+        for (let i = 0; i < callees.size(); i++) {
+            let fn = callees.getOr(i, 0);
+            if (!matchesFunction(f.scope, fn, name) || parameters(t, fn).size() != count) { continue; }
+            if (f.depth > 0 && fileOf(t, fn) != fileOf(t, id)) { continue; }
+            if (f.depth > 0 && !a.names.metadata.contains(fn)) { continue; }
+            if (annotation(t, fn, "result") == "Constraint") { continue; }
+            if (selected != 0) { return invalid(f, id, "Ambiguous compile-time call"); }
+            selected = fn;
         }
     }
     if (selected == 0) { selected = recordFor(f.scope, name); }
@@ -164,6 +165,7 @@ struct RuleFrame {
         }
         return RuleValue("Type", appliedName(parts, "Fn"), 0);
     }
+    if (name == "eval" && count == 1) { return expression(f, arg); }
     if (name == "fields" && count == 0) { return describeFields(f.scope, id, ""); }
     if (name == "typeOf" && count == 1 && a.types.contains(arg)) {
         return RuleValue("Type", a.types.getOr(arg, ""), 0);
@@ -199,8 +201,9 @@ struct RuleFrame {
     }
     if (x.kind == "Constraint" && count == 1) {
         // Only helpers defined in the predicate's module may forward rules.
-        for (let i = 0; i < a.functions.size(); i++) {
-            let fn = a.functions.getOr(i, 0);
+        let helpers = namedFunctions(a, name);
+        for (let i = 0; i < helpers.size(); i++) {
+            let fn = helpers.getOr(i, 0);
             if (fileOf(t, fn) != fileOf(t, id) || declName(t, fn) != name || !hasModifier(t, fn, "comptime")) { continue; }
             let params = parameters(t, fn);
             let p = params.getOr(0, 0);
@@ -416,6 +419,14 @@ struct RuleFrame {
     if (op == "+") { return RuleValue("Int", "", x.number + y.number); }
     if (op == "-") { return RuleValue("Int", "", x.number - y.number); }
     if (op == "*") { return RuleValue("Int", "", x.number * y.number); }
+    if (op == "&") { return RuleValue("Int", "", x.number & y.number); }
+    if (op == "|") { return RuleValue("Int", "", x.number | y.number); }
+    if (op == "^") { return RuleValue("Int", "", x.number ^ y.number); }
+    if (op == "<<" || op == ">>") {
+        if (y.number < 0 || y.number >= 32) { return invalid(f, id, "Invalid shift count"); }
+        if (op == "<<") { return RuleValue("Int", "", x.number << y.number); }
+        return RuleValue("Int", "", x.number >> y.number);
+    }
     if (op == "/" || op == "%") {
         if (x.number == -2147483647 - 1 && y.number == -1) { return invalid(f, id, "Integer division overflow"); }
         if (op == "/") { return RuleValue("Int", "", x.number / y.number); }
@@ -493,6 +504,56 @@ struct RuleFrame {
         }
     }
     return result;
+}
+
+@private func enumConstant(f: RuleFrame, id: Int) -> RuleValue {
+    let t = f.scope.analysis.tree;
+    let a = f.scope.analysis;
+    let object = childOf(t, id, "object");
+    if (kindOf(t, object) != "Identifier") { return RuleValue("", "", 0); }
+    let member = textOf(t, childOf(t, id, "member"), "name");
+    let bound = a.bindings.getOr(id, 0);
+    if (bound == 0) { bound = a.bindings.getOr(childOf(t, id, "member"), 0); }
+    if (bound != 0 && kindOf(t, bound) == "EnumCase" && a.names.numbers.contains(bound)) {
+        let ty = a.types.getOr(id, "");
+        if (ty == "") { ty = "Int"; }
+        return RuleValue(ty, "", Int(a.names.numbers.getOr(bound, Int64(0))));
+    }
+    let family = textOf(t, object, "name");
+    let record = 0;
+    for (let i = 0; i < a.records.size(); i++) {
+        let decl = a.records.getOr(i, 0);
+        if (kindOf(t, decl) == "EnumDecl" && declName(t, decl) == family && visibleDecl(f.scope, decl)) {
+            record = decl;
+            break;
+        }
+    }
+    if (record == 0) { return RuleValue("", "", 0); }
+    let previous = Int64(0);
+    let first = true;
+    let node = astNode(t, record);
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(t, record, i);
+        if (item.field != "variants") { continue; }
+        let variant = item.child;
+        let value = Int64(0);
+        let init = childOf(t, variant, "initializer");
+        if (init == 0) {
+            if (!first) { value = previous + Int64(1); }
+        } else {
+            let negative = kindOf(t, init) == "UnaryExpr" && textOf(t, init, "op") == "-";
+            if (negative) { init = childOf(t, init, "operand"); }
+            if (kindOf(t, init) != "IntLiteral") { return RuleValue("", "", 0); }
+            value = astGet(t, init, "value").number;
+            if (negative) { value = -value; }
+        }
+        if (declName(t, variant) == member) {
+            return RuleValue(family, "", Int(value));
+        }
+        previous = value;
+        first = false;
+    }
+    return RuleValue("", "", 0);
 }
 
 @private func expression(f: RuleFrame, id: Int) -> RuleValue {
@@ -689,6 +750,8 @@ struct RuleFrame {
         }
     }
     if (kind == "MemberExpr") {
+        let folded = enumConstant(f, id);
+        if (folded.kind != "") { return folded; }
         let base = expression(f, childOf(t, id, "object"));
         let key = textOf(t, childOf(t, id, "member"), "name");
         if (base.text == "record" && recordFor(f.scope, base.kind) != 0) {
@@ -779,7 +842,7 @@ struct RuleFrame {
             if (!endsWith(kindOf(t, init), "Literal") || expression(f, init).kind != ty) {
                 return invalid(f, init, "Expected matching literal field default");
             }
-            f.scope.analysis.types.put(init, ty);
+            noteType(f.scope.analysis, init, ty);
         }
         fields.push(MetaField(declName(t, member), ty, true));
     }
@@ -904,6 +967,16 @@ func evaluateConstant(s: Scope, id: Int) -> RuleValue {
     return expression(frame, id);
 }
 
+func evaluateFunction(s: Scope, fn: Int, first: Int, second: Int, hasSecond: Bool) -> RuleValue {
+    let t = s.analysis.tree;
+    let params = parameters(t, fn);
+    let locals = makeRuleLocals();
+    if (params.size() > 0) { locals.put(declName(t, params.getOr(0, 0)), RuleValue("Int", "", first)); }
+    if (hasSecond && params.size() > 1) { locals.put(declName(t, params.getOr(1, 0)), RuleValue("Int", "", second)); }
+    let frame = RuleFrame(s, locals, (n: Int, ty: String) => false, 0, makeNodeRefs(), "");
+    return execute(frame, childOf(t, fn, "body"));
+}
+
 func checkConstant(s: Scope, id: Int) -> Void {
     let value = evaluateConstant(s, id);
     s.analysis.meta.folded.put(id, value);
@@ -948,8 +1021,9 @@ func resolveAnnotations(s: Scope, root: Int) -> Void {
     if (kind == "ApplyType") {
         let name = textOf(t, id, "name");
         if (name == "Type" || name == "Fn" || genericRecord(s, name) > 0) { return true; }
-        for (let i = 0; i < a.functions.size(); i++) {
-            let fn = a.functions.getOr(i, 0);
+        let generators = matchingFunctions(s, name);
+        for (let i = 0; i < generators.size(); i++) {
+            let fn = generators.getOr(i, 0);
             if (!matchesFunction(s, fn, name) || annotation(t, fn, "result") != "Type") { continue; }
             let params = parameters(t, fn);
             let node = astNode(t, id);
@@ -980,14 +1054,23 @@ func resolveAnnotations(s: Scope, root: Int) -> Void {
             break;
         }
     }
-    if (kind == "ArrayType" && !a.meta.deferred.contains(id) && a.meta.folded.size() > 0) {
-        let size = childOf(t, id, "size");
-        if (kindOf(t, size) != "IntLiteral" && size != 0) {
-            let n = evaluateConstant(s, size);
-            if (n.kind != "Int" || n.number < 0) { reject(s, size, "Invalid array length"); return false; }
+    if (kind == "ArrayType" && !a.meta.deferred.contains(id)) {
+        let extent = childOf(t, id, "size");
+        if (kindOf(t, extent) != "IntLiteral" && extent != 0) {
+            let folded = constantInt(t, extent, a.bindings, a.types);
+            let length = folded.value;
+            if (!folded.ok || folded.value < 0) {
+                let before = a.issues.size();
+                let n = evaluateConstant(s, extent);
+                if (n.kind != "Int" || n.number < 0) {
+                    if (a.issues.size() == before) { reject(s, extent, "Expected a non-negative fixed array length"); }
+                    return false;
+                }
+                length = n.number;
+            }
             let element = childOf(t, id, "element");
             resolveAnnotations(s, element);
-            t.resolved.put(id, "[" + typeSyntax(t, element) + ";" + toString(n.number) + "]");
+            t.resolved.put(id, "[" + typeSyntax(t, element) + ";" + toString(length) + "]");
         }
     }
     return true;
