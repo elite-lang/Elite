@@ -429,6 +429,7 @@ struct SyntaxEdit {
     let field = astAt(t, childOf(t, decl, "body"), slot);
     let ty = childOf(t, field.child, "type");
     let tag = syntaxType(t, ty);
+    if (metaRecord(s, textOf(t, ty, "name")) != 0) { tag = textOf(t, ty, "name"); }
     if (tag == "") { tag = "scalar"; }
     if (textOf(t, ty, "name") == "Type") { tag = "Type"; }
     return FragmentValue(item.child, tag, "");
@@ -567,15 +568,17 @@ struct SyntaxEdit {
             if (op == "&&") { return truth(t, id, a.number != 0 && b.number != 0); }
             if (op == "||") { return truth(t, id, a.number != 0 || b.number != 0); }
         }
+        if (kind == "IntLiteral") {
+            if (op == "<=") { return truth(t, id, a.number <= b.number); }
+            if (op == ">=") { return truth(t, id, a.number >= b.number); }
+            if (op == "<") { return truth(t, id, a.number < b.number); }
+            if (op == ">") { return truth(t, id, a.number > b.number); }
+        }
         if (kind == "IntLiteral" && a.number >= 0 && a.number <= 2147483647 &&
             b.number >= 0 && b.number <= 2147483647) {
             if (op == "+" && a.number + b.number <= 2147483647) { return numberValue(t, id, Int(a.number + b.number)); }
             if (op == "-" && a.number >= b.number) { return numberValue(t, id, Int(a.number - b.number)); }
-            if (op == "<=") { return truth(t, id, a.number <= b.number); }
-            if (op == ">=") { return truth(t, id, a.number >= b.number); }
             if (op == "*" && a.number * b.number <= 2147483647) { return numberValue(t, id, Int(a.number * b.number)); }
-            if (op == "<") { return truth(t, id, a.number < b.number); }
-            if (op == ">") { return truth(t, id, a.number > b.number); }
         }
     }
     return plain(id);
@@ -911,6 +914,19 @@ struct SyntaxEdit {
         }
         return invalidSyntax("unexpected Syntax argument");
     }
+    if (!quoted && s.depth > 0 && kind == "UnaryExpr" && textOf(t, id, "op") == "!") {
+        let expr = built(astRebuild(t, id, fields), "");
+        if (expr.error != "") { return expr; }
+        let operand = childOf(t, expr.id, "operand");
+        if (kindOf(t, operand) == "BoolLiteral") { return truth(t, id, astGet(t, operand, "value").number == 0); }
+    }
+    if (!quoted && s.depth > 0 && kind == "UnaryExpr" && textOf(t, id, "op") == "-") {
+        let operand = childOf(t, id, "operand");
+        if (kindOf(t, operand) == "IntLiteral") {
+            let value = astGet(t, operand, "value");
+            if (value.number <= 2147483647) { return numberValue(t, id, -Int(value.number)); }
+        }
+    }
     if (!quoted && kind == "BinaryExpr" && (changed || s.depth > 0)) {
         let expr = plain(id);
         if (changed) { expr = built(astRebuild(t, id, fields), ""); }
@@ -1005,7 +1021,7 @@ func expandRules(a: Analysis, root: Int, rules: Int, files: SourceFiles) -> AstR
 
 func expandSyntax(a: Analysis, root: Int, files: SourceFiles) -> AstResult {
     let t = a.tree;
-    let s = Expansion(a.names, makeSymbols(), t, files, makeFragmentBindings(), a.names.generators, 0, "", "", false);
+    let s = Expansion(a.names, a.names.syntaxRecords, t, files, makeFragmentBindings(), a.names.generators, 0, "", "", false);
     let program = astNode(t, root);
     for (let i = 0; i < program.count; i++) {
         let stmt = astAt(t, root, i);
@@ -1014,7 +1030,8 @@ func expandSyntax(a: Analysis, root: Int, files: SourceFiles) -> AstResult {
         let fields = astNode(t, body);
         for (let j = 0; j < fields.count; j++) {
             let field = astAt(t, body, j);
-            if (syntaxType(t, childOf(t, field.child, "type")) != "") {
+            if (syntaxType(t, childOf(t, field.child, "type")) != "" ||
+                metaRecord(s, annotation(t, field.child, "type")) != 0) {
                 s.records.push(stmt.child);
                 break;
             }

@@ -1066,6 +1066,33 @@ func dependentPrefix(a: Analysis, fn: Int, params: Symbols) -> Int {
     return generatedType(f.scope, id, fields, id, f.specialization);
 }
 
+// Allocate typed slots for a partially initialized compile-time aggregate.
+// Definite assignment checks each read before the interpreter runs.
+@private func emptyStorage(f: RuleFrame, site: Int, ty: String, depth: Int) -> RuleValue {
+    let a = f.scope.analysis;
+    let t = a.tree;
+    if (depth > 32) { return invalid(f, site, "Aggregate nesting limit"); }
+    if (scalarType(ty)) { return RuleValue(ty, "", 0); }
+    let values = makeFolded();
+    let count = trackedLength(ty);
+    if (count > 0) {
+        let item = emptyStorage(f, site, arrayElement(ty), depth + 1);
+        for (let i = 0; i < count; i++) { values.put(i, item); }
+        a.meta.objects.push(values);
+        return RuleValue(ty, "array", a.meta.objects.size()-1);
+    }
+    let record = recordFor(f.scope, ty);
+    if (kindOf(t, record) != "StructDecl") { return invalid(f, site, "Unsupported compile-time storage"); }
+    let body = childOf(t, record, "body");
+    let fields = astNode(t, body);
+    for (let i = 0; i < fields.count; i++) {
+        let field = astAt(t, body, i).child;
+        values.put(field, emptyStorage(f, site, annotation(t, field, "type"), depth + 1));
+    }
+    a.meta.objects.push(values);
+    return RuleValue(ty, "record", a.meta.objects.size()-1);
+}
+
 @private func execute(f: RuleFrame, body: Int) -> RuleValue {
     let t = f.scope.analysis.tree;
     let block = astNode(t, body);
@@ -1118,8 +1145,11 @@ func dependentPrefix(a: Analysis, fn: Int, params: Symbols) -> Int {
                 else { f.locals.put(name, saved); }
             }
         } else if (kind == "VarDecl" || kind == "ConstDecl") {
-            let value = expression(f, childOf(t, id, "initializer"));
+            let init = childOf(t, id, "initializer");
             let ty = annotation(t, id, "type");
+            let value = RuleValue("", "", 0);
+            if (init == 0) { value = emptyStorage(f, id, ty, 0); }
+            else { value = expression(f, init); }
             // The evaluator stores rectangular literals as nested rows in a flat arena.
             if (ty != value.kind && value.text == "array" && kindOf(t, childOf(t, id, "type")) == "RectArrayType") {
                 let dims = axes(arrayShape(ty));
@@ -1332,13 +1362,15 @@ func foldBody(s: Scope, body: Int) -> Void {
     }
     if ((kind == "VarDecl" || kind == "ConstDecl") && metadataType(s, ty, makeAssigned())) {
         let init = childOf(t, id, "initializer");
-        if (init != 0) { a.meta.folded.put(id, evaluateConstant(s, init)); }
+        // Reflected IR handles require bound code and cannot be evaluated
+        // by the source-level constant interpreter.
+        if (init != 0 && !metadataType(s, ty, makeAssigned(), true)) { a.meta.folded.put(id, evaluateConstant(s, init)); }
     }
     if (kind == "MemberExpr") {
         // Project runtime data out of a compile-time record before lowering.
         // Further subscripts may be dynamic and remain in the runtime tree.
         let base = a.types.getOr(childOf(t, id, "object"), "");
-        if (a.names.metadata.contains(recordFor(s, base))) {
+        if (a.names.metadata.contains(recordFor(s, base)) && !metadataType(s, base, makeAssigned(), true)) {
             a.meta.folded.put(id, evaluateConstant(s, id));
         }
     }
@@ -1352,6 +1384,14 @@ func foldBody(s: Scope, body: Int) -> Void {
         if (kind == "MemberExpr") {
             let base = a.types.getOr(childOf(t, id, "object"), "");
             fold = base == "Fields" || base == "Field";
+        }
+        if (fold && kind == "CallExpr") {
+            let call = astNode(t, id);
+            for (let i = 0; i < call.count; i++) {
+                let arg = astAt(t, id, i).child;
+                let base = childOf(t, arg, "object");
+                if (base != 0 && metadataType(s, a.types.getOr(base, ""), makeAssigned(), true)) { fold = false; }
+            }
         }
         if (fold) { a.meta.folded.put(id, evaluateConstant(s, id)); }
     }

@@ -39,13 +39,20 @@ struct MacroExpansion {
 @private func templateCallee(a: Analysis, id: Int) -> AstResult {
     let t = a.tree;
     let unit = fileOf(t, id);
-    let name = textOf(t, id, "name");
+    let path = callName(t, id);
+    let name = path;
+    let split = rfind(path, ".");
+    if (split > 0) { name = path[split + 1:len(path)]; }
     let owner = 0;
     let named = namedFunctions(a, name);
     for (let i = 0; i < named.size(); i++) {
         let fn = named.getOr(i, 0);
         if (a.names.functions.getOr(fn, "") != name) { continue; }
         let file = fileOf(t, fn);
+        if (split > 0) {
+            let qualifier = a.names.imports.getOr(toString(unit) + ":" + toString(file), "");
+            if (qualifier != path[0:split]) { continue; }
+        }
         if (file == unit) { return AstResult(id, ""); }
         if (privateDecl(a, fn) || !imported(a, unit, file)) { continue; }
         if (owner != 0 && owner != file) { return AstResult(0, "Ambiguous macro function: " + name); }
@@ -70,6 +77,10 @@ struct MacroExpansion {
             }
         }
         if (field == "callee") { return templateCallee(s.analysis, id); }
+    }
+    if (frame != 0 && field == "callee" && node.kind == "MemberExpr" && callName(t, id) != "") {
+        let bound = templateCallee(s.analysis, id);
+        if (bound.id != id) { return bound; }
     }
     if (node.kind == "MacroCall") {
         let name = callName(t, childOf(t, id, "callee"));

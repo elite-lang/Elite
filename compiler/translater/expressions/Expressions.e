@@ -85,6 +85,11 @@ import std.strings;
     let a = s.analysis;
     let t = a.tree;
     if (name == "length" && arrayElement(owner) != "" && metadataType(s, owner, makeAssigned())) { return "Int"; }
+    if (owner == "IRNode") {
+        let property = irProperty(owner, name);
+        if (property != "" || id == 0) { return property; }
+        return reject(s, id, "Unknown IRNode property: " + name);
+    }
     if (owner == "Fields" && name == "length") { return "Int"; }
     if (owner == "Field") {
         if (name == "name") { return "String"; }
@@ -127,6 +132,7 @@ import std.strings;
     if (x == y && (op == "==" || op == "!=") && kindOf(s.analysis.tree, recordFor(s, x)) == "EnumDecl") { return "Bool"; }
     let builtin = binaryType(op, x, y, s.inference && id != 0);
     if (builtin != "") { return builtin; }
+    if (x == y && familyName(x) == "CFn" && (op == "==" || op == "!=")) { return "Bool"; }
     if (x == y && (x == "String" || pointerBase(x) != "") &&
         (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=")) { return "Bool"; }
     return operatorResult(s, id, op, x, y);
@@ -477,7 +483,7 @@ specialize CandidateMatches = std.Map(Int, Candidate);
         while (targets.size() < args.size()) {
             let arg = args.getOr(targets.size(), 0);
             let ty = a.types.getOr(arg, "");
-            if (!cAbi(ty) && !cSignature(ty) && kindOf(t, arg) != "FloatLiteral") { return bad; }
+            if (!cAbi(ty) && !cSignature(ty) && numericWidth(ty) == 0 && ty != "Bool") { return bad; }
             targets.push(ty);
         }
     }
@@ -503,7 +509,7 @@ specialize CandidateMatches = std.Map(Int, Candidate);
                     let previous = bound.getOr(pattern, "");
                     if (previous == "") { bound.put(pattern, ty); }
                     else if (!literal && previous != ty) {
-                        if (fixed.contains(pattern) || joinedKeys.contains(pattern)) { continue; }
+                        if (fixed.contains(pattern) || joinedKeys.contains(pattern) || conversion(ty, previous, s.inference) >= 0) { continue; }
                         let joined = commonArgument(s, params, args, targets, pattern);
                         if (joined == "") { return bad; }
                         bound.put(pattern, joined);
@@ -549,7 +555,7 @@ specialize CandidateMatches = std.Map(Int, Candidate);
         if (arg == 0) { continue; }
         let target = applyTypes(bound, targets.getOr(i, ""));
         if (kindOf(t, arg) == "LambdaExpr" ||
-            (cSignature(target) && kindOf(t, arg) == "Identifier" && localId(s, textOf(t, arg, "name"), 0) == 0)) {
+            (familyName(target) == "CFn" && kindOf(t, arg) == "Identifier" && localId(s, textOf(t, arg, "name"), 0) == 0)) {
             if (tryArgument(s, arg, target) != target) { return bad; }
             continue;
         }
@@ -741,6 +747,7 @@ specialize CandidateMatches = std.Map(Int, Candidate);
     let a = s.analysis;
     let t = a.tree;
     let family = declName(t, record);
+    if (familyName(expected) != "" && genericRecord(s, familyName(expected)) == record) { family = familyName(expected); }
     let params = parameters(t, record);
     let hints = typeParts(expected);
     let bound = makeTypeArgs();
@@ -1043,6 +1050,18 @@ func typeOperand(s: Scope, id: Int) -> String {
     }
     if (name == "" && kindOf(t, callee) == "MemberExpr") {
         let ty = inferExpr(s, childOf(t, callee, "object"));
+        let methodName = textOf(t, childOf(t, callee, "member"), "name");
+        let signature = irMethod(ty, methodName);
+        if (signature != "") {
+            let parts = fnParts(signature);
+            if (parts.size() != args.size() + 1) { return reject(s, id, "Wrong argument count: " + methodName); }
+            for (let i = 0; i < args.size(); i++) {
+                let arg = args.getOr(i, 0);
+                let formal = parts.getOr(i, "");
+                requireType(s, arg, inferExpected(s, arg, formal), formal, "Argument type mismatch: " + methodName);
+            }
+            return parts.getOr(args.size(), "");
+        }
         let owner = recordFor(s, ty);
         if (objectKind(kindOf(t, owner))) {
             let member = childOf(t, callee, "member");
@@ -1099,6 +1118,10 @@ func typeOperand(s: Scope, id: Int) -> String {
             for (let i = 0; i < args.size(); i++) { inferExpr(s, args.getOr(i, 0)); }
             collectInputs(s, decl, args);
             return "";
+        }
+        if (ty == "Type" && a.meta.deferred.contains(id) && args.size() == 1) {
+            let input = inferExpr(s, args.getOr(0, 0));
+            if (input == "$IRScalar" || numericWidth(input) > 0) { return "$IRScalar"; }
         }
         if (parts.size() == 0) { return reject(s, callee, "Not callable: " + name); }
         if (parts.size() != args.size() + 1) { return reject(s, id, "Wrong argument count"); }
@@ -1162,7 +1185,21 @@ func typeOperand(s: Scope, id: Int) -> String {
     let overloads = makeSymbols();
     let owner = fileOf(t, callee);
     let candidates = matchingFunctions(s, name);
-    if (owner != s.unit) { candidates = namedFunctions(a, name); }
+    if (owner != s.unit) {
+        // A qualified callee copied from a macro uses the defining file's imports.
+        let split = rfind(name, ".");
+        if (split > 0) {
+            let leaf = name[split + 1:len(name)];
+            let imported = namedFunctions(a, leaf);
+            for (let i = 0; i < imported.size(); i++) {
+                let fn = imported.getOr(i, 0);
+                let key = toString(owner) + ":" + toString(fileOf(t, fn));
+                if (!privateDecl(a, fn) && a.names.functions.getOr(fn, "") == leaf &&
+                    a.names.imports.getOr(key, "") == name[0:split]) { overloads.push(fn); }
+            }
+        }
+        candidates = namedFunctions(a, name);
+    }
     for (let i = 0; i < candidates.size(); i++) {
         let fn = candidates.getOr(i, 0);
         if (clonedFunction(a, fn)) { continue; }
@@ -1250,6 +1287,22 @@ func typeOperand(s: Scope, id: Int) -> String {
         name == "$storage_init" || name == "$storage_replace";
     let builtin = storageOp || name == "view" || name == "len" || numericWidth(canonicalType(name)) > 0;
     if (found == 0 && record == 0 && !builtin) {
+        if (name == "irOf" || name == "irConstant" || name == "syntaxError") {
+            if (args.size() != 1) { return reject(s, id, "Wrong argument count: " + name); }
+            let arg = args.getOr(0, 0);
+            let ty = inferExpr(s, arg);
+            if (name == "syntaxError") {
+                requireType(s, arg, ty, "String", "Expected String");
+                return expected;
+            }
+            if (name == "irOf" && kindOf(t, a.bindings.getOr(arg, 0)) != "FunctionDecl") {
+                return reject(s, arg, "irOf expects a named function");
+            }
+            if (name == "irConstant" && ty != "$IRScalar" && (!scalarType(ty) || ty == "Void")) {
+                return reject(s, arg, "Expected scalar constant");
+            }
+            return "IRNode";
+        }
         let reflected = reflectionResult(name);
         if (reflected != "") { return reflectionCall(s, id, name, args, reflected); }
         return reject(s, callee, "Unknown function: " + name);
@@ -1299,7 +1352,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     if (numericWidth(canonicalType(name)) > 0 && args.size() == 1) {
         let src = a.types.getOr(args.getOr(0, 0), "");
         if (kindOf(t, recordFor(s, src)) == "EnumDecl" && !floating(canonicalType(name))) { return canonicalType(name); }
-        if (numericWidth(src) == 0) { return reject(s, id, "Invalid conversion"); }
+        if (numericWidth(src) == 0 && src != "$IRScalar") { return reject(s, id, "Invalid conversion"); }
         return canonicalType(name);
     }
     if (name == "view" && args.size() == 1 && a.types.getOr(args.getOr(0, 0), "") == "String") {
@@ -1313,7 +1366,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     }
     if (name == "len" && args.size() == 1) {
         let ty = a.types.getOr(args.getOr(0, 0), "");
-        if (ty == "String" || arrayElement(ty) != "" || sliceElement(ty) != "") { return "Int"; }
+        if (ty == "$IRScalar" || ty == "String" || arrayElement(ty) != "" || sliceElement(ty) != "") { return "Int"; }
     }
     let selectedArgs = args;
     let best = -1;
@@ -1409,7 +1462,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (formal == "Type" && !a.names.metadata.contains(selected)) { continue; }
         let arg = selectedArgs.getOr(used, 0);
         if (arg == 0) { used++; continue; }
-        if (kindOf(t, arg) == "LambdaExpr" || kindOf(t, arg) == "NullLiteral" || cSignature(formal) || pendingCall(a, arg)) {
+        if (kindOf(t, arg) == "LambdaExpr" || kindOf(t, arg) == "NullLiteral" || familyName(formal) == "CFn" || pendingCall(a, arg)) {
             inferExpected(s, arg, applyTypes(instance, formal));
         }
         used++;
@@ -1552,6 +1605,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     if (id == 0) { return fallback; }
     let a = s.analysis;
     let ty = inferExpr(s, id);
+    if (ty == "$IRScalar") { return Int64(-1); }
     if (numericWidth(ty) == 0 || floating(ty)) {
         reject(s, id, "Expected integer slice bound");
         return Int64(-1);
@@ -1577,15 +1631,19 @@ func typeOperand(s: Scope, id: Int) -> String {
     let length = Int64(-1);
     let element = arrayElement(ty);
     if (element != "") {
-        if (!scalarType(element)) {
-            return reject(s, id, "Expected a scalar array");
+        if (!scalarType(element) && (recordFor(s, element) == 0 || managedValue(s.analysis, id, element))) {
+            return reject(s, id, "Expected a scalar or unmanaged record array");
         }
-        if (kindOf(t, base) != "Identifier") { return reject(s, base, "Cannot borrow a temporary array"); }
+        if (kindOf(t, base) != "Identifier" && !(heapArray(ty) && kindOf(t, base) == "MemberExpr")) { return reject(s, base, "Cannot borrow a temporary array"); }
         length = Int64(fixedLength(arrayShape(ty)));
         let decl = s.analysis.bindings.getOr(base, 0);
         let writable = heapArray(ty) || (kindOf(t, decl) == "VarDecl" && kindOf(t, childOf(t, decl, "type")) != "ConstType");
         if (writable) { ty = "[]" + element; }
         else { ty = "[]const " + element; }
+    } else if (ty == "$IRScalar") {
+        sliceBound(s, childOf(t, id, "lower"), Int64(0), length);
+        sliceBound(s, childOf(t, id, "upper"), length, length);
+        return "String";
     } else if (ty == "String") {
         let lo = childOf(t, id, "lower");
         let hi = childOf(t, id, "upper");
@@ -1600,6 +1658,46 @@ func typeOperand(s: Scope, id: Int) -> String {
     return ty;
 }
 
+@private func partialField(s: Scope, projection: Int) -> Int {
+    let a = s.analysis;
+    let t = a.tree;
+    let root = childOf(t, projection, "object");
+    if (kindOf(t, projection) != "MemberExpr" || kindOf(t, root) != "Identifier") { return 0; }
+    let decl = localId(s, textOf(t, root, "name"), 0);
+    if (decl == 0 || s.assigned.contains(decl) || kindOf(t, decl) != "VarDecl") { return 0; }
+    let ty = a.types.getOr(decl, "");
+    if (kindOf(t, recordFor(s, ty)) != "StructDecl") { return 0; }
+    let member = childOf(t, projection, "member");
+    let part = fieldType(s, member, ty, textOf(t, member, "name"));
+    let field = a.bindings.getOr(member, 0);
+    if (field == 0) { return 0; }
+    a.bindings.put(root, decl);
+    noteType(a, root, ty);
+    noteType(a, projection, part);
+    return fieldSlot(a, decl, field);
+}
+
+@private func assignField(s: Scope, owner: Int, slot: Int, target: Int, ty: String) -> Void {
+    let a = s.analysis;
+    let t = a.tree;
+    if (kindOf(t, target) == "IndexExpr") {
+        let count = trackedLength(ty);
+        let offset = cellOffset(a, target, arrayShape(ty));
+        if (offset < 0 || offset >= count) { return; }
+        s.assigned.add(elementId(a, slot, offset));
+        for (let i = 0; i < count; i++) {
+            if (!s.assigned.contains(elementId(a, slot, i))) { return; }
+        }
+    }
+    s.assigned.add(slot);
+    let body = childOf(t, recordFor(s, a.types.getOr(owner, "")), "body");
+    let fields = astNode(t, body);
+    for (let i = 0; i < fields.count; i++) {
+        if (!s.assigned.contains(fieldSlot(a, owner, astAt(t, body, i).child))) { return; }
+    }
+    s.assigned.add(owner);
+}
+
 @private func indexType(s: Scope, id: Int, writing: Bool = false, projected: String = "") -> String {
     let a = s.analysis;
     let t = a.tree;
@@ -1608,7 +1706,12 @@ func typeOperand(s: Scope, id: Int) -> String {
     let partial = kindOf(t, base) == "Identifier" && decl != 0 && !s.assigned.contains(decl)
         && trackedLength(a.types.getOr(decl, "")) > 0;
     let obj = "";
-    if (projected != "") { obj = projected; }
+    let slot = partialField(s, base);
+    if (slot != 0) {
+        obj = a.types.getOr(base, "");
+        decl = slot;
+        partial = !s.assigned.contains(slot);
+    } else if (projected != "") { obj = projected; }
     else if (partial) {
         obj = identifier(s, base, false);
         noteType(a, base, obj);
@@ -1626,10 +1729,17 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (count != 1) { return reject(s, id, "Array index rank mismatch"); }
         element = sliceElement(obj);
     }
+    if (obj == "IRNode") {
+        if (writing || count != 1 || inferExpr(s, childOf(t, id, "indices")) != "Int") {
+            return reject(s, id, "Expected one integer IR index");
+        }
+        return "IRNode";
+    }
+    if (obj == "$IRScalar") { obj = "String"; }
     if (obj == "String" || obj == "Fields") {
         let pos = childOf(t, id, "indices");
         let index = inferExpr(s, pos);
-        if (count != 1 || numericWidth(index) == 0 || floating(index)) { return reject(s, id, "Expected integer index"); }
+        if (count != 1 || (index != "$IRScalar" && numericWidth(index) == 0) || floating(index)) { return reject(s, id, "Expected integer index"); }
         if (obj == "Fields") {
             if (outsideBounds(t, pos, fieldExtent(s, base))) { return reject(s, pos, "Field index out of bounds"); }
             return "Field";
@@ -1666,6 +1776,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     if (s.checking && partial && !writing && !s.assigned.contains(decl)) {
         let offset = cellOffset(a, id, shape);
         if (offset < 0 || !s.assigned.contains(elementId(a, decl, offset))) {
+            if (slot != 0) { return reject(s, id, "possibly uninitialized read of " + textOf(t, childOf(t, base, "object"), "name")); }
             return reject(s, id, "possibly uninitialized read of " + declName(t, decl));
         }
     }
@@ -1721,7 +1832,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         return itemType;
     }
     let projection = target;
-    let indexed = kindOf(t, target) == "IndexExpr" && op == "=";
+    let indexed = kindOf(t, target) == "IndexExpr";
     if (indexed) { projection = childOf(t, target, "object"); }
     if (kindOf(t, projection) == "MemberExpr") {
         // A direct union store initializes the shared slot after checking the RHS.
@@ -1729,7 +1840,13 @@ func typeOperand(s: Scope, id: Int) -> String {
         let local = localId(s, textOf(t, object, "name"), 0);
         let ty = a.types.getOr(local, "");
         let fieldTypeName = "";
-        if (op == "=" && kindOf(t, object) == "Identifier" && kindOf(t, recordFor(s, ty)) == "UnionDecl") {
+        let slot = partialField(s, projection);
+        if (slot != 0) {
+            fieldTypeName = a.types.getOr(projection, "");
+            if (s.checking && !indexed && op != "=" && !s.assigned.contains(slot)) {
+                return reject(s, projection, "possibly uninitialized field");
+            }
+        } else if (op == "=" && kindOf(t, object) == "Identifier" && kindOf(t, recordFor(s, ty)) == "UnionDecl") {
             let member = childOf(t, projection, "member");
             a.bindings.put(object, local);
             noteType(a, object, ty);
@@ -1794,7 +1911,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         }
         if (indexed) {
             if (arrayElement(fieldTypeName) == "") { return reject(s, target, "Invalid array index"); }
-            fieldTypeName = indexType(s, target, true, fieldTypeName);
+            fieldTypeName = indexType(s, target, op == "=", fieldTypeName);
             noteType(a, target, fieldTypeName);
         }
         let rhs = inferExpected(s, value, fieldTypeName);
@@ -1802,7 +1919,8 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (rhs == "") { return reject(s, id, "Invalid field assignment"); }
         requireType(s, value, rhs, fieldTypeName, "Field assignment type mismatch");
         checkCopied(s, value, fieldTypeName);
-        s.assigned.add(owner);
+        if (slot != 0) { assignField(s, owner, slot, target, a.types.getOr(projection, "")); }
+        else { s.assigned.add(owner); }
         return fieldTypeName;
     }
     if (kindOf(t, target) == "UnaryExpr" && textOf(t, target, "op") == "*") {
@@ -1880,7 +1998,9 @@ func typeOperand(s: Scope, id: Int) -> String {
             let expr = childOf(t, item.child, "result");
             let actual = inferExpected(conditionalScope(s), expr, result);
             if (result == "") { result = actual; }
-            else { requireType(s, expr, actual, result, "Match result type mismatch"); }
+            else if (s.inference && expected == "" && commonType(result, actual, true) != "") {
+                result = commonType(result, actual, true);
+            } else { requireType(s, expr, actual, result, "Match result type mismatch"); }
         }
         return result;
     }
@@ -1894,7 +2014,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     if (kind == "WideIntLiteral") { return "UInt64"; }
     if (kind == "BoolLiteral") { return "Bool"; }
     if (kind == "NullLiteral") {
-        if (pointerBase(expected) != "") { return expected; }
+        if (pointerBase(expected) != "" || familyName(expected) == "CFn") { return expected; }
         return reject(s, id, "Expected pointer type");
     }
     if (kind == "StringLiteral") { return "String"; }
@@ -2067,6 +2187,17 @@ func typeOperand(s: Scope, id: Int) -> String {
                 return layoutNumber(s, id, shape.offset);
             }
         }
+        if (kindOf(t, object) == "Identifier" && localId(s, name, 0) == 0) {
+            let path = callName(t, id);
+            let candidates = matchingFunctions(s, path);
+            for (let i = 0; i < candidates.size(); i++) {
+                if (matchesFunction(s, candidates.getOr(i, 0), path)) {
+                    return functionReference(s, id, path, expected);
+                }
+            }
+        }
+        let slot = partialField(s, id);
+        if (slot != 0 && s.assigned.contains(slot)) { return s.analysis.types.getOr(id, ""); }
         let owner = inferExpr(s, object);
         if (pointerBase(owner) != "") { owner = pointerBase(owner); }
         if (objectKind(kindOf(t, recordFor(s, owner))) && textOf(t, childOf(t, id, "object"), "name") != "self") {
@@ -2118,6 +2249,12 @@ func typeOperand(s: Scope, id: Int) -> String {
         if ((kindOf(t, right) == "IntLiteral" || (kindOf(t, right) == "UnaryExpr" && textOf(t, right, "op") == "-" &&
             kindOf(t, childOf(t, right, "operand")) == "IntLiteral")) && argumentCost(s, right, y, x) == 1) { y = x; }
         if (x == "Type" && y == "Type" && (op == "&" || op == "|" || op == "-")) { return "Type"; }
+        if (x == "$IRScalar" && y == "$IRScalar") {
+            if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") { return "Bool"; }
+            if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") { return "$IRScalar"; }
+        }
+        if (x == "$IRScalar" && scalarType(y)) { x = y; }
+        if (y == "$IRScalar" && scalarType(x)) { y = x; }
         let result = binaryResult(s, id, op, x, y);
         if (result == "") {
             if (x == y && numericWidth(x) == 0 && !floating(x) && x != "String") {
@@ -2132,6 +2269,9 @@ func typeOperand(s: Scope, id: Int) -> String {
         let hint = "";
         if ((op == "-" || op == "+") && expected == "Float32") { hint = expected; }
         let ty = inferExpected(s, operand, hint);
+        if (ty == "$IRScalar" && op == "!") { return "Bool"; }
+        if (ty == "$IRScalar" && op == "-") { return ty; }
+        if (op == "join" && ty == "$ThreadJob") { return "Int"; }
         if (op == "~" && ty == "Type") { return "Type"; }
         if (op == "&" && (sliceElement(ty) != "" || (kindOf(t, operand) == "IndexExpr" &&
             sliceElement(s.analysis.types.getOr(childOf(t, operand, "object"), "")) != ""))) {

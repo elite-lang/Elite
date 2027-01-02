@@ -179,6 +179,15 @@ func main() -> Int {
 endif()
 
 if(STANDARD_ONLY)
+    compare("func f()->Int{return irOf(3).line;}" "irOf expects a named function")
+    compare("func f()->Int{return 2;} func main()->Int{return irOf(f).unknown;}"
+        "Unavailable IR property" "Unknown IRNode property")
+    compare("func f()->Int{return 2;} func main()->Int{return irOf(f).parameterName(true);}"
+        "IR parameter index" "Argument type mismatch")
+    set(pair "struct P {let data:[Int;2]; let n:Int;}")
+    compare("${pair} func f()->Int{let p:P; p.data[0]=1; p.n=2; return p.data[1];}" "possibly uninitialized")
+    compare("${pair} func f()->P{let p:P; p.data[0]=1; p.n=2; return p;}" "possibly uninitialized")
+    compare("${pair} func f()->Int{let p:P; p.data[0]+=1; return p.data[0];}" "possibly uninitialized")
     # Embedded declarations should work without a stdlib source directory in cwd.
     compare("import std.math; func f()->Int {return min(1,2);}" ok)
     compare("import std.math; func f()->Int {return min(true,2);}" "No matching overload" "No matching overload")

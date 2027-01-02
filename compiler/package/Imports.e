@@ -71,6 +71,7 @@ func scanImports(s: Slice(UInt8), packages: SourceImports, sites: SyntaxSites, e
     // Conditional imports are resolved from the selected AST, after binding
     // template arguments. Keep the lexical scanner out of both arms.
     let conditional = -1;
+    let quoteDepth = -1;
     while (i < s.size()) {
         i = layoutEnd(s, i);
         let c = s.byteAt(i);
@@ -105,6 +106,7 @@ func scanImports(s: Slice(UInt8), packages: SourceImports, sites: SyntaxSites, e
                 }
             }
             depth--;
+            if (depth == quoteDepth) { quoteDepth = -1; }
             if (depth == conditional) {
                 let next = layoutEnd(s, i + 1);
                 if (toString(s[next:wordEnd(s, next)]) != "else") { conditional = -1; }
@@ -113,6 +115,12 @@ func scanImports(s: Slice(UInt8), packages: SourceImports, sites: SyntaxSites, e
         if (!initial(c)) { i++; continue; }
         let token = i;
         i = wordEnd(s, i);
+        // Quoted declarations describe other source units, not dependencies.
+        if (quoteDepth >= 0) { continue; }
+        if (i - token == 5 && toString(s[token:i]) == "quote" && s.byteAt(layoutEnd(s, i)) == 123) {
+            quoteDepth = depth;
+            continue;
+        }
         if (i - token != 6 || toString(s[token:i]) != "import") { continue; }
         i = layoutEnd(s, i);
         let quoted = s.byteAt(i) == 34;

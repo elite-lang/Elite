@@ -140,7 +140,8 @@ import std.strings;
 }
 
 @private func condition(s: Scope, id: Int) -> Void {
-    if (inferExpr(s, id) != "Bool") { reject(s, id, "Expected Bool"); }
+    let ty = inferExpr(s, id);
+    if (ty != "Bool" && ty != "$IRScalar") { reject(s, id, "Expected Bool"); }
 }
 
 @private func popLocals(s: Scope, start: Int) -> Void {
@@ -307,6 +308,18 @@ import std.strings;
     let kind = kindOf(t, id);
     if (kind == "VisibleDecl") { return statement(s, bareDecl(t, id), start); }
     if (kind == "Block") { return block(s, id, s.locals.size()); }
+    if (kind == "VarDecl" && textOf(t, childOf(t, id, "initializer"), "op") == "thread") {
+        let init = childOf(t, id, "initializer");
+        let call = childOf(t, init, "left");
+        let failure = childOf(t, childOf(t, init, "right"), "body");
+        if (childOf(t, id, "type") != 0) { reject(s, id, "thread requires an inferred binding"); }
+        if (kindOf(t, call) != "CallExpr" || inferExpr(s, call) != "Int") { reject(s, call, "Expected Int worker call"); }
+        if (astNode(t, failure).count != 1 || kindOf(t, astAt(t, failure, 0).child) != "ReturnStmt") {
+            reject(s, init, "thread else must return");
+        } else { block(conditionalScope(s), failure, s.locals.size()); }
+        declareLocal(s, start, id, "$ThreadJob", true);
+        return false;
+    }
     if (kind == "VarDecl" || kind == "ConstDecl") { local(s, id, start); return false; }
     if (kind == "StructDecl" && s.analysis.meta.deferred.contains(id)) {
         declareLocal(s, start, id, "Type", true);
@@ -341,7 +354,24 @@ import std.strings;
         }
         return false;
     }
-    if (kind == "ExprStmt") { inferExpr(s, childOf(t, id, "expression")); return false; }
+    if (kind == "ExprStmt") {
+        let expr = childOf(t, id, "expression");
+        if (textOf(t, expr, "op") == "parallel") {
+            let group = childOf(t, childOf(t, expr, "operand"), "body");
+            let count = astNode(t, group).count;
+            for (let i = 0; i < count; i++) {
+                let binding = astAt(t, group, i).child;
+                let call = childOf(t, binding, "initializer");
+                if (kindOf(t, binding) != "VarDecl" || kindOf(t, call) != "CallExpr" || inferExpr(s, call) != "Int") {
+                    reject(s, binding, "parallel requires Int workers"); return false;
+                }
+                let ty = annotation(t, binding, "type");
+                if (ty != "" && ty != "Int") { reject(s, binding, "parallel requires Int workers"); }
+            }
+            for (let i = 0; i < count; i++) { declareLocal(s, start, astAt(t, group, i).child, "Int", true); }
+        } else { inferExpr(s, expr); }
+        return false;
+    }
     if (kind == "DeferStmt") {
         let action = childOf(t, id, "action");
         if (kindOf(t, action) == "DeleteArrayStmt" || kindOf(t, action) == "DeleteStmt") { return statement(conditionalScope(s), action, start); }
