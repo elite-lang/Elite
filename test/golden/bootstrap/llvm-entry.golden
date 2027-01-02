@@ -1,0 +1,14 @@
+#case llvm-entry
+<<< imported
+import lib.other; func helper() -> Int { return 7; }
+>>> bootstrap
+missing func main
+<<< signature
+func main(x: Int) -> Int { return x; }
+>>> bootstrap
+expected one func main
+<<< local
+import lib.other; func main() -> Int { return 42; }
+>>> bootstrap
+42
+#case end

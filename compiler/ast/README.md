@@ -37,10 +37,10 @@ ELP 不含自举过程的文件编号。解码后 `AstSpan.file` 为 0，超出�
 
 普通文本沿用 `Text`。含 NUL 的文本使用 `BinaryText`，其中反斜线写成两条反斜线，零字节写成反斜线和数字 0。打印和编码时还原字节，避免传入以 NUL 结尾的字符串后发生截断。
 
-[写入样例](../../bootstrap/ElpAstWriter.e) 构造并改写函数，调用 `encodeAst(&writer, image)` 后以 `writer.used` 标识已写入的字节数。编码失败时写入位置回退，已完成的载荷保持有效。参见[命令与测试](../README.md#elp-中的-ast)。
+[写入样例](../../test/fixtures/bootstrap/ElpAstWriter.e) 构造并改写函数，调用 `encodeAst(&writer, image)` 后以 `writer.used` 标识已写入的字节数。编码失败时写入位置回退，已完成的载荷保持有效。参见[命令与测试](../README.md#elp-中的-ast)。
 
 ## 同步与验证
 
 [Schema.e](Schema.e) 由 [EliteNodes.def](../../src/AST/EliteNodes.def) 生成。字段后缀 `!`、`?`、`*`、`+` 分别表示一个、可选、任意数量、至少一个。修改定义后运行 `python3 tools/bootstrap_ast.py`。生成物随源码提交，编译和运行 AST 模块不需要 Python。
 
-在启用 LLVM 23 与 llc 的 Linux 构建中运行 `ctest --test-dir build -R '^Bootstrap(Ast|ElpAst)' --output-on-failure`。[ELP 对照测试](../../bootstrap/check_elp_ast.py)逐一构造每种内建节点的最小样例，比较两个实现的打印结果和编码字节，并检查宏、模板和独立构造的函数。查看[完整测试](../../test/fixtures/bootstrap/ast.e)和[自举计划](../../doc/design/bootstrap.md#bootstrap-ast)。
+在启用 LLVM 23 与 llc 的 Linux 构建中运行 `ctest --test-dir build -R '^Bootstrap(Ast|ElpAst)' --output-on-failure`。[ELP 对照测试](../../test/bootstrap/check_elp_ast.py)逐一构造每种内建节点的最小样例，比较两个实现的打印结果和编码字节，并检查宏、模板和独立构造的函数。查看[完整测试](../../test/fixtures/bootstrap/ast.e)和[自举计划](../../doc/design/bootstrap.md#bootstrap-ast)。

@@ -6,6 +6,8 @@
 
 以下是实施计划，尚未完成自举。B0–B11 表示工程里程碑，Stage 0–3 表示编译器的构建代次，原有 [P0a–P2](#建议的迁移顺序与验收) 保留为能力验收清单。目录、后端和[分支管理](#branches)均为建议，最终宿主边界仍属 D01。
 
+自举测试与 Stage 0 共用 [golden 解析器](../../test/Golden.cpp)。已有 AST 样例直接复用。自举特有的输入和预期结果放在 [test/golden/bootstrap](../../test/golden/bootstrap/README.md)，多文件依赖、文法和 C 调用方放在 [test/fixtures/bootstrap](../../test/fixtures/bootstrap/)。[测试脚本](../../test/bootstrap/)负责执行命令并比较不同编译器的结果。
+
 ## 如何修改定义语法的语言
 
 `syntax` 是 `.e` 文件中的顶层声明，能与 `func`、`struct` 混写，也能单独存放。引导时有两个步骤。先由一个小型读取器识别 `syntax`、`use`、`tokens`、`rules`、`bind` 等声明，再根据 [Elite.e](../../src/Parser/Elite.e) 构造解析普通 Elite 程序的表。读取器识别声明的逻辑由代码直接实现。这使它可以在新表尚未生成时工作。
@@ -21,7 +23,7 @@
 <a id="roadmap"></a>
 ## 从独立工程到自编译
 
-保留 `src/` 和 `include/` 中的 C++ 编译器作为 Stage 0 和行为对照。在 `compiler/` 下建立普通 Elite 工程，使用 `library/` 的公开接口。`main.e` 只处理命令行和调度，各模块可由测试或语言工具单独调用。`bootstrap/` 存放构建脚本、引导输入清单和差异报告生成工具，生成的编译器和中间产物写入独立构建目录。
+保留 `src/` 和 `include/` 中的 C++ 编译器作为 Stage 0 和行为对照。在 `compiler/` 下建立普通 Elite 工程，使用 `library/` 的公开接口。`main.e` 只处理命令行和调度，各模块可由测试或语言工具单独调用。生成的编译器和中间产物写入独立构建目录。
 
 自举模块按职责组织。类型运算与约束归 `typesystem`，符号解析和源码翻译归 `translater`，绑定与类型信息由 `ir/typed` 保存。控制流验证与 SSA 构造分别归 `analysis/dataflow` 和 `ir/ssa`。参见[模块边界](../../compiler/README.md#模块边界)。
 
@@ -33,14 +35,14 @@
 | B3 多模块链接已接入 | [SDF 读取器](../../compiler/parser/grammar/Reader.e) | 读取 [Elite.e](../../src/Parser/Elite.e) 和库文法，与 [Sdf.cpp](../../src/Parser/Sdf.cpp) 对照产生式、优先级、限制及无效输入诊断 |
 | B4 已接入 `--parse` | [LR 解析表](../../compiler/parser/sglr/Table.e)、[SGLR](../../compiler/parser/sglr/Sglr.e) 与[错误恢复](../../compiler/parser/sglr/Recovery.e) | 文法与源文件组合相同，接受、拒绝、歧义和错误恢复位置可对照 |
 | B5 部分实现 | [AST 节点、Schema、语法树构造和改写](#bootstrap-ast) | 通过 AST 黄金测试，保留源码区间、绑定和展开来源，记录重复解析的峰值内存 |
-| B6 部分实现 | [内置文法和显式文法共用的语义检查](../../compiler/translater/Project.e)、[类型推导](../../compiler/translater/statements/Statements.e)与[对照测试](../../bootstrap/CheckSema.cmake) | 对照符号可见性、重载选择和类型错误，覆盖跨包调用。语法和 IR 模式目录与 Stage 0 使用同一套查询名 |
+| B6 部分实现 | [内置文法和显式文法共用的语义检查](../../compiler/translater/Project.e)、[类型推导](../../compiler/translater/statements/Statements.e)与[对照测试](../../test/bootstrap/CheckSema.cmake) | 对照符号可见性、重载选择和类型错误，覆盖跨包调用。语法和 IR 模式目录与 Stage 0 使用同一套查询名 |
 | B7 | `eval/` 编译期求值、特化和扩展执行 | 从源码重建并运行 Variant、OO、Result 规则，验证组合导入和失败诊断 |
 | B8 | `ir/`、`analysis/` 类型化 IR 和验证 | 对照规范化 IR 与程序行为，覆盖所有权、分支、短路和各退出路径的清理 |
 | B9 独立实验 | `codegen/` 与 `driver/` 原生构建 | 独立编译、链接并运行测试程序，覆盖运行库依赖和 C ABI |
 | B10 | 首次自编译 | Stage 1 在找不到 Stage 0 的环境中构建 Stage 2，后者通过编译器测试 |
 | B11 | 固定点验证 | Stage 2 构建 Stage 3，按下文比较两代产物、诊断和程序行为 |
 
-**B8 的独立实验**　[控制流图](../../compiler/ir/flow/Graph.e) 和[验证器](../../compiler/analysis/dataflow/Flow.e) 先用 Elite 验证局部槽的确定初始化。对每个被读取的槽，从入口搜索尚未写入该槽的路径，在第一次写入处停止。若搜索到读取，便存在未初始化路径。例如循环体内的写入无法保证零次迭代时的退出读取安全。每轮按块去重，处理回边无需展开循环。对 K 个被读槽、B 个块和 E 条边，搜索耗时 O((K+1)(B+E))。后续可与批量位集传播比较。当前仅有手工构图的[正反例](../../bootstrap/Flow.e)，尚需接入前端、对照 Stage 0 并覆盖所有权和退出清理。
+**B8 的独立实验**　[控制流图](../../compiler/ir/flow/Graph.e) 和[验证器](../../compiler/analysis/dataflow/Flow.e) 先用 Elite 验证局部槽的确定初始化。对每个被读取的槽，从入口搜索尚未写入该槽的路径，在第一次写入处停止。若搜索到读取，便存在未初始化路径。例如循环体内的写入无法保证零次迭代时的退出读取安全。每轮按块去重，处理回边无需展开循环。对 K 个被读槽、B 个块和 E 条边，搜索耗时 O((K+1)(B+E))。后续可与批量位集传播比较。当前仅有手工构图的[正反例](../../test/fixtures/bootstrap/Flow.e)，尚需接入前端、对照 Stage 0 并覆盖所有权和退出清理。
 
 **SSA 验证实验**　[指令表](../../compiler/ir/flow/Values.e) 用下标保证单一定义。普通使用要求同块先定义，或定义块支配使用块。对可达图，临时跳过定义块后仍能到达使用块，就找到了绕过定义的路径。每个跨块使用最多遍历一次图，适合小图，后续可用支配树替换。双前驱 phi 必须在块首，按前驱出口检查各自的输入。若统一在汇合块检查，就会误拒绝只在各自分支中定义的值。
 
@@ -88,7 +90,7 @@ build/stage2/elite --build compiler -o build/stage3/elite
 
 [GitHub Actions](../../.github/workflows/ci.yml) 使用单个 Ubuntu 24.04 作业，支持推送、拉取请求和手动触发。用 LLVM 23 构建当前提交的 C++ 编译器和测试，再分两步运行 CTest。任一组没有注册测试都视为失败，防止漏装 `llc` 使原生检查被静默跳过。
 
-[BootstrapSources](../../bootstrap/CheckSources.cmake) 用 Stage 0 将 [sources.e](../../examples/stdlib/sources.e) 编译为原生程序，从构建目录运行它，再通过 JIT 执行同一源码。两份输出都须逐字节匹配 CMake 独立枚举的标准库模块清单，包括排序、扩展名处理和换行。即使 JIT 和原生程序同时漏掉一个模块也会失败。
+[BootstrapSources](../../test/bootstrap/CheckSources.cmake) 用 Stage 0 将 [sources.e](../../examples/stdlib/sources.e) 编译为原生程序，从构建目录运行它，再通过 JIT 执行同一源码。两份输出都须逐字节匹配 CMake 独立枚举的标准库模块清单，包括排序、扩展名处理和换行。即使 JIT 和原生程序同时漏掉一个模块也会失败。
 
 按[编译指南](../compiler-guide.md#build-a-native-executable)构建启用 LLVM 和测试的 Linux 版本后，可从仓库根目录复现。第一条运行引导检查，第二条运行其余回归测试。
 
@@ -97,7 +99,7 @@ ctest --test-dir build -L bootstrap --output-on-failure --no-tests=error
 ctest --test-dir build -LE bootstrap --parallel 2 --output-on-failure --no-tests=error
 ```
 
-[BootstrapDriver](../../bootstrap/CheckDriver.cmake) 从仓库外启动 `elite-bootstrap`，验证参数错误、目录枚举、源码位置和 [SGLR 子集](../../compiler/README.md#sglr)。默认用当前 Stage 0 构建，允许通过 `ELITE_BOOTSTRAP_SEED` 指定外部编译器。CI 目前未固定历史种子版本。[BootstrapSourceSpans](../../bootstrap/SourceTest.e) 验证文件编号、行索引、区间还原和越界处理。[BootstrapPackages](../../bootstrap/CheckPackages.cmake) 对照 Stage 0 验证源码包依赖和诊断。[BootstrapGrammar](../../bootstrap/CheckGrammar.cmake) 对照模块声明、词元、字节位置和错误诊断。跨模块文法链接和完整解析表尚待实现。
+[BootstrapDriver](../../test/bootstrap/CheckDriver.cmake) 从仓库外启动 `elite-bootstrap`，验证参数错误、目录枚举、源码位置和 [SGLR 子集](../../compiler/README.md#sglr)。默认用当前 Stage 0 构建，允许通过 `ELITE_BOOTSTRAP_SEED` 指定外部编译器。CI 目前未固定历史种子版本。[BootstrapSourceSpans](../../test/fixtures/bootstrap/SourceTest.e) 验证文件编号、行索引、区间还原和越界处理。[BootstrapPackages](../../test/bootstrap/CheckPackages.cmake) 对照 Stage 0 验证源码包依赖和诊断。[BootstrapGrammar](../../test/bootstrap/CheckGrammar.cmake) 对照模块声明、词元、字节位置和错误诊断。跨模块文法链接和完整解析表尚待实现。
 
 B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 比较。
 
@@ -120,9 +122,9 @@ B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 
 - [布局和 ABI](../../src/CodeGen/CodeGen.cpp)从模块借用目标布局，查询大小、对齐和字段偏移。声明与调用点共用 sret、byval、align、signext 和 zeroext 逻辑。不超过 16 字节的 Elite 结构体仍按值返回；更大的 Elite 记录与 C 大记录一样走隐藏结果指针。`let` 绑定和 `return` 可把该指针指向目标槽，单一局部返回可就地构造。布局 `e-p:64:64:64:32` 中指针为 64 位，索引仅 32 位。LLVM 23 的 Target.h 不能直接查询索引宽度，保留 C++ DataLayout 查询和[越界测试](../../test/CodeGen.cpp)。
 - [ORC JIT](../../src/JIT/JIT.cpp)通过 C API 加载动态库、注册运行时符号、转移线程安全模块和查找入口。模块持有共享上下文后，调用方释放本地上下文句柄。LLVM 23 的 LLJIT C 接口缺少显式初始化和反初始化操作，含全局构造或析构函数的外部 IR 继续走 C++ LLJIT。文本解析、目标兼容性和入口签名检查也仍使用 C++。
 
-**从源码到 LLVM IR**　[Stage 0 适配器](../../bootstrap/TypedIR.cpp)解析并验证单文件程序，通过只读 C 接口向 [Elite 翻译器](../../compiler/codegen/llvm/Lower.e)提供借用的节点。接口按需返回操作、子节点、签名和常量，不依赖调试文本的格式。所有节点在一次翻译结束后失效。Elite 先声明所有函数，再递归生成函数体。嵌套条件的外层 PHI 必须取内层合流后的实际前驱，直接取分支入口会被 LLVM 验证器拒绝。
+**从源码到 LLVM IR**　[Stage 0 适配器](../../test/bootstrap/TypedIR.cpp)解析并验证单文件程序，通过只读 C 接口向 [Elite 翻译器](../../compiler/codegen/llvm/Lower.e)提供借用的节点。接口按需返回操作、子节点、签名和常量，不依赖调试文本的格式。所有节点在一次翻译结束后失效。Elite 先声明所有函数，再递归生成函数体。嵌套条件的外层 PHI 必须取内层合流后的实际前驱，直接取分支入口会被 LLVM 验证器拒绝。
 
-[BootstrapTypedIR](../../bootstrap/CheckTypedIR.cmake) 对照 Stage 0、生成代码的 JIT 和原生执行结果。入口仍为无参且返回 Int32 的 main。公开且无捕获的函数支持多个参数，参数和返回值可以是 Int32、Bool 或由这两种类型组成的结构体。表达式支持整数和布尔局部变量、赋值、后缀自增自减、加减乘、有符号比较、布尔取反、短路求值、直接调用和条件选择。遇到不支持的声明、表达式或清理动作时丢弃整个输出模块。生产编译器仍使用现有 [lower](../../include/Elite/CodeGen/CodeGen.h)。
+[BootstrapTypedIR](../../test/bootstrap/CheckTypedIR.cmake) 对照 Stage 0、生成代码的 JIT 和原生执行结果。入口仍为无参且返回 Int32 的 main。公开且无捕获的函数支持多个参数，参数和返回值可以是 Int32、Bool 或由这两种类型组成的结构体。表达式支持整数和布尔局部变量、赋值、后缀自增自减、加减乘、有符号比较、布尔取反、短路求值、直接调用和条件选择。遇到不支持的声明、表达式或清理动作时丢弃整个输出模块。生产编译器仍使用现有 [lower](../../include/Elite/CodeGen/CodeGen.h)。
 
 **结构体与 C ABI**　翻译器在新建的 LLVM 上下文中按名称登记结构体，按声明顺序递归设置字段，交给 LLVM 计算偏移和填充。适配器预先拒绝重名记录。字段访问按字段符号查找序号，再用 `LLVMBuildStructGEP2` 逐层计算地址。实参按值复制。B9 翻译器仍通过临时槽读取调用结果的字段；Stage 0 对临时字段改为 `extractvalue`，并对超过 16 字节的 Elite 返回使用目标槽。测试验证了嵌套字段修改不会改变原值，以及条件表达式合流后返回结构体。
 
