@@ -182,3 +182,71 @@ TEST_CASE("CallSafety.SharedQueries") {
     CHECK(&passes.run(ctx, module) != &module);
 }
 }
+
+namespace {
+TEST_CASE("CallSafety.ParametricSummaries") {
+    IR::IRContext ctx;
+    auto parser = Sdf::eliteParser();
+    auto modules = compileSource(ctx, CALL_SAFETY_CASE, parser);
+    auto& module = *modules.begin()->second;
+    std::map<std::string, const IR::FunctionDecl*> decls;
+    for (auto d : module.members)
+        if (auto fn = dynamic_cast<const IR::FunctionDecl*>(d)) decls[fn->function.name] = fn;
+    auto symbol = [&](const char* name) { return &decls.at(name)->function; };
+    auto param = [&](const char* name, size_t i) { return decls.at(name)->parameters.at(i); };
+    const IR::Module* graph[] = {&module};
+    auto facts = analyze(graph, 4096, {symbol("reset")});
+    auto summary = [&](const char* name) -> const Summary& { return facts.functions.at(symbol(name)); };
+    auto has = [&](const char* name, Effect effect, size_t slot) {
+        return summary(name).effects.contains({effect, param(name, slot)});
+    };
+    CHECK(has("exported", Effect::Escape, 2));
+    CHECK(!has("exported", Effect::Escape, 1));
+    CHECK(has("disposeFirst", Effect::Release, 0));
+    CHECK(!has("disposeFirst", Effect::Release, 1));
+    CHECK(has("returnPointer", Effect::ReturnAlias, 1));
+    CHECK(!has("returnPointer", Effect::ReturnAlias, 0));
+    CHECK(has("bad", Effect::Invalidate, 0));
+    CHECK(!has("bad", Effect::Invalidate, 1));
+    CHECK(summary("bad").preconditions.contains(param("bad", 0)));
+    CHECK(!summary("bad").preconditions.contains(param("bad", 1)));
+    CHECK(summary("opaque").unknown);
+    CHECK(!summary("apply").callbacks.empty());
+    CHECK(summary("chooseAction").callbacks.empty());
+    CHECK(!summary("chooseAction").unknown);
+    CHECK(has("chooseAction", Effect::Invalidate, 0));
+    CHECK(has("chooseAction", Effect::Release, 0));
+    CHECK(!summary("chooseVia").unknown);
+    CHECK(has("chooseVia", Effect::Invalidate, 0));
+    CHECK(has("oddStep", Effect::Invalidate, 0));
+    CHECK_EQ(facts.component.at(symbol("evenStep")), facts.component.at(symbol("oddStep")));
+    CHECK(facts.component.at(symbol("reset")) < facts.component.at(symbol("evenStep")));
+    CHECK(facts.component.at(symbol("reset")) < facts.component.at(symbol("chooseVia")));
+    auto escape = summary("exported").effects.find({Effect::Escape, param("exported", 2)});
+    REQUIRE(escape != summary("exported").effects.end());
+    auto trace = escape->trace;
+    for (auto name : {"exported", "saveVia", "save"}) {
+        REQUIRE(trace != nullptr);
+        CHECK(trace->caller == symbol(name));
+        CHECK(trace->site->origin.line > 0);
+        trace = trace->next;
+    }
+    CHECK(trace == nullptr);
+    auto& read = summary("readFirst");
+    CHECK_EQ(read.initializedPrefix(param("readFirst", 0), 2), 2u);
+    CHECK_EQ(read.initializedPrefix(param("readFirst", 1), 2), 0u);
+    CHECK(read.initialized.contains(-1));
+    CHECK_EQ(read.initializedPrefix(param("readFirst", 0), -1), 0u);
+    CHECK_EQ(read.initializedPrefix(param("readFirst", 0), 7), 0u);
+    CHECK_EQ(summary("partial").initializedPrefix(param("partial", 0), 2), 1u);
+    CHECK_EQ(summary("missingFirst").initializedPrefix(param("missingFirst", 0), 2), 0u);
+    CHECK_EQ(summary("throughLocal").initializedPrefix(param("throughLocal", 0), 2), 2u);
+    CHECK_EQ(summary("changedLocal").initializedPrefix(param("changedLocal", 0), 2), 0u);
+    CHECK(has("escapeCopy", Effect::Escape, 0));
+    CHECK(has("disposeCopy", Effect::Release, 0));
+    CHECK(has("aliasCopy", Effect::ReturnAlias, 0));
+    auto limited = analyze(graph, 1);
+    CHECK(limited.functions.at(symbol("readFirst")).unknown);
+    CHECK(limited.functions.at(symbol("readFirst")).initialized.empty());
+}
+}

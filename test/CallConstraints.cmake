@@ -129,3 +129,18 @@ func go(v: Slice(Int)) -> Int {
     overwrite(&split);
     return copy(1, v[0:split], v[4:8]);
 }")
+
+set(actions [=[
+import safety;
+func mutate(p: *Int) -> Int { *p = 0; return 0; }
+func inspect(p: *Int) -> Int { return *p; }
+func relay(p: *Int, f: Fn(*Int, Int)) -> Int { return f(p); }
+func traverse(p: *Int, flag: Bool) -> Int {
+    let f = if (flag) { inspect } else { mutate };
+    return relay(p, f);
+}
+let protect = safety.forbidDuring(traverse, mutate);
+]=])
+check(callbackWitness "traverse:[0-9]+ -> relay:[0-9]+ -> mutate" "${actions}")
+string(REPLACE "else { mutate }" "else { inspect }" readOnly "${actions}")
+check(readOnlyTargets "" "${readOnly}")

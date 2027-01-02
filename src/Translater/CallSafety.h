@@ -4,6 +4,8 @@
 #include <set>
 #include <optional>
 #include <span>
+#include <memory>
+#include <tuple>
 
 namespace Elite::Translater::Safety {
 
@@ -49,25 +51,50 @@ Verdict disjoint(const Region&, const Region&);
 // Requires separately checked slice bounds and live backing storage.
 Verdict disjoint(const IR::ValueExpr&, const IR::ValueExpr&);
 
-enum class Effect { Read, Write, Escape, Release, ReturnAlias };
+enum class Effect { Read, Write, Escape, Release, ReturnAlias, Consume, Invalidate };
+// Evidence is not part of the fixed-point key. A recursive call must
+// not create a new fact merely by making a longer witness.
+struct Step {
+    Function caller;
+    const IR::IRNode* site;
+    std::shared_ptr<const Step> next;
+};
+using Trace = std::shared_ptr<const Step>;
 struct Access {
     Effect kind;
     Binding root; // nullptr means unknown storage
-    auto operator<=>(const Access&) const = default;
+    Trace trace;
+    auto key() const { return std::tie(kind, root); }
+    auto operator<=>(const Access& rhs) const { return key() <=> rhs.key(); }
+    bool operator==(const Access& rhs) const { return key() == rhs.key(); }
 };
 struct Invocation {
     Function target;
     std::vector<Binding> arguments;
-    auto operator<=>(const Invocation&) const = default;
+    Trace trace;
+    auto key() const { return std::tie(target, arguments); }
+    auto operator<=>(const Invocation& rhs) const { return key() <=> rhs.key(); }
+    bool operator==(const Invocation& rhs) const { return key() == rhs.key(); }
 };
 struct Callback {
     Binding formal;
     std::vector<Binding> arguments;
-    auto operator<=>(const Callback&) const = default;
+    bool returned = false;
+    Trace trace;
+    auto key() const { return std::tie(formal, arguments, returned); }
+    auto operator<=>(const Callback& rhs) const { return key() <=> rhs.key(); }
+    bool operator==(const Callback& rhs) const { return key() == rhs.key(); }
 };
+// A result-specific lower bound on the initialized prefix in elements.
+// No entry means no guarantee. Different exits with the same result meet.
+using Prefixes = std::map<Binding, uint64_t>;
+using Outcomes = std::map<int64_t, Prefixes>;
 struct Summary {
     std::set<Invocation> calls;
     std::set<Access> effects;
+    std::set<Binding> preconditions; // storage required by indirect accesses
+    Outcomes initialized;
+    uint64_t initializedPrefix(Binding buffer, int64_t result) const;
     // A callback formal is an obligation on the caller. Unknown covers
     // unresolved calls and analyses that ran out of budget.
     std::set<Callback> callbacks;
@@ -77,8 +104,10 @@ struct Summary {
 struct Results {
     std::map<Function, Summary> functions;
     size_t evaluations = 0;
+    std::map<Function, size_t> component; // callee-first SCC numbers
 };
-Results analyze(std::span<const IR::Module* const> modules, size_t limit = 4096);
+Results analyze(std::span<const IR::Module* const> modules, size_t limit = 4096,
+                const FunctionSet& invalidators = {});
 struct CallAnalysis {
     Results operator()(const IR::Module&) const;
 };

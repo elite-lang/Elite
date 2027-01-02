@@ -22,13 +22,13 @@ struct EffectIndex {
             auto& e = index[f];
             bool opaque = summary.unknown || !summary.callbacks.empty();
             e.reads.unknown = e.writes.unknown = e.escapes.unknown = e.aliases.unknown = opaque;
-            for (auto [kind, root] : summary.effects) {
+            for (auto& [kind, root, trace] : summary.effects) {
                 // Summary effects widen projections to their whole root.
                 if (kind == Effect::Read || kind == Effect::Write || kind == Effect::Release) {
                     auto& set = kind == Effect::Read ? e.reads : e.writes;
                     if (root) set.known.insert(Region{root, {}, {}});
                     else set.unknown = true;
-                } else {
+                } else if (kind == Effect::ReturnAlias || kind == Effect::Escape) {
                     auto& set = kind == Effect::ReturnAlias ? e.aliases : e.escapes;
                     if (root) set.known.insert(root);
                     else set.unknown = true;
@@ -158,8 +158,11 @@ const ControlFlow* Queries::cfg(Function f) const {
 const VariableGraph* Queries::accesses(Function f) const {
     return findFact(analyses.get<VariableAccessAnalysis>(), f);
 }
+const Summary* Queries::summary(Function f) const {
+    return findFact(analyses.get<CallAnalysis>().functions, f);
+}
 CallView Queries::calls(Function f) const {
-    auto s = findFact(analyses.get<CallAnalysis>().functions, f);
+    auto s = summary(f);
     if (!s) return {unknown<Invocation>().known, true};
     return {s->calls, s->unknown || !s->callbacks.empty()};
 }

@@ -40,6 +40,7 @@ public:
     explicit Queries(ModuleAnalyses& a) : analyses(a) {}
     const IR::ControlFlow* cfg(Function) const;
     const VariableGraph* accesses(Function) const;
+    const Summary* summary(Function) const;
     CallView calls(Function) const;
     const MaySet<Region>& reads(Function) const;
     const MaySet<Region>& writes(Function) const;
