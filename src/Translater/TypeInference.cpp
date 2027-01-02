@@ -206,7 +206,7 @@ bool Translation::guardsMatch(const Callable& fn, const IR::Types& bindings) {
 }
 
 const IR::FunctionSymbol& Translation::functionReference(const Candidates& choices, const IR::Types& inputs,
-        const IR::Type* output, const std::string& name, const IR::FunctionType* exact) {
+        const IR::Type* output, const std::string& name, const IR::FunctionType* exact, bool identityOnly) {
     // Null slots are independent holes. Only concrete components constrain a candidate.
     auto matches = [&](const IR::FunctionType& fn) {
         if (exact) return &fn == exact;
@@ -248,7 +248,7 @@ const IR::FunctionSymbol& Translation::functionReference(const Candidates& choic
     }
     if (!best) throw std::invalid_argument("No overload matches Fn type: " + name);
     if (tie) throw std::invalid_argument("Ambiguous function reference: " + name);
-    auto& fn = best->generic ? specialize(*best, bindings) : *best->function;
+    auto& fn = best->generic ? specialize(*best, bindings, identityOnly) : *best->function;
     if (!matches(fn.signature)) throw std::invalid_argument("Incompatible Fn signature: " + name);
     return fn;
 }

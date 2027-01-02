@@ -760,6 +760,17 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
          name == "containsFunction" || name == "nestedCallConstraint" || name == "disjointConstraint")
         && !shadowsBuiltin(name)) {
         auto args = call.arguments();
+        // Resolve one overload by signature using the normal Fn ranking rules.
+        if (name == "functionsOf" && args.size() == 2) {
+            auto target = args.front();
+            if (!target.is<A::Identifier>() && !target.is<A::MemberExpr>())
+                throw std::invalid_argument("Expected a named overload set");
+            auto sig = dynamic_cast<const I::FunctionType*>(&reflectionTarget(args.back()));
+            if (!sig) throw std::invalid_argument("Expected Fn signature in functionsOf");
+            auto& fn = functionReference(lookupCallee(target), sig->parameters, &sig->result,
+                                         A::print(*target.node()), sig, true);
+            return Safety::Domain{{&fn}};
+        }
         bool unary = name == "functionsOf" || name == "isEmptyFunction" || name == "disjointConstraint";
         if (args.size() != (unary ? 1u : 2u)) throw std::invalid_argument("Wrong argument count: " + name);
         auto a = functionDomain(args.front());

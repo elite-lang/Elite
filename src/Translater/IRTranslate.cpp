@@ -119,6 +119,7 @@ struct Translation::Run {
     std::map<std::string, size_t> counts;
     std::map<std::string, Candidates> exports;
     std::map<std::string, const I::Type*> namedTypes;
+    std::set<std::string> declaredRecords;
     std::map<std::string, A::MacroDecl> macros;
     std::map<std::string, A::FunctionDecl> generators;
     std::set<std::string> deferredCalls;
@@ -141,6 +142,9 @@ struct Translation::Run {
     // its spelling, distinguishes otherwise identical nominal families.
     TypeSystem::InstanceCache<const Callable*> records;
     TypeSystem::InstanceCache<const I::FunctionSymbol*> functionInstances;
+    // A set may mention a specialization that is never called. Keep its
+    // identity without emitting a body or making it a runtime dependency.
+    std::map<TypeSystem::InstanceKey, const I::FunctionSymbol*> functionIdentities;
     // Shape identity is local to the module that evaluates recordOf.
     using ShapeKey = std::vector<std::pair<std::string, uint64_t>>;
     std::map<ShapeKey, const I::StructType*> shapes;
@@ -432,7 +436,14 @@ bool Translation::metadata(A::TypeExpr annotation) const {
     if (annotation.is<A::ArrayType>()) return metadata(annotation.as<A::ArrayType>().element());
     if (!annotation.is<A::NamedType>()) return false;
     auto name = annotation.as<A::NamedType>().name();
-    return name == "Function" || name == "CallConstraint" || constraintType(annotation) || constraintType(annotation, true) || name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" || name == "IRNode" || name == "IRFrame" ||
+    if (name == "Function" || name == "CallConstraint") {
+        // Existing packages may define ordinary records with these spellings.
+        if (run.declaredRecords.contains(name) || run.namedTypes.contains(name)) return false;
+        return !std::ranges::any_of(visible.units, [&](auto& dep) {
+            return dep.second->namedTypes.contains(name) && visible.accessible(*dep.second, name);
+        });
+    }
+    return constraintType(annotation) || constraintType(annotation, true) || name == "Type" || name == "Syntax" || name == "Field" || name == "Fields" || name == "IRNode" || name == "IRFrame" ||
            run.metaRecords.contains(name);
 }
 
@@ -1016,6 +1027,10 @@ struct Translation::MetaExecution {
             slot = &frame.fold(rhs);
             return;
         }
+        if (std::holds_alternative<Safety::Domain>(slot)) {
+            slot = frame.functionDomain(assignment.value());
+            return;
+        }
         auto next = frame.evaluate(assignment.value());
         if (!next || !compatible(slot, *next)) {
             if (std::holds_alternative<SyntaxValue>(slot))
@@ -1206,6 +1221,17 @@ Translation::Meta Translation::executeGenerator(A::FunctionDecl fn, size_t count
             return frame.symbols.emplace(p.name().name(), std::move(local)).second;
         },
         [&](Meta& result) {
+            for (auto modifier : fn.modifiers()) {
+                auto tag = modifier.name();
+                if (!tag.starts_with("$member:")) continue;
+                auto sep = tag.find(':', 8);
+                auto arg = frame.constant(tag.substr(8, sep - 8));
+                auto set = frame.constant(tag.substr(sep + 1));
+                auto actual = arg ? std::get_if<Safety::Domain>(arg) : nullptr;
+                auto allowed = set ? std::get_if<Safety::Domain>(set) : nullptr;
+                if (!actual || !allowed || !(*actual - *allowed).empty())
+                    throw std::invalid_argument(name + ": unsatisfied function constraint " + tag.substr(sep + 1));
+            }
             MetaExecution execution{frame, fn, values, result};
             return execution.block(fn.body().value());
         });
@@ -1634,10 +1660,25 @@ bool Translation::denotesFunctions(A::Expr e) {
     }
     if (e.is<A::CallExpr>()) {
         auto c = e.as<A::CallExpr>().callee();
-        if (!c.is<A::Identifier>()) return false;
-        auto name = identifier(c);
-        if (name == "functionsOf" && !shadowsBuiltin(name)) return true;
-        if (auto owner = generator(name, {}, GeneratorKind::Metadata)) {
+        std::string name, package;
+        if (c.is<A::Identifier>()) {
+            name = identifier(c);
+            if (lookup(name)) return false;
+            if (name == "functionsOf" && !shadowsBuiltin(name)) return true;
+        } else if (c.is<A::MemberExpr>()) {
+            auto base = c.as<A::MemberExpr>().object();
+            while (base.is<A::MemberExpr>()) base = base.as<A::MemberExpr>().object();
+            if (!base.is<A::Identifier>() || lookup(identifier(base))) return false;
+            std::tie(package, name) = qualifiedName(c.as<A::MemberExpr>());
+            if (!visible.qualifiers.contains(package)) return false;
+        } else return false;
+        auto args = e.as<A::CallExpr>().arguments();
+        if (!args.empty() && std::ranges::all_of(args, [&](auto arg) { return denotesType(arg); })) {
+            for (auto target : candidates(name, package))
+                if ((target->parameter && args.size() == 1) ||
+                    (target->generic && target->variables.size() == args.size())) return true;
+        }
+        if (auto owner = generator(name, package, GeneratorKind::Metadata)) {
             auto result = owner->generators.at(name).result();
             return result.is<A::NamedType>() && result.as<A::NamedType>().name() == "Function";
         }
@@ -1668,14 +1709,38 @@ Safety::Domain Translation::functionDomain(A::Expr e) {
         auto choices = lookupCallee(e);
         Safety::Domain result;
         for (auto target : choices) {
-            if (!target->function || target->comptime || target->generic || !target->staticParameters.empty())
+            if (!target->function || target->parameter || target->comptime || target->generic || !target->staticParameters.empty())
                 throw std::invalid_argument("Expected concrete runtime function in Function set");
             result.finite = result.finite | Safety::FunctionSet{target->function};
         }
         if (!result.empty()) return result;
     } else if (e.is<A::CallExpr>()) {
-        if (auto v = evaluate(e))
+        if (auto v = evaluate(e)) {
             if (auto s = std::get_if<Safety::Domain>(&*v)) return *s;
+            if (auto f = std::get_if<const I::FunctionSymbol*>(&*v)) return {{*f}};
+        } else {
+            auto call = e.as<A::CallExpr>();
+            auto args = call.arguments();
+            Safety::Domain result;
+            for (auto target : lookupCallee(call.callee())) {
+                if (target->comptime || !target->staticParameters.empty()) continue;
+                if (target->parameter && args.size() == 1 && !isDescriptor(args.front())) {
+                    auto& actual = typeArgument(args.front());
+                    result.bound.emplace(target->function, &actual);
+                } else if (target->generic && target->variables.size() == args.size()) {
+                    I::Types bindings;
+                    for (size_t i = 0; i < args.size(); ++i) {
+                        auto& t = reflectionTarget(args[i]);
+                        auto bound = solveBounds({&t}, target->variables[i].second, false, target->definingUnit);
+                        if (!bound) break;
+                        bindings.push_back(bound);
+                    }
+                    if (bindings.size() == args.size() && guardsMatch(*target, bindings))
+                        result.finite = result.finite | Safety::FunctionSet{&specialize(*target, bindings, true)};
+                }
+            }
+            if (!result.empty()) return result;
+        }
     }
     throw std::invalid_argument("Expected Function set");
 }
@@ -2677,7 +2742,7 @@ const I::Type& Translation::placeholder(size_t index) {
     return *run.placeholders.at(index);
 }
 
-const I::FunctionSymbol& Translation::specialize(const Callable& candidate, const I::Types& bindings) {
+const I::FunctionSymbol& Translation::specialize(const Callable& candidate, const I::Types& bindings, bool identityOnly) {
     auto& unit = *candidate.definingUnit;
     auto fn = *candidate.generic;
     auto key = InstanceKey(fn.node(), bindings);
@@ -2687,24 +2752,33 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
     Translation body(unit);
     for (size_t i = 0; i < bindings.size(); ++i)
         body.symbols.emplace(candidate.variables[i].first, Meta{bindings[i]});
-    I::Types inputs;
-    auto formals = fn.parameters();
-    for (size_t i = bindings.size(); i < formals.size(); ++i)
-        inputs.push_back(&body.type(formals[i].type()));
-    const auto& result = body.type(fn.result());
-    auto convention = aggregate(&result) || std::ranges::any_of(inputs, aggregate)
-        ? I::Convention::Elite : I::Convention::C;
-    const auto& signature = builder.types.function(std::move(inputs), result, convention);
-    auto name = fn.name().name() + "$generic" + std::to_string(unit.serial++);
-    std::string builtin;
-    if (!fn.body()) {
-        for (auto mod : fn.modifiers())
-            if (mod.name().starts_with("$")) builtin = mod.name();
-        I::checkBuiltin(builtin, &signature);
-    }
-    const auto& symbol = context.create<I::FunctionSymbol>(source(fn), name, signature, unit.module,
-                                                            nullptr, unit.namespaces.scopes.at(fn.node()), builtin);
-    auto pending = functions.begin(std::move(key), &symbol, name);
+    auto identity = [&]() -> const I::FunctionSymbol& {
+        if (auto it = unit.functionIdentities.find(key); it != unit.functionIdentities.end())
+            return *it->second;
+        I::Types inputs;
+        auto formals = fn.parameters();
+        for (size_t i = bindings.size(); i < formals.size(); ++i)
+            inputs.push_back(&body.type(formals[i].type()));
+        const auto& result = body.type(fn.result());
+        auto convention = aggregate(&result) || std::ranges::any_of(inputs, aggregate)
+            ? I::Convention::Elite : I::Convention::C;
+        const auto& signature = builder.types.function(std::move(inputs), result, convention);
+        auto name = fn.name().name() + "$generic" + std::to_string(unit.serial++);
+        std::string builtin;
+        if (!fn.body()) {
+            for (auto mod : fn.modifiers())
+                if (mod.name().starts_with("$")) builtin = mod.name();
+            I::checkBuiltin(builtin, &signature);
+        }
+        auto& symbol = context.create<I::FunctionSymbol>(source(fn), name, signature, unit.module,
+                                                          nullptr, unit.namespaces.scopes.at(fn.node()), builtin);
+        if (identityOnly) unit.functionIdentities.emplace(key, &symbol);
+        return symbol;
+    };
+    const auto& symbol = identity();
+    if (identityOnly) return symbol;
+    const auto& signature = symbol.signature;
+    auto pending = functions.begin(std::move(key), &symbol, symbol.name);
     body.localOwner = body.function = &symbol;
     I::Parameters params;
     for (auto& p : candidate.parameters) {
@@ -3291,6 +3365,8 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
     }
     expanded = expandFunctionFactories(expanded);
     auto declarations = run.namespaces.bind(context, *run.module, expanded);
+    for (auto d : declarations)
+        if (d.is<A::StructDecl>()) run.declaredRecords.insert(d.as<A::StructDecl>().name().name());
     // Propagate compile-time-only layout through nested records before
     // registering runtime types. Declaration order must not affect staging.
     bool changed;
@@ -3449,6 +3525,7 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
         auto modifiers = fn.modifiers();
         if (std::erase_if(modifiers, [](auto mod) { return mod.name() == "comptime"; }) > 1)
             throw std::invalid_argument("Duplicate annotation: @comptime");
+        if (compileTime) std::erase_if(modifiers, [](auto mod) { return mod.name().starts_with("$member:"); });
         if (!fn.body() || (!modifiers.empty() && (!(syntax || predicate || helper || returnsMeta) || modifiers.size() != 1 ||
             (modifiers.front().name() != "public" && modifiers.front().name() != "private"))))
             throw std::invalid_argument("Invalid compile-time function: " + name);
@@ -3493,8 +3570,11 @@ const I::Module& Translation::lowerModule(const std::vector<A::Decl>& input) {
                 if (run.globals.contains(name) || run.pending.contains(name) || run.callables.contains(name) ||
                     run.generators.contains(name) || run.namedTypes.contains(name))
                     throw std::invalid_argument("Duplicate declaration: " + name);
-                if (!bindConstant(decl))
-                    throw std::invalid_argument("Expected file-level compile-time value: " + name);
+                if (!bindConstant(decl)) {
+                    if (decl.type() || !decl.initializer() || !denotesFunctions(decl.initializer().value()))
+                        throw std::invalid_argument("Expected file-level compile-time value: " + name);
+                    symbols.emplace(name, Meta{functionDomain(decl.initializer().value())});
+                }
                 run.globals.emplace(name, std::get<CT::Local>(symbols.extract(name).mapped()).value);
             });
             continue;
@@ -5001,6 +5081,8 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
     const I::ValueExpr* generated = nullptr;
     if (auto value = evaluate(callee); value &&
         !(callee.is<A::Identifier>() && run.namedTypes.contains(identifier(callee)))) {
+        if (std::holds_alternative<Safety::Domain>(*value))
+            throw std::invalid_argument("Function set is not callable");
         if (auto rule = std::get_if<ConstraintValue>(&*value)) {
             auto args = syntax.arguments();
             if (args.size() != 1) throw std::invalid_argument("Constraint expects one Type");

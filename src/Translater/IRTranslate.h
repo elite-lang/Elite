@@ -293,7 +293,7 @@ private:
     const IR::Type& placeholder(size_t index);
     std::string referenceName(AST::Expr);
     const IR::FunctionSymbol& functionReference(const std::vector<const Callable*>&, const IR::Types&, const IR::Type*,
-                                                const std::string&, const IR::FunctionType* exact = nullptr);
+                                                const std::string&, const IR::FunctionType* exact = nullptr, bool identityOnly = false);
     struct ResultHint { AST::NodeRef node; const IR::Type* type = nullptr; } resultHint;
     bool declareGeneric(Callable&, AST::FunctionDecl);
     bool hasTypePredicate(const std::string&, const std::string&) const;
@@ -312,7 +312,7 @@ private:
     };
     const IR::Type* solveBounds(const IR::Types&, const TypeSystem::Requirements&, bool diagnose,
                                 Run* definition = nullptr, ConstraintFailure* failure = nullptr);
-    const IR::FunctionSymbol& specialize(const Callable&, const IR::Types&);
+    const IR::FunctionSymbol& specialize(const Callable&, const IR::Types&, bool identityOnly = false);
     int implicitCost(const IR::Type&, const IR::Type&);
     int overloadRank(int cost, int converted, int defaults, int generic);
     const IR::ValueExpr& resolveOverload(const std::vector<const Callable*>&, const std::vector<AST::Expr>&,

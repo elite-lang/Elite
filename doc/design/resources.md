@@ -366,9 +366,9 @@ before removeAt(w, i)       require no_readers(w.state)
 
 **D06 已确认**　复用类型集合分支的集合运算和 where 语法。调用条件传到最外层仍无法证明时，默认编译报错。允许程序显式检查，编译器不自动插入入口或退出钩子。先在 Stage 0 评估设计和成本。
 
-[可运行示例](../../examples/call_constraints/main.e)用 `@comptime` 函数接受和返回 `Function`。集合元素是解析后的具体函数符号，同名重载可同时入集。差集、并集、交集和补集只用于编译期。补集记录排除项，开放世界下不枚举全集。集合查询使用 `functionsOf`、`containsFunction`、`isEmptyFunction` 和 `isSubsetFunction`。暂不支持未实例化的泛型函数族。
+[可运行示例](../../examples/call_constraints/main.e)用 `@comptime` 函数接受和返回 `Function`。[集合成员身份](runtime.md#m1-泛函数集合)包含声明来源和泛型实参，同名重载可同时入集。差集、并集、交集和补集只用于编译期。补集记录排除项，开放世界下不枚举全集。集合查询使用 `functionsOf`、`containsFunction`、`isEmptyFunction` 和 `isSubsetFunction`。暂不支持未实例化的泛型函数族。
 
-[库规则](../../library/safety/rules.e)返回 `CallConstraint`，文件级 let 注册。各模块规则合取，遍历保护使用双方的第一个参数作为存储根。编译器提供嵌套调用关系与切片不相交判定。前者要求有限集合，跟踪直接调用、参数换位、递归和可解析的回调。未知外部效果或无法区分的存储会导致拒绝。函数返回后仍存活的迭代器副本、任意闭包捕获和完整 Vector 协议仍待验证。
+[库规则](../../library/safety/rules.e)返回 `CallConstraint`，文件级 let 注册。各模块规则合取，遍历保护使用双方的第一个参数作为存储根。编译器提供嵌套调用关系与切片不相交判定。前者要求有限集合，暂不接受按类型描述符区分的擦除泛型实例。它跟踪直接调用、参数换位、递归和可解析的回调。未知外部效果或无法区分的存储会导致拒绝。函数返回后仍存活的迭代器副本、任意闭包捕获和完整 Vector 协议仍待验证。
 
 [向量示例](../../examples/iterator_safety/main.e)在 sumRow 内将 read 传给 traverse。将实参改成 invalidate 后，回调会清空正在遍历的同一个 Row，编译失败。这个例子保护 sumRow 的整段调用，只登记 clear。容器库仍需列全其他失效操作，例如 removeAt 和可能触发搬迁的 push。
 

@@ -306,8 +306,9 @@ AST::NodeRef Imploder::implode(const Result& forest, std::string_view input) con
                     auto callback = std::ranges::find_if(params, [&](const Part& param) {
                         auto formal = AST::Parameter(param.node);
                         auto type = formal.type();
-                        return formal.name().name() == name && type.is<AST::ApplyType>() &&
-                               type.as<AST::ApplyType>().name() == "Fn";
+                        return formal.name().name() == name &&
+                               ((type.is<AST::ApplyType>() && type.as<AST::ApplyType>().name() == "Fn") ||
+                                (type.is<AST::NamedType>() && type.as<AST::NamedType>().name() == "Function"));
                     });
                     if (callback == params.end()) { types.push_back(part); continue; }
                     auto domain = binder.type().as<AST::ApplyType>().arguments();

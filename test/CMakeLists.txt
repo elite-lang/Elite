@@ -437,3 +437,5 @@ target_link_libraries(call_safety_bench PRIVATE Elite)
 add_test(NAME CallConstraints COMMAND ${CMAKE_COMMAND}
     -DELITE=$<TARGET_FILE:elite_cli> -DSOURCE=${PROJECT_SOURCE_DIR}
     -P "${CMAKE_CURRENT_SOURCE_DIR}/CallConstraints.cmake")
+add_test(NAME FunctionDomains COMMAND ${CMAKE_COMMAND}
+    -DELITE=$<TARGET_FILE:elite_cli> -P "${CMAKE_CURRENT_SOURCE_DIR}/FunctionDomains.cmake")

@@ -129,7 +129,7 @@ void scan(Body& body, std::span<const Contract> contracts) {
                 // The membership check at every call site bounds the possible
                 // targets. Keep a symbolic callback for open domains.
                 for (auto& rule : contracts) {
-                    if (rule.kind != Contract::Member || rule.forbidden.inverted ||
+                    if (rule.kind != Contract::Member || rule.forbidden.inverted || !rule.forbidden.bound.empty() ||
                         !rule.targets.finite.contains(&body.decl->function) ||
                         body.decl->parameters.at(rule.first) != arg) continue;
                     for (auto target : rule.forbidden.finite)
@@ -450,6 +450,8 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
     Obligations required;
     bool nested = false;
     for (auto& contract : contracts) {
+        if (!contract.targets.bound.empty() || (contract.kind != Contract::Member && !contract.forbidden.bound.empty()))
+            throw std::invalid_argument("Effect rules cannot distinguish erased generic instances");
         if (contract.targets.inverted || (contract.kind == Contract::During && contract.forbidden.inverted))
             throw std::invalid_argument("Call constraint requires a finite domain");
         if (contract.kind == Contract::During) {
@@ -497,6 +499,10 @@ void verifyContracts(std::span<const Module* const> modules, std::span<const Con
                     auto arg = call->arguments.at(slot);
                     if (auto ref = dynamic_cast<const FunctionRefExpr*>(arg)) {
                         if (allowed.finite.contains(&ref->function) != allowed.inverted) continue;
+                    } else if (auto bound = dynamic_cast<const BoundGenericExpr*>(arg)) {
+                        auto tag = dynamic_cast<const TypeValueExpr*>(&bound->descriptor);
+                        if (tag && allowed.bound.contains({&bound->function, &tag->represented}) != allowed.inverted)
+                            continue;
                     } else if (auto param = immutableParameter(arg)) {
                         auto outer = domains.find(&fn->function);
                         if (outer != domains.end()) {
