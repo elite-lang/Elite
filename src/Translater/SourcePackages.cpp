@@ -50,23 +50,27 @@ static std::string readFile(const fs::path& path) {
     return std::string(std::istreambuf_iterator<char>(input), {});
 }
 
-static bool requestsOwnership(const Sdf::Extensions& extensions) {
-    bool enabled = false;
+static IRTranslate::SemanticRules semanticRules(const Sdf::Extensions& extensions) {
+    IRTranslate::SemanticRules rules;
     for (const auto& [name, text] : extensions) {
         std::istringstream lines(text);
         std::string line;
         while (std::getline(lines, line)) {
             std::istringstream words(line);
-            std::string comment, directive, capability;
-            if (words >> comment >> directive && comment == "bind" && directive == "semantic") {
-                words >> capability;
-                if (capability != "ownership")
-                    throw std::invalid_argument(name + ": unsupported semantic capability " + capability);
-                enabled = true;
+            std::string bind, directive, capability, predicate, extra;
+            if (!(words >> bind >> directive) || bind != "bind" || directive != "semantic") continue;
+            words >> capability;
+            if (capability == "ownership" && !(words >> extra)) {
+                rules.ownership = true;
+            } else if ((capability == "check" || capability == "rewrite") && (words >> predicate) && !(words >> extra) &&
+                       std::regex_match(predicate, std::regex("[A-Za-z_][A-Za-z_0-9]*"))) {
+                rules.checks.emplace(capability == "rewrite", predicate);
+            } else {
+                throw std::invalid_argument(name + ": unsupported semantic capability " + capability);
             }
         }
     }
-    return enabled;
+    return rules;
 }
 
 fs::path importRoot(const fs::path& entry) {
@@ -123,7 +127,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             // Validate the exported grammar and constructor bindings before publication.
             Sdf::parseSource(parser, "import validation;", root, path, extensions);
         }
-        if (requestsOwnership(extensions)) output->add("semantic/ownership", {1, true, {}});
+        if (semanticRules(extensions).ownership) output->add("semantic/ownership", {1, true, {}});
         for (auto& [name, text] : extensions)
             output->add("grammar/" + name, {1, true, std::move(text)});
     }
@@ -131,7 +135,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     entries = members(path);
 
     // Archive units use virtual names and never need extraction to disk.
-    std::set<std::string> ownershipProviders;
+    IRTranslate::SemanticProviders providers;
     std::map<fs::path, ELP::Package> packages;
     std::map<std::string, fs::path> owners;
     auto archive = [&](const fs::path& file) -> const ELP::Package& {
@@ -235,8 +239,10 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             output->add("import/" + name, {1, true, {}});
         if (file.extension() != ".elp") {
             auto units = members(file);
-            if (fs::is_directory(file) && requestsOwnership(extensionsIn(file)))
-                ownershipProviders.insert(units.begin(), units.end());
+            if (fs::is_directory(file)) {
+                auto rules = semanticRules(extensionsIn(file));
+                for (auto& id : units) providers.emplace(id, rules);
+            }
             return units;
         }
         IRTranslate::Units units;
@@ -245,8 +251,12 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             owners.emplace(id, file);
             units.push_back(id);
         }
-        if (archive(file).find("semantic/ownership"))
-            ownershipProviders.insert(units.begin(), units.end());
+        Sdf::Extensions grammars;
+        for (auto& key : archive(file).grammars())
+            grammars.emplace(key, archive(file).find("grammar/" + key)->bytes);
+        auto rules = semanticRules(grammars);
+        if (archive(file).find("semantic/ownership")) rules.ownership = true;
+        for (auto& id : units) providers.emplace(id, rules);
         return units;
     };
     // Inspect declarations without recursively expanding dependencies. The
@@ -349,7 +359,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         }
     };
     auto modules = IRTranslate().translateUnits(context, entries, load, resolve,
-                                                !output && fs::is_regular_file(path), ownershipProviders, &io);
+                                                !output && fs::is_regular_file(path), providers, &io);
     // The private rules are evaluated by the compiler only. Do not export
     // policy helpers or link their code into user programs.
     modules.erase("$constraints");

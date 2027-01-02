@@ -421,7 +421,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
     if (a.issues.size() == 0) { checkLiteralDemands(a); }
     if (a.issues.size() == 0) { internRecords(a); }
     if (a.issues.size() == 0) { specializeInstances(a); }
-    if (a.issues.size() == 0) { runChecks(a, checks); }
+    if (a.issues.size() == 0) { runChecks(a, checks, roots); }
     if (a.issues.size() > 0) {
         let issue = a.issues.getOr(0, Issue(0, ""));
         let span = astNode(a.tree, issue.node).span;

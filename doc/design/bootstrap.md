@@ -108,6 +108,14 @@ B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 
 
 `BootstrapAstSchema` 在有 Python 3 时检查生成物。`BootstrapAst` 在 JIT 与原生构建下把手工构造的两棵调用树与 [access.golden](../../test/golden/access.golden) 对照，另测非法字段、共享子树和 600 层路径改写。改写前身编号只描述树内版本。`BootstrapGrammar` 使用完整文法解析 `compiler/main.e` 等输入，将 `--tree` 和 `--ast` 与 Stage 0 直接对照。接下来还需对接多文件编号，支持扩展 Schema、绑定与生成来源映射，扩大黄金用例覆盖，并测量重复解析时的峰值内存。
 
+## B6 语义扩展注册与执行
+
+[上下文接口](../../library/semantic/README.md)允许用户通过节点句柄读取语义关系，并用 `@semantic rewrite` 构造标量 IR。只传种类和类型名无法区分同名变量，绑定句柄能定位具体声明。直接改写共享语法树可能使其他规则读到失效的绑定。两端先读取原分析结果，验证句柄、类型和输入使用次数，再提交改写。Stage 0 按原节点身份重建 IR，自举端保存构造操作，在构造 TypedModule 时生成值。控制流与跨泛型实例改写仍待设计。
+
+Stage 0 和自举驱动共用[源码包契约测试](../../test/BootstrapPolicies.cmake)。提供包在 syntax 块中声明 `bind semantic ownership` 或 `bind semantic check acceptNode`。仅文件级直接导入启用规则。一个客户端只能选择一个所有权提供包，多个客户端可以各自选择。用户谓词以提供包和函数名区分，同包同名指令只注册一次。不同包可各自定义 `acceptNode`，不能通过另一包的同名函数补齐缺失定义。
+
+完成基础检查后，同一包的谓词按名称排序，每个谓词先检查父节点再检查子节点。公开函数接收节点种类和已知类型名，返回 Bool。例如 [acceptNode](../../compiler/README.md#语义检查注册) 可拒绝类型为 Int 的整数字面量。内置节点名省略 `Elite.`，无类型信息传空串。返回 false 时在当前节点报错并停止。两端分别使用编译期求值器和自举规则解释器，复杂类型拼写、生成代码与归档包的完整对照仍待验证。
+
 ## B9 LLVM 代码生成实验（D01）
 
 **已验证的边界**　在 x86-64 Linux、LLVM 23.1.9 下，[Elite 生成器](../../examples/bootstrap/llvm.e)直接声明和调用 LLVM C API。它把一个整数条件选择记录翻译为含比较、分支和 PHI 的函数，再生成调用两个分支的 main。故意留出缺失终结指令的块，检查验证器返回诊断后补齐返回指令。生成器在成功和失败路径均释放消息，并按构建器、模块、上下文的顺序释放资源。

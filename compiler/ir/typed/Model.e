@@ -184,7 +184,15 @@ specialize GeneratedArguments = std.Map(String, TypeParts);
 // Scalar constants wider than RuleValue.number live in typed pools.
 specialize MetaUnsigned = std.Vector(UInt64);
 specialize MetaFloats = std.Vector(Float32);
+// Builder operands use negative visit-local handles. Positive handles refer
+// to the input value at the current syntax node.
+struct SemanticOp { let op: String; let x: Int; let y: Int; let uses: Int; let base: Int; let cost: Int; }
+specialize SemanticOps = std.Vector(SemanticOp);
 struct MetaStore {
+    let parents: NodeRefs;
+    let roots: NodeRefs;
+    let edits: NodeRefs;
+    let operations: SemanticOps;
     let unsigneds: MetaUnsigned;
     let floats: MetaFloats;
     let arguments: GeneratedArguments;
@@ -269,7 +277,7 @@ func noteType(a: Analysis, id: Int, ty: String) -> Void {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    let meta = MetaStore(makeMetaUnsigned(), makeMetaFloats(), makeGeneratedArguments(), makeAssigned(), makeFolded(), makeMetaObjects(), makeAssigned(), makeFieldLists(), makeNodeTypes(), makeTypeArgs());
+    let meta = MetaStore(makeNodeRefs(), makeNodeRefs(), makeNodeRefs(), makeSemanticOps(), makeMetaUnsigned(), makeMetaFloats(), makeGeneratedArguments(), makeAssigned(), makeFolded(), makeMetaObjects(), makeAssigned(), makeFieldLists(), makeNodeTypes(), makeTypeArgs());
     let names = Names(makeIntegerValues(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeAssigned(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs(), makeUnitQualifiers(), makeFunctionIndex(), makeFunctionIndex(), makeNodeRefs(), makeTypeArgs(), makeTypeArgs(), makeSymbols(), makeSymbols(), makeTypeArgs(), makeTypeArgs(), makeFunctionIndex(), makeAssigned());
     return Analysis(makeElementIds(), makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeNodeRefs(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypeTable(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues(), makeSymbols(), makeAssigned(), makeAssigned(), makeSymbols(), makeRevisions(), makeTemplateIds());
 }

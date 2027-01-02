@@ -47,9 +47,14 @@ public:
         std::function<bool(const std::string&)> publishing;
         std::function<void(const std::string&, std::string, const std::vector<AST::Decl>&)> publish;
     };
+    struct SemanticRules {
+        bool ownership = false;
+        std::set<std::pair<bool, std::string>> checks; // rewrite, function
+    };
+    using SemanticProviders = std::map<std::string, SemanticRules>;
     Modules translateUnits(IR::IRContext&, const Units&, const Loader&, const Resolver&,
                            bool allowScript = false,
-                           const std::set<std::string>& ownershipProviders = {},
+                           const SemanticProviders& providers = {},
                            const UnitIO* io = nullptr) const;
     Modules translatePackage(IR::IRContext&, const std::string& entry, const Loader&) const;
 
@@ -198,6 +203,8 @@ private:
     std::span<const AST::Stmt> currentStatements;
     struct LocalHints { const IR::Type* target = nullptr; IR::Types inputs; };
     LocalHints localHints(AST::VarDecl, size_t arity);
+    const IR::Module& checkSemantics(const IR::Module&);
+    const IR::ValueExpr& contextualExpression(AST::Expr, const IR::Type&);
     const IR::ValueExpr& checkedExpression(AST::Expr, const IR::Type&);
     struct MetaExecution;
     Meta invoke(const std::string&, std::vector<Meta>);
