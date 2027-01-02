@@ -25,7 +25,6 @@ int32_t elite_write_error(const char*, int32_t) noexcept;
 const char* elite_read_chunk(std::FILE*, int32_t, int32_t*, int32_t*, int64_t*) noexcept;
 const char* elite_string_slice(const char*, int32_t) noexcept;
 const char* elite_string_concat(const char*, const char*) noexcept;
-const char* elite_owned_text(const char*) noexcept;
 const char* elite_format_int(int32_t) noexcept;
 const char* elite_read_text(std::FILE*, int32_t, int32_t*, int32_t*, int64_t*) noexcept;
 int32_t elite_write_text(std::FILE*, const char*, int32_t) noexcept;

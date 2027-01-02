@@ -29,6 +29,5 @@ set_target_properties(elite_bootstrap PROPERTIES OUTPUT_NAME elite-bootstrap LIN
 # Let ORC resolve the runtime calls emitted by the textual string lowering.
 target_link_options(elite_bootstrap PRIVATE "LINKER:--wrap=main"
     "LINKER:--export-dynamic-symbol=elite_string_concat"
-    "LINKER:--export-dynamic-symbol=elite_string_slice"
-    "LINKER:--export-dynamic-symbol=elite_owned_text")
+    "LINKER:--export-dynamic-symbol=elite_string_slice")
 target_link_libraries(elite_bootstrap PRIVATE runtime ${llvm_libs})

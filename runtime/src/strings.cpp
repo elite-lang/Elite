@@ -33,13 +33,6 @@ extern "C" const char* elite_string_concat(const char* a, const char* b) noexcep
     return intern(std::move(result));
 }
 
-extern "C" const char* elite_owned_text(const char* text) noexcept {
-    if (!text) return intern({});
-    const auto n = std::strlen(text);
-    if (n > INT32_MAX) std::abort();
-    return elite_string_slice(text, static_cast<int32_t>(n));
-}
-
 extern "C" const char* elite_format_int(int32_t value) noexcept {
     return intern(std::to_string(value));
 }

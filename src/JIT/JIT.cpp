@@ -70,7 +70,7 @@ struct Engine::Impl {
         auto ctx = std::make_unique<llvm::LLVMContext>();
         llvm::DataLayout layout(LLVMOrcLLJITGetDataLayoutStr(jit.ref));
         auto module = CodeGen::lower(source, *ctx, layout, dependencies);
-        CodeGen::optimize(module, level);
+        CodeGen::optimize(*module, level);
         if (!library.empty()) {
             LLVMOrcDefinitionGeneratorRef generator = nullptr;
             check(LLVMOrcCreateDynamicLibrarySearchGeneratorForPath(&generator, std::string(library).c_str(),
@@ -119,7 +119,6 @@ struct Engine::Impl {
         };
         runtime("elite_string_slice", &elite_string_slice);
         runtime("elite_string_concat", &elite_string_concat);
-        runtime("elite_owned_text", &elite_owned_text);
         runtime("elite_format_int", &elite_format_int);
         runtime("elite_thread_start", &elite_thread_start);
         runtime("elite_thread_join", &elite_thread_join);
