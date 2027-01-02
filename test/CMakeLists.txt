@@ -42,6 +42,11 @@ foreach(path IN LISTS golden_files)
     set_tests_properties("Golden.${name}" PROPERTIES LABELS "parser;golden" TIMEOUT 30)
 endforeach()
 
+add_test(NAME KnownGeneric COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+    -DSOURCE=${PROJECT_SOURCE_DIR}/test/fixtures/known_generic.e
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/KnownGeneric.cmake")
+set_tests_properties(KnownGeneric PROPERTIES TIMEOUT 30)
+
 add_test(NAME BootstrapCompilerModules COMMAND ${CMAKE_COMMAND} -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckCompilerModules.cmake")
 set_tests_properties(BootstrapCompilerModules PROPERTIES LABELS "bootstrap")
 
@@ -300,6 +305,11 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_test(NAME GenericABI COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DLLC=${ELITE_LLC} -DOPT=${ELITE_OPT} -DNM=${ELITE_NM} -DRUNTIME=$<TARGET_FILE:runtime>
             -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/GenericABI.cmake")
+        add_test(NAME KnownGenericNative COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DSOURCE=${PROJECT_SOURCE_DIR}/test/fixtures/known_generic.e
+            -DELITE_RUN=ON -DOPT=${ELITE_OPT} -DLLC=${ELITE_LLC}
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/KnownGeneric.cmake")
+        set_tests_properties(KnownGenericNative PROPERTIES TIMEOUT 30)
     endif()
     if(ELITE_LLC AND ELITE_CC)
         set(lower "${PROJECT_SOURCE_DIR}/compiler/codegen/llvm/Lower.e")
