@@ -68,7 +68,7 @@ void buildExecutable(const char* ir, const fs::path& output) {
     file << ir;
     file.close();
     runTool({ELITE_LLC, "-filetype=obj", "-relocation-model=pic", source, "-o", object}, true);
-    runTool({ELITE_CXX, object, "-Wl,--wrap=main", ELITE_RUNTIME,
+    runTool({ELITE_CXX, object, "-Wl,--wrap=main", ELITE_RUNTIME, "-pthread",
              "-Wl,--as-needed", ELITE_COMPILER, "-o", binary});
     fs::rename(binary, output);
 }

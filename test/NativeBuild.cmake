@@ -183,3 +183,11 @@ execute_process(COMMAND "${program}" RESULT_VARIABLE status)
 if(NOT status STREQUAL "42")
     message(FATAL_ERROR "Chunked source with ELP import returned ${status}")
 endif()
+
+execute_process(COMMAND "${ELITE}" --build
+    "${CMAKE_CURRENT_LIST_DIR}/../examples/stdlib/threads.e" -o "${work}/threads"
+    COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${work}/threads" RESULT_VARIABLE status TIMEOUT 10)
+if(NOT status STREQUAL "42")
+    message(FATAL_ERROR "Thread example returned ${status}")
+endif()
