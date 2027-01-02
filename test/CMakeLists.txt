@@ -354,6 +354,9 @@ if(TARGET elite_oo)
     set_tests_properties(DynamicObjects PROPERTIES LABELS "integration;jit" TIMEOUT 60)
 endif()
 
+add_test(NAME Stage0Policies COMMAND ${CMAKE_COMMAND} -DDRIVER=$<TARGET_FILE:elite_cli>
+    -DCAN_RUN=$<TARGET_EXISTS:EliteJIT>
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/BootstrapPolicies.cmake")
 add_test(NAME OwnershipChecks COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/test/fixtures/ownership_cases/valid")
 add_test(NAME OwnershipRejectMove COMMAND elite_cli --check "${PROJECT_SOURCE_DIR}/test/fixtures/ownership_cases/invalid/move.e")
 set_tests_properties(OwnershipRejectMove PROPERTIES PASS_REGULAR_EXPRESSION "conflicting borrow for file")

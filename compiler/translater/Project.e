@@ -203,6 +203,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             continue;
         }
         let paths = makeSdfNames();
+        let generators = makeQualifierList();
         if (view(file.text).trim().startsWith("syntax ")) {
             let definition = readSdf(file);
             if (definition.error != "") { eprintln(definition.error); return 1; }
@@ -242,7 +243,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
                 let member = unit.imports.getOr(k, Dependency("", "", ""));
                 if (member.qualifier != dep.qualifier) { continue; }
                 let provider = graph.getOr(unitIndex(graph, member.unit), empty);
-                let diagnostic = registerProvider(checks, unit.fileId, provider.fileId, source.path);
+                let diagnostic = registerProvider(checks, unit.fileId, provider.fileId, source.path, dep.qualifier, generators);
                 if (diagnostic != "") { eprintln(diagnostic); return 1; }
             }
         }
@@ -300,6 +301,8 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         let attached = attachTemplateImports(graph, order, name, needed);
         if (attached != "") { eprintln(attached); return 1; }
         unit = graph.getOr(unitIndex(graph, name), empty);
+        result = requestGenerators(a.tree, result.id, generators);
+        if (result.error != "") { eprintln(result.error); return 1; }
         result = expandSyntax(a, result.id, files);
         if (result.error != "") { eprintln(result.error); return 1; }
         if (!embedded && file.path == canonicalPath(entry).path) {
@@ -421,7 +424,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
     if (a.issues.size() == 0) { checkLiteralDemands(a); }
     if (a.issues.size() == 0) { internRecords(a); }
     if (a.issues.size() == 0) { specializeInstances(a); }
-    if (a.issues.size() == 0) { runChecks(a, checks); }
+    if (a.issues.size() == 0) { runChecks(a, checks, roots); }
     if (a.issues.size() > 0) {
         let issue = a.issues.getOr(0, Issue(0, ""));
         let span = astNode(a.tree, issue.node).span;

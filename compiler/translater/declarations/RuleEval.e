@@ -1,4 +1,5 @@
 import compiler.translater.declarations.Reflection;
+import compiler.translater.declarations.SemanticContext;
 import compiler.translater.declarations.MetaLayout;
 import std.strings;
 import compiler.ast.Tree;
@@ -19,6 +20,8 @@ struct RuleFrame {
     let depth: Int;
     let budget: NodeRefs;
     let specialization: String;
+    let site: Int;
+    let base: Int;
 }
 
 @private func invalid(f: RuleFrame, id: Int, message: String) -> RuleValue {
@@ -105,6 +108,13 @@ struct RuleFrame {
             selected = fn;
         }
     }
+    if (f.site != 0 && selected != 0 && childOf(t, selected, "body") == 0 && (name == "semanticInt" || name == "semanticText" || name == "semanticBuild")) {
+        let x = expression(f, astGet(t, id, "arguments", 0).child);
+        let y = expression(f, astGet(t, id, "arguments", 1).child);
+        let z = RuleValue("Int", "", 0);
+        if (count == 3) { z = expression(f, astGet(t, id, "arguments", 2).child); }
+        return querySemantic(a, f.site, f.base, name, x, y, z);
+    }
     if (selected == 0) { selected = recordFor(f.scope, name); }
     if (kindOf(t, selected) == "StructDecl") {
         let body = childOf(t, selected, "body");
@@ -141,7 +151,7 @@ struct RuleFrame {
         if (count != used || block.count == 0 || f.depth >= 32) {
             return invalid(f, id, "Unsupported compile-time call");
         }
-        let inner = RuleFrame(f.scope, locals, f.test, f.depth + 1, f.budget, identity);
+        let inner = RuleFrame(f.scope, locals, f.test, f.depth + 1, f.budget, identity, f.site, f.base);
         return factoryResult(inner, selected);
     }
     let arg = childOf(t, id, "arguments");
@@ -211,7 +221,7 @@ struct RuleFrame {
             if (f.depth >= 32) { return invalid(f, id, "Constraint recursion limit"); }
             let locals = makeRuleLocals();
             locals.put(declName(t, p), x);
-            let nested = RuleFrame(f.scope, locals, f.test, f.depth + 1, f.budget, f.specialization);
+            let nested = RuleFrame(f.scope, locals, f.test, f.depth + 1, f.budget, f.specialization, f.site, f.base);
             let forwarded = execute(nested, childOf(t, fn, "body"));
             if (forwarded.kind == "Constraint") { return forwarded; }
             return invalid(f, id, "Expected Constraint result");
@@ -588,7 +598,7 @@ struct RuleFrame {
         if (kindOf(t, decl) == "ConstDecl" && f.depth < 32) {
             // Evaluate the initializer in its lexical scope, without importing
             // equally named arguments from the caller's frame.
-            let inner = RuleFrame(f.scope, makeRuleLocals(), f.test, f.depth+1, f.budget, "");
+            let inner = RuleFrame(f.scope, makeRuleLocals(), f.test, f.depth+1, f.budget, "", f.site, f.base);
             let value = expression(inner, childOf(t, decl, "initializer"));
             if (value.kind != "error") { a.meta.folded.put(decl, value); }
             return value;
@@ -786,7 +796,7 @@ struct RuleFrame {
 
 // Child blocks inherit bindings. Copy back only writes to outer variables.
 @private func scopedBlock(f: RuleFrame, body: Int) -> RuleValue {
-    let inner = RuleFrame(f.scope, f.locals.clone(), f.test, f.depth, f.budget, f.specialization);
+    let inner = RuleFrame(f.scope, f.locals.clone(), f.test, f.depth, f.budget, f.specialization, f.site, f.base);
     let result = execute(inner, body);
     let t = f.scope.analysis.tree;
     let block = astNode(t, body);
@@ -932,7 +942,7 @@ struct RuleFrame {
                 let arg = astAt(t, pack.number, j);
                 let locals = f.locals.clone();
                 locals.put(declName(t, id), RuleValue("Constraint", "", arg.child));
-                let nested = RuleFrame(f.scope, locals, f.test, f.depth, f.budget, f.specialization);
+                let nested = RuleFrame(f.scope, locals, f.test, f.depth, f.budget, f.specialization, f.site, f.base);
                 let result = execute(nested, childOf(t, id, "body"));
                 if (result.kind != "") { return result; }
             }
@@ -956,14 +966,14 @@ func runRule(s: Scope, id: Int, fn: Int, ty: String, test: Fn(Int, String, Bool)
         if (kind == "Constraint[]") { index = id; }
         locals.put(declName(t, p), RuleValue(kind, text, index));
     }
-    let frame = RuleFrame(s, locals, test, 0, makeNodeRefs(), "");
+    let frame = RuleFrame(s, locals, test, 0, makeNodeRefs(), "", 0, 0);
     let result = execute(frame, childOf(t, fn, "body"));
     if (result.kind != "Bool") { reject(s, id, "Expected Bool from type predicate"); return false; }
     return result.number != 0;
 }
 
 func evaluateConstant(s: Scope, id: Int) -> RuleValue {
-    let frame = RuleFrame(s, makeRuleLocals(), (n: Int, ty: String) => false, 0, makeNodeRefs(), "");
+    let frame = RuleFrame(s, makeRuleLocals(), (n: Int, ty: String) => false, 0, makeNodeRefs(), "", 0, 0);
     return expression(frame, id);
 }
 
@@ -973,7 +983,7 @@ func evaluateFunction(s: Scope, fn: Int, first: Int, second: Int, hasSecond: Boo
     let locals = makeRuleLocals();
     if (params.size() > 0) { locals.put(declName(t, params.getOr(0, 0)), RuleValue("Int", "", first)); }
     if (hasSecond && params.size() > 1) { locals.put(declName(t, params.getOr(1, 0)), RuleValue("Int", "", second)); }
-    let frame = RuleFrame(s, locals, (n: Int, ty: String) => false, 0, makeNodeRefs(), "");
+    let frame = RuleFrame(s, locals, (n: Int, ty: String) => false, 0, makeNodeRefs(), "", 0, 0);
     return execute(frame, childOf(t, fn, "body"));
 }
 
@@ -1047,7 +1057,7 @@ func resolveAnnotations(s: Scope, root: Int) -> Void {
                 identity = identity + argumentIdentity(value);
                 locals.put(declName(t, param), value);
             }
-            let frame = RuleFrame(s, locals, (n: Int, ty: String) => false, 0, makeNodeRefs(), identity);
+            let frame = RuleFrame(s, locals, (n: Int, ty: String) => false, 0, makeNodeRefs(), identity, 0, 0);
             let result = factoryResult(frame, fn);
             if (result.kind != "Type") { reject(s, id, "Expected Type result"); return false; }
             t.resolved.put(id, result.text);
@@ -1248,6 +1258,16 @@ func evaluateNodeCheck(s: Scope, fn: Int, kind: String, ty: String) -> RuleValue
     let locals = makeRuleLocals();
     locals.put(declName(t, args.getOr(0, 0)), RuleValue("String", kind, 0));
     locals.put(declName(t, args.getOr(1, 0)), RuleValue("String", ty, 0));
-    let frame = RuleFrame(s, locals, (n: Int, name: String) => false, 0, makeNodeRefs(), "");
+    let frame = RuleFrame(s, locals, (n: Int, name: String) => false, 0, makeNodeRefs(), "", 0, 0);
+    return execute(frame, childOf(t, fn, "body"));
+}
+
+func evaluateContextRule(s: Scope, fn: Int, site: Int, base: Int) -> RuleValue {
+    let t = s.analysis.tree;
+    let locals = makeRuleLocals();
+    let node = site;
+    if (node < 0) { node = -node; }
+    locals.put(declName(t, parameters(t, fn).getOr(0, 0)), RuleValue("Int", "", node));
+    let frame = RuleFrame(s, locals, (n: Int, name: String) => false, 0, makeNodeRefs(), "", site, base);
     return execute(frame, childOf(t, fn, "body"));
 }

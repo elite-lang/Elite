@@ -642,7 +642,9 @@ let check = lowerProgram(sources, program);
 
 ### 语义检查注册
 
-[检查器目录](translater/Semantics.e)把能力名关联到检查函数、直接启用该能力的源文件和提供规则的源文件。导入的源码包在 `syntax` 块中用单独一行 `bind semantic ownership` 声明能力。规则包可以更名，普通用户函数不能代替缺失的规则。未知能力会在加载时被拒绝。自举检查器还支持源码包在 `syntax` 块中用 `bind semantic check acceptNode` 注册普通 Elite 函数，无需更改检查器目录。示例如下。
+[上下文查询与 IR 构造](../library/semantic/README.md)说明了 `@comptime func inspect(n: Int) -> Bool` 与 `bind semantic rewrite change` 的接口、可访问字段和限制。[完整用例](../examples/semantic/guard/rules.e)检查局部绑定并构造整数表达式。
+
+[检查器目录](translater/Semantics.e)把能力名关联到检查函数、直接启用该能力的源文件和提供规则的源文件。导入的源码包在 syntax 块中用单独一行 `bind semantic ownership` 声明能力。规则包可以更名，普通用户函数不能代替缺失的规则。未知能力会在加载时被拒绝。Stage 0 和自举检查器都支持源码包在 syntax 块中用 `bind semantic check acceptNode` 注册普通 Elite 函数，无需更改检查器目录。示例如下。
 
 ```elite
 func acceptNode(kind: String, ty: String) -> Bool {
@@ -650,6 +652,6 @@ func acceptNode(kind: String, ty: String) -> Bool {
 }
 ```
 
-直接导入该包的文件在类型检查后遍历函数体。检查器把 AST 节点种类和已知类型名传给谓词，缺少类型信息时传空字符串。返回 false 会在该节点报告错误。规则必须由提供方公开，重名、缺失、签名不符或求值失败都会报错。[测试](../test/BootstrapPolicies.cmake)覆盖导入隔离与错误诊断。此接口属于自举驱动的源码导入路径，Stage 0 尚不识别自定义 check 指令。需要跨节点状态的完整分析仍由检查器目录注册。
+两端只对文件级直接导入启用规则，传递依赖不启用。块内导入不参与注册，自举端仍限制可在块内导入的包。按提供包和谓词名去重，同包内按谓词名字典序执行。一个谓词按先序遍历客户端的函数体，拒绝时停止。例如上面的规则会拒绝 `return 42;` 中的 `IntLiteral`。检查器把 AST 节点种类和已知类型名传给谓词，缺少类型信息时传空字符串。返回 false 会在该节点报告错误。规则必须由提供方公开，重名、缺失、签名不符或求值失败都会报错。[测试](../test/BootstrapPolicies.cmake)覆盖导入隔离与错误诊断。两端共用这组源码包测试。需要跨节点状态的完整分析仍由检查器目录注册。
 
 [compiler.flow](../library/compiler/README.md#compilerflow) 提供可复用的数据流算法。

@@ -674,6 +674,38 @@ specialize ArrayViews = std.Map(Int, ArrayView);
 }
 
 @private func expression(b: Builder, id: Int) -> Int {
+    let end = b.a.meta.edits.getOr(id, 0);
+    if (end == 0) { return originalExpression(b, id); }
+    let ops = b.a.meta.operations;
+    let empty = SemanticOp("", 0, 0, 0, 0, 0);
+    let finalOp = ops.getOr(end - 1, empty);
+    let ty = resolveType(b.m, b.a, id, b.a.types.getOr(id, ""));
+    let values = makeIRIds();
+    let input = 0;
+
+    for (let i = finalOp.base; i < end; i++) {
+        let op = ops.getOr(i, empty);
+        let args = makeIRIds();
+        if (op.op == "Int" || op.op == "Bool") {
+            values.push(emit(b, id, "literal", ty, 0, args, 0, Int64(op.x)));
+        } else {
+            if ((op.x == id || op.y == id) && input == 0) { input = originalExpression(b, id); }
+            let x = input;
+            let y = input;
+            if (op.x > 0 && op.x != id) { x = operand(b, op.x, ty); }
+            if (op.y > 0 && op.y != id) { y = operand(b, op.y, ty); }
+            if (op.x < 0) { x = values.getOr(-op.x - 1, 0); }
+            if (op.y < 0) { y = values.getOr(-op.y - 1, 0); }
+            if (x == 0 || y == 0) { return fail(b, id, "Invalid semantic IR handle"); }
+            args.push(x);
+            args.push(y);
+            values.push(emit(b, id, op.op, ty, 0, args));
+        }
+    }
+    return values.getOr(values.size() - 1, 0);
+}
+
+@private func originalExpression(b: Builder, id: Int) -> Int {
     let a = b.a;
     let t = a.tree;
     let kind = kindOf(t, id);
