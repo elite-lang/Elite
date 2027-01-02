@@ -1,3 +1,4 @@
+import std.process;
 import compiler.typesystem.inference.Shapes;
 import compiler.translater.ObjectSource;
 import compiler.codegen.Objects;
@@ -68,11 +69,11 @@ import std.strings;
         let bodies = scalarLLVM(program, -1);
         if (bodies == "") { eprintln(path + ": cannot emit object bodies"); return 1; }
         let moduleText = bodies + objectLLVM(objectIR(a), program, entry);
-        if (options.command != "--emit-llvm" || options.level > 0) { return compileText(moduleText, options); }
+        if (options.command != "--emit-llvm" || options.level > 0 || getEnv("ELITE_TARGET_TRIPLE").value != "") { return compileText(moduleText, options); }
         if (!print(moduleText)) { return 1; }
         return 0;
     }
-    if (options.command != "--emit-llvm" || options.level > 0) { return compileScalar(program, entry, options); }
+    if (options.command != "--emit-llvm" || options.level > 0 || getEnv("ELITE_TARGET_TRIPLE").value != "") { return compileScalar(program, entry, options); }
     let ir = scalarLLVM(program, entry);
     if (ir == "" || !print(ir)) { eprintln(path + ": cannot emit LLVM IR"); return 1; }
     return 0;
@@ -114,7 +115,26 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOp
     if (analyzeProject(grammar, bindings, path, a, files, base, style) != 0) { return 1; }
     if (options.command == "--typed-ir") { return dumpTypedIR(a, files, path); }
     let objects = hasObjects(a);
-    if (!objects && options.command != "--ssa" && a.meta.folded.size() > 0) { a = executableAnalysis(a); }
+    // Signature-only archive exports are not host C symbols. Prune unused
+    // bindings before ABI checks and reject reachable unsupported bodies.
+    let archived = false;
+    for (let i = 0; i < a.names.files.size(); i++) {
+        if (extension(parentPath(a.names.files.valueOr(i, ""))) == ".elp") { archived = true; break; }
+    }
+    if (!objects && (archived || (options.command != "--ssa" && a.meta.folded.size() > 0))) {
+        a = executableAnalysis(a);
+    }
+    if (archived) {
+        for (let i = 0; i < a.functions.size(); i++) {
+            let fn = a.functions.getOr(i, 0);
+            if (childOf(a.tree, fn, "body") != 0) { continue; }
+            let unit = a.names.files.getOr(fileOf(a.tree, fn), "");
+            if (extension(parentPath(unit)) == ".elp") {
+                eprintln(unit + ": unsupported ELP function body: " + declName(a.tree, fn));
+                return 1;
+            }
+        }
+    }
     let program = scalarProgram();
     let check = FlowCheck(false, -1, -1, "", 0);
     if (objects) { check = lowerObjectSource(a, files, program); }

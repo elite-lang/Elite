@@ -70,6 +70,8 @@ struct Fields {
     }
 };
 
+struct TypeDomain;
+using Domain = std::shared_ptr<const TypeDomain>;
 struct ConstraintValue { std::function<bool(const IR::Type&)> matches; };
 using ConstraintList = std::vector<ConstraintValue>;
 struct Aggregate;
@@ -78,7 +80,7 @@ using Storage = std::shared_ptr<Aggregate>;
 // The interpreter uses native scalars while evaluating arithmetic.
 using Value = std::variant<std::monostate, int64_t, double, bool, std::string,
                            const IR::Type*, Syntax, const IR::FunctionSymbol*,
-                           Fields, Field, Node, FrameRef, Storage, const IR::ValueExpr*, ConstraintValue, ConstraintList>;
+                           Fields, Field, Node, FrameRef, Storage, const IR::ValueExpr*, ConstraintValue, ConstraintList, Domain>;
 
 // A binding owns a value, including the permission to rebind it. Copies
 // made by quote retain the old value even after the original is assigned.

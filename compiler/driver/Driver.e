@@ -139,6 +139,7 @@ func runDriver() -> Int {
     }
     let build = count == 5 && cmd == "--build" && args.getOr(3, "") == "-o" && args.getOr(4, "") != "";
     let run = cmd == "--run";
+    if (run && getEnv("ELITE_TARGET_TRIPLE").value != "") { eprintln("Cross targets cannot run in the host JIT"); return 1; }
     let input = 1;
     let style = "";
     if (cmd == "--diagnostics=pretty" || cmd == "--diagnostics=plain") {

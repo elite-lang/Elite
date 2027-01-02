@@ -71,6 +71,7 @@ set(compiler_sources
     source/SourceFile.e
     translater/Annotations.e
     translater/Extensions.e
+    translater/FunctionFactories.e
     translater/Macros.e
     translater/Namespaces.e
     translater/ObjectSource.e
@@ -94,6 +95,7 @@ set(compiler_sources
     translater/declarations/SemanticContext.e
     translater/declarations/StdExpand.e
     translater/declarations/Syntax.e
+    translater/declarations/TargetLayout.e
     translater/expressions/Expressions.e
     translater/ownership/Check.e
     translater/statements/Statements.e

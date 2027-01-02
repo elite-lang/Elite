@@ -233,6 +233,10 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/CheckVariant.cmake")
         set_tests_properties(BootstrapVariant PROPERTIES LABELS "bootstrap" TIMEOUT 180)
+        add_test(NAME BootstrapCrossTarget COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/CheckCrossTarget.cmake")
+        set_tests_properties(BootstrapCrossTarget PROPERTIES LABELS "bootstrap" TIMEOUT 90)
         add_test(NAME BootstrapComptime COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${CMAKE_CURRENT_SOURCE_DIR}/bootstrap/CheckComptime.cmake")
@@ -418,7 +422,7 @@ add_test(NAME BinaryPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elit
     -P "${CMAKE_CURRENT_SOURCE_DIR}/ELP.cmake")
 
 add_test(NAME VariableFlow COMMAND ${CMAKE_COMMAND}
-    -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/packages/dataflow
+    -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/examples/packages/dataflow
     -P "${CMAKE_CURRENT_SOURCE_DIR}/VariableFlow.cmake")
 add_test(NAME ProjectImports COMMAND ${CMAKE_COMMAND}
     -DELITE=$<TARGET_FILE:elite_cli> -P "${CMAKE_CURRENT_SOURCE_DIR}/ProjectImports.cmake")

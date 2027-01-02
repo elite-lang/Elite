@@ -76,6 +76,151 @@ struct RuleFrame {
     return value;
 }
 
+// Immutable operand pairs live in the same arena as folded aggregate values.
+// A negative number distinguishes a domain handle from a concrete type.
+@private func domainNode(f: RuleFrame, op: String, x: RuleValue, y: RuleValue) -> RuleValue {
+    let objects = f.scope.analysis.meta.objects;
+    let pair = makeFolded();
+    pair.put(0, x);
+    pair.put(1, y);
+    objects.push(pair);
+    return RuleValue("Type", op, -objects.size());
+}
+
+@private func memberOf(f: RuleFrame, id: Int, domain: RuleValue, ty: String, depth: Int) -> RuleValue {
+    let steps = f.budget.getOr(0, 0);
+    if (depth > 256 || steps >= 100000) { return invalid(f, id, "Type domain evaluation limit"); }
+    f.budget.put(0, steps+1);
+    if (domain.number == 0) { return truth(domain.text == ty); }
+    if (builtinDomain(domain.text)) { return truth(satisfies(domain.text, ty)); }
+    let pair = f.scope.analysis.meta.objects.getOr(-domain.number-1, makeFolded());
+    let left = memberOf(f, id, pair.getOr(0, RuleValue("", "", 0)), ty, depth+1);
+    if (left.kind == "error") { return left; }
+    if (domain.text == "~") { return truth(left.number == 0); }
+    if (domain.text == "|" && left.number != 0) { return left; }
+    if (domain.text != "|" && left.number == 0) { return left; }
+    let right = memberOf(f, id, pair.getOr(1, RuleValue("", "", 0)), ty, depth+1);
+    if (domain.text == "-" && right.kind == "Bool") { return truth(right.number == 0); }
+    return right;
+}
+
+func guardsMatch(s: Scope, params: Symbols, bound: TypeArgs) -> Bool {
+    let t = s.analysis.tree;
+    for (let i = 0; i < params.size(); i++) {
+        let param = params.getOr(i, 0);
+        if (annotation(t, param, "type") != "Type") { continue; }
+        let ty = childOf(t, param, "type");
+        let node = astNode(t, ty);
+        if (node.count < 3) { continue; }
+        let last = astAt(t, ty, node.count-1).child;
+        if (kindOf(t, last) != "ValueArgument") { continue; }
+        let locals = makeRuleLocals();
+        for (let j = 0; j < bound.size(); j++) {
+            let key = bound.keyOr(j, "");
+            locals.put(key, RuleValue("Type", bound.getOr(key, ""), 0));
+        }
+        for (let j = 0; j < s.analysis.constants.size(); j++) {
+            let decl = s.analysis.constants.getOr(j, 0);
+            if (fileOf(t, decl) != fileOf(t, param)) { continue; }
+            let name = declName(t, decl);
+            if (!locals.contains(name) && s.analysis.meta.folded.contains(decl)) {
+                locals.put(name, s.analysis.meta.folded.getOr(decl, RuleValue("", "", 0)));
+            }
+        }
+        let frame = RuleFrame(s, locals, (n: Int, name: String) => false, 1, makeNodeRefs(), "", 0, 0);
+        let expr = childOf(t, last, "expression");
+        let result = expression(frame, expr);
+        if (result.kind != "Bool") { reject(s, expr, "Expected compile-time Bool in where"); return false; }
+        if (result.number == 0) { return false; }
+    }
+    return true;
+}
+
+func domainAccepts(s: Scope, id: Int, decl: Int, ty: String) -> Bool {
+    let value = s.analysis.meta.folded.getOr(decl, RuleValue("", "", 0));
+    if (value.kind != "Type") { reject(s, id, "Expected a Type domain"); return false; }
+    let frame = RuleFrame(s, makeRuleLocals(), (n: Int, t: String) => false, 0, makeNodeRefs(), "", 0, 0);
+    let result = memberOf(frame, id, value, ty, 0);
+    return result.kind == "Bool" && result.number != 0;
+}
+
+// Numeric identities plus explicit leaves and one unmentioned nonnumeric
+// identity partition the universe for the built-in domain algebra.
+@private func emptyDomain(f: RuleFrame, id: Int, domain: RuleValue) -> RuleValue {
+    let samples = makeTypeParts();
+    let scalars = ["Int8", "UInt8", "Int16", "UInt16", "Int", "UInt32", "Int64", "UInt64", "Float32", "Float", ""];
+    for (let i = 0; i < len(scalars); i++) { samples.push(scalars[i]); }
+    let seen = makeAssigned();
+    let pending = makeSymbols();
+    if (domain.number == 0) { return truth(false); }
+    if (!builtinDomain(domain.text)) { pending.push(-domain.number-1); }
+    for (let i = 0; i < pending.size(); i++) {
+        let index = pending.getOr(i, 0);
+        if (seen.contains(index)) { continue; }
+        seen.add(index);
+        let pair = f.scope.analysis.meta.objects.getOr(index, makeFolded());
+        for (let j = 0; j < 2; j++) {
+            let child = pair.getOr(j, RuleValue("", "", 0));
+            if (child.number == 0) { samples.push(child.text); }
+            else if (!builtinDomain(child.text)) { pending.push(-child.number-1); }
+        }
+    }
+    for (let i = 0; i < samples.size(); i++) {
+        let result = memberOf(f, id, domain, samples.getOr(i, ""), 0);
+        if (result.kind == "error") { return result; }
+        if (result.number != 0) { return truth(false); }
+    }
+    return truth(true);
+}
+
+// A leading Type and optional Int parameters can be determined by later
+// scalar or fixed-array operands. Never reinterpret defaults as omitted slots.
+func dependentPrefix(a: Analysis, fn: Int, params: Symbols) -> Int {
+    let t = a.tree;
+    if (!a.names.metadata.contains(fn) || params.size() < 2 || !hasModifier(t, fn, "comptime")) { return 0; }
+    let first = params.getOr(0, 0);
+    if (annotation(t, first, "type") != "Type") { return 0; }
+    let key = declName(t, first);
+    let lengths = makeAssigned();
+    let prefix = 1;
+    let found = false;
+    for (let i = 0; i < params.size(); i++) {
+        let p = params.getOr(i, 0);
+        if (childOf(t, p, "defaultValue") != 0) { return 0; }
+        if (i == 0) { continue; }
+        let pattern = childOf(t, p, "type");
+        if (kindOf(t, pattern) == "NamedType" && textOf(t, pattern, "name") == key) {
+            found = true;
+        } else if (kindOf(t, pattern) == "ArrayType" && annotation(t, pattern, "element") == key) {
+            let size = childOf(t, pattern, "size");
+            if (kindOf(t, size) != "Identifier") { return 0; }
+            let matched = false;
+            for (let j = 1; j < prefix; j++) {
+                if (declName(t, params.getOr(j, 0)) == textOf(t, size, "name")) {
+                    lengths.add(j);
+                    matched = true;
+                }
+            }
+            if (!matched) { return 0; }
+            found = true;
+        } else if (!found && annotation(t, p, "type") == "Int") { prefix++; }
+        else { return 0; }
+    }
+    if (!found || lengths.size() != prefix-1) { return 0; }
+    return prefix;
+}
+
+@private func bindEvidence(f: RuleFrame, id: Int, locals: RuleLocals, key: String, value: RuleValue) -> Bool {
+    let prior = locals.getOr(key, value);
+    if (prior.kind != value.kind || prior.text != value.text || prior.number != value.number) {
+        if (value.kind == "Type") { reject(f.scope, id, "Conflicting types for " + key); }
+        else { reject(f.scope, id, "Conflicting lengths for " + key); }
+        return false;
+    }
+    locals.put(key, value);
+    return true;
+}
+
 @private func invoke(f: RuleFrame, id: Int) -> RuleValue {
     let a = f.scope.analysis;
     let t = a.tree;
@@ -100,7 +245,10 @@ struct RuleFrame {
         let callees = matchingFunctions(f.scope, name);
         for (let i = 0; i < callees.size(); i++) {
             let fn = callees.getOr(i, 0);
-            if (!matchesFunction(f.scope, fn, name) || parameters(t, fn).size() != count) { continue; }
+            if (!matchesFunction(f.scope, fn, name)) { continue; }
+            let formals = parameters(t, fn);
+            let missing = formals.size() - count;
+            if (missing < 0 || missing > dependentPrefix(a, fn, formals)) { continue; }
             if (f.depth > 0 && fileOf(t, fn) != fileOf(t, id)) { continue; }
             if (f.depth > 0 && !a.names.metadata.contains(fn)) { continue; }
             if (annotation(t, fn, "result") == "Constraint") { continue; }
@@ -135,13 +283,37 @@ struct RuleFrame {
         let locals = makeRuleLocals();
         let used = 0;
         let identity = "";
-        for (let i = 0; i < params.size(); i++) {
+        let prefix = dependentPrefix(a, selected, params);
+        let skipped = 0;
+        if (prefix > 0) {
+            skipped = params.size() - count;
+            if (skipped < 0 || skipped > prefix) { return invalid(f, id, "Wrong argument count"); }
+        }
+        for (let i = skipped; i < params.size(); i++) {
             let p = params.getOr(i, 0);
             if (annotation(t, p, "type") == "Type" && !a.names.metadata.contains(selected)) { continue; }
             let item = astGet(t, id, "arguments", used);
             if (item.child == 0) { return invalid(f, id, "Expected constant argument"); }
             let value = expression(f, item.child);
             if (value.kind == "error") { return value; }
+            if (prefix > 0 && i < prefix && annotation(t, p, "type") != value.kind) {
+                return invalid(f, item.child, "Invalid compile-time argument");
+            }
+            if (prefix > 0 && i >= prefix) {
+                let pattern = childOf(t, p, "type");
+                let actual = value.kind;
+                if (kindOf(t, pattern) == "ArrayType") {
+                    let n = fixedLength(arrayShape(actual));
+                    if (arrayElement(actual) == "" || n < 0 || axes(arrayShape(actual)).size() != 1) {
+                        return invalid(f, item.child, "Expected fixed array argument");
+                    }
+                    let key = textOf(t, childOf(t, pattern, "size"), "name");
+                    if (!bindEvidence(f, item.child, locals, key, RuleValue("Int", "", n))) { return RuleValue("error", "", 0); }
+                    actual = arrayElement(actual);
+                }
+                let key = declName(t, params.getOr(0, 0));
+                if (!bindEvidence(f, item.child, locals, key, RuleValue("Type", actual, 0))) { return RuleValue("error", "", 0); }
+            }
             locals.put(declName(t, p), value);
             identity = identity + argumentIdentity(value);
             used++;
@@ -152,7 +324,11 @@ struct RuleFrame {
             return invalid(f, id, "Unsupported compile-time call");
         }
         let inner = RuleFrame(f.scope, locals, f.test, f.depth + 1, f.budget, identity, f.site, f.base);
-        return factoryResult(inner, selected);
+        let result = factoryResult(inner, selected);
+        if (prefix > 0 && result.kind != "error" && result.kind != annotation(t, selected, "result")) {
+            return invalid(f, id, "Compile-time result type mismatch");
+        }
+        return result;
     }
     let arg = childOf(t, id, "arguments");
     if (selected == 0 && catalogResult(name) != "") {
@@ -192,6 +368,20 @@ struct RuleFrame {
     }
     let x = expression(f, arg);
     if (x.kind == "error") { return x; }
+    if (name == "isEmptyType" && count == 1 && x.kind == "Type") { return emptyDomain(f, id, x); }
+    if (name == "isSubsetType" && count == 2 && x.kind == "Type") {
+        let upper = expression(f, astGet(t, id, "arguments", 1).child);
+        if (upper.kind != "Type") { return invalid(f, id, "Expected a Type domain"); }
+        return emptyDomain(f, id, domainNode(f, "-", x, upper));
+    }
+    if (name == "containsType" && count == 2) {
+        let candidate = expression(f, astGet(t, id, "arguments", 1).child);
+        if (x.kind != "Type" || candidate.kind != "Type" || candidate.number < 0) {
+            return invalid(f, id, "containsType expects a domain and a concrete Type");
+        }
+        return memberOf(f, id, x, candidate.text, 0);
+    }
+    if (x.kind == "Type" && x.number < 0) { return invalid(f, id, "Expected a concrete Type"); }
     if (count == 1 && selected == 0) {
         if (name == "eval") { return x; }
         if (name == "UInt64" && x.kind == "Int") { return unsignedConstant(a, UInt64(x.number)); }
@@ -538,7 +728,16 @@ struct RuleFrame {
             break;
         }
     }
-    if (record == 0) { return RuleValue("", "", 0); }
+    if (record == 0) {
+        if ((family == "Platform" && (member == "Linux" || member == "Windows" || member == "MacOS")) ||
+            (family == "Arch" && (member == "X86_64" || member == "X86" || member == "ARM" || member == "ARM64" || member == "RV32" || member == "RV64")) ||
+            (family == "BuildMode" && (member == "Debug" || member == "Release")) ||
+            (family == "ABI" && (member == "SysV" || member == "MSVC" || member == "Darwin" || member == "GNU" || member == "Musl" || member == "EABI")) ||
+            (family == "Endian" && (member == "Little" || member == "Big"))) {
+            return RuleValue(family, member, 0);
+        }
+        return RuleValue("", "", 0);
+    }
     let previous = Int64(0);
     let first = true;
     let node = astNode(t, record);
@@ -606,6 +805,7 @@ struct RuleFrame {
         if (decl != 0) { return invalid(f, id, "Compile-time evaluation: cannot access runtime storage"); }
         let ty = substitute(f.scope, canonicalType(name));
         if (knownType(f.scope, ty)) { return RuleValue("Type", ty, 0); }
+        if (builtinDomain(name)) { return RuleValue("Type", name, -1); }
         return invalid(f, id, "Compile-time evaluation: cannot access runtime storage");
     }
     if (kind == "StringLiteral") { return RuleValue("String", textOf(t, id, "value"), 0); }
@@ -716,6 +916,10 @@ struct RuleFrame {
         if (kind == "PostfixExpr") { return old; }
         return value;
     }
+    if (kind == "UnaryExpr" && textOf(t, id, "op") == "~") {
+        let x = expression(f, childOf(t, id, "operand"));
+        if (x.kind == "Type") { return domainNode(f, "~", x, x); }
+    }
     if (kind == "UnaryExpr" && textOf(t, id, "op") == "!") {
         let x = expression(f, childOf(t, id, "operand"));
         if (x.kind == "Bool") { return truth(x.number == 0); }
@@ -730,6 +934,9 @@ struct RuleFrame {
         if (op == "&&" && x.kind == "Bool" && x.number == 0) { return x; }
         if (op == "||" && x.kind == "Bool" && x.number != 0) { return x; }
         let y = expression(f, childOf(t, id, "right"));
+        if (x.kind == "Type" && y.kind == "Type" && (op == "&" || op == "|" || op == "-")) {
+            return domainNode(f, op, x, y);
+        }
         if (x.kind == "Bool" && y.kind == "Bool" && (op == "&&" || op == "||")) { return y; }
         if (x.kind == "String" && y.kind == "String" && op == "+") { return RuleValue("String", x.text + y.text, 0); }
         if ((x.kind == "UInt64" || x.kind == "Float32") && x.kind == y.kind) {
@@ -1270,4 +1477,75 @@ func evaluateContextRule(s: Scope, fn: Int, site: Int, base: Int) -> RuleValue {
     locals.put(declName(t, parameters(t, fn).getOr(0, 0)), RuleValue("Int", "", node));
     let frame = RuleFrame(s, locals, (n: Int, name: String) => false, 0, makeNodeRefs(), "", site, base);
     return execute(frame, childOf(t, fn, "body"));
+}
+
+// Convert the decidable portion of a generic signature to a domain. An
+// unknown result deliberately keeps the overload tie intact.
+@private func signatureDomain(f: RuleFrame, id: Int) -> RuleValue {
+    let a = f.scope.analysis;
+    let t = a.tree;
+    let node = astNode(t, id);
+    let name = textOf(t, id, "name");
+    let unknown = RuleValue("", "", 0);
+    if (node.kind == "NamedType") {
+        let binding = a.rules.getOr(id, ReflectedRule("", 0));
+        if (binding.kind == "domain") { return a.meta.folded.getOr(binding.fn, unknown); }
+        if (name == "Type") { return RuleValue("Type", "Any", -1); }
+        if (builtinDomain(name)) { return RuleValue("Type", name, -1); }
+        if (scalarType(canonicalType(name)) || binding.kind == "singleton") {
+            return RuleValue("Type", canonicalType(name), 0);
+        }
+        return unknown;
+    }
+    if (node.kind != "ApplyType" || (name != "Type" && name != "AllOf" && name != "AnyOf" && name != "Not")) {
+        return unknown;
+    }
+    let result = unknown;
+    for (let i = 1; i < node.count; i++) {
+        let operand = signatureDomain(f, astAt(t, id, i).child);
+        if (operand.kind != "Type") { return unknown; }
+        if (name == "Not") { return domainNode(f, "~", operand, operand); }
+        if (i == 1) { result = operand; }
+        else if (name == "AnyOf") { result = domainNode(f, "|", result, operand); }
+        else { result = domainNode(f, "&", result, operand); }
+    }
+    return result;
+}
+
+func narrowestDomain(s: Scope, choices: Symbols) -> Int {
+    let a = s.analysis;
+    let t = a.tree;
+    let frame = RuleFrame(s, makeRuleLocals(), (n: Int, ty: String) => false, 0, makeNodeRefs(), "", 0, 0);
+    let domains = makeFolded();
+    let none = RuleValue("", "", 0);
+    for (let i = 0; i < choices.size(); i++) {
+        let fn = choices.getOr(i, 0);
+        let params = parameters(t, fn);
+        let first = params.getOr(0, 0);
+        if (first == 0 || annotation(t, first, "type") != "Type") { return 0; }
+        if (a.names.metadata.contains(fn)) {
+            if (dependentPrefix(a, fn, params) == 0) { return 0; }
+        } else {
+            for (let j = 1; j < params.size(); j++) {
+                if (annotation(t, params.getOr(j, 0), "type") != declName(t, first)) { return 0; }
+            }
+        }
+        let domain = signatureDomain(frame, childOf(t, first, "type"));
+        if (domain.kind != "Type") { return 0; }
+        domains.put(i, domain);
+    }
+    for (let i = 0; i < choices.size(); i++) {
+        let x = domains.getOr(i, none);
+        let wins = true;
+        for (let j = 0; j < choices.size(); j++) {
+            if (i == j) { continue; }
+            let y = domains.getOr(j, none);
+            let subset = emptyDomain(frame, choices.getOr(i, 0), domainNode(frame, "-", x, y));
+            if (subset.number == 0) { wins = false; break; }
+            let reverse = emptyDomain(frame, choices.getOr(i, 0), domainNode(frame, "-", y, x));
+            if (reverse.kind != "Bool" || reverse.number != 0) { wins = false; break; }
+        }
+        if (wins) { return choices.getOr(i, 0); }
+    }
+    return 0;
 }

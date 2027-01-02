@@ -10,9 +10,9 @@ import std.strings;
 
 // Decode in isolation, then rebase child IDs into the consumer's tree.
 // Wire ranges describe the unavailable provider source, not the caller.
-@private func importRules(tree: AstTree, image: ElpTree, owner: Int) -> AstResult {
+@private func importProgram(tree: AstTree, image: ElpTree, owner: Int) -> AstResult {
     if (image.error != "") { return AstResult(0, image.error); }
-    if (astNode(image.tree, image.root).kind != "Program") { return AstResult(0, "expected rule program"); }
+    if (astNode(image.tree, image.root).kind != "Program") { return AstResult(0, "expected ELP program"); }
     let offset = tree.nodes.size();
     for (let id = 1; id <= image.tree.nodes.size(); id++) {
         let node = astNode(image.tree, id);
@@ -56,7 +56,7 @@ struct RuleGraph {
     for (let i = 0; i < pkg.records.size(); i++) {
         let row = pkg.records.getOr(i, emptyRecord());
         if (!startsWith(row.key, "ast/")) { continue; }
-        let result = importRules(tree, decodeAst(pkg, row), owner);
+        let result = importProgram(tree, decodeAst(pkg, row), owner);
         if (result.error != "") { return AstResult(0, path + ": " + result.error); }
         let program = astNode(tree, result.id);
         for (let j = 0; j < program.count; j++) {
@@ -113,4 +113,33 @@ func archiveSyntax(tree: AstTree, sources: SourceFiles, imports: TypeArgs, root:
     let result = astMake(tree, "Program", AstSpan(loaded.id, 0, 0), graph.functions);
     if (result.error != "") { return SyntaxArchive("", 0, result.error); }
     return SyntaxArchive(grammar, result.id, "");
+}
+
+// Merge templates with the scalar declarations decoded from the same unit.
+// The package loader has already resolved imports in dependency order.
+func residualTemplates(tree: AstTree, entry: String, file: SourceFile, unit: Int, parsed: AstResult) -> AstResult {
+    let archive = parentPath(file.path);
+    if (parsed.error != "" || extension(archive) != ".elp") { return parsed; }
+    let pkg = readElp(joinPath(projectRoot(canonicalPath(entry).path), archive));
+    if (pkg.error != "") { return AstResult(0, pkg.error); }
+    for (let i = 0; i < pkg.records.size(); i++) {
+        let row = pkg.records.getOr(i, emptyRecord());
+        if (row.key != "ast/" + fileName(file.path)) { continue; }
+        let program = importProgram(tree, decodeAst(pkg, row), unit);
+        if (program.error != "") { return program; }
+        let fields = makeAstValues();
+        for (let j = 0; j < astNode(tree, parsed.id).count; j++) {
+            fields.push(astAt(tree, parsed.id, j));
+        }
+        for (let j = 0; j < astNode(tree, program.id).count; j++) {
+            let item = astAt(tree, program.id, j);
+            let kind = astNode(tree, item.child).kind;
+            if (kind == "ImportDecl") { continue; }
+            if (kind == "VisibleDecl") { kind = astNode(tree, astGet(tree, item.child, "declaration", 0).child).kind; }
+            if (kind != "TemplateDecl") { return AstResult(0, "Unsupported ELP declaration: " + kind); }
+            fields.push(item);
+        }
+        return astMake(tree, "Program", AstSpan(unit, 0, 0), fields);
+    }
+    return parsed;
 }

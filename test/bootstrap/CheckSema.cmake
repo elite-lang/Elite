@@ -145,6 +145,30 @@ func fraction(x: Float32)->Float32{return x;}
     compare("import tools; func f(x:Float32)->Float32{return fraction(x);}" ok "fraction: Float32")
     compare("import tools; func f()->Int{return twice(true);}" "Argument type mismatch")
     compare("import tools; func f()->Bool{return hidden();}" "Unknown function: hidden")
+    # The consumer only sees archives. No sibling source may satisfy either import.
+    file(WRITE "${work}/template-provider/transform.e" [=[
+template Apply(f: Fn(Int, Int)) { func Self(n: Int) -> Int { return f(n); } }
+]=])
+    execute_process(COMMAND "${ELITE}" --lib "${work}/template-provider/transform.e" -o "${work}/transform.elp"
+        COMMAND_ERROR_IS_FATAL ANY)
+    file(WRITE "${path}" [=[
+import tools;
+import transform;
+func twice(n: Int) -> Int { return 0; }
+specialize Double = transform.Apply(tools.twice);
+specialize Quad = transform.Apply(tools.four);
+func main() -> Int {
+    if (tools.label() == "ok") { return Double(1) + Quad(10); }
+    return 0;
+}
+]=])
+    foreach(tool IN ITEMS ELITE DRIVER)
+        execute_process(COMMAND "${${tool}}" --run "${path}" WORKING_DIRECTORY "/"
+            RESULT_VARIABLE result ERROR_VARIABLE error)
+        if(NOT result STREQUAL "42" OR NOT error STREQUAL "")
+            message(FATAL_ERROR "${tool} ELP function binding returned ${result}: ${error}")
+        endif()
+    endforeach()
     file(APPEND "${work}/tools.elp" "trailing")
     execute_process(COMMAND "${DRIVER}" --types "${grammar}" "${path}"
         RESULT_VARIABLE status ERROR_VARIABLE error OUTPUT_VARIABLE types)

@@ -238,7 +238,13 @@ func main() -> Int {
 
 [Buffer 示例](../examples/stdlib/template_values.e) 声明 `template Buffer(T: Type, n: Int, enabled: Bool, label: String)`。构造时可写 `Buffer(Int32, 2 + 2, true, "input")([0, 0, 0, 40])`。类型标注和 `specialize` 也可以直接写 `Buffer(Int, 2 + 2, true, "input")`。常量名和函数调用可直接写。匿名实例按求值结果复用，具名特化保持独立。
 
-[自定义 Stack](../examples/stdlib/stack.e) 用 `template Stack(T: Type)` 把记录、方法和存储依赖放在一起。块内 Self 指代当前实例，makeSelf 是构造工厂，双下划线标记实例内部名称。普通泛型记录仍用 struct 声明，构造器可从 `Box(T)` 等嵌套记录字段推导参数。声明模板使用显式类型实参。同一文件内，同一模板的匿名实例会复用直接传入的内建类型别名，例如 `Stack(Int)` 与 `Stack(Int32)`。具名特化仍有独立身份。[调用示例](../examples/stdlib/templates.e)通过文件级 `import stack;` 导入模板，可写 `specialize Numbers = stack.Stack(Int);` 或 `let values = stack.Stack(Int)();`。源码和 ELP 都能提供尚未实例化的模板。文件内同名模板优先，多个导入提供同名模板时请用包名限定。
+[平台选择](../examples/stdlib/template_platform.e) 用枚举参数决定实例的字段和实现。模板也可以接收具名函数，例如 `template Apply(T: Type, f: Fn(T, T))` 可以从 `Apply(twice)` 的函数签名推断 `T`。编译期选择分支的语义与实现范围见[模板实参与编译期控制流](design/template-control.md)。
+
+[Geometry 示例](../examples/stdlib/template_namespace.e) 在同一个模板中定义了 `Point`、`Line` 和 `first`。写下 `specialize G = Geometry(Int);` 后，模板外通过 `G.Point`、`G.Line` 和 `G.first(line)` 访问它们。模板内可以直接用 `Point` 声明 `Line` 的字段。每次具名特化都有独立的类型身份，即使传入相同的类型参数，也不能混用不同实例的点。
+
+用户模板声明普通具名结构体时，成员进入实例命名空间。[默认入口示例](../test/fixtures/stdlib/template_defaults.e) 展示了两种写法。声明 `struct Self` 后可用 `A(A.Iterator(42))` 构造默认类型。声明 `func Self` 后可以直接调用实例名，函数自己的 `where` 参数在调用时推断。没有 `Self` 时只通过成员名访问。只包含传统 `Self`、以 `Self` 结尾或含 `__` 的结构体的模板继续使用原有展开规则。
+
+[自定义 Stack](../examples/stdlib/stack.e) 用 `template Stack(T: Type)` 把记录、方法和存储依赖放在一起。块内 Self 指代当前实例，makeSelf 是构造工厂，双下划线标记实例内部名称。普通泛型记录仍用 struct 声明，构造器可从 `Box(T)` 等嵌套记录字段推导参数。声明模板可以接收类型、常量和函数。详见[模板实参与编译期控制流](design/template-control.md)。同一文件内，同一模板的匿名实例会复用直接传入的内建类型别名，例如 `Stack(Int)` 与 `Stack(Int32)`。具名特化仍有独立身份。[调用示例](../examples/stdlib/templates.e)通过文件级 `import stack;` 导入模板，可写 `specialize Numbers = stack.Stack(Int);` 或 `let values = stack.Stack(Int)();`。源码和 ELP 都能提供尚未实例化的模板。文件内同名模板优先，多个导入提供同名模板时请用包名限定。
 
 ### 容器快照
 

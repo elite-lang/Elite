@@ -8,7 +8,7 @@ struct Layout {
     std::vector<std::uint64_t> offsets;
 };
 
-// The CLI and JIT currently target the host. Never use this for a foreign ABI.
+// Reflect the configured target layout, or the native ABI for host builds.
 Layout nativeLayout(const Type&);
 std::string typeName(const Type&);
 const Type* builtinType(TypeContext&, const std::string&);

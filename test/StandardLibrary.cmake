@@ -249,6 +249,23 @@ func read(x: Wrap(Int)) -> Int { return x.value; }
 func bad(x: Other) -> Int { return read(x); }" "Argument type mismatch")
 run("${SOURCE}/test/fixtures/stdlib/template_binding.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/template_calls.e" 42 "")
+run("${SOURCE}/examples/stdlib/template_namespace.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_defaults.e" 42 "")
+run("${SOURCE}/examples/stdlib/template_platform.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_control.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_fields.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_functions.e" 42 "")
+set(family "template Family(T: Type) {
+    struct Point { let x: T; }
+    @private func hidden(p: Point) -> T { return p.x; }
+    func read(p: Point) -> T { return hidden(p); }
+}")
+reject("${family} specialize A = Family(Int); specialize B = Family(Int);
+    func main() -> Int { return A.read(B.Point(42)); }" "Argument type mismatch")
+reject("${family} specialize A = Family(Int);
+    func main() -> Int { return A.hidden(A.Point(42)); }" "Private declaration")
+reject("${family} specialize Point = Family(Int);
+    func main() -> Int { return Point(42).x; }" "Unknown function")
 reject("template Cell(T: Type) { struct Self { let x: T; } }
 func bad() -> Int { return Cell(Int, String)(0).x; }" "line 2: Cell has wrong type argument count")
 reject("template Cell(T: Type) { struct Self { let x: T; } } func bad() -> Int { return Cell(1 + 2)(0).x; }" "Expected template type argument")

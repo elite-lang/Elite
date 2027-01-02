@@ -1,3 +1,4 @@
+#include "Diagnostic.h"
 #include "IRTranslate.h"
 #include "Overload.h"
 #include "TypeSystem/ConstraintSolver.h"
@@ -12,6 +13,10 @@ using K = I::TypeKind;
 TypeSystem::Requirements Translation::requirements(const std::vector<A::TypeExpr>& args) {
     TypeSystem::Requirements rules;
     for (auto arg : args) rules.push_back(requirement(arg));
+    // A top-level conjunction with Any adds no restriction or overload specificity.
+    std::erase_if(rules, [](const Requirement& r) {
+        return r.kind == Requirement::Kind::Policy && r.name == "Any";
+    });
     return rules;
 }
 
@@ -20,7 +25,14 @@ Requirement Translation::requirement(A::TypeExpr expr) {
     if (expr.is<A::NamedType>()) {
         auto name = expr.as<A::NamedType>().name();
         auto dot = name.rfind('.');
-        if (dot == std::string::npos) return {Kind::Policy, name};
+        if (dot == std::string::npos) {
+            // Resolve singleton domains in the declaration environment, including aliases.
+            if (name != "Any" && name != "Never") {
+                if (auto exact = namedType(name))
+                    return {Kind::Policy, diagnosticType(*exact), exact};
+            }
+            return {Kind::Policy, name};
+        }
 
         // Bind once at the declaration site. A caller may import a different
         // package with the same predicate name, or none at all.
