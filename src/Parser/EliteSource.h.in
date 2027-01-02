@@ -3,4 +3,5 @@ namespace Elite::Sdf {
 inline constexpr char eliteSource[] = R"SDF(@ELITE_SOURCE@)SDF";
 inline constexpr char variantSource[] = R"SDF(@VARIANT_SOURCE@)SDF";
 inline constexpr char resultSource[] = R"SDF(@RESULT_SOURCE@)SDF";
+inline constexpr char threadSource[] = R"SDF(@THREAD_SOURCE@)SDF";
 }

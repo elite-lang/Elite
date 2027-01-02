@@ -58,11 +58,37 @@ execute_process(COMMAND "${CC}" -std=c11 -Werror caller.c -L. -lgate "-Wl,-rpath
     WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${work}/caller" COMMAND_ERROR_IS_FATAL ANY)
 
+foreach(case IN ITEMS const_local const_pointee)
+    if(case STREQUAL "const_local")
+        set(source "func main() -> Int { let x: const Int = 1; x = 2; return x; }")
+    else()
+        set(source "func main() -> Int { let x = 1; let p: *const Int = &x; *p = 2; return x; }")
+    endif()
+    set(path "${work}/${case}.e")
+    file(WRITE "${path}" "${source}\n")
+    execute_process(COMMAND "${ELITE}" --check "${path}" RESULT_VARIABLE reference ERROR_VARIABLE reference_error)
+    execute_process(COMMAND "${GEN}" "${path}" RESULT_VARIABLE generated
+        OUTPUT_VARIABLE generated_output ERROR_VARIABLE generated_error)
+    if(NOT "${reference}" STREQUAL "1" OR NOT "${generated}" STREQUAL "1" OR
+       NOT "${generated_output}" STREQUAL "" OR NOT reference_error MATCHES "Invalid assignment" OR
+       NOT generated_error MATCHES "Invalid assignment")
+        message(FATAL_ERROR "${case}: const mutation was not rejected by both compilers")
+    endif()
+endforeach()
 file(READ "${work}/pointer_callback.ll" callback_ir)
 if(NOT callback_ir MATCHES "call i32 %" OR NOT callback_ir MATCHES "call void @llvm.trap")
     message(FATAL_ERROR "Expected a guarded indirect call")
 endif()
 
+file(READ "${work}/heap_pointer.ll" heap_ir)
+if(NOT heap_ir MATCHES "call ptr @calloc" OR NOT heap_ir MATCHES "call void @free")
+    message(FATAL_ERROR "Expected heap allocation and release calls")
+endif()
+file(READ "${work}/heap_array.ll" array_ir)
+if(NOT array_ir MATCHES "validLength" OR NOT array_ir MATCHES "inBounds" OR
+   NOT array_ir MATCHES "call void @llvm.trap")
+    message(FATAL_ERROR "Expected heap length and index guards")
+endif()
 file(READ "${work}/pointer_cursor.ll" cursor_ir)
 if(NOT cursor_ir MATCHES "getelementptr %Pair," OR cursor_ir MATCHES "getelementptr inbounds %Pair, ptr [^,]+, i64 ")
     message(FATAL_ERROR "Pointer offsets require non-inbounds element GEPs")

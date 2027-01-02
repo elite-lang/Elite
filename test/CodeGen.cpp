@@ -229,3 +229,41 @@ TEST_CASE("Folded tuple values lower to native aggregates") {
     auto& module = ctx.create<Elite::IR::Module>({}, m, Declarations{&fn});
     CHECK(Elite::CodeGen::emitIR(module).find("i32 42, i1 true") != std::string::npos);
 }
+
+TEST_CASE("Struct returns avoid temporary slots and extra copies") {
+    using namespace Elite;
+    auto parser = fixtures::compile();
+    auto small = CodeGen::emitIR(AST::Program(parser.parse(R"(
+        struct Point { let x: Int; let y: Int; }
+        func make(n: Int) -> Point { let p = Point(n, n + 1); return p; }
+        func main() -> Int { let q = make(10); return q.x + make(3).x; }
+    )")));
+    CHECK(small.find("extractvalue %Point") != std::string::npos);
+    CHECK(small.find("temporary") == std::string::npos);
+    CHECK(small.find("sret") == std::string::npos);
+
+    auto large = CodeGen::emitIR(AST::Program(parser.parse(R"(
+        struct Big { let a: Int; let b: Int; let c: Int; let d: Int; let e: Int; }
+        func make(n: Int) -> Big { let v = Big(n, n, n, n, n); return v; }
+        func wrap(n: Int) -> Big { return make(n); }
+        func main() -> Int { let q = wrap(8); return q.a; }
+    )")));
+    CHECK(large.find("define void @make(ptr sret(%Big)") != std::string::npos);
+    CHECK(large.find("v.addr") == std::string::npos);
+    CHECK(large.find("call void @make(ptr sret(%Big) %0") != std::string::npos);
+    CHECK(large.find("call void @wrap(ptr sret(%Big) %q.addr") != std::string::npos);
+
+    auto branched = CodeGen::emitIR(AST::Program(parser.parse(R"(
+        struct Big { let a: Int; let b: Int; let c: Int; let d: Int; let e: Int; }
+        func pick(flag: Bool) -> Big {
+            let x = Big(1, 1, 1, 1, 1);
+            let y = Big(2, 2, 2, 2, 2);
+            if (flag) { return x; }
+            return y;
+        }
+        func main() -> Int { return pick(true).a; }
+    )")));
+    CHECK(branched.find("x.addr") != std::string::npos);
+    CHECK(branched.find("y.addr") != std::string::npos);
+    CHECK(branched.find("llvm.memcpy") != std::string::npos);
+}

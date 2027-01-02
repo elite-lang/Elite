@@ -1,74 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
+set(suite "bootstrap source SSA")
+include("${CMAKE_CURRENT_LIST_DIR}/SourceSSAChecks.cmake")
+
 include("${CMAKE_CURRENT_LIST_DIR}/Golden.cmake")
-set(root "${CMAKE_CURRENT_LIST_DIR}/../..")
-set(grammar "${root}/src/Parser/Elite.sdf3")
-set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap source SSA")
-file(MAKE_DIRECTORY "${work}/app" "${work}/lib")
 file(COPY "${CMAKE_CURRENT_LIST_DIR}/../fixtures/bootstrap/ssa/" DESTINATION "${work}")
-set(path "${work}/app/main.e")
-set(runner "${work}/runner")
-execute_process(COMMAND "${ELITE}" --build "${root}/test/fixtures/bootstrap/SourceSSA.e" -o "${runner}"
-                COMMAND_ERROR_IS_FATAL ANY)
-
-# Feed only the standalone driver's output to LLVM. Never pass the source
-# or the Stage 0 reference module to the backend under test.
-function(check_llvm entry expected)
-    set(out "${work}/program")
-    execute_process(COMMAND "${DRIVER}" --emit-llvm "${grammar}" "${entry}"
-        WORKING_DIRECTORY "/" OUTPUT_FILE "${out}.ll" COMMAND_ERROR_IS_FATAL ANY)
-    if(OPT)
-        execute_process(COMMAND "${OPT}" -passes=verify -disable-output "${out}.ll" COMMAND_ERROR_IS_FATAL ANY)
-    endif()
-    execute_process(COMMAND "${JIT}" "${out}.ll" RESULT_VARIABLE jit)
-    if(NOT jit STREQUAL expected)
-        message(FATAL_ERROR "LLVM JIT returned ${jit}, expected ${expected}")
-    endif()
-    # Exercise the LLVM C API backend independently of the textual emitter.
-    execute_process(COMMAND "${DRIVER}" --build "${grammar}" "${entry}" -o "${out}.native"
-        WORKING_DIRECTORY "/" COMMAND_ERROR_IS_FATAL ANY)
-    execute_process(COMMAND "${out}.native" RESULT_VARIABLE built TIMEOUT 5)
-    if(NOT built STREQUAL expected)
-        message(FATAL_ERROR "Bootstrap --build returned ${built}, expected ${expected}")
-    endif()
-    if(CC)
-        execute_process(COMMAND "${LLC}" -filetype=obj -relocation-model=pic "${out}.ll" -o "${out}.o"
-            COMMAND_ERROR_IS_FATAL ANY)
-        execute_process(COMMAND "${CC}" "${out}.o" -o "${out}" COMMAND_ERROR_IS_FATAL ANY)
-        execute_process(COMMAND "${out}" RESULT_VARIABLE native)
-        if(NOT native STREQUAL expected)
-            message(FATAL_ERROR "Native program returned ${native}, expected ${expected}")
-        endif()
-    endif()
-endfunction()
-
-function(compare source expected)
-    file(WRITE "${path}" "${source}")
-    execute_process(COMMAND "${DRIVER}" --ssa "${grammar}" "${path}"
-        RESULT_VARIABLE status OUTPUT_VARIABLE ir ERROR_VARIABLE error)
-    if(NOT status STREQUAL "0" OR NOT ir MATCHES "main -> Int")
-        message(FATAL_ERROR "Cannot lower ${source}: ${error} ${ir}")
-    endif()
-    foreach(pattern IN LISTS ARGN)
-        if(NOT ir MATCHES "${pattern}")
-            message(FATAL_ERROR "Missing ${pattern} in ${ir}")
-        endif()
-    endforeach()
-    check_llvm("${path}" "${expected}")
-    execute_process(COMMAND "${ELITE}" --run "${path}" RESULT_VARIABLE reference)
-    execute_process(COMMAND "${runner}" "${grammar}" "${path}" RESULT_VARIABLE actual)
-    if(NOT reference STREQUAL expected OR NOT actual STREQUAL expected)
-        message(FATAL_ERROR "${source}: expected ${expected}, Stage 0 ${reference}, SSA ${actual}")
-    endif()
-endfunction()
-
-function(reject source expected)
-    file(WRITE "${path}" "${source}")
-    execute_process(COMMAND "${DRIVER}" --ssa "${grammar}" "${path}"
-        RESULT_VARIABLE status OUTPUT_VARIABLE ir ERROR_VARIABLE error)
-    if(NOT status STREQUAL "1" OR NOT ir STREQUAL "" OR NOT error MATCHES "main.e:[0-9]+:[0-9]+: ${expected}")
-        message(FATAL_ERROR "Expected ${expected} with no partial output, got ${status} ${ir} ${error}")
-    endif()
-endfunction()
 
 function(run_case id source expected)
     if(suite STREQUAL "llvm-entry")
@@ -100,3 +35,30 @@ function(reject_llvm expected)
 endfunction()
 run_goldens(ssa)
 run_goldens(llvm-entry)
+
+file(WRITE "${path}" "func main() -> Int { let x: Int; x = 7; return x; }")
+check_llvm("${path}" 7)
+file(READ "${root}/examples/basics/expressions.e" expressions)
+compare("${expressions}" 42 "Closure" "IndirectCall" "Equal")
+# Stage 0 --build returns 42 for this negative pattern, but its --run
+# returns 7. Compare native and JIT paths without invoking that interpreter.
+file(WRITE "${path}" [=[
+func main() -> Int {
+    let n = 0;
+    let a = match --n { -1 => 40, 1 => 0, _ => 5 };
+    return a + match n == -1 { true => 2, false => 0 };
+}
+]=])
+check_llvm("${path}" 42)
+
+# Compile the entire type rules module, including candidate iteration and literal bounds.
+file(READ "${root}/compiler/typesystem/types/Types.e" types)
+set(entry [=[
+func main() -> Int {
+    if (commonType("Int8", "Int16", true) != "Int16") { return 1; }
+    if (!fitsLiteral(4294967295, "UInt32") || fitsLiteral(4294967296, "UInt32")) { return 2; }
+    if (fitsLiteral(Int64(-1), "Int")) { return 3; }
+    return numericWidth(binaryType("+", "Int", "Int64", true));
+}
+]=])
+compare("${types}\n${entry}" 64 "Strings" "Count" "Index" "Int64 = phi" "Int64 = Multiply")

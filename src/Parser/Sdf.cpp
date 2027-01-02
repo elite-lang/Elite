@@ -22,7 +22,7 @@ namespace {
     throw std::invalid_argument(at.describe() + ": " + message);
 }
 
-// Line-oriented SDF3 subset. Preserve quoted strings and character classes
+// Bootstrap reader for Elite syntax declarations. Preserve quoted strings and character classes
 // until normalization, including escaped spaces in LAYOUT.
 Words tokenize(const std::string& line, Declaration& at)
 {
@@ -114,6 +114,7 @@ Module readModule(SourceView source)
     size_t offset = 0, line = 0;
     auto& name = m.header.module;
     std::string text, section;
+    bool braced = false;
     while (std::getline(in, text)) {
         at.begin = at.end = {offset, ++line, 1};
         offset += text.size() + 1;
@@ -121,22 +122,27 @@ Module readModule(SourceView source)
         if (w.empty())
             continue;
         if (name.empty()) {
-            if (w.size() != 2 || w[0] != "module")
+            braced = w.size() == 3 && w.back() == "{";
+            if ((!braced && w.size() != 2) || w[0] != "syntax")
                 fail(at, "expected module name");
             at.module = w[1];
             m.header = at;
             continue;
         }
-        if (w[0] == "imports") {
-            section = "imports";
+        if (braced && w.size() == 1 && w.front() == "}") return m;
+        if (w[0] == "bind") {
+            if (w.size() < 3 || (w[1] != "node" && w[1] != "ir" && w[1] != "semantic"))
+                fail(at, "invalid syntax binding");
+            continue;
+        }
+        if (w[0] == "use" || w[0] == "sorts" || w[0] == "start" || w[0] == "rules" ||
+            w[0] == "tokens" || w[0] == "priorities" || w[0] == "restrictions") {
+            section = w.front();
+            if (section == "use") section = "imports";
+            if (section == "start") section = "start-symbols";
+            if (section == "tokens") section = "lex";
+            if (section == "rules") section = "syntax";
             w.erase(w.begin());
-        } else if (w[0] == "lexical" || w[0] == "context-free") {
-            if (w.size() < 2)
-                fail(at, "missing section name");
-            section = w[1];
-            if (section == "syntax" && w[0] == "lexical")
-                section = "lex";
-            w.erase(w.begin(), w.begin() + 2);
         }
         if (w.empty())
             continue;
@@ -157,6 +163,7 @@ Module readModule(SourceView source)
     }
     if (name.empty())
         fail(at, "empty module");
+    if (braced) fail(at, "unclosed syntax declaration");
     return m;
 }
 
@@ -442,6 +449,7 @@ std::string Grammar::loadSource(SourceView source)
 
 std::string Grammar::loadFile(const std::filesystem::path& path)
 {
+    if (path.extension() != ".e") throw std::invalid_argument("expected .e syntax source: " + path.string());
     std::ifstream file(path, std::ios::binary);
     if (!file)
         throw std::runtime_error("cannot open grammar " + path.string());

@@ -1,15 +1,33 @@
 set(root "${CMAKE_CURRENT_BINARY_DIR}/oo-views")
+if(DRIVER)
+    set(root "${CMAKE_CURRENT_BINARY_DIR}/bootstrap/oo-views")
+endif()
 file(MAKE_DIRECTORY "${root}/library/oo")
-file(COPY "${SOURCE}/library/oo.sdf3" DESTINATION "${root}/library")
 file(COPY "${SOURCE}/library/oo/views.e" DESTINATION "${root}/library/oo")
-set(imports "import syntax library.oo;\nimport library.oo.views;\n")
+set(imports "import library.oo.views;\n")
 
 function(check file expected)
-    execute_process(COMMAND "${ELITE}" --run "${file}" RESULT_VARIABLE status ERROR_VARIABLE error)
+    if(DRIVER)
+        execute_process(COMMAND "${DRIVER}" --build "${SOURCE}/src/Parser/Elite.e" "${file}" -o "${root}/program"
+            RESULT_VARIABLE build ERROR_VARIABLE error)
+        if(NOT build STREQUAL "0")
+            message(FATAL_ERROR "${file} failed to build. ${error}")
+        endif()
+        execute_process(COMMAND "${root}/program" RESULT_VARIABLE status ERROR_VARIABLE error)
+    else()
+        execute_process(COMMAND "${ELITE}" --run "${file}" RESULT_VARIABLE status ERROR_VARIABLE error)
+    endif()
     if(NOT status STREQUAL expected)
         message(FATAL_ERROR "${file} returned ${status}, expected ${expected}. ${error}")
     endif()
 endfunction()
+if(DRIVER)
+    execute_process(COMMAND "${DRIVER}" --ast "${SOURCE}/src/Parser/Elite.e" "${SOURCE}/examples/oo/interfaces.e"
+        RESULT_VARIABLE status OUTPUT_VARIABLE ast ERROR_VARIABLE error)
+    if(NOT status STREQUAL "0" OR NOT ast MATCHES "OOClassDecl" OR NOT ast MATCHES "OOInterfaceDecl")
+        message(FATAL_ERROR "Cannot parse OO declarations. ${error}")
+    endif()
+endif()
 check("${SOURCE}/examples/oo/interfaces.e" 42)
 
 file(WRITE "${root}/shapes.e" "${imports}" [=[
@@ -169,9 +187,50 @@ func main() -> Int {
 ]=])
 check("${root}/defaults.e" 42)
 
+# A returned view must outlive the containing object across reassignment,
+# loop exits and reuse of released instances.
+file(WRITE "${root}/lifetime.e" "${imports}" [=[
+interface Read { func get() -> Int; }
+class Counter implements Read {
+    let n: Int = 0;
+    let enabled: Bool = true;
+    func get() -> Int { if (self.enabled) { return self.n; } return 0; }
+    func advance() -> Void { self.n++; }
+}
+class Box {
+    let item: Read;
+    func get() -> Read { return self.item; }
+}
+func make() -> Read {
+    let result = Counter(enabled: true, n: 41);
+    result.advance();
+    return result;
+}
+func main() -> Int {
+    let a = Counter(1);
+    let box = Box(make());
+    let copy = box.get();
+    box = Box(a);
+    let n = 0;
+    while (n < 1000) {
+        let other = Counter(n);
+        n++;
+        if (n < 100) { continue; }
+        if (n > 900) { break; }
+        box = Box(other);
+    }
+    return copy.get();
+}
+]=])
+check("${root}/lifetime.e" 42)
+
+# This case additionally requires the Variant and Result expanders.
+if(DRIVER)
+    return()
+endif()
 file(WRITE "${root}/combined.e" "${imports}" [=[
-import syntax library.variant;
-import syntax library.result;
+import library.variant;
+import library.result;
 specialize Number = std.Result(Int, String);
 variant Choice { Some(n: Int), None }
 class Reader {

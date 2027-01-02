@@ -17,7 +17,8 @@ func main() -> Int {
     let bad = name.subview(4, 3);
     if (bad.ok || bad.byteAt(0) != -1 || name.subview(-1, 2).ok || name.subview(3, 8).ok) { return 5; }
     let b = stringBuilder();
-    if (b.toString() != "" || b.reserve(-1) || b.appendByte(0) || b.appendByte(256) || b.append(bad)) { return 6; }
+    if (b.toString() != "" || b.reserve(-1) || !b.appendByte(0) || b.toString() != "" || b.appendByte(256) || b.append(bad)) { return 6; }
+    b.clear();
     if (!b.append("name=") || !b.append(name) || !b.appendByte(10)) { return 7; }
     let saved = b.toString();
     let alias = b;

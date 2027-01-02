@@ -1,6 +1,6 @@
 # 自举编译器的 AST
 
-`import compiler.ast;` 让 Elite 程序在运行时构造和改写树。与编译期的 [compiler.model](../../library/compiler/README.md) 分工不同，本模块无需取得宿主的 `Syntax` 对象。可手工提供节点和字段，也可用 [Implode.e](../implode/Implode.e) 将唯一解析结果转换为内建节点。驱动的 `--ast` 入口保留原始字节区间，并使用 [Bindings.e](../implode/Bindings.e) 应用 Elite 运算符和字面量绑定。
+`import compiler.ast;` 让 Elite 程序在运行时构造和改写树。与编译期的 [compiler.model](../../library/compiler/README.md) 分工不同，本模块无需取得宿主的 `Syntax` 对象。可手工提供节点和字段，也可用 [Implode.e](../parser/implode/Implode.e) 将唯一解析结果转换为内建节点。驱动的 `--ast` 入口保留原始字节区间，并使用 [Bindings.e](../parser/implode/Bindings.e) 应用 Elite 运算符和字面量绑定。
 
 ## 构造与查询
 
@@ -27,6 +27,7 @@ func main() -> Int {
 - `astWalk` 按先序遍历每次出现的子节点，回调返回 false 即停止。符号引用和改写历史不参与遍历。
 - `astReplace` 接收由 `makeAstIds()` 构建的下标路径和同名字段值。例如 `f(f, f)` 的路径 `[2, 0]` 选中最后一个实参的名字。仅复制变化路径上的节点及其字段，未改动的子树沿用原 ID。每个新节点的 `previous` 指向直接前身，保留原区间。整棵树的所有版本一起释放。
 - `astPrint` 对照 C++ 的 `AST::print`。根无效或嵌套超过 512 条边时返回空串。遍历和改写使用显式栈，不受该打印限制。
+- [Catalog.e](Catalog.e) 按生成的语法表和 IR 字段表回答模式目录查询。公开种类名保留 `Elite.` 前缀。用户程序继续通过编译期的 `syntaxKindCount` 与 `irKindCount` 读取，不必直接导入本模块。
 
 ## ELP 编解码
 

@@ -1,4 +1,4 @@
-import library.compiler.ir;
+import compiler.ir;
 
 struct Scores {
     let points: [Int; 2];

@@ -1,9 +1,0 @@
-module List
-context-free sorts List
-context-free start-symbols List
-lexical syntax
-  Number = [0-9]+
-  LAYOUT = [\ ]
-context-free syntax
-  List.Items = "[" {Number ","}+ "]"
-  List.Optional = "(" Number? ")"

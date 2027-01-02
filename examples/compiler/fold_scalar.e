@@ -1,4 +1,4 @@
-import library.compiler.ir;
+import compiler.ir;
 
 func scale(x: UInt16, factor: Float32) -> Float64 {
     let product = Float32(x) * factor;

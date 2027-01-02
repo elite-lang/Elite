@@ -42,6 +42,7 @@ func loadManifest(item: ElpManifest) -> String {
         let ir = startsWith(key, "ir/");
         let ast = startsWith(key, "ast/");
         let dep = startsWith(key, "import/");
+        if (startsWith(key, "grammar/") && !unitName(key[8:len(key)])) { return "invalid syntax unit name"; }
         let known = ir || ast || dep || startsWith(key, "grammar/") || key == "semantic/ownership";
         if (!known && !row.required) { continue; }
         if (!known || row.version != Int64(1)) {

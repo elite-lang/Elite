@@ -34,18 +34,20 @@ static IRTranslate::Units sources(const fs::path& root, const fs::path& path) {
     return files;
 }
 
+// Nested-only directories such as compiler/ir are namespaces, not packages.
+static bool packageDirectory(const fs::path& path) {
+    if (!fs::is_directory(path)) return false;
+    for (const auto& entry : fs::directory_iterator(path)) {
+        if (entry.path().extension() == ".e" && !entry.is_symlink() && entry.is_regular_file())
+            return true;
+    }
+    return false;
+}
+
 static std::string readFile(const fs::path& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) throw std::runtime_error("Cannot open " + path.string());
     return std::string(std::istreambuf_iterator<char>(input), {});
-}
-
-static Sdf::Extensions grammars(const fs::path& directory) {
-    Sdf::Extensions result;
-    for (const auto& item : fs::directory_iterator(directory))
-        if (item.path().extension() == ".sdf3" && !item.is_symlink() && item.is_regular_file())
-            result.emplace(item.path().filename().string(), readFile(item.path()));
-    return result;
 }
 
 static bool requestsOwnership(const Sdf::Extensions& extensions) {
@@ -56,7 +58,7 @@ static bool requestsOwnership(const Sdf::Extensions& extensions) {
         while (std::getline(lines, line)) {
             std::istringstream words(line);
             std::string comment, directive, capability;
-            if (words >> comment >> directive && comment == "//" && directive == "@semantic") {
+            if (words >> comment >> directive && comment == "bind" && directive == "semantic") {
                 words >> capability;
                 if (capability != "ownership")
                     throw std::invalid_argument(name + ": unsupported semantic capability " + capability);
@@ -84,13 +86,6 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     auto read = [&](const fs::path& file) {
         return loader ? loader->read(file) : readFile(file);
     };
-    auto extensionsIn = [&](const fs::path& dir) {
-        if (!loader) return grammars(dir);
-        Sdf::Extensions result;
-        for (auto& file : loader->files(dir, ".sdf3"))
-            result.emplace(file.filename().string(), read(file));
-        return result;
-    };
     auto members = [&](const fs::path& target) {
         if (!loader) return sources(root, target);
         IRTranslate::Units units;
@@ -103,12 +98,26 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
         if (units.empty()) throw std::invalid_argument("No .e files in " + target.string());
         return units;
     };
+    auto extensionsIn = [&](const fs::path& target) {
+        Sdf::Extensions result;
+        for (const auto& unit : members(target)) {
+            auto code = read(root / unit);
+            auto declarations = Sdf::extractSyntax(code);
+            for (auto& decl : declarations) {
+                auto key = fs::path(unit).filename().string();
+                if (declarations.size() > 1) key += "." + decl.name + ".e";
+                if (!result.emplace(key, std::move(decl.source)).second)
+                    throw std::invalid_argument("Duplicate syntax declaration in " + unit);
+            }
+        }
+        return result;
+    };
     auto packageParent = directory == root ? root : directory.parent_path();
     IRTranslate::Units entries;
     auto publishing = [&](const std::string& unit) {
         return output && std::binary_search(entries.begin(), entries.end(), unit);
     };
-    if (output && fs::is_directory(path)) {
+    if (output) {
         auto extensions = extensionsIn(path);
         if (!extensions.empty()) {
             // Validate the exported grammar and constructor bindings before publication.
@@ -148,7 +157,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             for (const auto& base : Imports::searchPaths(root, local, packageParent, name)) {
                 for (auto suffix : {".e", "", ".elp"}) {
                     auto file = base / (relative + suffix);
-                    if (*suffix ? !fs::is_regular_file(file) : !fs::is_directory(file)) continue;
+                    if (*suffix ? !fs::is_regular_file(file) : !packageDirectory(file)) continue;
                     auto resolved = fs::canonical(file);
                     if (*resolved.lexically_relative(root).begin() == "..")
                         throw std::invalid_argument("Package outside import root: " + name);
@@ -170,7 +179,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             }
             auto text = read(root / unit);
             Sdf::Extensions extensions;
-            for (const auto& [name, offset] : Sdf::packageImportSites(text)) {
+            for (const auto& [name, offset] : Sdf::packageImportSites(text, root, root / unit)) {
                 fs::path file;
                 try {
                     file = locate(unit, name);
@@ -269,10 +278,11 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     };
     IRTranslate::UnitIO io;
     io.expand = [&](const std::string& unit, AST::NodeRef tree, const IRTranslate::UnitIO::Providers& functions,
-                    const IRTranslate::UnitIO::Providers& typeOwners) -> AST::NodeRef {
+                    const IRTranslate::UnitIO::Providers& typeOwners, const TemplateEvaluation& evaluation) -> AST::NodeRef {
         if (unit.starts_with("@std.") || unit.starts_with(Sdf::instancePrefix) || owners.contains(unit)) return tree;
         auto program = AST::Program(tree);
         Sdf::TemplateImports imports;
+        imports.evaluation = &evaluation;
         auto providedBy = [](const auto& providers, const std::string& symbol, const std::string& module) {
             auto entry = providers.find(symbol);
             return entry != providers.end() && entry->second.size() == 1 && entry->second.contains(module);

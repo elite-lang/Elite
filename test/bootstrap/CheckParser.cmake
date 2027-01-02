@@ -3,7 +3,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/CompareSdf.cmake")
 set(root "${CMAKE_CURRENT_LIST_DIR}/../..")
 set(work "${CMAKE_CURRENT_BINARY_DIR}/parser checks")
 file(MAKE_DIRECTORY "${work}")
-set(grammar "${work}/grammar.sdf3")
+set(grammar "${work}/grammar.e")
 set(input "${work}/input.txt")
 function(check_grammar text)
     file(WRITE "${grammar}" "${text}")
@@ -15,13 +15,24 @@ function(parse expected text)
 endfunction()
 
 # Exact kernel numbering, shifts, production gotos, reductions and accept.
-set(elite "${root}/src/Parser/Elite.sdf3")
-set(power "${root}/test/fixtures/Power.sdf3")
+set(elite "${root}/src/Parser/Elite.e")
+set(power "${root}/test/fixtures/Power.e")
 compare_command(0 --lr "${elite}")
 compare_command(0 --lr "${power}" "${elite}")
-foreach(source IN ITEMS compiler/main.e compiler/parser/Sglr.e)
+foreach(source IN ITEMS compiler/main.e compiler/parser/grammar/Reader.e compiler/parser/sglr/Sglr.e)
     compare_command(0 --parse "${elite}" "${root}/${source}" --tree)
 endforeach()
+# Exercise a language change without replacing the running compiler.
+# The same driver must parse the revised reader only under the revised grammar.
+file(READ "${elite}" original)
+string(REPLACE [=["func"]=] [=["fn"]=] revised "${original}")
+file(WRITE "${work}/Next.e" "${revised}")
+file(READ "${root}/compiler/parser/grammar/Reader.e" reader)
+string(REPLACE "func " "fn " revisedReader "${reader}")
+file(WRITE "${work}/NextReader.e" "${revisedReader}")
+compare_command(1 --parse "${elite}" "${work}/NextReader.e")
+compare_command(0 --parse "${work}/Next.e" "${work}/NextReader.e" --tree)
+
 file(WRITE "${input}" "2 ** 3 ** 4 + 1")
 compare_command(0 --parse "${power}" "${input}" "${elite}" --start Expr --tree)
 file(WRITE "${input}" "func f() -> Int { return (1 + 2; }")
@@ -32,7 +43,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/Golden.cmake")
 function(run_case id text expected)
     # Remove only the golden line terminator. EOF is significant for recovery.
     string(REGEX REPLACE "\n$" "" text "${text}")
-    set(grammar "${CMAKE_CURRENT_LIST_DIR}/../fixtures/bootstrap/parser/${group}.sdf3")
+    set(grammar "${CMAKE_CURRENT_LIST_DIR}/../fixtures/bootstrap/parser/${group}.e")
     if(NOT group STREQUAL last_group)
         compare_command(0 --lr "${grammar}")
         set(last_group "${group}" PARENT_SCOPE)
@@ -48,35 +59,35 @@ endfunction()
 run_goldens(parser)
 
 set(cases "${root}/doc/design/grammar-cases/sdf3")
-set(deps "${cases}/Base.sdf3" "${cases}/Wrap.sdf3" "${cases}/Ref.sdf3")
+set(deps "${cases}/Base.e" "${cases}/Wrap.e" "${cases}/Ref.e")
 file(WRITE "${input}" "( r )")
-compare_command(0 --parse "${cases}/Both.sdf3" "${input}" ${deps} --tree)
-compare_command(1 --parse "${cases}/Conflict.sdf3" "${input}" ${deps} --tree)
+compare_command(0 --parse "${cases}/Both.e" "${input}" ${deps} --tree)
+compare_command(1 --parse "${cases}/Conflict.e" "${input}" ${deps} --tree)
 
 # Exclude one interpretation before packing, even when another extension
 # accepts the same bytes. Repeat a module to exercise disjoint ranges.
-compare_command(0 --parse "${cases}/Conflict.sdf3" "${input}" ${deps} --tree --scope Ref 0 1)
-compare_command(1 --parse "${cases}/Conflict.sdf3" "${input}" ${deps} --tree --scope Ref 0 1 --scope Ref 2 3)
-compare_command(1 --parse "${cases}/Both.sdf3" "${input}" ${deps} --scope Ref 0 1)
+compare_command(0 --parse "${cases}/Conflict.e" "${input}" ${deps} --tree --scope Ref 0 1)
+compare_command(1 --parse "${cases}/Conflict.e" "${input}" ${deps} --tree --scope Ref 0 1 --scope Ref 2 3)
+compare_command(1 --parse "${cases}/Both.e" "${input}" ${deps} --scope Ref 0 1)
 
 # Whitespace belongs to the embedded language on both inner boundaries.
-set(inner "${work}/inner.sdf3")
-file(WRITE "${inner}" [=[module Inner
-context-free sorts Expr
-lexical syntax
+set(inner "${work}/inner.e")
+file(WRITE "${inner}" [=[syntax Inner
+sorts Expr
+tokens
   LAYOUT = [\t]
   ID = [a-z]+
-lexical restrictions
+restrictions
   ID -/- [a-z]
-context-free syntax
+rules
   Expr.Pair = ID ID
 ]=])
-file(WRITE "${grammar}" [=[module Outer
-imports Inner
-context-free sorts Expr
-context-free start-symbols Outer.Expr
-lexical syntax LAYOUT = [\ ]
-context-free syntax
+file(WRITE "${grammar}" [=[syntax Outer
+use Inner
+sorts Expr
+start Outer.Expr
+tokens LAYOUT = [\ ]
+rules
   Outer.Expr.Wrap = "{" embed(Inner.Expr) "}"
 ]=])
 compare_command(0 --lr "${grammar}" "${inner}")
@@ -84,9 +95,9 @@ parse(0 " {\tab\tcd\t} " "${inner}")
 parse(1 "{ ab\tcd }" "${inner}")
 parse(1 "{abcd}" "${inner}")
 
-check_grammar([=[module Long
-context-free start-symbols ID
-lexical syntax ID = [a-z]+
+check_grammar([=[syntax Long
+start ID
+tokens ID = [a-z]+
 ]=])
 string(REPEAT "a" 10000 long_word)
 parse(0 "${long_word}")

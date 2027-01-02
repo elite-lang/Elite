@@ -4,7 +4,7 @@ set(work "${CMAKE_CURRENT_BINARY_DIR}/grammar checks")
 file(MAKE_DIRECTORY "${work}")
 
 function(compare path expected)
-    execute_process(COMMAND "${DRIVER}" --sdf "${path}" WORKING_DIRECTORY "/"
+    execute_process(COMMAND "${DRIVER}" --syntax "${path}" WORKING_DIRECTORY "/"
         RESULT_VARIABLE status OUTPUT_VARIABLE actual ERROR_VARIABLE diagnostic)
     execute_process(COMMAND "${REFERENCE}" "${path}" ${ARGN} WORKING_DIRECTORY "/"
         RESULT_VARIABLE referenceStatus OUTPUT_VARIABLE reference ERROR_VARIABLE referenceError)
@@ -16,27 +16,29 @@ function(compare path expected)
     endif()
 endfunction()
 
-file(GLOB_RECURSE grammars "${root}/library/*.sdf3" "${root}/doc/design/grammar-cases/sdf3/*.sdf3")
-foreach(path IN ITEMS "${root}/src/Parser/Elite.sdf3" ${grammars})
+file(GLOB grammars "${root}/doc/design/grammar-cases/sdf3/*.e")
+list(APPEND grammars "${root}/library/oo/views.e" "${root}/library/result.e"
+     "${root}/library/variant.e" "${root}/library/ownership/Ownership.e")
+foreach(path IN ITEMS "${root}/src/Parser/Elite.e" ${grammars})
     compare("${path}" 0)
 endforeach()
 
-set(input "${work}/sample.sdf3")
-file(WRITE "${input}" "module T\r\nimports B A B\r\ncontext-free sorts A B\r\nlexical syntax ID = [a-z]+ // comment\r\ncontext-free syntax\r\n A.X = \"//\" ID\r\ncontext-free priorities {A.X} > Other")
+set(input "${work}/sample.e")
+file(WRITE "${input}" "syntax T\r\nuse B A B\r\nsorts A B\r\ntokens ID = [a-z]+ // comment\r\nrules\r\n A.X = \"//\" ID\r\npriorities {A.X} > Other")
 compare("${input}" 0)
-foreach(text IN ITEMS "" "not a module" "module T\nlexical" "module T\n  unexpected"
-        "module T\nlexical syntax\n ID = [a-z" "module T\ncontext-free syntax\n  A = \"bad")
+foreach(text IN ITEMS "" "not a module" "syntax T\nlexical" "syntax T\n  unexpected"
+        "syntax T\ntokens\n ID = [a-z" "syntax T\nrules\n  A = \"bad")
     file(WRITE "${input}" "${text}")
     compare("${input}" 1)
 endforeach()
 
 # Stage 0 checks declaration shapes when linking, after reading the module.
-foreach(text IN ITEMS "context-free syntax\n  E.Bad missing"
-        "context-free syntax\n  E.Bad = \"x\" {unknown}"
-        "context-free priorities\n  A >"
-        "lexical restrictions\n  E -/- [z-a]"
-        "lexical restrictions\n  E [a-z]")
-    file(WRITE "${input}" "module T\ncontext-free sorts E\ncontext-free start-symbols E\ncontext-free syntax\n E.Ok = \"ok\"\n${text}\n")
+foreach(text IN ITEMS "rules\n  E.Bad missing"
+        "rules\n  E.Bad = \"x\" {unknown}"
+        "priorities\n  A >"
+        "restrictions\n  E -/- [z-a]"
+        "restrictions\n  E [a-z]")
+    file(WRITE "${input}" "syntax T\nsorts E\nstart E\nrules\n E.Ok = \"ok\"\n${text}\n")
     compare("${input}" 1 --link)
 endforeach()
 
@@ -67,29 +69,29 @@ function(tree grammar text expected)
 endfunction()
 
 set(cases "${root}/doc/design/grammar-cases/sdf3")
-set(deps "${cases}/Base.sdf3" "${cases}/Ref.sdf3" "${cases}/Wrap.sdf3")
-tree("${cases}/Both.sdf3" " ( ( r ) ) " 0 ${deps})
-tree("${cases}/Both.sdf3" "(x)" 0 ${deps})
-tree("${cases}/Both.sdf3" "(r)x" 1 ${deps})
-tree("${cases}/Conflict.sdf3" "(r)" 1 ${deps})
+set(deps "${cases}/Base.e" "${cases}/Ref.e" "${cases}/Wrap.e")
+tree("${cases}/Both.e" " ( ( r ) ) " 0 ${deps})
+tree("${cases}/Both.e" "(x)" 0 ${deps})
+tree("${cases}/Both.e" "(r)x" 1 ${deps})
+tree("${cases}/Conflict.e" "(r)" 1 ${deps})
 
-file(WRITE "${work}/Atoms.sdf3" [=[module Atoms
-context-free sorts Expr
-lexical syntax
+file(WRITE "${work}/Atoms.e" [=[syntax Atoms
+sorts Expr
+tokens
   LAYOUT = [\ \t\n]
   Word = [a-z]+
   Digits = [0-9]+
-context-free syntax
+rules
   Expr.Identifier = Word
   Expr.IntLiteral = Digits
 ]=])
-file(WRITE "${input}" [=[module Calls
-imports Atoms
-context-free sorts Program Stmt
-context-free start-symbols Program
-lexical syntax
+file(WRITE "${input}" [=[syntax Calls
+use Atoms
+sorts Program Stmt
+start Program
+tokens
   LAYOUT = [\ \t\n]
-context-free syntax
+rules
   Program.Program = Stmt+
   Stmt.ExprStmt = Expr ";"
   Stmt.ReturnStmt = "return" Expr ";"
@@ -102,56 +104,56 @@ foreach(n 1 2)
         message(FATAL_ERROR "Missing access case ${n}")
     endif()
     set(expected "${CMAKE_MATCH_2}\n")
-    tree("${input}" "${CMAKE_MATCH_1}" 0 "${work}/Atoms.sdf3")
+    tree("${input}" "${CMAKE_MATCH_1}" 0 "${work}/Atoms.e")
     execute_process(COMMAND "${DRIVER}" --ast "${input}" "${source}"
         OUTPUT_VARIABLE actual COMMAND_ERROR_IS_FATAL ANY)
     if(NOT actual STREQUAL expected)
         message(FATAL_ERROR "AST ${n} [${actual}] expected [${expected}]")
     endif()
 endforeach()
-tree("${input}" "f(1,\n);" 1 "${work}/Atoms.sdf3")
+tree("${input}" "f(1,\n);" 1 "${work}/Atoms.e")
 
-file(WRITE "${input}" [=[module Tokens
-context-free start-symbols Name
-lexical syntax
+file(WRITE "${input}" [=[syntax Tokens
+start Name
+tokens
   Name = [a-z]+
   Name = "if" {reject}
-lexical restrictions
+restrictions
   Name -/- [a-z]
 ]=])
 tree("${input}" "if" 1)
 tree("${input}" "iffy" 0)
-file(WRITE "${input}" [=[module Pair
-context-free start-symbols S
-context-free sorts S
-lexical syntax
+file(WRITE "${input}" [=[syntax Pair
+start S
+sorts S
+tokens
   Name = [a-z]+
-lexical restrictions
+restrictions
   Name -/- [a-z]
-context-free syntax
+rules
   S.Pair = Name Name
 ]=])
 tree("${input}" "ab" 1)
-file(WRITE "${input}" [=[module Outer
-imports Base
-context-free start-symbols S
-context-free sorts S
-context-free syntax
+file(WRITE "${input}" [=[syntax Outer
+use Base
+start S
+sorts S
+rules
   S.Box = "[" embed(Base.Expr) "]"
 ]=])
-file(COPY "${cases}/Base.sdf3" DESTINATION "${work}")
-tree("${input}" "[ x ]" 0 "${cases}/Base.sdf3")
+file(COPY "${cases}/Base.e" DESTINATION "${work}")
+tree("${input}" "[ x ]" 0 "${cases}/Base.e")
 
-file(WRITE "${input}" [=[module Operators
-context-free start-symbols E
-context-free sorts E
-context-free syntax
+file(WRITE "${input}" [=[syntax Operators
+start E
+sorts E
+rules
   E.X = "x"
   E.Add = E "+" E {left}
   E.Mul = E "*" E {left}
   E.Pow = E "^" E {right}
   E = "(" E ")" {bracket}
-context-free priorities
+priorities
   {E.Pow} > {E.Mul} > {E.Add}
 ]=])
 foreach(text IN ITEMS "x+x+x" "x^x^x" "x+x*x^x" "x^x+x" "(x+x)*x")
@@ -161,8 +163,8 @@ endforeach()
 # Run the complete, unmodified Elite grammar through both parsers and
 # compare typed nodes with the C++ imploder (not just forest constructors).
 function(elite text)
-    tree("${root}/src/Parser/Elite.sdf3" "${text}" 0)
-    execute_process(COMMAND "${DRIVER}" --ast "${root}/src/Parser/Elite.sdf3" "${source}"
+    tree("${root}/src/Parser/Elite.e" "${text}" 0)
+    execute_process(COMMAND "${DRIVER}" --ast "${root}/src/Parser/Elite.e" "${source}"
         OUTPUT_VARIABLE actual COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND "${REFERENCE}" --ast "${source}"
         OUTPUT_VARIABLE expected COMMAND_ERROR_IS_FATAL ANY)
@@ -180,7 +182,7 @@ elite("return -1;")
 elite("return 2147483648;")
 elite("return 9223372036854775808;")
 elite([=[return "hi\n";]=])
-tree("${root}/src/Parser/Elite.sdf3" "f(;" 1)
+tree("${root}/src/Parser/Elite.e" "f(;" 1)
 
 function(recover text expected)
     file(WRITE "${source}" "${text}")
@@ -196,23 +198,23 @@ function(recover text expected)
         tree("${input}" "${text}" 1)
     endif()
 endfunction()
-file(WRITE "${input}" [=[module List
-context-free sorts List
-context-free start-symbols List
-lexical syntax
+file(WRITE "${input}" [=[syntax List
+sorts List
+start List
+tokens
   Number = [0-9]+
   LAYOUT = [\ ]
-context-free syntax
+rules
   List.Items = "[" {Number ","}+ "]"
 ]=])
 recover("[1,2]" 0)
 recover("[1 2]" 0)
 recover("[1,?2,3" 0)
 recover("[1,???2,3" 1)
-file(WRITE "${input}" [=[module Words
-context-free sorts Start X Y Z
-context-free start-symbols Start
-context-free syntax
+file(WRITE "${input}" [=[syntax Words
+sorts Start X Y Z
+start Start
+rules
   Start.Start = X Y Z
   X.X = "x"
   Y.Y = "y"
@@ -233,18 +235,18 @@ function(link_error reason)
         message(FATAL_ERROR "Expected ${reason}, driver ${status} ${diagnostic} Stage 0 ${refStatus} ${refError}")
     endif()
 endfunction()
-file(WRITE "${input}" "module Root\nimports Missing\n")
+file(WRITE "${input}" "syntax Root\nuse Missing\n")
 link_error("unknown module Missing")
-file(WRITE "${input}" "module Root\nimports Leaf\n")
-file(WRITE "${work}/Leaf.sdf3" "module Leaf\nimports Root\n")
-link_error("import cycle through Root" "${work}/Leaf.sdf3")
-file(WRITE "${input}" "module Root\nimports Base\ncontext-free start-symbols Expr\ncontext-free syntax\n Expr.X = \"y\"\n")
-link_error("duplicate constructor Base.Expr.X" "${work}/Base.sdf3")
-file(WRITE "${input}" "module Root\nimports Base Leaf\ncontext-free start-symbols Expr\n")
-file(WRITE "${work}/Leaf.sdf3" "module Leaf\ncontext-free sorts Expr\ncontext-free syntax\n Expr.Y = \"y\"\n")
-link_error("ambiguous" "${work}/Base.sdf3" "${work}/Leaf.sdf3")
-file(WRITE "${input}" "module Root\nimports Base Leaf\ncontext-free start-symbols Leaf.Expr\n")
-tree("${input}" "y" 0 "${work}/Base.sdf3" "${work}/Leaf.sdf3")
+file(WRITE "${input}" "syntax Root\nuse Leaf\n")
+file(WRITE "${work}/Leaf.e" "syntax Leaf\nuse Root\n")
+link_error("import cycle through Root" "${work}/Leaf.e")
+file(WRITE "${input}" "syntax Root\nuse Base\nstart Expr\nrules\n Expr.X = \"y\"\n")
+link_error("duplicate constructor Base.Expr.X" "${work}/Base.e")
+file(WRITE "${input}" "syntax Root\nuse Base Leaf\nstart Expr\n")
+file(WRITE "${work}/Leaf.e" "syntax Leaf\nsorts Expr\nrules\n Expr.Y = \"y\"\n")
+link_error("ambiguous" "${work}/Base.e" "${work}/Leaf.e")
+file(WRITE "${input}" "syntax Root\nuse Base Leaf\nstart Leaf.Expr\n")
+tree("${input}" "y" 0 "${work}/Base.e" "${work}/Leaf.e")
 elite("return [];")
 elite("return a[:2][1:];")
 elite("delete[] new float[n, 10];")

@@ -1,9 +1,9 @@
 import test.fixtures.bootstrap.flowtest;
-import compiler.ir.lowering;
+import compiler.ir.ssa.Scalar;
 import compiler.ir.flow;
-import compiler.analysis;
+import compiler.analysis.dataflow;
 import library.compiler.ir;
-import compiler.ir.bridge;
+import compiler.translater.Reflection;
 
 func postTests(n: Int) -> Int {
     let i = 0;

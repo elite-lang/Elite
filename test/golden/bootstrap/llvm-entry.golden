@@ -7,10 +7,6 @@ missing func main
 func main(x: Int) -> Int { return x; }
 >>> bootstrap
 expected one func main
-<<< unsupported
-func main() -> Int { return 12 / 2; }
->>> bootstrap
-Unsupported scalar operator
 <<< local
 import lib.other; func main() -> Int { return 42; }
 >>> bootstrap

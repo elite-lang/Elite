@@ -209,8 +209,6 @@ func f() -> Int {
 >>> bootstrap
 2:10: Unbound variable
 2:10: Unbound variable
-#case end
-#case local-types
 <<< 49
 import inference; func f(flag: Bool, wide: Int64) -> Int64 {
     let joined: _; if(flag){joined=1;} else {joined=wide;} return joined;}
@@ -249,159 +247,263 @@ func f() -> Int {let xs = [1,true]; return xs[0];}
 >>> bootstrap
 Array element type mismatch
 <<< 55
+func f(i: Int) -> Int {let a: [Int;2,3] = [[1,2,3],[4,5,6]]; a[i,1] = 9; return a[4];}
+>>> bootstrap
+ok
+<<< 56
+func f(a: [Int;2,2,2]) -> Int {return a[1,0,1];}
+>>> bootstrap
+ok
+<<< 57
+func f() -> Int {let a = [[1,2],[3,4]]; a[1][0] = 9; return a[1,0];}
+>>> bootstrap
+ok
+<<< 58
+func f(n: Int) -> [Int;] {return new Int[n];}
+>>> bootstrap
+ok
+<<< 59
+func f(n: Int) -> Int {let a = new Int[n,3]; a[0,1] = 42; let x = a[1]; delete[] a; return x;}
+>>> bootstrap
+ok
+<<< 60
+func f(n: Int) -> Void {let a = new Int[n][2]; a[0][1] = 1; delete[] a[0]; delete[] a;}
+>>> bootstrap
+ok
+<<< 61
+func f() -> Int {const n = 2; let a: [Int;n*2-1] = [1,2,3]; return len(a);}
+>>> bootstrap
+ok
+<<< 62
+func f() -> Int {const a = [1,2]; let b: [Int;len(a)+1] = [1,2,3]; return b[2];}
+>>> bootstrap
+ok
+<<< 63
+func f() -> Int {let a: [Int;2,2] = [[1],[2,3]]; return 0;}
+>>> bootstrap
+Array length mismatch
+<<< 64
+func f(a: [Int;2,3]) -> Int {return a[0,3];}
+>>> bootstrap
+Array index out of bounds
+<<< 65
+func f(a: [Int;2,3]) -> Int {return a[6];}
+>>> bootstrap
+Array index out of bounds
+<<< 66
+func f(n: Int) -> Void {let a = new Int[n,2]; a[0,1,2] = 0;}
+>>> bootstrap
+rank mismatch
+<<< 67
+func f() -> Void {let a = new Int[-1];}
+>>> bootstrap
+Negative array length
+<<< 68
+func f() -> Void {let a = new Int[true];}
+>>> bootstrap
+integer array length
+<<< 69
+func f() -> Void {delete[] [1,2];}
+>>> bootstrap
+requires a heap array
+<<< 70
+func f(n: Int) -> Void {let a: [Int;n];}
+>>> bootstrap
+cannot access runtime storage
+<<< 71
+func f() -> Int {let a = [1,2]; let b: [Int;len(a)]; return 0;}
+>>> bootstrap
+cannot access runtime storage
+<<< 72
+func f() -> Void {let a: [Int;1-2];}
+>>> bootstrap
+non-negative fixed array length
+<<< 73
+func f(a: [Int;]) -> Int {return a[false];}
+>>> bootstrap
+integer index
+<<< 74
+func f() -> Int {let a: [Int;2*3] = [1,2,3,4,5,6]; return a[5];}
+>>> bootstrap
+ok
+<<< 75
+func f() -> Int {let a: [Int;2,2]; a[1,0] = 42; return a[2];}
+>>> bootstrap
+ok
+<<< 76
+func f() -> Int {let a: [Int;2,2]; a[1,0] = 42; return a[1];}
+>>> bootstrap
+possibly uninitialized
+<<< 77
+func f(i:Int) -> Int {let a: [Int;2,2]; a[i,0] = 42; return a[i,0];}
+>>> bootstrap
+possibly uninitialized
+<<< 78
+func f(i:Int) -> Int {let a: [Int;2]; if (i>0) {a[0]=1;} return a[0];}
+>>> bootstrap
+possibly uninitialized
+<<< 79
+func f() -> Int {let a: [Int;2]; a[0] = a[0]+1; return a[0];}
+>>> bootstrap
+possibly uninitialized
+<<< 80
+func f() -> Void {let a: [Int;1+1,2];}
+>>> bootstrap
+ok
+<<< 81
+func f() -> Void {let a: [Int;1-2,2];}
+>>> bootstrap
+non-negative fixed array length
+<<< 82
+const N = 2; func f(a: [Int;N]) -> [Int;N] {return a;}
+>>> bootstrap
+ok
+<<< 83
 import inference; func take(x: Int16)->Int{return 1;} func take(x: UInt16)->Int{return 2;}
     func g()->Int{return take(1);}
 >>> bootstrap
 Ambiguous overload
-<<< 56
+<<< 84
 func f(a: Int)->Int {return f(true);}
 >>> bootstrap
 Argument type mismatch
-<<< 57
+<<< 85
 func f()->Int {return 1;} func g()->Int{let f=1;return f();}
 >>> bootstrap
 Not callable
-<<< 58
+<<< 86
 func g(b:Bool)->Bool {let x: Bool; let z = b && (x=true); return x;}
 >>> bootstrap
 uninitialized
-<<< 59
+<<< 87
 func g(b:Bool)->Bool {let x: Bool; let z = b || (x=false); return x;}
 >>> bootstrap
 uninitialized
-#case end
-#case arrays-and-pointers
-<<< 60
+<<< 88
 import inference; func f() -> Int { let a: [_; 2] = [1,2]; return a[0]; }
 >>> bootstrap
 ok
-<<< 61
+<<< 89
 import inference; func f(p: *Int) -> Int { let q: *_ = p; return *q; }
 >>> bootstrap
 ok
-<<< 62
+<<< 90
 import inference; func f() -> Int { let a: [_; 3] = [1,2]; return a[0]; }
 >>> bootstrap
 Partial type mismatch
-<<< 63
+<<< 91
 import inference; func f(p: *const Int) -> Int { let q: *_ = p; return *q; }
 >>> bootstrap
 Partial type mismatch
-<<< 64
+<<< 92
 import inference; func read(T: Type, p: *T) -> T { return *p; }
     func test(p: *const Int) -> Int { return read(p); }
 >>> bootstrap
 No matching overload
-<<< 65
+<<< 93
 import inference; func head(T: Type, a: [T; 2]) -> T { return a[0]; }
     func test(a: [Int; 3]) -> Int { return head(a); }
 >>> bootstrap
 No matching overload
-#case end
-#case lambda-inference
-<<< 66
+<<< 94
 import inference; func f() -> Int64 {
     let g: Fn(_, Int64) = (n: Int) => n; return g(42); }
 >>> bootstrap
 ok
-<<< 67
+<<< 95
 import inference; func f() -> Int {
     let g: Fn(Int, Fn(Int, _)) = (x: _) => (y: _) => x + y;
     let h = g(40); return h(2); }
 >>> bootstrap
 ok
-<<< 68
+<<< 96
 import inference; func f() -> Bool {
     let g: Fn(Int, _) = (n: _) => n == 42; return g(42); }
 >>> bootstrap
 ok
-<<< 69
+<<< 97
 import inference; func f() -> Int {
     let g: Fn(_, Int) = (n: _) => n + 1; return 0; }
 >>> bootstrap
 Cannot infer lambda parameter
-<<< 70
+<<< 98
 import inference;
     func chain(T: Type, U: Type, V: Type, g: Fn(U, V), f: Fn(T, U), x: T) -> V { return g(f(x)); }
     func test() -> Bool { return chain((y: _) => !y, (x: _) => x == 0, 1); }
 >>> bootstrap
 ok
-<<< 71
+<<< 99
 import inference;
     func apply(T: Type, U: Type, f: Fn(T, U), x: T) -> U { return f(x); }
     func apply(f: Fn(Bool, Bool), x: Bool) -> Bool { return f(x); }
     func test() -> Int { let a = apply((x: _) => x + 1, 41); return a; }
 >>> bootstrap
 ok
-<<< 72
+<<< 100
 import inference; func id(T: Type, x: T) -> T { return x; } func f() -> Int { let g: Fn(Int, Int) = id; return g(1); }
 >>> bootstrap
 ok
-<<< 73
+<<< 101
 import inference; func id(T: Type, x: T) -> T { return x; }
     func f() -> Int { let g: Fn(_, Int) = id; return g(42); }
 >>> bootstrap
 ok
-<<< 74
+<<< 102
 import inference; func id(T: Type, x: T) -> T { return x; }
     func f() -> Bool { let g: Fn(Bool, _) = id; return g(true); }
 >>> bootstrap
 ok
-<<< 75
+<<< 103
 import inference; func pick(n: Int) -> Bool { return true; } func pick(n: Bool) -> Int { return 42; }
     func f() -> Int { let g: Fn(_, Int) = pick; return g(true); }
 >>> bootstrap
 ok
-<<< 76
+<<< 104
 import inference; func id(T: Type, x: T) -> T { return x; }
     func f() -> Int { let g: Fn(_, _) = id; return g(42); }
 >>> bootstrap
 No overload matches Fn type
-<<< 77
+<<< 105
 import inference; func pick(n: Int) -> Bool { return true; } func pick(n: Bool) -> Int { return 42; }
     func f() -> Int { let g: Fn(_, _) = pick; return 42; }
 >>> bootstrap
 Ambiguous function reference
-#case end
-#case declaration-constraints
-<<< 78
+<<< 106
 import inference; func g(T: Type(Not(Integer, Signed)), v: T) -> T { return v; }
 >>> bootstrap
 Not expects exactly one constraint
-<<< 79
+<<< 107
 import inference; func g(T: Type(Integer, AllOf(Signed, Integer)), v: T) -> T { return v; }
 >>> bootstrap
 Duplicate generic constraint
-<<< 80
+<<< 108
 import inference; func g(T: Type(AnyOf()), v: T) -> T { return v; }
 >>> bootstrap
 AnyOf expects at least one constraint
-<<< 81
+<<< 109
 import inference;
     func g(T: Type(Integer, Signed), v: T) -> T { return v; }
     func g(T: Type(AllOf(Integer, Signed)), v: T) -> T { return v; }
 >>> bootstrap
 Duplicate generic signature
-<<< 82
+<<< 110
 import inference; func pick(T: Type(AnyOf(AllOf(Integer, Signed), Floating)), x:T)->T{return x;}
     func f()->Int{let result=pick(42);return result;}
 >>> bootstrap
 ok
 result: Int\n
-<<< 83
+<<< 111
 import inference; func pick(T: Type(AllOf(Integer, Not(Unsigned))), x:T)->T{return x;}
     func f(x:UInt32)->UInt32{return pick(x);}
 >>> bootstrap
 No matching overload
-#case end
-#case generic-body
-<<< 84
+<<< 112
 import inference; func mix(T: Type, U: Type, a: T, b: U)->T{return a+b;}
     func test()->Int{let n=mix(1,2);return mix(n,true);}
 >>> bootstrap
 Expected equal numeric types
 Invalid operands
-<<< 85
+<<< 113
 import inference; func second(T: Type, U: Type, a: T, b: U)->U{return b;}
     func f()->Bool{let selected=second(1,true);return selected;}
 >>> bootstrap
@@ -409,535 +511,260 @@ local
 selected
 Bool
 Bool
-#case end
-#case nested-calls
-<<< 86
-import inference;
-    func zero(T: Type(Integer)) -> T { return 0; }
-    func take(T: Type, a: T, b: T) -> T { return a; }
-    func test(n: Int16) -> Int16 { let x = take(zero(), n); return x; }
->>> bootstrap
-ok
-<<< 87
-import inference;
-    func zero(T: Type(Integer)) -> T { return 0; }
-    func choose(a: Bool) -> Bool { return a; }
-    func choose(a: Int16) -> Int16 { return a; }
-    func test() -> Int16 { return choose(zero()); }
->>> bootstrap
-ok
-<<< 88
-import inference;
-    func zero(T: Type(Integer)) -> T { return 0; }
-    func choose(a: Int) -> Int { return a; }
-    func choose(a: Int16) -> Int16 { return a; }
-    func test() -> Int { return choose(zero()); }
->>> bootstrap
-Ambiguous overload
-<<< 89
-import inference;
-    func zero(T: Type(Integer)) -> T { return 0; }
-    func id(T: Type, x: T) -> T { return x; }
-    func test() -> Int { let n = id(zero()); return 42; }
->>> bootstrap
-No matching overload
-<<< 90
-import inference;
-    func zero(T: Type(Integer)) -> T { return 0; }
-    func id(T: Type, x: T) -> T { return x; }
-    func test() -> Bool { return id(zero()); }
->>> bootstrap
-No matching overload
-<<< 91
-import inference;
-    func id(T: Type, x: T) -> T { return x; }
-    func pair(T: Type(Integer), n: Int) -> [T; 2] { return [1,2]; }
-    func test() -> [Int16; 2] { return id(pair(1)); }
->>> bootstrap
-ok
-<<< 92
-import inference;
-    func seed(A: Type, R: Type(Integer), value: A) -> R { return 0; }
-    func id(T: Type, x: T) -> T { return x; }
-    func test() -> Int16 { return id(id(seed(value: true))); }
->>> bootstrap
-ok
-<<< 93
-import inference;
-    func seed(A: Type, R: Type(Integer), value: A) -> R { return 0; }
-    func id(T: Type, x: T) -> T { return x; }
-    func map(T: Type, U: Type, x: T, f: Fn(T, U)) -> U { return f(x); }
-    func test() -> Int16 { return id(map(42, (x: _) => seed(x))); }
->>> bootstrap
-ok
-<<< 94
-import inference;
-    func seed(A: Type, R: Type(Integer), value: A) -> R { return 0; }
-    func id(T: Type, x: T) -> T { return x; }
-    func choose(T: Type, a: T, b: T) -> T { return a; }
-    func test(n: Int16) -> Int16 { let x = choose(b: id(seed(1)), a: n); return x; }
->>> bootstrap
-ok
-<<< 95
-import inference;
-    func seed(A: Type, R: Type(Integer), value: A) -> R { return 0; }
-    func id(T: Type, x: T) -> T { return x; }
-    func choose(x: Bool) -> Bool { return x; }
-    func choose(x: Int16) -> Int16 { return x; }
-    func test() -> Int16 { return choose(id(seed(true))); }
->>> bootstrap
-ok
-<<< 96
-import inference;
-    func seed(A: Type, R: Type(Integer), value: A) -> R { return 0; }
-    func id(T: Type, x: T) -> T { return x; }
-    func test() -> Bool { return id(id(seed(true))); }
->>> bootstrap
-No matching overload
-#case end
-#case callbacks
-<<< 97
-import inference;
-    func zero(T: Type(Integer)) -> T { return 0; }
-    func map(T: Type, U: Type, x: T, f: Fn(T, U)) -> U { return f(x); }
-    func id(T: Type, x: T) -> T { return x; }
-    func test() -> Int64 { return map(42, (x: _) => id(zero())); }
->>> bootstrap
-ok
-<<< 98
-import inference;
-    func call(T: Type, U: Type, f: Fn(T, U, Int), g: Fn(T, U)) -> Int { return f(21, g(21)); }
-    func test() -> Int { return call((a: Int, b: _) => a + b, (x: _) => x); }
->>> bootstrap
-ok
-<<< 99
-import inference;
-    func relay(A: Type, B: Type, C: Type, f: Fn(A, B), g: Fn(B, C)) -> C {
-    return g(f(42)); }
-    func test() -> Int { return relay((a: _) => a, (b: _) => b); }
->>> bootstrap
-ok
-<<< 100
-import inference;
-    func relay(A: Type, B: Type, C: Type, f: Fn(A, B), g: Fn(B, C)) -> C {
-    return g(f(42)); }
-    func test() -> Int { return relay(g: (b: _) => b, f: (a: _) => a); }
->>> bootstrap
-ok
-<<< 101
-import inference;
-    func relay(A: Type, B: Type, C: Type, f: Fn(A, B), g: Fn(B, C)) -> C {
-    return g(f(42)); }
-    func test() -> Int { let v = relay((a: _) => a, (b: _) => b); return v; }
->>> bootstrap
-No matching overload
-<<< 102
-import inference;
-    func cycle(A: Type, B: Type, f: Fn(A, B), g: Fn(B, A)) -> Int { return 42; }
-    func test() -> Int { return cycle((a: _) => a, (b: _) => b); }
->>> bootstrap
-No matching overload
-<<< 103
-import inference;
-    func apply(T: Type, U: Type, x: T, f: Fn(T, U)) -> U { return f(x); }
-    func test(x: Int16) -> Int64 { return apply(x, (a: _) => a); }
->>> bootstrap
-ok
-<<< 104
-import inference; func pair(a:Int,b:Int)->Int{return a;}
-    func f()->Int{return pair(a:1,a:2);}
->>> bootstrap
-Duplicate argument: a
-<<< 105
-import inference; func id(T:Type,x:T)->T{return x;}
-    func f()->Int{return id(bad());}
->>> bootstrap
-Unknown function: bad
-#case end
-#case later-uses
-<<< 106
-import inference;
-    func f() -> Int { let g = (x: _) => x; return g(0); }
->>> bootstrap
-ok
-<<< 107
-import inference;
-    func f() -> Int {
-    let g: Fn(_, Int) = (n: _) => n + 1; return g(42); }
->>> bootstrap
-ok
-<<< 108
-import inference;
-    func f() -> Int {
-    let g = (x: _) => x; let h = g; let n: Int = 42; return h(n); }
->>> bootstrap
-ok
-<<< 109
-import inference;
-    func f(v: Int64) -> Int64 {
-    let g = (x: _) => x; return g(1) + g(v); }
->>> bootstrap
-ok
-<<< 110
-import inference;
-    func f(b: Bool, v: Int64) -> Int64 {
-    let g = (x: _) => x; if (b) { return g(1); } else { return g(v); } }
->>> bootstrap
-ok
-<<< 111
-import inference;
-    func zero(T: Type(Integer)) -> T { return 0; }
-    func f(b: Bool) -> Int {
-    let x = zero(); if (b) { return x; } return 42; }
->>> bootstrap
-ok
-<<< 112
-import inference;
-    func id(T: Type, x: T) -> T { return x; }
-    func zero(T: Type(Integer)) -> T { return 0; }
-    func f() -> Int { let n = id(zero()); return n; }
->>> bootstrap
-ok
-<<< 113
-import inference;
-    func id(T: Type, x: T) -> T { return x; }
-    func seed(A: Type, R: Type(Integer), value: A) -> R { return 0; }
-    func f() -> Int { let x = id(seed(1)); return x; }
->>> bootstrap
-ok
 <<< 114
-import inference;
-    func zero(T: Type(Integer)) -> T { return 0; }
-    func f() -> Int {
-    let x = zero(); if (true) { let x: Int = 1; return x; } return 0; }
+func f(i: UInt64) -> Void { let a: [Int; 2] = [1,2]; a[i]=2; a[0]+=1; }
 >>> bootstrap
-No matching overload
+ok
 <<< 115
-import inference;
-    func f() -> Int {
-    let x: _; let y = x; x = 42; return y; }
+func f() -> Void { let a: [Int; 2] = [1,2]; a[0]=true; }
 >>> bootstrap
-possibly uninitialized
+Invalid assignment
 <<< 116
-import inference;
-    func f() -> Int {
-    let g = (x: _) => x; let v = g(true); return g(1); }
+func f(p: [Int; 2]) -> Void { p[0]=2; }
 >>> bootstrap
-Cannot infer lambda parameter
-Argument type mismatch
+Invalid assignment
 <<< 117
-func f() -> Int { let g = (x: _) => x; return g(42); }
+func f() -> Void { let s: String="a"; s[0]=2; }
 >>> bootstrap
-Specify Fn type
-Cannot infer lambda parameter
+Invalid assignment
 <<< 118
-import inference;
-    func f(b: Bool) -> Int {
-    let x: _; match b { true => { x = 42; }, false => { x = 1; } } return x; }
+func f() -> Void { let a: [Int; 2] = [1,2]; a[true]=2; }
 >>> bootstrap
-ok
+Expected integer index
 <<< 119
-import inference; func zero(T: Type(Integer))->T{return 0;}
-    func f()->Int{let x=zero();let a=x;let b:Int16=a;return b;}
+func f() -> Void { let a: [Int; 2] = [1,2]; a[-1]=2; }
 >>> bootstrap
-local
-x
-Int16
-Int16
+Array index out of bounds
 <<< 120
-import inference; func zero(T: Type(Integer))->T{return 0;}
-    func f()->Int{let x=zero();return x;}
+func f() -> Int { let a: [Int; 2] = [1,2]; return a[2]; }
 >>> bootstrap
-local
-x
-Int
-Int32
+Array index out of bounds
 <<< 121
-import inference; func zero(T: Type(Integer))->T{return 0;}
-    func get(T: Type(Integer), v:T)->T{let x=zero();return x;}
-    func f(a:Int64,b:Int16)->Int16{let first=get(a);return get(b);}
+func f() -> UInt8 { return "é"[1]; }
 >>> bootstrap
 ok
-first: Int64\n
-#case end
-#case branch-joins
 <<< 122
-import inference; func f(b:Bool)->Int{let x:Int; match b {
-    true => {return 1;}, _ => {x=2;} } return x;}
+func f() -> UInt8 { return "é"[2]; }
+>>> bootstrap
+String index out of bounds
+<<< 123
+func f(s: String) -> UInt8 { return s[-1]; }
+>>> bootstrap
+String index out of bounds
+<<< 124
+func f() -> Int { let x = 1; defer x += 2; return x; }
 >>> bootstrap
 ok
-<<< 123
-import inference; func f(b:Bool)->Int{let x:Int; match b {
-    true => {x=1;}, false => {} } return x;}
+<<< 125
+func f() -> Int { defer 1; return 0; }
+>>> bootstrap
+defer requires a Void action
+<<< 126
+func f() -> Int { defer return 1; return 0; }
+>>> bootstrap
+defer requires an expression statement
+<<< 127
+func f() -> Int { let x = 0; let g: Fn(Int, Int) = (n: Int) => x += n; return g(1); }
+>>> bootstrap
+Invalid assignment
+<<< 128
+func f() -> Int { let x: Int; defer x = 2; return x; }
 >>> bootstrap
 possibly uninitialized
-<<< 124
-import inference; func f(b:Bool)->Int{let x:Int; match b {
-    true => {x=1;}, true => {x=2;} } return x;}
->>> bootstrap
-Duplicate match pattern
-<<< 125
-import inference; func f(b:Bool)->Int{let x:Int; match b {
-    true => {x=1;} } return x;}
->>> bootstrap
-Non-exhaustive match
-<<< 126
-import inference; func pick(x:Int)->Int{return 1;} func pick(x:Int64)->Int{return 2;}
-    func f()->Int{let g=pick;return g(1);}
->>> bootstrap
-Ambiguous function reference
-#case end
-#case record-families
-<<< 127
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f()->Int16{let p:Pair(Int16,_)=Pair(42,true);return p.left;}
->>> bootstrap
-ok
-p: Pair\(Int16,Bool\)
-<<< 128
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f()->Bool{let p:Pair(_,_)=Pair(right:true,left:1);return p.right;}
->>> bootstrap
-ok
 <<< 129
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f()->Int16{let p:Pair(_,Pair(Int16,_))=Pair(true,Pair(42,1));return p.right.left;}
+struct Row { let id: Int; let flag: Bool; } func first(T: Type) -> Type { let fs = fields(T); return fs[0].type; }
+    func f() -> String { return typeName(first(Row)); }
 >>> bootstrap
 ok
+fs: Fields
 <<< 130
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f()->Int{let p:Pair(Fn(Int,_),_)=Pair((x:_)=>x+1,true);let g=p.left;return g(41);}
+func f() -> String { return typeName(fields()); }
 >>> bootstrap
-ok
+Expected a compile-time Type
+Expected Type for typeName
 <<< 131
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f()->Int{let p:const Pair(Int,_)=Pair(42,true);return p.left;}
+struct Row { let id: Int; let flag: Bool; } func f() -> Int { let fs = fields(Row); let item = fs[1]; return fs.length + item.offset; }
 >>> bootstrap
 ok
+item: Field
 <<< 132
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f()->Int{let p=Pair(Int,Bool)(42,true);return p.left;}
+struct Row { let id: Int; let flag: Bool; } func f() -> Bool { let item = fields(Row)[0]; return item.writable && item.name == "id" && sameType(item.type, Int); }
 >>> bootstrap
 ok
 <<< 133
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f(p:Pair(Int,Bool))->Int{let x:Pair(_,Bool);x=p;return x.left;}
+struct Row { let id: Int; let flag: Bool; } func f(r: Row) -> Int { return sizeOf(typeOf(r)) + alignOf(Row) + fieldCount(Row); }
 >>> bootstrap
 ok
 <<< 134
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f(p:Pair(Int,Bool))->Int{let x:Pair(_,Int);x=p;return x.left;}
+func build(T: Type) -> Type { let fs = fields(); fs = fs.append("id", T); return recordOf(fs); }
+    func f() -> Int { return fieldCount(build(Int)); }
 >>> bootstrap
-Partial type mismatch
+ok
 <<< 135
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f(x:Pair(Int,Bool))->Bool{let p:Pair(Bool,_)=x;return p.right;}
+func build(T: Type) -> Type { return recordOf("items", arrayOf(T, 3)); }
+    func f() -> Bool { return isArray(fields(build(Int))[0].type); }
 >>> bootstrap
-Partial type mismatch
+ok
 <<< 136
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} struct Other(T:Type){let n:T;}
-    func f(x:Other(Int))->Int{let p:Pair(_,_)=x;return 0;}
+struct Row { let id: Int; let flag: Bool; } struct Info { let identity: Type; let members: Fields; }
+    func describe(T: Type) -> Info { return Info(T, fields(T)); }
+    func at(info: Info, i: Int) -> Field { return info.members[i]; }
+    func f() -> Int { return bitWidth(at(describe(Row), 0).type); }
 >>> bootstrap
-Partial type mismatch
+ok
 <<< 137
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f()->Int{let p:Pair(Int,_);return 0;}
+func f() -> Int { return fields(Int).length; }
 >>> bootstrap
-Cannot infer type: p
+fields expects a struct type
 <<< 138
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f()->Int16{let p:Pair(Int16,_)=Pair(80000,true);return p.left;}
+struct Row { let id: Int; let flag: Bool; } func f() -> Int { return fields(Row)[2].offset; }
 >>> bootstrap
-Integer literal out of range
+Field index out of bounds
 <<< 139
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f()->Int{let p=Pair(xx:42,right:true);return p.left;}
+struct Row { let id: Int; let flag: Bool; } func f() -> Int { return fields(Row)[0].bad; }
 >>> bootstrap
-Unknown field: xx
+Unknown field property
 <<< 140
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func f(p:Pair(Int))->Int{return 1;}
+struct Row { let id: Int; let flag: Bool; } func f() -> Int { return fields(Row)[true].offset; }
 >>> bootstrap
-Wrong type argument count
-Unknown type
+Expected non-negative
+Expected integer index
 <<< 141
-import inference; struct Pair(A:Type, B:Type){let left:A; let right:B;} func left(A:Type,B:Type,p:Pair(A,B))->A{return p.left;}
+func f() -> Int { return fields().append("x", 1).length; }
 >>> bootstrap
-Cannot infer unused type parameter: B
-#case end
-#case binary-operators
+Expected a compile-time Type
+Expected Type
 <<< 142
-import inference;
-    func add(T: Type(Integer, Operator(Add)), x: T) -> T { return x+x; }
-    func f() -> Int { return add(21); }
+func f(n:Int)->Int { let T = arrayOf(Int, n); return 0; }
 >>> bootstrap
-ok
+cannot access runtime storage
 <<< 143
-import inference;
-    func less(T: Type(Operator(Less)), a: T, b: T) -> Bool { return a < b; }
-    func test() -> Bool { return less(1, 2); }
+func f()->Int { let T = arrayOf(Int, -1); return 0; }
 >>> bootstrap
-ok
+non-negative fixed array length
+Invalid array length
 <<< 144
-import inference;
-    func ge(T: Type(Operator(GreaterEqual)), a: T, b: T) -> Bool { return a >= b; }
-    func test() -> Bool { return ge(2, 1); }
+func f()->Int { let T = recordOf(fields()); return 0; }
 >>> bootstrap
-ok
+nonempty Fields
 <<< 145
-import inference; struct Box { let value: Int; }
-    func sum(T: Type(Operator(Add)), x: T) -> T { return x; }
-    func f() -> Box { return sum(Box(0)); }
+func f()->Int { let T = recordOf("a", Int, "a", Bool); return 0; }
 >>> bootstrap
-No matching overload
+Duplicate field
 <<< 146
-import inference; struct Box { let value: Int; }
-    operator +(x: Box, y: Box) -> Int { return x.value+y.value; }
-    func sum(T: Type(Operator(Add, Int)), x: T) -> Int { return x+x; }
-    func f() -> Int { return sum(Box(21)); }
+func f()->Int { let T = recordOf("a-b", Int); return 0; }
 >>> bootstrap
-ok
+valid field name
 <<< 147
-import inference; struct Box { let value: Int; }
-    operator +(x: Box, y: Box) -> Int { return x.value+y.value; }
-    func sum(T: Type(Operator(Add)), x: T) -> T { return x; }
-    func f() -> Box { return sum(Box(0)); }
+func f()->Int { let n = fields().append("n", Int)[0].offset; return n; }
 >>> bootstrap
-No matching overload
+Field offset requires a record layout
 <<< 148
-import inference;
-    func f(T: Type(Operator(Unknown)), x: T) -> T { return x; }
+enum E: UInt64 { Max = 18446744073709551615, Zero = 0 } func f()->E{return E.Max;}
 >>> bootstrap
-Unknown operator constraint
+ok
 <<< 149
-import inference; struct Box { let value: Int; }
-    func choose(T: Type(Operator(Add)), x: T) -> Int { return missing(); }
-    func choose(T: Type, x: T) -> Int { return 42; }
-    func test() -> Int { return choose(Box(1)); }
+enum E { A, A }
 >>> bootstrap
-ok
+Duplicate enum variant
 <<< 150
-import inference; struct Box { let value: Int; }
-    func get(T: Type(Member(value, Int)), x: T) -> Int { return x.value; }
-    func f() -> Int { return get(Box(42)); }
+enum E { A = 3, B, C = 4 }
 >>> bootstrap
-ok
+Duplicate enum value
 <<< 151
-import inference; struct X { let n: Int; }
-    func get(T: Type(Member(value, Int)), x: T) -> Int { return x.value; }
-    func f() -> Int { return get(X(42)); }
+enum E: Float { A }
 >>> bootstrap
-No matching overload
+integer
 <<< 152
-import inference; struct X { let value: Bool; }
-    func get(T: Type(Member(value, Int)), x: T) -> Int { return x.value; }
-    func f() -> Int { return get(X(true)); }
+enum E: UInt8 { A = 255, B }
 >>> bootstrap
-No matching overload
-#case end
-#case reflection
+out of range
 <<< 153
-import inference; import widths; struct Data { let x: Int; let y: Bool; }
-    func f(T: Type(Member(x)), v: T) -> T { return v; }
-    func test() -> Data { return f(Data(1, true)); }
+enum E: UInt8 { A = -1 }
 >>> bootstrap
-ok
+out of range
 <<< 154
-import inference; import widths; struct Data { let x: Int; let y: Bool; }
-    func f(T: Type(widths.Is(Data)), v: T) -> T { return v; }
-    func test() -> Data { return f(Data(1, true)); }
+enum E: Int8 { A = 128 }
 >>> bootstrap
-ok
+out of range
 <<< 155
-import inference; import widths; struct Data { let x: Int; let y: Bool; }
-    func pick(T: Type(widths.Field(x, Int), widths.Field(y, Bool)), v: T) -> Int { return v.x; }
-    func f() -> Int { return pick(Data(42, true)); }
+enum E { A } struct E {}
 >>> bootstrap
-ok
+Duplicate type
 <<< 156
-import inference; import widths; func f(T: Type(widths.Field(x)), v: T) -> T { return v; }
+enum E { A } func f()->Int{return E.A;}
 >>> bootstrap
-Wrong constraint argument count
+Return type mismatch
 <<< 157
-import inference; import widths; func f(T: Type(widths.Is(Int), widths.Is(Int)), v: T) -> T { return v; }
+enum E { A } func f()->E{return E.B;}
 >>> bootstrap
-Duplicate generic constraint
+Unknown enum variant
 <<< 158
-import inference; import widths; func f(T: Type(widths.Field(Fn(Int), Int)), v: T) -> T { return v; }
+enum E { A, B } func f(x:E)->Int{return match x {E.A => 0};}
 >>> bootstrap
-Expected name for
+Non-exhaustive match
 <<< 159
-import inference; import widths; struct Data { let x: Int; let y: Bool; }
-    func f(T: Type(widths.Field(x, Int), widths.Field(y, Int)), v: T) -> T { return v; }
-    func test() -> Data { return f(Data(1, true)); }
+union U { a:Int; a:Float; }
 >>> bootstrap
-No matching overload
+Duplicate field
 <<< 160
-import inference; import widths; struct Data { let x: Int; let y: Bool; }
-    func f(T: Type(widths.Field(x, Int), widths.Field(x, Bool)), v: T) -> T { return v; }
-    func test() -> Data { return f(Data(1, true)); }
+union U { x:U; }
 >>> bootstrap
-No matching overload
+Recursive value
 <<< 161
-import inference; import widths; struct Data { let x: Int; let y: Bool; }
-    func pick(T: Type(AnyOf(AllOf(Integer, Not(Unsigned)), widths.Field(x, Int))), v: T) -> T { return v; }
-    func f() -> Int { return pick(1); }
+union U { x:Fn(Int, Int); }
 >>> bootstrap
-ok
+trivial
 <<< 162
-import inference; import widths; struct Data { let x: Int; let y: Bool; }
-    func pick(T: Type(AnyOf(AllOf(Integer, Not(Unsigned)), widths.Field(x, Int))), v: T) -> T { return v; }
-    func f() -> Data { return pick(Data(42, true)); }
+union U { next:*U; x:Int; }
 >>> bootstrap
 ok
 <<< 163
-import inference; import widths; struct Data { let x: Int; let y: Bool; }
-    func pick(T: Type(AnyOf(AllOf(Integer, Not(Unsigned)), widths.Field(x, Int))), v: T) -> T { return v; }
-    func f(v: UInt32) -> UInt32 { return pick(v); }
->>> bootstrap
-No matching overload
-<<< 164
-import inference; import widths; func get(T: Type(widths.HasValue), x: T) -> Int { return x.value; } struct Data { let value: Int; }
-    func test() -> Int { return get(Data(42)); }
+union U { x:Int; y:Float; } func f()->Int{return U(x:42).x;}
 >>> bootstrap
 ok
-<<< 165
-import inference; import widths; func get(T: Type(widths.HasValue), x: T) -> Int { return x.value; } struct Data { let value: Bool; }
-    func test() -> Int { return get(Data(true)); }
+<<< 164
+enum E { A = 1 + 1 }
 >>> bootstrap
-No matching overload
+Expected integer literal
+<<< 165
+enum E { A, B } func f(x:E)->Int{return match x {E.A=>0,E.A=>1,_=>2};}
+>>> bootstrap
+Duplicate match pattern
 <<< 166
-import inference; import widths; func get(T: Type(widths.HasValue), x: T) -> Int { return x.value; }
-    func get(T: Type, x: T) -> Int { return 42; }
-    func test() -> Int { return get(true); }
+union U { a:String; b:Int; }
 >>> bootstrap
 ok
 <<< 167
-import inference; import widths;
-    func f(T: Type(widths.Local), x: T) -> T { return x; }
+union U { a:Int; b:Int; } func f()->U{return U(1);}
 >>> bootstrap
-Unknown type predicate
+Union requires exactly one named field
 <<< 168
-import inference;
-    func f(T: Type(widths.Word), x: T) -> T { return x; }
+func f()->Int{let a=[1,2];let v=a[:];let w=v[1:];w[0]=3;return w[0];}
 >>> bootstrap
-Unknown package
-#case end
-#case predicate-ownership
+ok
 <<< 169
-import inference; import ops; import other; func f(x:Int)->Int{return take(x);}
+func f(a:[Int;2])->Int{let v=a[:];let w=v[1:];w[0]=3;return w[0];}
 >>> bootstrap
-ok
+Invalid assignment
 <<< 170
-import inference; import ops; import other; func f(x:Int16)->Int16{return take(x);}
+func f()->Int{let a=[1,2];return len(a[2:1]);}
 >>> bootstrap
-No matching overload
+Reversed slice bounds
 <<< 171
-import inference; import ops; import other; func f(x:UInt32)->UInt32{return take(x);}
+func f()->Int{let a=[1,2];return len(a[:3]);}
 >>> bootstrap
-No matching overload
+Slice bound out of range
 <<< 172
-import inference; import other; import widths;
-    func pick(T:Type(other.Word),x:T)->Bool{return true;}
-    func pick(T:Type(widths.Word),x:T)->Int{return 42;}
-    func f(x:Int16,y:Int)->Int{if(pick(x)){return pick(y);}return 0;}
+func f()->Int{let a=[1,2];return len(a[-1:]);}
 >>> bootstrap
-ok
+Negative slice bound
 <<< 173
-import inference; import widths; struct Box{let value:Int;}
-    func get(T:Type(widths.NamedBox,Member(value,Int)),x:T)->Int{return x.value;}
-    func f()->Int{return get(Box(42));}
+func f()->Int{let a=[1,2];return len(a[true:]);}
 >>> bootstrap
-ok
+Expected integer slice bound
 <<< 174
-import inference; import widths; func f(T:Type(widths.Wrong),x:T)->T{return x;}
+func f()->Int{return len([1,2][:]);}
 >>> bootstrap
-Expected widths.Wrong
+Cannot borrow a temporary array
 #case end

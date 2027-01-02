@@ -23,11 +23,11 @@ Unbound variable: unknown
 
 | 文件 | 第一行预期 | 后续各行 |
 | --- | --- | --- |
-| [parser](parser.golden) | 退出码 | 可选的恢复次数上限。组名对应 [SDF3 文法](../../fixtures/bootstrap/parser/)，输入末尾去掉一个换行符 |
+| [parser](parser.golden) | 退出码 | 可选的恢复次数上限。组名对应 [原生 .e 文法](../../fixtures/bootstrap/parser/)，输入末尾去掉一个换行符 |
 | [lr-sema](lr-sema.golden) | `ok` 或两个驱动都应匹配的诊断正则 | 无 |
-| [sema](sema.golden) | `ok` 或 Stage 0 诊断正则 | 可选的自举类型输出或诊断正则，`\n` 表示换行。省略时两个驱动共用诊断正则 |
+| [sema](sema.golden) 和 [inference](inference.golden) | `ok` 或 Stage 0 诊断正则 | 可选的自举类型输出或诊断正则，`\n` 表示换行。省略时两个驱动共用诊断正则 |
 | [sema](sema.golden) 的局部类型检查 | `local` | 依次为变量名、自举类型、Stage 0 IR 类型 |
-| [ssa](ssa.golden) | 程序退出码或诊断正则 | 成功用例每行一个 SSA 正则 |
+| [ssa](ssa.golden) | 程序退出码或诊断正则 | 成功用例每行一个 SSA 正则，SSA_ONLY 表示只检查 SSA 和解释执行 |
 | [llvm-entry](llvm-entry.golden) | 程序退出码或诊断正则 | 无 |
 | [typed-ir](typed-ir.golden) 和 [x86-64 专用用例](typed-ir-x86_64.golden) | 程序退出码或生成器诊断正则 | 无 |
 

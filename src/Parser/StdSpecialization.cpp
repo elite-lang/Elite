@@ -1,8 +1,14 @@
 #include "EliteGrammar.h"
 #include "StandardLibrary.h"
+#include "BundledRules.h"
+#include "Translater/EmbeddedSyntax.h"
 #include "AST/EliteNodes.h"
 #include "AST/Print.h"
+#include "AST/TypeSyntax.h"
+#include "AST/ValueBindings.h"
+#include "Translater/TemplateEvaluation.h"
 #include "IR/Reflection.h"
+#include "TypeSystem/Instantiation.h"
 #include <set>
 #include <charconv>
 #include <algorithm>
@@ -11,61 +17,26 @@ namespace Elite::Sdf {
 namespace {
 namespace A = AST;
 
-// Substitute typed syntax, never source substrings. Internal names cannot
-// collide with user identifiers, including across multiple instantiations.
-struct Instance {
-    const A::Registry& registry;
-    A::SourceRange site;
-    std::string name;
-    std::map<std::string, A::TypeExpr> types;
+A::Syntax generate(const A::Registry& r, const std::string& entry, const std::vector<A::Syntax>& inputs) {
+    static const A::Program rules(loadRules(templateRules));
+    return Translater::invokeEmbedded(r, rules, entry, inputs);
+}
 
-    std::string rename(const std::string& key) const {
-        // Self and factory suffixes refer to this instance. A double
-        // underscore qualifies an internal name, including make__Storage.
-        if (key.ends_with("Self")) return key.substr(0, key.size() - 4) + name;
-        if (key.starts_with("shared__")) return "$" + key.substr(8);
-        if (auto pos = key.find("__"); pos != std::string::npos)
-            return key.substr(0, pos) + name + "$" + key.substr(pos + 2);
-        return key;
-    }
-
-    A::NodeRef instantiate(const A::Node& node) const {
-        auto& schema = node.schema();
-        if (schema.kind == A::NamedType::kindName()) {
-            auto it = types.find(node.one("name").asText());
-            if (it != types.end()) return it->second.node();
-        }
-        A::Fields fields;
-        for (auto& field : schema.fields) {
-            auto slot = node.get(field.name);
-            for (auto& item : slot) {
-                if (field.type == A::Type::Child)
-                    item = A::Value(instantiate(*item.asChild()));
-                else if (field.type == A::Type::Text && field.name == "name")
-                    item = A::Value(rename(item.asText()));
-            }
-            fields.push_back(std::move(slot));
-        }
-        return registry.make(schema.kind, std::move(fields), site);
-    }
-};
 struct Expansion {
     const Grammar::Parser& parser;
     const A::Registry& r;
     IR::TypeContext& types;
     std::map<std::string, A::TemplateDecl> templates;
-    std::map<std::string, std::string> anonymous;
+    TypeSystem::InstanceCache<std::string> anonymous;
     std::set<std::string> stablePackages;
     std::map<std::string, std::string> importedTypes;
     std::set<std::string> standardProviders;
     std::set<std::string> shared;
     std::set<std::string> active;
-    std::set<std::string> factories;
     std::vector<A::Stmt> out;
 
     std::map<std::string, std::set<std::string>> aliases;
     std::string definingPackage;
-    const Instance* enclosing = nullptr;
 
     std::string resolve(const std::string& path) const {
         if (path.find('.') != std::string::npos) return path;
@@ -99,30 +70,167 @@ struct Expansion {
         return templates.at(path);
     }
 
+    const Translater::TemplateEvaluation* evaluation = nullptr;
+    struct Scope {
+        std::map<std::string, A::Expr> aliases;
+        A::ValueBindings values;
+    } scope;
+
+    void remember(A::Syntax item, bool local) {
+        if (item.is<A::VarDecl>()) {
+            auto d = item.as<A::VarDecl>();
+            auto name = d.name().name();
+            scope.aliases.erase(name);
+            if (d.initializer()) scope.aliases.emplace(name, d.initializer().value());
+            if (local) scope.values[name] = std::nullopt;
+        } else if (item.is<A::ConstDecl>()) {
+            auto d = item.as<A::ConstDecl>();
+            auto name = d.name().name();
+            scope.aliases.insert_or_assign(name, d.initializer());
+            if (local) {
+                // Freeze references before a nested block shadows them. A
+                // runtime dependency is diagnosed only when the value is used.
+                try { scope.values[name] = A::Expr(A::bindValues(r, d.initializer(), scope.values)); }
+                catch (const std::invalid_argument&) { scope.values[name] = std::nullopt; }
+            }
+        }
+    }
+
+    // Type syntax is also used for ambiguous arguments such as N or size(4).
+    // The declaration determines which interpretation is required.
+    A::Expr expression(A::TypeExpr arg) {
+        if (arg.is<A::ValueArgument>()) return arg.as<A::ValueArgument>().expression();
+        if (!arg.is<A::NamedType>() && !arg.is<A::ApplyType>())
+            throw std::invalid_argument("Expected a constant expression");
+        auto path = arg.node()->one("name").asText();
+        if (!path.empty() && path.front() >= '0' && path.front() <= '9') {
+            int64_t n;
+            auto end = path.data() + path.size();
+            auto parsed = std::from_chars(path.data(), end, n);
+            if (parsed.ec == std::errc::result_out_of_range) return A::WideIntLiteral(r, path);
+            if (parsed.ec != std::errc{} || parsed.ptr != end)
+                throw std::invalid_argument("Invalid Int template argument: " + path);
+            return A::IntLiteral(r, n);
+        }
+        auto dot = path.find('.');
+        A::Expr result = A::Identifier(r, path.substr(0, dot));
+        while (dot != std::string::npos) {
+            auto start = dot + 1;
+            dot = path.find('.', start);
+            result = A::MemberExpr(r, result, A::Identifier(r, path.substr(start, dot - start)));
+        }
+        if (arg.is<A::NamedType>()) return result;
+        std::vector<A::Expr> values;
+        for (auto a : arg.as<A::ApplyType>().arguments()) values.push_back(expression(a));
+        return A::CallExpr(r, result, values);
+    }
+
+    struct Request {
+        TypeSystem::InstanceKey key;
+        std::vector<A::Syntax> parameters;
+        std::vector<A::TypeExpr> arguments;
+
+        A::Sequence names(const A::Registry& r) const { return A::Sequence(r, parameters); }
+        A::Sequence values(const A::Registry& r) const {
+            return A::Sequence(r, std::vector<A::Syntax>(arguments.begin(), arguments.end()));
+        }
+    };
+
+    Request prepare(const std::string& path, const std::vector<A::TypeExpr>& args, A::SourceRange site) {
+        auto decl = lookup(path, site);
+        auto params = decl.parameters();
+        auto error = [&](const std::string& why) {
+            return std::invalid_argument("line " + std::to_string(site.line) + ": " + path + " " + why);
+        };
+        std::vector<A::TypeExpr> prefix;
+        if (args.size() < params.size() && evaluation && evaluation->infer &&
+            std::ranges::all_of(params, [](A::Syntax p) { return p.is<A::Parameter>(); })) {
+            try {
+                prefix = evaluation->infer(r, params, params.size() - args.size(), [&](size_t i) {
+                    return A::Expr(A::bindValues(r, expression(args.at(i)), scope.values));
+                });
+            } catch (const std::invalid_argument& e) {
+                throw error("has wrong type argument count: " + std::string(e.what()));
+            }
+        }
+        if (params.size() != prefix.size() + args.size()) throw error("has wrong type argument count");
+        Request request{TypeSystem::InstanceKey(decl.node())};
+        std::set<std::string> seen;
+        for (size_t i = 0; i < params.size(); ++i) {
+            auto p = params[i];
+            std::string kind = "Type";
+            if (p.is<A::Parameter>()) {
+                auto param = p.as<A::Parameter>();
+                if (!param.modifiers().empty() || param.defaultValue())
+                    throw error("does not support parameter modifiers or defaults");
+                kind = param.type().is<A::NamedType>() ? param.type().as<A::NamedType>().name()
+                                                      : "value";
+                p = param.name();
+            }
+            auto id = p.as<A::Identifier>().name();
+            if (!seen.insert(id).second) throw error("has duplicate parameters");
+            auto arg = i < prefix.size() ? prefix[i] : args[i - prefix.size()];
+            if (kind != "Type") {
+                if (!evaluation) throw error("Missing template evaluation context");
+                try {
+                    auto annotation = params[i].as<A::Parameter>().type();
+                    if (!request.parameters.empty()) {
+                        auto bound = generate(r, "bindParameters", {annotation, request.names(r), request.values(r)});
+                        annotation = A::TypeExpr(bound.node());
+                        if (annotation.is<A::ValueArgument>())
+                            throw std::invalid_argument("Expected a type for " + id);
+                    }
+                    // Only the annotation sees the preceding formals. The
+                    // explicit argument always belongs to the caller.
+                    auto expr = A::Expr(A::bindValues(r, expression(arg), scope.values));
+                    auto binding = evaluation->value(r, expr, annotation, request.key);
+                    request.parameters.push_back(p);
+                    request.arguments.emplace_back(A::ValueArgument(r, binding));
+                } catch (const std::invalid_argument& e) {
+                    throw error("requires a compile-time " + kind + " for " + id + ": " + e.what());
+                }
+                continue;
+            }
+            if (arg.is<A::NamedType>()) {
+                auto name = arg.as<A::NamedType>().name();
+                if (auto it = scope.aliases.find(name); it != scope.aliases.end())
+                    arg = A::typeSyntax(r, it->second);
+            }
+            if (arg.is<A::ValueArgument>() || (arg.is<A::NamedType>() &&
+                arg.as<A::NamedType>().name().find_first_of("0123456789") == 0))
+                throw error("Expected template type argument for " + id);
+            arg = A::TypeExpr(rewrite(arg.node()));
+            auto type = arg.is<A::NamedType>() ? IR::builtinType(types, arg.as<A::NamedType>().name()) : nullptr;
+            if (!type && evaluation) type = evaluation->type(arg);
+            if (type) {
+                request.key.bind(*type);
+                auto canonical = IR::typeName(*type);
+                if (IR::builtinType(types, canonical) == type) arg = A::NamedType(r, canonical);
+            } else request.key.arguments.emplace_back(A::print(*arg.node()));
+            request.parameters.push_back(p);
+            request.arguments.push_back(arg);
+        }
+        return request;
+    }
+
     void expand(const std::string& path, const std::string& name,
                 const std::vector<A::TypeExpr>& args, A::SourceRange site) {
+        instantiate(path, name, prepare(path, args, site), site);
+    }
+
+    void instantiate(const std::string& path, const std::string& name, const Request& request, A::SourceRange site) {
         auto decl = lookup(path, site);
-        auto fail = [&](const std::string& why) {
-            throw std::invalid_argument("line " + std::to_string(site.line) + ": " + path + " " + why);
-        };
-        auto params = decl.parameters();
-        if (params.size() != args.size()) fail("has wrong type argument count");
-        Instance instance{r, site, name, {}};
-        for (size_t i = 0; i < args.size(); ++i) {
-            auto type = A::TypeExpr(rewrite(args[i].node()));
-            if (!instance.types.emplace(params[i].name(), type).second) fail("has duplicate parameters");
-        }
-        if (!active.insert(path).second) fail("has a cyclic template dependency");
+        if (!active.insert(path).second)
+            throw std::invalid_argument("line " + std::to_string(site.line) + ": " + path + " has a cyclic template dependency");
         auto previous = definingPackage;
-        auto parent = enclosing;
-        enclosing = &instance;
         definingPackage = path.substr(0, path.rfind('.') + 1);
-        for (auto item : decl.body().statements()) {
-            if (item.is<A::FunctionDecl>() && item.as<A::FunctionDecl>().name().name() == "makeSelf")
-                factories.insert(name);
-            emit(A::Stmt(instance.instantiate(*item.node())));
-        }
-        enclosing = parent;
+        // Rebase the body only. Supplied arguments keep their own
+        // locations as they pass through the embedded generator.
+        Translater::SyntaxEditor source{r};
+        source.site = site;
+        auto body = A::Block(source.adopt(decl.body().node()));
+        auto generated = generate(r, "expand", {body, A::Identifier(r, name), request.names(r), request.values(r)});
+        for (auto item : generated.as<A::Block>().statements()) emit(item);
         definingPackage = previous;
         active.erase(path);
     }
@@ -165,50 +273,18 @@ struct Expansion {
 
     std::string application(A::ApplyType app) {
         auto path = resolve(app.name());
-        auto args = app.arguments();
-        for (auto& arg : args) arg = A::TypeExpr(rewrite(arg.node()));
-        if (auto name = sharedName(path, args); !name.empty()) {
-            if (shared.insert(name).second) {
-                auto decl = lookup(path, app.node()->source);
-                for (auto item : decl.body().statements())
-                    if (item.is<A::FunctionDecl>() && item.as<A::FunctionDecl>().name().name() == "makeSelf")
-                        factories.insert(name);
-                out.emplace_back(A::ImportDecl(r, name));
-            }
+        auto request = prepare(path, app.arguments(), app.node()->source);
+        if (auto name = sharedName(path, request.arguments); !name.empty()) {
+            if (shared.insert(name).second) out.emplace_back(A::ImportDecl(r, name));
             return name;
         }
-        auto key = A::print(*app.withName(r, path).withArguments(r, args).node());
-        if (auto it = anonymous.find(key); it != anonymous.end()) return it->second;
+        auto& key = request.key;
+        if (auto found = anonymous.find(key)) return *found;
         auto name = "$template" + std::to_string(anonymous.size());
-        anonymous.emplace(key, name);
-        expand(path, name, args, app.node()->source);
+        auto pending = anonymous.begin(std::move(key), name, path);
+        instantiate(path, name, request, app.node()->source);
+        pending.publish(name);
         return name;
-    }
-
-    static std::string pathOf(A::Expr e) {
-        if (e.is<A::Identifier>()) return e.as<A::Identifier>().name();
-        if (!e.is<A::MemberExpr>()) return {};
-        auto m = e.as<A::MemberExpr>();
-        auto prefix = pathOf(m.object());
-        return prefix.empty() ? "" : prefix + "." + m.member().name();
-    }
-
-    A::TypeExpr typeArgument(A::Expr e) {
-        // Match TypeArg in the grammar for nested factories such as
-        // Vector(Buffer(Int, 4))(), whose inner arguments are expressions.
-        if (e.is<A::IntLiteral>()) return A::NamedType(r, std::to_string(e.as<A::IntLiteral>().value()));
-        if (e.is<A::CallExpr>()) {
-            auto call = e.as<A::CallExpr>();
-            std::vector<A::TypeExpr> args;
-            for (auto arg : call.arguments()) args.push_back(typeArgument(arg));
-            return A::ApplyType(r, pathOf(call.callee()), args);
-        }
-        auto path = pathOf(e);
-        if (path.empty()) throw std::invalid_argument("Expected template type argument");
-        // The inner call of Vector(T)() carries type syntax in expression
-        // position. Substitute only here, never in ordinary value arguments.
-        if (enclosing && enclosing->types.contains(path)) return enclosing->types.at(path);
-        return A::NamedType(r, path);
     }
 
     A::NodeRef rewrite(A::NodeRef node) {
@@ -219,11 +295,24 @@ struct Expansion {
             auto call = s.as<A::CallExpr>();
             if (call.callee().is<A::CallExpr>()) {
                 auto inner = call.callee().as<A::CallExpr>();
-                if (known(pathOf(inner.callee()))) {
-                    auto app = typeArgument(inner).as<A::ApplyType>();
-                    auto name = application(app);
-                    auto factory = factories.contains(name) ? "make" + name : name;
-                    node = call.withCallee(r, A::Identifier(r, factory)).node();
+                auto path = A::expressionPath(inner.callee());
+                if (known(path)) {
+                    auto decl = lookup(resolve(path), inner.node()->source);
+                    auto app = generate(r, "application", {inner});
+                    auto name = application(app.as<A::ApplyType>());
+                    auto result = generate(r, "construct", {call, decl.body(), A::Identifier(r, name)});
+                    node = result.as<A::CallExpr>().node();
+                }
+            }
+        }
+        std::optional<Scope> outer;
+        if (s.is<A::Block>() || s.is<A::FunctionDecl>() || s.is<A::LambdaExpr>()) {
+            outer = scope;
+            if (!s.is<A::Block>()) {
+                for (auto& value : node->get("parameters")) {
+                    auto name = A::Parameter(value.asChild()).name().name();
+                    scope.values[name] = std::nullopt;
+                    scope.aliases.erase(name);
                 }
             }
         }
@@ -233,12 +322,14 @@ struct Expansion {
             bool changed = false;
             for (auto& value : values) {
                 auto child = rewrite(value.asChild());
+                if (s.is<A::Block>()) remember(A::Syntax(child), true);
                 if (child == value.asChild()) continue;
                 value = A::Value(child);
                 changed = true;
             }
             if (changed) node = r.replace(*node, field.name, std::move(values));
         }
+        if (outer) scope = std::move(*outer);
         return node;
     }
 
@@ -260,6 +351,7 @@ struct Expansion {
     }
 
     A::NodeRef run(A::Program program, const TemplateImports& imports) {
+        evaluation = imports.evaluation;
         stablePackages = imports.stablePackages;
         importedTypes = imports.importedTypes;
         standardProviders = imports.standardProviders;
@@ -306,8 +398,11 @@ struct Expansion {
             if (!templates.emplace(decl.name().name(), decl).second)
                 throw std::invalid_argument("Duplicate template: " + decl.name().name());
         }
-        for (auto item : items)
-            if (!item.is<A::TemplateDecl>()) emit(item);
+        for (auto item : items) {
+            if (item.is<A::TemplateDecl>()) continue;
+            emit(item);
+            remember(item, false);
+        }
         return program.withStatements(r, out).node();
     }
 };

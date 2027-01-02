@@ -4,11 +4,15 @@
 namespace Elite::Sdf {
 void loadElite(Grammar& grammar, AstBindings& bindings)
 {
-    grammar.loadSource({"Elite.sdf3", eliteSource});
+    grammar.loadSource({"Elite.e", eliteSource});
     bindings.constructors["Elite.Expr.IntLiteral"] = {"Elite.IntLiteral", {}, {}, {}, "Elite.WideIntLiteral"};
-    bindings.constructors["Elite.Expr.StringLiteral"] = {"Elite.StringLiteral", {}, {}, {}, {}, {}, true};
+    bindings.constructors["Elite.ScalarArg.StringLiteral"] = {"Elite.StringLiteral", {}, {}, {}, {}, {}, true};
+    bindings.constructors["Elite.ScalarArg.True"] = {"Elite.BoolLiteral", {{"value", "1"}}};
+    bindings.constructors["Elite.ScalarArg.False"] = {"Elite.BoolLiteral", {{"value", "0"}}};
     auto bind = [&](std::string name, std::string kind, std::string op) {
-        bindings.constructors["Elite.Expr." + name] = {"Elite." + kind, {{"op", op}}};
+        auto sort = kind == "BinaryExpr" || (kind == "UnaryExpr" && (op == "-" || op == "+" || op == "!" || op == "~"))
+            ? "Elite.ScalarArg." : "Elite.Expr.";
+        bindings.constructors[sort + name] = {"Elite." + kind, {{"op", op}}};
     };
     bindings.constructors["Elite.Expr.NewExpr"] = {"Elite.NewExpr", {}, {}, {"dimensions"}};
     bindings.constructors["Elite.Expr.NewArray"] = {"Elite.NewExpr", {}, {}, {"arguments"}};
@@ -58,8 +62,6 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
     bindings.constructors["Elite.Expr.MatchExprTrailing"] = {"Elite.MatchExpr", {}};
     bindings.constructors["Elite.Stmt.MatchStmtTrailing"] = {"Elite.MatchStmt", {}};
     bindings.constructors["Elite.Stmt.ImportBare"] = {"Elite.ImportDecl", {}};
-    bindings.constructors["Elite.Expr.True"] = {"Elite.BoolLiteral", {{"value", "1"}}};
-    bindings.constructors["Elite.Expr.False"] = {"Elite.BoolLiteral", {{"value", "0"}}};
     bindings.constructors["Elite.Expr.OperatorMember"] = {"Elite.MemberExpr"};
     bindings.constructors["Elite.Stmt.OperatorDecl"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 4, 0}};
     bindings.constructors["Elite.Stmt.VariadicFunction"] = {"Elite.FunctionDecl", {}, {1, 3, 2, 0}, {"body"}};

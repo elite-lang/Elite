@@ -76,7 +76,7 @@ echo $?  # 42
 
 Only the last run needs LLVM. Use `--lib library/ownership` to publish a
 directory. The default output is the input stem plus `.elp` in the working
-directory. Directory packages publish direct .e files and .sdf3 grammars.
+directory. Packages publish code and top-level `syntax` declarations from their direct `.e` files.
 Publish dependencies separately, keeping the import hierarchy. Each search
 location prefers a .e file, then a source directory, then an .elp archive.
 A top-level import enables the package's grammar for that file.
@@ -111,6 +111,33 @@ but runs without Elite or LLVM. The driver uses build-time paths for the tools a
 runtime archive. Keep them available when compiling. JIT library loading via
 `--load` is only available with `--run`.
 
+`--build` reuses a cache of LLVM IR and object files when the compiler, entry,
+optimization level and imported sources are unchanged. The default cache directory
+is `.elite-cache` under the project root. Pass `--cache` to choose another
+directory, or `--rebuild` to ignore existing entries. `-O0` through `-O3` select
+the LLVM optimization level for `--build`, `--watch` and `--serve`; `-O` means
+`-O1`. Omitting the flag preserves the original LLVM defaults.
+
+```sh
+build/bin/elite --serve --cache /tmp/elite-cache .
+```
+
+The service reads one command per line: `check <input>`, `build <input> [-o output]`,
+`status`, `invalidate` and `quit`. Input paths may contain spaces. A successful command prints `ok`. An unchanged
+check or build prints `ok cached`. Failures print diagnostics on stderr and
+`error` on stdout, then the service keeps running.
+
+```sh
+build/bin/elite --watch examples/generics/main.e -o demo
+```
+
+`--watch` rebuilds the executable when the import graph fingerprint changes.
+
+`--serve` handles one command at a time. Concurrent `--build`, `--serve` and
+`--watch` processes may share a cache directory; each entry cache is locked
+while it is read or published. If sources change during compilation, that
+result is not stored.
+
 ## Run Elite source
 
 After building with LLVM enabled, run trusted source in the current process.
@@ -126,7 +153,8 @@ build/bin/elite-jit sum.ll
 echo $?  # 42
 ```
 
-A package directory loads all its direct `.e` files. A single file loads only
+A package directory loads all its direct `.e` files. A directory with only
+nested folders is a namespace and does not match. A single file loads only
 that file plus its imports. Imports search the importing file’s directory and the entry package’s parent.
 The nearest ancestor directory containing a regular `.elite-root` file marks the
 project boundary. In a marked project the compiler also searches the project
@@ -156,24 +184,27 @@ The compiler embeds the [Elite sources](../library/std) at build time. Local imp
 
 | Module | Operations |
 | --- | --- |
-| `std.math` | Integer min, max, clamp, absolute value and GCD |
-| `std.strings` | Borrowed StringView, reusable StringBuilder, ASCII trim, search and integer conversion |
+| `std.math` | Integer and Float min, max, clamp and absolute value, integer GCD, Float parse, finite checks and round-trip formatting |
+| `std.strings` | Borrowed StringView, reusable StringBuilder, ASCII classification, search, split, join, replace, escape, format, and integer conversion |
+| `std.utf8` | UTF-8 validity, code-point count, and decoding from a byte offset |
+| `std.bytes` | Shared `Bytes` buffers that store NUL and 255, with indexed access, append, copy, clone, String conversion and hex encode/decode |
 | `std.vector` | Growable IntVector with indexed updates, insertion, removal and sorting |
 | `std.map` | StringMap with String keys and Int values, linear lookup |
-| `std.fs` | Path operations, canonical root checks, file metadata, sorted directory snapshots and file operations |
-| `std.io` | Console output, stderr, whole files, lines, text chunks and bytes |
+| `std.fs` | Path operations, canonical root checks, file metadata, modification time, sorted one-level and recursive directory snapshots, file operations, recursive delete, current directory and temporary directories |
+| `std.io` | Console output, stderr, whole files, lines, text chunks, raw bytes, seek/tell and host error codes |
 | `std.records` | Generic ValueResult and ValuePair records with constructor inference |
 | `std.bitset` | Fixed-width bit sets with membership, population count, union and intersection |
 | `std.hash` | Hash and equality functions for Int, Bool and String keys |
 | `std.memory` | ArenaId and generation checks for typed arenas |
 | `std.errors` | Error codes and messages with immutable context via `withContext` |
-| `std.process` | User arguments through `argCount()` and zero-based `argument(i)` |
+| `std.process` | User arguments, environment lookup, argv-style spawn with cwd, environment and stdin overrides, and captured stdout/stderr |
+| `std.time` | Unix timestamps in seconds and milliseconds, plus a monotonic millisecond clock |
 
 Run `build/bin/elite --run examples/stdlib/sources.e -- library/std/modules` to forward arguments after the separator. Native executables built with `--build` accept arguments directly through the Linux linker wrapper for main. Both omit the executable name. Check `.ok` to distinguish an empty argument from an invalid index. Standalone JIT hosts default to zero arguments.
 
-Use `eprint` or `eprintln` for flushed diagnostics. A positive `file.readChunk(limit)` byte limit can split UTF-8 characters. A final short chunk succeeds before the next call reports EOF. Embedded NUL is an error and may consume input.
+Use `eprint` or `eprintln` for flushed diagnostics. A positive `file.readChunk(limit)` byte limit can split UTF-8 characters. A final short chunk succeeds before the next call reports EOF. Embedded NUL is an error and may consume input. Keep binary payloads in `Bytes` and use `readBytes`, `writeBytes`, `readFileBytes` and `writeFileBytes`. `seek` origin `0`, `1` and `2` mean start, current and end.
 
-Copies of a container or file share its state. The last owner releases it automatically. Check `.ok` before reading `.value` or `.text`. For line input, `.eof` distinguishes end of input from an error. Use byte operations for embedded NULs. Returned strings share the runtime intern pool for the process lifetime. Link native objects with a C++ linker and `build/lib/libruntime.a`. See the [API reference in Chinese](standard-library.md).
+Copies of a container, file or `Bytes` buffer share its state. The last owner releases it automatically. Check `.ok` before reading `.value` or `.text`. For line input, `.eof` distinguishes end of input from an error. Text results and files also expose a host `code` and byte `position`. Use `Bytes` for embedded NULs. Returned strings share the runtime intern pool for the process lifetime. Link native objects with a C++ linker and `build/lib/libruntime.a`. See the [API reference in Chinese](standard-library.md).
 
 Run [examples/stdlib/sources.e](../examples/stdlib/sources.e) from the checkout root to scan the standard library. StringView operations use byte offsets and borrow immutable input. Bind the view to a local before calling its methods. A StringBuilder is shared on assignment, while `clone()` creates independent storage and `toString()` interns an immutable snapshot. Filesystem results expose `ok` and a host error `code`. `resolveWithin` compares canonical path components but cannot prevent a later symlink swap.
 
@@ -315,8 +346,11 @@ from `std.bitset` with `specialize Pending = std.Deque(Int);`. Bit set size
 is the width. Count reports the number of members. Deque uses a ring buffer.
 Read with `frontOr` or `backOr` before popping. Pop returns a success flag.
 
-Named Vector specializations provide `reverse`, `findIf`, `countIf`, `sortBy`,
-`lowerBound` and `upperBound`. The in-place heap sort is unstable. Use the same
+Named Vector specializations provide `pop`, `frontOr`, `backOr`, `reverse`,
+`findIf`, `countIf`, `eraseIf`, `any`, `all`, `filter`, `sortBy`, `lowerBound` and `upperBound`.
+`specialize Ready = std.PriorityQueue(Int);` keeps the smallest value at the front.
+`pop` returns a success flag. `eraseIf` removes matching elements and returns
+the removed count. The in-place heap sort is unstable. Use the same
 strict weak ordering for sorting and binary searches. Callbacks must leave
 the vector unchanged. See the [algorithm tests](../test/fixtures/stdlib/algorithms.e).
 
@@ -325,8 +359,10 @@ the vector unchanged. See the [algorithm tests](../test/fixtures/stdlib/algorith
 Import `std.hash` and declare `specialize Counts = std.HashMap(String, Int);`
 or `specialize Names = std.HashSet(String);`. See the [counting example](../examples/stdlib/hash.e).
 For custom keys overload `hashKey(K) -> Int` and `keysEqual(K, K) -> Bool`.
-Equal keys must hash identically. Keep keys stable while stored. Erasure moves
-the last slot into the gap. Use ordered Map and Set for sorted output.
+Equal keys must hash identically. Keep keys stable while stored. `keyOr` and
+`valueOr` read a slot by index. Erasure shifts later slots down, so indexes
+before the removed entry stay valid and later indexes decrease by one. Use
+ordered Map and Set for sorted output.
 A map clone shares nested handles unless you provide a copier to `cloneWith`.
 
 #### Typed arenas
@@ -341,7 +377,7 @@ with lifecycle handlers are unsupported. See the [tree example](../examples/stdl
 
 #### Propagating Result errors
 
-Import `syntax library.result` with `import syntax library.result;` to use
+Use `import library.result;` to enable
 `let text = readSource(path)?;` in a function block. The operation runs once.
 On success the local receives the payload. Failure returns through the normal
 cleanup path. For a function returning a named Result specialization R, the
@@ -354,11 +390,10 @@ Use `isError()` to inspect a result explicitly.
 
 Run `build/bin/elite --run examples/oo/interfaces.e` from the repository root.
 The [complete example](../examples/oo/interfaces.e) exits with 42. Import the
-[grammar](../library/oo.sdf3) before the declarations and the
-[Elite ownership helpers](../library/oo/views.e) in the same source file.
+[grammar](../library/oo/views.e) and the
+[Elite ownership helpers](../library/oo/views.e) together before the declarations.
 
 ```elite
-import syntax library.oo;
 import library.oo.views;
 
 interface Readable { func value() -> Int; }
@@ -651,6 +686,8 @@ compilation and cannot inspect a definition that is still being built.
 
 Import [compiler.model](../library/compiler/README.md) to inspect a quoted
 function, its parameters and body, call arguments and binary expressions.
+The [schema example](../examples/compiler/schema.e) checks
+`Elite.FunctionDecl` and IR `FunctionDecl` through the catalog builtins.
 The [example](../examples/compiler/inspect.e) extracts an argument without
 resolving the callee. Source annotations retain their `Syntax`. Semantic
 descriptions such as `fieldAt(describeRecord(T), 0).valueType` retain the
@@ -690,6 +727,14 @@ change the binding saved by the quote.
 | `s.fieldCount`, `s.fieldName(i)` | Number of declared fields and name by zero-based index |
 | `s.hasField(key)`, `s.fieldSize(key)` | Whether the schema declares the field and how many values are present |
 | `s.fieldType(key)` | `child`, `text`, `integer` or `reference` |
+| `s.fieldCard(key)` | `one`, `optional`, `many` or `oneOrMore` |
+| `s.fieldTarget(key)`, `s.fieldMatch(key)` | Child category or kind, and `category` or `exactKind` |
+| `syntaxKindCount()`, `syntaxKind(i)` | Registered syntax kinds in schema order |
+| `syntaxFieldCount(kind)`, `syntaxFieldName(kind, i)` | Fields of a kind without constructing a node |
+| `syntaxFieldType/Card/Target/Match(kind, key)` | Schema details for one field |
+| `irKindCount()`, `irKind(i)`, `irFieldName(kind, i)` | IR constructor kinds and field names |
+
+The bootstrap compiler answers the same catalog queries from generated schema tables.
 | `s.text(key)`, `s.integer(key)` | A single String or Int64 value |
 | `s.child(key, i)` | Child in a named field |
 | `s.sortedByName(key)` | New tree with a repeated child field sorted stably by identifier spelling |
@@ -760,8 +805,8 @@ the usual compile-time evaluation budget.
 
 ### Bind an expression grammar to a generator
 
-The [Transform grammar](../examples/syntax/transform/Transform.sdf3) uses
-`// @ir TrimCalls macro trimCalls` to translate an expression constructor into
+The [Transform grammar](../examples/syntax/transform/Transform.e) uses
+`bind ir TrimCalls macro trimCalls` to translate an expression constructor into
 `@trimCalls(...)`. The [Elite generator](../examples/syntax/transform/rules.e)
 receives unevaluated Syntax operands. The existing `call` binding produces an
 ordinary call. Target names follow normal macro lookup at the use site.
@@ -802,7 +847,7 @@ with `syntaxIdentifier`. Ordinary packages use the public hooks below.
 
 ### Generate module declarations
 
-The [records grammar](../examples/syntax/records/Records.sdf3) binds two
+The [records grammar](../examples/syntax/records/Records.e) binds two
 statement constructors to [public Elite functions](../examples/syntax/records/rules.e)
 from a directly imported package.
 
@@ -816,9 +861,9 @@ record Answer(Int) via answer;
 
 Run `build/bin/elite --run examples/syntax/declarations.e` and expect exit code 42.
 
-1. `// @ir Record declarations makeRecord` passes the grammar arguments as
+1. `bind ir Record declarations makeRecord` passes the grammar arguments as
    `Syntax` values. The returned block replaces the request in place.
-2. `// @ir Getter module makeGetter` prepends a `Syntax` block containing
+2. `bind ir Getter module makeGetter` prepends a `Syntax` block containing
    the resulting declarations to the grammar arguments. All module generators
    see the same snapshot, excluding imports and expansion requests. Their
    results are appended, so the getter can inspect a later record.

@@ -13,6 +13,7 @@ run("${SOURCE}/examples/stdlib/stdlib.e" 0 "sum = 42\n")
 run("${SOURCE}/test/fixtures/stdlib/core.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/containers.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/io.e" 42 "Elite42\n")
+run("${SOURCE}/test/fixtures/stdlib/bytes.e" 42 "")
 
 # A local package wins over the embedded fallback.
 file(MAKE_DIRECTORY "${root}/local/std")
@@ -52,8 +53,11 @@ reject("specialize M = std.Vector(Void);" "Void field")
 reject("specialize V = std.Vector(Int); func bad() -> Void { let v = makeV(); v.push(true); }" "type mismatch")
 
 run("${SOURCE}/test/fixtures/stdlib/text.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/convert.e" 42 "")
 file(MAKE_DIRECTORY "${root}/pkg" "${root}/pkg2")
 run("${SOURCE}/test/fixtures/stdlib/fs.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/floats.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/time.e" 42 "")
 if(UNIX)
     file(CREATE_LINK "../pkg2" "${root}/pkg/link" SYMBOLIC)
     file(CREATE_LINK "../no-such-path" "${root}/pkg/broken" SYMBOLIC)
@@ -70,14 +74,23 @@ endif()
 run("${SOURCE}/examples/stdlib/sources.e" 0 "a\nz\n")
 
 set(argsSource "${SOURCE}/test/fixtures/stdlib/process.e")
-run("${argsSource}" 42 "")
-set(program "${ELITE}" --run "${argsSource}" --)
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env
+    "ELITE_STDLIB_HOST_ENV=host-ok" "ELITE_STDLIB_EMPTY_ENV="
+    "${ELITE}" --run "${argsSource}"
+    WORKING_DIRECTORY "${root}" INPUT_FILE "${root}/stdin"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors)
+if(NOT status STREQUAL "42" OR NOT output STREQUAL "")
+    message(FATAL_ERROR "${argsSource} returned ${status}, expected 42. stdout=[${output}] ${errors}")
+endif()
+set(program "${CMAKE_COMMAND}" -E env
+    "ELITE_STDLIB_HOST_ENV=host-ok" "ELITE_STDLIB_EMPTY_ENV="
+    "${ELITE}" --run "${argsSource}" --)
 include("${CMAKE_CURRENT_LIST_DIR}/ProcessArgs.cmake")
 
 run("${SOURCE}/test/fixtures/stdlib/result.e" 42 "")
 run("${SOURCE}/examples/stdlib/results.e" 42 "")
 set(result "specialize R = std.Result(Int, String);")
-set(tryResult "import syntax library.result; ${result}")
+set(tryResult "import library.result; ${result}")
 reject("${result} func f() -> R { let x = okR(1)?; return okR(x); }" "unexpected input")
 reject("${tryResult} func f() -> Int { let x = okR(1)?; return x; }" "errInt")
 reject("${tryResult} func f() -> R { let x = 1?; return okR(x); }" "type mismatch")
@@ -163,6 +176,51 @@ func main() -> Int {
 run("${root}/moves/storage.e" 42 "")
 
 run("${SOURCE}/examples/stdlib/templates.e" 42 "")
+run("${SOURCE}/examples/stdlib/template_values.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_constants.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_expressions.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_scalars.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_arrays.e" 42 "")
+run("${SOURCE}/examples/stdlib/template_dependent.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_dependent.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_inference.e" 42 "")
+set(inferred "template Both(T: Type, n: Int, a: [T; n], b: [T; n]) { struct Self { let x: T; } }")
+reject("${inferred} specialize Bad = Both([1], [2, 3]);" "Conflicting lengths for n")
+reject("${inferred} specialize Bad = Both([1], [true]);" "Conflicting types for T")
+reject("template Sized(n: Int, a: [Int; n + 1]) { struct Self { let x: Int; } }
+specialize Bad = Sized([1, 2]);" "Cannot infer length: n")
+set(dependent "template Init(T: Type, n: Int, data: [T; n]) { struct Self { let x: T; } }")
+reject("${dependent} specialize Bad = Init(Int, 2, [1]);" "Array length mismatch")
+reject("${dependent} specialize Bad = Init(Bool, 2, [true, 1]);" "Array element type mismatch")
+set(pair "template Pair(items: [Int; 2]) { struct Self { let x: Int; } }")
+reject("${pair} specialize Bad = Pair([1]);" "Array length mismatch")
+reject("${pair} specialize Bad = Pair([true, 1]);" "Array element type mismatch")
+reject("${pair} func bad(a: [Int; 2]) -> Int { return Pair(a)(0).x; }" "Runtime binding: a")
+reject("${pair} func read(x: Pair([1, 2])) -> Int { return x.x; }
+func bad(x: Pair([2, 1])) -> Int { return read(x); }" "Argument type mismatch")
+set(limit "template Limit(n: Int) { struct Self { let x: Int; } }")
+reject("${limit} func f(x: Limit(1)) -> Int { return x.x; }
+func bad(x: Limit(2)) -> Int { return f(x); }" "Argument type mismatch")
+reject("${limit} const n = 2; func bad(n: Int) -> Int { return Limit(n)(0).x; }" "requires a compile-time Int")
+reject("${limit} specialize Bad = Limit(true);" "Expected Int, got Bool")
+reject("template Wrong(x: UInt8) { struct Self { let x: Int; } }
+specialize Bad = Wrong(256);" "out of range")
+reject("template Scale(v: Float) { struct Self { let x: Int; } }
+func read(x: Scale(0.0)) -> Int { return x.x; }
+func bad(x: Scale(-0.0)) -> Int { return read(x); }" "Argument type mismatch")
+run("${SOURCE}/test/fixtures/stdlib/template_identity.e" 42 "")
+set(wrap "template Wrap(T: Type) { struct Self { let value: T; } }")
+reject("${wrap} func read(x: Wrap(Int)) -> Int { return x.value; }
+func bad(x: Wrap(UInt32)) -> Int { return read(x); }" "Argument type mismatch")
+reject("${wrap} specialize Other = Wrap(Int32);
+func read(x: Wrap(Int)) -> Int { return x.value; }
+func bad(x: Other) -> Int { return read(x); }" "Argument type mismatch")
+run("${SOURCE}/test/fixtures/stdlib/template_binding.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/template_calls.e" 42 "")
+reject("template Cell(T: Type) { struct Self { let x: T; } }
+func bad() -> Int { return Cell(Int, String)(0).x; }" "line 2: Cell has wrong type argument count")
+reject("template Cell(T: Type) { struct Self { let x: T; } } func bad() -> Int { return Cell(1 + 2)(0).x; }" "Expected template type argument")
+reject("template Bad(T: Type, T: Type) { struct Self { let v: T; } } specialize X = Bad(Int, Int);" "duplicate parameters")
 run("${SOURCE}/test/fixtures/stdlib/nested.e" 42 "")
 reject("template Loop(T: Type) { specialize __Again = Loop(T); } specialize X = Loop(Int);" "cyclic template dependency")
 reject("template Single(T: Type) { struct Self { let x: T; } } specialize Bad = Single(Int, Int);" "wrong type argument count")
@@ -350,3 +408,27 @@ func main() -> Int {
 }
 ]=])
 run("${bound}/app/buffers.e" 42 "")
+
+run("${SOURCE}/examples/stdlib/threads.e" 42 "")
+set(workers "import library.thread; import std.thread;
+func square(x: Int) -> Int { return x * x; }")
+file(WRITE "${root}/workers.e" "${workers}
+func compute(early: Bool) -> Int {
+    let w = spawn square(6) else { return 0; };
+    if (early) { return 6; }
+    return join w;
+}
+func main() -> Int { return compute(true) + compute(false); }")
+run("${root}/workers.e" 42 "")
+set(spawn "let w = spawn square(6) else { return 0; };")
+reject("${workers} func main() -> Int { ${spawn} let a = join w; return join w; }"
+    "No active worker")
+reject("${workers} func main() -> Int {
+    parallel { let a = square(1); let b = square(a); } return b;
+}" "Unbound variable: a")
+reject("${workers} func main() -> Int {
+    let w = spawn square(6) else {}; return join w;
+}" "spawn else must return")
+reject("${workers} func indirect(x: Int) -> Int { return square(x); }
+func main() -> Int { parallel { let a = indirect(1); } return a; }"
+    "Worker must return arithmetic")

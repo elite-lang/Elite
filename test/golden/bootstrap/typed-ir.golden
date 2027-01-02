@@ -231,4 +231,60 @@ struct Bad { let n: Float; }
 func main() -> Int { return 0; }
 >>> bootstrap
 Unsupported record layout
+<<< readonly_pointer
+struct Pair { let x: Int; let y: Int; }
+const base = Pair(20, 21);
+func read(p: *const Int) -> Int { return *p; }
+func readPair(p: *const Pair) -> Int { return p.x + p.y; }
+func main() -> Int {
+    let value = base;
+    const offset = 1;
+    let fixed: const Int = offset;
+    let pointer: *const Pair = &value;
+    return read(&value.x) + read(&fixed) + readPair(pointer) - base.x;
+}
+>>> bootstrap
+42
+<<< heap_pointer
+struct Box { let value: Int; let next: *Box; }
+func make(n: Int) -> *Box { return new Box(n, null); }
+func main() -> Int {
+    let p = make(20);
+    defer delete p;
+    let q = new Int(22);
+    defer delete q;
+    p.value = p.value + *q;
+    return p.value;
+}
+>>> bootstrap
+42
+<<< heap_array
+func main() -> Int {
+    let n = 2;
+    let values = new Int[n++];
+    defer delete[] values;
+    values[0] = 20;
+    values[1] = 22;
+    let p = &values[0];
+    let q = p + 1;
+    if (q - p != 1 || *q != 22) { return 1; }
+    return values[0] + values[1] + n - 3;
+}
+>>> bootstrap
+42
+<<< heap_zero
+func main() -> Int {
+    let empty = new Int[0];
+    defer delete[] empty;
+    let values = new Int[2];
+    defer delete[] values;
+    values[1] = 42;
+    return values[0] + values[1];
+}
+>>> bootstrap
+42
+<<< heap_matrix
+func main() -> Int { let values = new Int[2, 3]; defer delete[] values; return values[0, 0]; }
+>>> bootstrap
+Unsupported function body
 #case end

@@ -5,8 +5,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-GRAMMAR = ROOT / "src/Parser/Elite.sdf3"
-POWER = ROOT / "test/fixtures/Power.sdf3"
+GRAMMAR = ROOT / "src/Parser/Elite.e"
+POWER = ROOT / "test/fixtures/Power.e"
 
 
 def cases():
