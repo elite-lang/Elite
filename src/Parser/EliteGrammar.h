@@ -20,6 +20,7 @@ struct TemplateImports {
     std::map<std::string, std::string> importedTypes;
     std::set<std::string> standardProviders;
 };
+AST::NodeRef selectDeclarations(const Grammar::Parser&, AST::NodeRef, const Translater::TemplateEvaluation&, IR::TypeContext&);
 AST::NodeRef specializeStandard(const Grammar::Parser&, AST::NodeRef, const TemplateImports&, IR::TypeContext&);
 inline constexpr std::string_view instancePrefix = "$std$";
 AST::NodeRef standardInstance(const Grammar::Parser&, const std::string&, IR::TypeContext&);

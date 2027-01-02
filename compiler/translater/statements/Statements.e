@@ -505,6 +505,7 @@ import std.strings;
 func checkFunction(a: Analysis, fn: Int, visible: Assigned, inference: Bool, actual: TypeArgs) -> Void {
     let t = a.tree;
     let params = parameters(t, fn);
+    if (dependentPrefix(a, fn, params) > 0) { return; }
     // Reflected predicates are validated at the constraint use site.
     if (hasModifier(t, fn, "comptime") && params.size() > 0 &&
         annotation(t, params.getOr(0, 0), "type") == "Type" && annotation(t, fn, "result") == "Bool") { return; }
@@ -689,6 +690,62 @@ func prepareRecords(a: Analysis, root: Int, visible: Assigned, qualifiers: Quali
     }
 }
 
+// Propagate evaluation requirements backwards through local, unambiguous
+// calls. Each body is scanned once, including branches and initializers.
+@private func deferDependentCalls(s: Scope, root: Int) -> Void {
+    let a = s.analysis;
+    let t = a.tree;
+    let callers = makeFunctionIndex();
+    let queue = makeSymbols();
+    let unit = astNode(t, root);
+    for (let i = 0; i < unit.count; i++) {
+        let fn = bareDecl(t, astAt(t, root, i).child);
+        if (kindOf(t, fn) != "FunctionDecl" || !hasModifier(t, fn, "comptime")) { continue; }
+        if (a.names.metadata.contains(fn)) {
+            let params = parameters(t, fn);
+            if (params.size() > 1 && annotation(t, params.getOr(0, 0), "type") == "Type") { queue.push(fn); }
+            continue;
+        }
+        let body = childOf(t, fn, "body");
+        if (body == 0 || matchingFunctions(s, declName(t, fn)).size() != 1) { continue; }
+        let pending = makeSymbols();
+        pending.push(body);
+        while (pending.size() > 0) {
+            let last = pending.size()-1;
+            let id = pending.getOr(last, 0);
+            pending.removeAt(last);
+            let node = astNode(t, id);
+            if (node.kind == "FunctionDecl" || node.kind == "LambdaExpr" || node.kind == "QuoteExpr") { continue; }
+            if (node.kind == "CallExpr") {
+                let target = childOf(t, id, "callee");
+                if (kindOf(t, target) == "Identifier") {
+                    let name = callName(t, target);
+                    let choices = matchingFunctions(s, name);
+                    if (choices.size() > 0 && fileOf(t, choices.getOr(0, 0)) == fileOf(t, fn)) {
+                        let list = callers.getOr(name, makeSymbols());
+                        if (!callers.contains(name)) { callers.put(name, list); }
+                        list.push(fn);
+                    }
+                }
+            }
+            for (let j = 0; j < node.count; j++) {
+                let item = astAt(t, id, j);
+                if (item.tag == "Child") { pending.push(item.child); }
+            }
+        }
+    }
+    for (let i = 0; i < queue.size(); i++) {
+        let list = callers.getOr(declName(t, queue.getOr(i, 0)), makeSymbols());
+        for (let j = 0; j < list.size(); j++) {
+            let fn = list.getOr(j, 0);
+            if (a.names.metadata.contains(fn)) { continue; }
+            a.names.metadata.add(fn);
+            astWalk(t, childOf(t, fn, "body"), (id: Int) => a.meta.deferred.add(id));
+            queue.push(fn);
+        }
+    }
+}
+
 func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = false) -> Void {
     let t = a.tree;
     a.imports.put(fileOf(t, root), visible);
@@ -707,6 +764,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
             }
         }
     }
+    deferDependentCalls(moduleScope, root);
     let done = makeTypeArgs();
     linkObjects(moduleScope);
     if (a.issues.size() != 0) { return; }
@@ -759,6 +817,7 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
             let fn = bareDecl(t, item.child);
             resolveAnnotations(moduleScope, childOf(t, fn, "result"));
             let params = parameters(t, fn);
+            if (dependentPrefix(a, fn, params) > 0) { continue; }
             for (let j = 0; j < params.size(); j++) {
                 resolveAnnotations(moduleScope, childOf(t, params.getOr(j, 0), "type"));
             }

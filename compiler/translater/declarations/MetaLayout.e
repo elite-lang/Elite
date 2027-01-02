@@ -1,3 +1,4 @@
+import compiler.translater.declarations.TargetLayout;
 import compiler.ast.Tree;
 import compiler.ir.typed.Model;
 import compiler.translater.declarations.Scope;
@@ -5,8 +6,6 @@ import compiler.typesystem.types.Types;
 import compiler.typesystem.inference.Shapes;
 import std.strings;
 
-// Layout calculations use the native target of the bootstrap driver. Keep
-// intermediates wide and reject results outside the reflected Int range.
 struct MetaLayout { let size: Int; let alignment: Int; let offset: Int; }
 
 @private func aligned(n: Int64, alignment: Int) -> Int64 {
@@ -19,8 +18,8 @@ func metaLayout(s: Scope, id: Int, ty: String, index: Int, depth: Int = 0) -> Me
     if (depth >= 64) { reject(s, id, "Recursive value layout"); return bad; }
     let width = numericWidth(ty) / 8;
     if (ty == "Bool") { width = 1; }
-    if (ty == "String" || pointerBase(ty) != "") { width = sizeOf(String); }
-    if (width > 0) { return MetaLayout(width, width, -1); }
+    if (ty == "String" || pointerBase(ty) != "") { width = targetPointerBytes(); }
+    if (width > 0) { return MetaLayout(width, targetAlignment(width), -1); }
     let element = arrayElement(ty);
     if (element != "") {
         let n = parseInt(ty[len(element)+2:len(ty)-1]);

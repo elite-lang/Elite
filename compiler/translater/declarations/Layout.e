@@ -1,3 +1,4 @@
+import compiler.translater.declarations.TargetLayout;
 import compiler.ir.typed.Model;
 import compiler.translater.declarations.Scope;
 import compiler.typesystem.types.Types;
@@ -5,7 +6,6 @@ import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
 import std.strings;
 
-// Native x86-64 storage, independent of the scalar SSA calling convention.
 struct Layout { let bytes: Int; let alignment: Int; let offset: Int; }
 
 func arrayLength(ty: String) -> Int {
@@ -26,8 +26,8 @@ func nativeLayout(s: Scope, ty: String, index: Int = 0, depth: Int = 0) -> Layou
     if (depth > 64) { return invalid; }
     let width = numericWidth(ty) / 8;
     if (ty == "Bool") { width = 1; }
-    if (pointerBase(ty) != "" || ty == "String") { width = 8; }
-    if (width > 0) { return Layout(width, width, -1); }
+    if (pointerBase(ty) != "" || ty == "String") { width = targetPointerBytes(); }
+    if (width > 0) { return Layout(width, targetAlignment(width), -1); }
     let element = arrayElement(ty);
     if (element != "") {
         let part = nativeLayout(s, element, -1, depth + 1);

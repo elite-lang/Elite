@@ -4,7 +4,7 @@ import std.fs;
 import std.io;
 import std.strings;
 
-// Optionally retain scalar export declarations for semantic checks. No IR or syntax is executed.
+// Decode scalar signatures and reconstruct checked expressions for executable imports.
 struct ArchiveUnit { let name: String; let imports: SourceNames; let declarations: SourceNames; }
 specialize ArchiveUnits = std.Vector(ArchiveUnit);
 specialize RecordKeys = std.Set(String);
@@ -57,11 +57,14 @@ struct Cursor { let pos: Int; let end: Int; let remaining: Int; }
 }
 
 // Read the scalar subset of src/IR/Binary/Codec.cpp. Walk the graph in
-// wire order, retaining only the metadata needed to check bindings.
+// wire order, preserving references to previously decoded expressions.
 struct WireNode { let tag: String; let type: String; let params: SourceNames; }
 specialize WireNodes = std.Vector(WireNode);
 specialize WireIds = std.Set(Int);
+specialize WireCode = std.Map(Int, String);
 struct ImageReader {
+    let code: WireCode;
+    let bodies: WireCode;
     let file: File;
     let cursor: *Cursor;
     let nodes: WireNodes;
@@ -110,6 +113,22 @@ struct ImageReader {
         if (wireRef(reader, depth) <= 0) { return false; }
     }
     return true;
+}
+
+// Only validated identifiers and fixed operators can enter the synthetic
+// source. Limit expansion of shared expression DAGs before concatenation.
+@private func operation(tag: String, index: Int) -> String {
+    if (tag == "BinaryExpr") {
+        let ops = ["**", "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"];
+        if (index >= 0 && index < len(ops)) { return ops[index]; }
+    }
+    if (tag == "CompareExpr") {
+        let ops = ["==", "!=", "<", "<=", ">", ">="];
+        if (index >= 0 && index < len(ops)) { return ops[index]; }
+    }
+    if (tag == "LogicalExpr" && index == 0) { return "&&"; }
+    if (tag == "LogicalExpr" && index == 1) { return "||"; }
+    return "";
 }
 
 @private func wireRef(reader: ImageReader, depth: Int) -> Int {
@@ -162,16 +181,27 @@ struct ImageReader {
     } else if (tag == "FunctionDecl") {
         if (depth != 1) { return -1; }
         let fn = wireRef(reader, 2);
-        if (!reader.local.contains(fn) || !reader.defined.add(fn) || !wireList(reader, 2)
-            || wireRef(reader, 2) < 0) { return -1; }
+        if (!reader.local.contains(fn) || !reader.defined.add(fn) || !wireList(reader, 2)) { return -1; }
+        let body = wireRef(reader, 2);
+        if (body < 0) { return -1; }
+        let block = reader.nodes.getOr(body, empty);
+        if (body > 0 && block.tag == "BlockStmt") {
+            reader.bodies.put(fn, reader.code.getOr(body, ""));
+        }
         let visible = number(file, c);
         if (visible < 0 || visible > 1 || number(file, c) != 0) { return -1; }
         if (visible == 1) { reader.published.add(fn); }
     } else if (tag == "Function") {
-        let owner = reader.nodes.getOr(wireRef(reader, depth + 1), empty);
+        let ownerId = wireRef(reader, depth + 1);
+        let owner = reader.nodes.getOr(ownerId, empty);
         if (owner.tag == "Self") { reader.local.add(id); }
         else if (owner.tag != "Import") { return -1; }
-        if (text(file, c, 65536) == "") { return -1; }
+        let symbol = text(file, c, 65536);
+        if (symbol == "") { return -1; }
+        if (wireName(symbol)) {
+            if (owner.tag == "Self") { reader.code.put(id, symbol); }
+            else if (reader.code.contains(ownerId)) { reader.code.put(id, reader.code.getOr(ownerId, "") + "." + symbol); }
+        }
         let sig = reader.nodes.getOr(wireRef(reader, depth + 1), empty);
         if (sig.tag != "FunctionType" || wireRef(reader, depth + 1) != 0) { return -1; }
         ty = sig.type;
@@ -179,13 +209,99 @@ struct ImageReader {
     } else {
         let fields = wireFields(tag);
         if (fields == "?") { return -1; }
+        let refs = makeSourceNames();
+        let word = 0;
+        let first = 0;
+        let last = 0;
+        let code = "";
+        let complete = true;
         for (let i = 0; i < len(fields); i++) {
             let op = fields[i:i+1];
-            if (op == "r") { if (wireRef(reader, depth + 1) < 0) { return -1; } }
-            else if (op == "l") { if (!wireList(reader, depth + 1)) { return -1; } }
-            else if (op == "s") { if (!skip(file, c, number(file, c))) { return -1; } }
-            else if (op == "d") { if (!skip(file, c, 8)) { return -1; } }
-            else if (!skip(file, c, 4)) { return -1; }
+            if (op == "r") {
+                let ref = wireRef(reader, depth + 1);
+                if (ref < 0) { return -1; }
+                if (i == 0) { first = ref; }
+                last = ref;
+                refs.push(reader.code.getOr(ref, ""));
+            } else if (op == "l") {
+                let count = number(file, c);
+                if (count < 0 || count > 1000000) { return -1; }
+                let args = tag == "DirectCallExpr" && i == 1;
+                if (count != 0 && !args && (tag != "BlockStmt" || i != 0)) { complete = false; }
+                for (let j = 0; j < count; j++) {
+                    let ref = wireRef(reader, depth + 1);
+                    if (ref <= 0) { return -1; }
+                    let part = reader.code.getOr(ref, "");
+                    if (part == "" || len(code) + len(part) > 65536) { complete = false; }
+                    if (args && j > 0 && complete) { code = code + ", "; }
+                    if (complete) { code = code + part; }
+                }
+            } else if (op == "s") {
+                if (tag == "Import") {
+                    let path = text(file, c, 65536);
+                    let qualifier = parentPath(path);
+                    if (validImportName(qualifier)) { code = qualifier; }
+                } else if (tag == "StringConstant") {
+                    let before = c.pos;
+                    let literal = text(file, c, 65536);
+                    if (c.pos - before != 4 + len(literal)) { return -1; }
+                    code = "\"" + escape(literal) + "\"";
+                } else if (tag == "ParameterSymbol" || tag == "LocalSymbol") {
+                    code = text(file, c, 1024);
+                    if (!wireName(code)) { return -1; }
+                } else if (!skip(file, c, number(file, c))) { return -1; }
+            } else if (op == "d") {
+                let low = number(file, c);
+                let high = number(file, c);
+                if (tag == "IntegerConstant" && ((high == 0 && low >= 0) || (high == -1 && low < 0))) {
+                    code = toString(low);
+                }
+            } else { word = number(file, c); }
+        }
+        let left = refs.getOr(1, "");
+        let right = refs.getOr(2, "");
+        let operatorText = operation(tag, word);
+        if (operatorText != "" && left != "" && right != "") {
+            code = "(" + left + " " + operatorText + " " + right + ")";
+        }
+        if (tag == "BoolConstant") {
+            if (word == 0) { code = "false"; }
+            if (word == 1) { code = "true"; }
+        }
+        if (tag == "DirectCallExpr") {
+            let name = refs.getOr(0, "");
+            if (!validImportName(name)) { complete = false; }
+            else { code = name + "(" + code + ")"; }
+        }
+        let head = refs.getOr(0, "");
+        let base = reader.nodes.getOr(first, empty);
+        if (tag == "LoadExpr") { code = left; }
+        if (tag == "ParameterRefExpr" || tag == "LocalRefExpr") { code = head; }
+        if (tag == "VariableDeclStmt" && base.tag == "LocalSymbol" && head != "" && left != "") {
+            code = "let " + head + " = " + left + ";";
+        }
+        if (tag == "AssignExpr" && left != "" && right != "") { code = left + " = " + right; }
+        if (tag == "ExprStmt" && head != "") { code = head + ";"; }
+        if (tag == "IfStmt" && head != "" && left != "" && (last == 0 || right != "")) {
+            code = "if (" + head + ") " + left;
+            if (last != 0) { code = code + " else " + right; }
+        }
+        if (tag == "UnaryExpr" && left != "" && word >= 0 && word < 3) {
+            let ops = ["-", "!", "~"];
+            code = "(" + ops[word] + left + ")";
+        }
+        if (tag == "ConversionExpr" && word == 0 && left != "" && base.type != "") {
+            code = base.type + "(" + left + ")";
+        }
+        if (tag == "IntegerConstant" && code != "" && base.type != "Int" && base.type != "") {
+            code = base.type + "(" + code + ")";
+        }
+        if (tag == "ReturnStmt" && left != "") { code = "return " + left + ";"; }
+        if (tag == "BlockStmt" && code != "") { code = " { " + code + " }"; }
+        if (complete && code != "" && len(code) <= 65536) {
+            if (len(code) > c.remaining) { return -1; }
+            c.remaining -= len(code);
+            reader.code.put(id, code);
         }
     }
     if (!reader.nodes.set(id, WireNode(tag, ty, params))) { return -1; }
@@ -197,7 +313,7 @@ struct ImageReader {
 }
 
 @private func bindings(file: File, c: *Cursor, declarations: SourceNames) -> Bool {
-    let reader = ImageReader(file, c, makeWireNodes(), makeWireIds(), makeWireIds(), makeWireIds());
+    let reader = ImageReader(makeWireCode(), makeWireCode(), file, c, makeWireNodes(), makeWireIds(), makeWireIds(), makeWireIds());
     let empty = WireNode("", "", makeSourceNames());
     reader.nodes.push(empty);
     let root = wireRef(reader, 0);
@@ -227,7 +343,9 @@ struct ImageReader {
             if (j > 0) { line.append(", "); }
             line.append(param + ": " + ty.type);
         }
-        line.append(") -> " + fn.type + ";\n");
+        let body = reader.bodies.getOr(symbol, "");
+        if (body == "") { body = ";"; }
+        line.append(") -> " + fn.type + body + "\n");
         if (exported == 1 && !declarations.push(line.toString())) { return false; }
     }
     return skip(file, c, 4) && c.pos == c.end;
@@ -312,7 +430,7 @@ func archiveUnitIndex(units: ArchiveUnits, name: String) -> Int {
         let payload = Cursor(c.pos, c.pos + n, 1000000);
         if (ir) {
             if (!image(file, &payload, item.imports, item.declarations, semantic)) { return false; }
-        } else if (semantic || !syntaxNode(file, &payload, item.imports, 0)) { return false; }
+        } else if (!syntaxNode(file, &payload, item.imports, 0)) { return false; }
         if (payload.pos != payload.end) { return false; }
         c.pos = payload.end;
     }

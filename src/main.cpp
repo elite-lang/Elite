@@ -5,6 +5,7 @@
 #ifdef ELITE_HAS_JIT
 #include "Elite/CodeGen/CodeGen.h"
 #include "CodeGen/Entry.h"
+#include "CodeGen/CrossTarget.h"
 #include "Elite/JIT/JIT.h"
 #include "stdlib_api.h"
 #endif
@@ -228,6 +229,10 @@ int main(int argc, char* argv[]) {
     }
 #endif
     try {
+#ifdef ELITE_HAS_JIT
+        EliteTarget::configure();
+        if (EliteTarget::triple() && mode == "--run") throw std::invalid_argument("Cross targets cannot run in the host JIT");
+#endif
         if (mode == "--serve") {
             Build::CompileSession session(cache, rebuild, level);
             std::cerr << "elite serve ready\n";

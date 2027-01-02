@@ -1601,3 +1601,21 @@ elite(0 --check client/buffer_user.e)
 if(jit)
     elite(42 --run client/buffer_user.e)
 endif()
+
+# A function passed to a residual template must retain its package identity.
+file(WRITE "${work}/providers/operations.e" "func twice(n: Int) -> Int { return n + n; }")
+file(WRITE "${work}/providers/transform.e" [=[
+template Apply(f: Fn(Int, Int)) {
+    func Self(n: Int) -> Int { return f(n); }
+}
+]=])
+elite(0 --lib providers/operations.e -o operations.elp)
+elite(0 --lib providers/transform.e -o transform.elp)
+file(WRITE "${work}/client/qualified.e" [=[
+import operations;
+import transform;
+func twice(n: Int) -> Int { return 0; }
+specialize Double = Apply(operations.twice);
+func main() -> Int { return Double(21); }
+]=])
+elite(42 --run client/qualified.e)

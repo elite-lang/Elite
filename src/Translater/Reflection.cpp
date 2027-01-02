@@ -1,3 +1,4 @@
+#include "TypeDomain.h"
 #include "IRTranslate.h"
 #include "IR/Reflection.h"
 #include "IR/Schema.h"
@@ -741,6 +742,27 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         if (name == "syntaxFieldCard") return text(cardName(field.count));
         if (name == "syntaxFieldTarget") return text(field.target);
         return text(field.match == A::Match::ExactKind ? "exactKind" : "category");
+    }
+    if ((name == "isEmptyType" || name == "isSubsetType") && !shadowsBuiltin(name)) {
+        auto args = call.arguments();
+        if (args.size() != (name == "isEmptyType" ? 1 : 2))
+            throw std::invalid_argument("Wrong argument count: " + name);
+        auto operand = [&](A::Expr e) {
+            auto value = evaluate(e);
+            if (!value) throw std::invalid_argument("Expected a compile-time Type domain");
+            return CT::TypeDomain::operand(*value);
+        };
+        auto domain = operand(args.front());
+        if (args.size() == 2) domain = CT::TypeDomain::combine("-", domain, operand(args.back()));
+        return boolean(domain->empty(builder.types));
+    }
+    if (name == "containsType" && !shadowsBuiltin(name)) {
+        auto args = call.arguments();
+        if (args.size() != 2) throw std::invalid_argument("containsType expects a domain and a concrete Type");
+        auto domain = evaluate(args.front());
+        if (!domain) throw std::invalid_argument("Expected a compile-time Type domain");
+        size_t budget = 65536;
+        return boolean(CT::TypeDomain::operand(*domain)->contains(reflectionTarget(args.back()), budget));
     }
     if (name == "arrayOf" && !shadowsBuiltin(name)) {
         auto args = call.arguments();

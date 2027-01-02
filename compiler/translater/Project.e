@@ -1,3 +1,5 @@
+import compiler.package.SyntaxArchive;
+import compiler.translater.FunctionFactories;
 import compiler.translater.ObjectViews;
 import compiler.translater.Namespaces;
 import compiler.translater.Annotations;
@@ -46,11 +48,16 @@ import std.strings;
 
 // Template bodies import providers such as std.records. Those modules must
 // become direct dependencies before visibility is computed.
-@private func attachTemplateImports(graph: PackageGraph, order: SourceNames, name: String, needed: SourceNames) -> String {
+@private func attachTemplateImports(entry: String, files: SourceFiles, graph: PackageGraph, order: SourceNames, name: String, needed: SourceNames) -> String {
     let empty = PackageUnit("", 0, makeDependencies());
     let unit = graph.getOr(unitIndex(graph, name), empty);
     for (let j = 0; j < needed.size(); j++) {
         let path = needed.getOr(j, "");
+        if (!startsWith(path, "std.")) {
+            let error = loadSelectedImport(entry, name, path, files, graph, order);
+            if (error != "") { return error; }
+            continue;
+        }
         let target = path;
         if (startsWith(path, "std.")) { target = "@" + path; }
         if (unitIndex(graph, target) < 0) {
@@ -256,6 +263,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         }
         if (paths.size() == 0 && sites.size() == 0) {
             result = loadAst(a, grammar, bindings, file, unit.fileId, makeSyntaxScopes(), style);
+            result = residualTemplates(a.tree, entry, file, unit.fileId, result);
         } else { result = loadExtended(a, base, paths, file, unit.fileId, sites, style, active, entry, files); }
         if (result.error != "") { eprintln(result.error); return 1; }
         for (let k = 0; k < active.size(); k++) {
@@ -298,7 +306,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         let needed = makeSourceNames();
         result = expandTemplates(a, grammar, bindings, files, result.id, needed);
         if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
-        let attached = attachTemplateImports(graph, order, name, needed);
+        let attached = attachTemplateImports(entry, files, graph, order, name, needed);
         if (attached != "") { eprintln(attached); return 1; }
         unit = graph.getOr(unitIndex(graph, name), empty);
         result = requestGenerators(a.tree, result.id, generators);
@@ -313,6 +321,8 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         result = expandNamespaces(a, result.id, namespaceExports, firstNode);
         if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
         result = expandMacros(a, result.id, macros);
+        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
+        result = expandFunctionFactories(a.tree, result.id);
         if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
         result = expandAnnotations(a.tree, result.id);
         if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
@@ -331,7 +341,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         let expanded = expandTemplates(a, grammar, bindings, files, root, needed);
         if (expanded.error != "") { eprintln(expanded.error); return 1; }
         roots.put(unit.fileId, expanded.id);
-        let attached = attachTemplateImports(graph, order, name, needed);
+        let attached = attachTemplateImports(entry, files, graph, order, name, needed);
         if (attached != "") { eprintln(attached); return 1; }
     }
     for (let i = 0; i < order.size(); i++) {
@@ -369,12 +379,15 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         }
         let firstNode = a.tree.nodes.size() + 1;
         let result = loadAst(a, grammar, bindings, file, unit.fileId, makeSyntaxScopes(), style);
+        result = residualTemplates(a.tree, entry, file, unit.fileId, result);
         if (result.error != "") { eprintln(result.error); return 1; }
         result = expandSyntax(a, result.id, files);
         if (result.error != "") { eprintln(result.error); return 1; }
         result = expandNamespaces(a, result.id, namespaceExports, firstNode);
         if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
         result = expandMacros(a, result.id, macros);
+        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
+        result = expandFunctionFactories(a.tree, result.id);
         if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
         result = expandAnnotations(a.tree, result.id);
         if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
@@ -383,7 +396,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         let needed = makeSourceNames();
         let expanded = expandTemplates(a, grammar, bindings, files, result.id, needed);
         if (expanded.error != "") { eprintln(expanded.error); return 1; }
-        let attached = attachTemplateImports(graph, order, name, needed);
+        let attached = attachTemplateImports(entry, files, graph, order, name, needed);
         if (attached != "") { eprintln(attached); return 1; }
         a.names.files.put(unit.fileId, name);
         roots.put(unit.fileId, expanded.id);

@@ -16,6 +16,48 @@ function(run entry expected)
     endforeach()
 endfunction()
 
+run("${root}/examples/stdlib/template_namespace.e" 42)
+run("${root}/test/fixtures/stdlib/template_defaults.e" 42)
+run("${root}/examples/stdlib/template_platform.e" 42)
+run("${root}/test/fixtures/stdlib/template_control.e" 42)
+run("${root}/test/fixtures/stdlib/template_fields.e" 42)
+run("${root}/test/fixtures/stdlib/template_functions.e" 42)
+set(templates "${root}/test/fixtures/comptime/templates")
+foreach(example IN ITEMS closure loop decl tuple tupleloop empty tuplefn fnover forward)
+    run("${templates}/${example}.e" 42)
+endforeach()
+foreach(tool IN ITEMS ELITE DRIVER)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env ELITE_TARGET_OS=Windows
+        ELITE_TARGET_ARCH=X86 ELITE_TARGET_ABI=MSVC ELITE_TARGET_ENDIAN=Little
+        ELITE_TARGET_POINTER_WIDTH=32 ELITE_BUILD_MODE=Debug ELITE_BUILD_FEATURES=other,trace
+        "${${tool}}" --run "${templates}/settings.e"
+        RESULT_VARIABLE status ERROR_VARIABLE error TIMEOUT 20)
+    if(NOT status STREQUAL "42" OR NOT error STREQUAL "")
+        message(FATAL_ERROR "${tool} target selection returned ${status}: ${error}")
+    endif()
+endforeach()
+file(MAKE_DIRECTORY "${work}/conditional")
+file(WRITE "${work}/conditional/helper.e" "func answer() -> Int { return 42; }")
+file(WRITE "${work}/conditional/main.e" [=[
+@comptime if (true) { import helper; } else { import unavailable; }
+func main() -> Int { return answer(); }
+]=])
+run("${work}/conditional/main.e" 42)
+# The caller and an imported module both define twice. The function value
+# must keep its qualifier when substituted into a template from another file.
+file(MAKE_DIRECTORY "${work}/template_imports")
+file(WRITE "${work}/template_imports/operations.e" "func twice(x: Int) -> Int { return x * 2; }")
+file(WRITE "${work}/template_imports/transform.e" [=[
+template Apply(f: Fn(Int, Int)) { func Self(x: Int) -> Int { return f(x); } }
+]=])
+file(WRITE "${work}/template_imports/main.e" [=[
+import operations;
+import transform;
+func twice(x: Int) -> Int { return 0; }
+specialize Double = Apply(operations.twice);
+func main() -> Int { return Double(21); }
+]=])
+run("${work}/template_imports/main.e" 42)
 set(packet "${root}/test/fixtures/reflection/packet.e")
 run("${packet}" 20)
 execute_process(COMMAND "${DRIVER}" --types "${grammar}" "${packet}"
@@ -242,6 +284,36 @@ function(reject_comptime source pattern)
     endforeach()
 endfunction()
 reject_comptime([=[
+func bad(xs: [Int; 2]) -> Int { @comptime for (i in xs) { return i; } return 0; }
+func main() -> Int { return bad([42, 43]); }
+]=] "Runtime binding|compile-time array")
+reject_comptime([=[
+template Options(config: Tuple(Int, Bool)) { func Self() -> Int { return 42; } }
+specialize Bad = Options(Tuple(42, 1));
+func main() -> Int { return Bad(); }
+]=] "Expected Bool|compile-time Tuple")
+reject_comptime([=[
+template Apply(f: Fn(Int, Int)) { func Self(n: Int) -> Int { return f(n); } }
+func bad(x: Int) -> Int { return Apply((y: Int) => x + y)(40); }
+func main() -> Int { return bad(2); }
+]=] "Runtime binding")
+reject_comptime([=[
+func check(flag: Bool) -> Int {
+    @comptime if (flag) { return 1; } else { return 0; }
+}
+func main() -> Int { return check(true); }
+]=] "@comptime|compile-time Bool")
+reject_comptime([=[
+func wrong(x: Bool) -> Bool { return x; }
+template Apply(f: Fn(Int, Int)) { func Self(x: Int) -> Int { return f(x); } }
+specialize Bad = Apply(wrong);
+func main() -> Int { return 0; }
+]=] "Expected Fn|matching function")
+reject_comptime([=[
+@comptime match 3 { 2 => { func main() -> Int { return 0; } } }
+]=] "No matching compile-time arm")
+
+reject_comptime([=[
 struct Grid { let vals: [Int; 2, 2]; }
 func main() -> Int {
     let g = Grid([[0, 1], [2, 3]]);
@@ -255,3 +327,227 @@ func main() -> Int {
     return 0;
 }
 ]=] "division by zero")
+
+# A returned domain must retain its operands after the generator exits.
+run("${root}/examples/comptime/domains/main.e" 42)
+file(WRITE "${path}" [=[
+@comptime func extend(T: Type) -> Type {
+    let S: Type = T;
+    S = S | Bool;
+    return S;
+}
+func main() -> Int {
+    let SmallInteger = Integer & (Int8 | Int16);
+    let Other = ~SmallInteger;
+    if (containsType(extend(Int), Bool) && containsType(Other, Int32) &&
+        !containsType(Other, Int8) && containsType(Signed, Int16) &&
+        !containsType(Unsigned, Int16) && containsType(Floating, Float64)) {
+        return 42;
+    }
+    return 1;
+}
+]=])
+run("${path}" 42)
+reject_comptime("func main() -> Int { return bitWidth(Int | Bool); }" "Expected a .*Type")
+
+# Stored domains are shared by reflection and overload filtering.
+run("${root}/examples/inference/computed/main.e" 42)
+file(WRITE "${path}" [=[
+struct Left { let n: Int; }
+struct Right { let n: Int; }
+let Both = Left | Right;
+func main() -> Int {
+    if (!isEmptyType(Both) && isEmptyType(Both & ~Both) &&
+        isSubsetType(Left, Both) && !isSubsetType(Left, Right) &&
+        isSubsetType(Any, Both | ~Both) && !isSubsetType(Any, Numeric)) { return 42; }
+    return 1;
+}
+]=])
+run("${path}" 42)
+
+run("${root}/examples/inference/factories/main.e" 42)
+file(WRITE "${path}" [=[
+func choose(x: T, y: U) -> Int where T in Integer, U in Integer && bitWidth(T) < bitWidth(U) {
+    return 40;
+}
+func choose(x: T, y: U) -> Int where T in Any, U in Any { return 2; }
+func main() -> Int {
+    let x: Int8 = 1;
+    let y: Int16 = 2;
+    return choose(x,y) + choose(y,x);
+}
+]=])
+run("${path}" 42)
+reject_comptime([=[
+func keep(x: T) -> T where T in Integer && bitWidth(T) { return x; }
+func main() -> Int { return keep(42); }
+]=] "Expected compile-time Bool")
+reject_comptime([=[
+@comptime func makeKeep(S: Type, bits: Int) -> Function {
+    func keep(x: T) -> T where T in S && bitWidth(T) >= bits { return x; }
+    return keep;
+}
+let keepWide = makeKeep(Integer, 32);
+func main() -> Int { let x: Int8 = 1; return Int(keepWide(x)); }
+]=] "No matching overload")
+
+# Specialization must be independent of declaration order.
+foreach(order IN ITEMS "Numeric;Integer;Int32" "Int32;Numeric;Integer" "Integer;Int32;Numeric")
+    file(WRITE "${path}" "")
+    foreach(domain IN LISTS order)
+        set(answer 1)
+        if(domain STREQUAL "Int32")
+            set(answer 42)
+        endif()
+        file(APPEND "${path}" "func f(x: T) -> Int where T in ${domain} { return ${answer}; }\n")
+    endforeach()
+    file(APPEND "${path}" "func main() -> Int { return f(1); }")
+    run("${path}" 42)
+endforeach()
+file(WRITE "${path}" [=[
+func keep(x: T) -> Int where T in (Integer & Integer) - Unsigned { return 42; }
+func main() -> Int { return keep(1); }
+]=])
+run("${path}" 42)
+file(WRITE "${path}" [=[
+@comptime func word(T: Type) -> Bool { return bitWidth(T) == 32; }
+func keep(x: T) -> T where T in Integer && word(T) { return x; }
+func main() -> Int { return keep(42); }
+]=])
+run("${path}" 42)
+
+# Imported generics retain the domain of their defining module.
+file(MAKE_DIRECTORY "${work}/lexical/api" "${work}/lexical/app")
+file(WRITE "${work}/lexical/api/domains.e" [=[
+let Allowed = Integer & (Int8 | Int16);
+func accept(x: T) -> Int where T in Allowed { return 42; }
+]=])
+file(WRITE "${work}/lexical/app/demo.e" [=[
+import api;
+let Allowed = Floating;
+func main() -> Int { let x: Int8 = 2; return api.accept(x); }
+]=])
+run("${work}/lexical/app/demo.e" 42)
+
+# Captures are attached to the generated declaration, including its body.
+file(WRITE "${path}" [=[
+@comptime func factory(S: Type, bits: Int) -> Function {
+    func pick(x: T) -> Int where T in S && bitWidth(T) >= bits { return bits; }
+    return pick;
+}
+let a = factory(Integer, 10);
+let b = factory(Integer, 32);
+func main() -> Int { return a(1) + b(1); }
+]=])
+run("${path}" 42)
+reject_comptime([=[
+func bad(x: T, bits: Int) -> T where T in Integer && bitWidth(T) >= bits { return x; }
+func main() -> Int { return bad(42, 32); }
+]=] "Unbound variable: bits|cannot access runtime storage")
+
+# Omitted compile-time parameters use the same evidence as explicit ones.
+set(pair [=[
+@comptime func count(T: Type, N: Int, xs: [T; N], ys: [T; N]) -> Int { return N; }
+]=])
+file(WRITE "${path}" "${pair}func main() -> Int { return count([1,2],[3,4]) + count(Int,3,[1,2,3],[4,5,6]); }")
+run("${path}" 5)
+reject_comptime("${pair}func main() -> Int { return count([1,2],[3]); }" "Conflicting lengths for N")
+reject_comptime("${pair}func main() -> Int { return count([1,2],[true,false]); }" "Conflicting types for T")
+file(WRITE "${path}" [=[
+@comptime func bytes(T: Type, x: T) -> Int { return sizeOf(T); }
+func main() -> Int { return bytes(42); }
+]=])
+run("${path}" 4)
+
+# Forwarded arguments are bound before a dependent call is evaluated.
+file(WRITE "${path}" [=[
+@comptime func outer(x: Int) -> Int { return inner(x); }
+@comptime func inner(x: Int) -> Int { return bytes(x); }
+@comptime func bytes(T: Type, x: T) -> Int { return sizeOf(T); }
+@comptime func size(xs: [Int; 3]) -> Int { return count(xs); }
+@comptime func count(T: Type, N: Int, xs: [T; N]) -> Int { return N; }
+func main() -> Int { return outer(42) + size([1,2,3]); }
+]=])
+run("${path}" 7)
+reject_comptime([=[
+@comptime func bytes(T: Type, x: T) -> Int { return sizeOf(T); }
+func runtime(x: Int) -> Int { return bytes(x); }
+func main() -> Int { return runtime(42); }
+]=] "cannot access runtime storage")
+
+# A dependent call can appear in an initializer, branch or arithmetic operand.
+file(WRITE "${path}" [=[
+@comptime func outer(x: Int) -> Int {
+    let y = x + 1;
+    let width = bytes(y);
+    if (x > 0) { return width + y; }
+    return bytes(x) + x;
+}
+@comptime func bytes(T: Type, x: T) -> Int { return sizeOf(T); }
+func main() -> Int { return outer(33) + outer(0); }
+]=])
+run("${path}" 42)
+
+# Prefer fixed arrays over bare T independently of declaration order.
+set(scalar [=[
+@comptime func bytes(T: Type, x: T) -> Int { return sizeOf(T); }
+]=])
+set(array [=[
+@comptime func bytes(T: Type, N: Int, x: [T; N]) -> Int { return N; }
+]=])
+set(calls "func main() -> Int { return bytes(7) + bytes([1,2,3]) + bytes(Int,2,[1,2]); }")
+file(WRITE "${path}" "${scalar}${array}${calls}")
+run("${path}" 9)
+file(WRITE "${path}" "${array}${scalar}${calls}")
+run("${path}" 9)
+set(shapes [=[
+@comptime func pick(T: Type, N: Int, xs: [T; N], ys: [T; N]) -> Int { return N; }
+@comptime func pick(T: Type, A: Int, B: Int, xs: [T; A], ys: [T; B]) -> Int { return B; }
+]=])
+file(WRITE "${path}" "${shapes}func main() -> Int { return pick([1,2],[3,4,5]); }")
+run("${path}" 3)
+reject_comptime("${shapes}func main() -> Int { return pick([1,2],[3,4]); }" "Ambiguous overload: pick")
+reject_comptime("${shapes}func main() -> Int { return pick([1,2],[true]); }" "No matching overload: pick")
+
+# The where binder supplies T to both overload resolution and evaluation.
+set(narrow [=[
+@comptime func pick(x: T) -> Int where T in Int { return 21; }
+]=])
+set(wide [=[
+@comptime func pick(x: T) -> Int where T in Integer { return 7; }
+]=])
+set(usePick "func main() -> Int { return pick(3) + pick(Int, 5); }")
+file(WRITE "${path}" "${wide}${narrow}${usePick}")
+run("${path}" 42)
+file(WRITE "${path}" "${narrow}${wide}${usePick}")
+run("${path}" 42)
+reject_comptime("${wide}${narrow}func main() -> Int { return pick(true); }" "No matching overload: pick")
+file(WRITE "${path}" [=[
+@comptime func size(N: Int, xs: [T; N]) -> Int where T in Integer { return N; }
+@comptime func word(x: T) -> Int where T in Integer && bitWidth(T) == 32 { return 39; }
+func main() -> Int { return word(1) + size([1,2,3]); }
+]=])
+run("${path}" 42)
+reject_comptime([=[
+@comptime func word(x: T) -> Int where T in Integer && bitWidth(T) == 64 { return 39; }
+func main() -> Int { return word(1); }
+]=] "No matching overload: word")
+
+# The type used for where must be the one bound during execution.
+reject_comptime([=[
+@comptime func word(x: T) -> Int where T in Int { return sizeOf(T); }
+func main() -> Int { return word(Int8, 1); }
+]=] "No matching overload: word")
+reject_comptime([=[
+@comptime func size(N: Int, xs: [T; N]) -> Int where T in Integer { return N; }
+func main() -> Int { return size(Int, 2, [1,2,3]); }
+]=] "No matching overload: size")
+
+# Explicit extents select between the two different axis assignments.
+set(axes [=[
+@comptime func axis(T: Type, N: Int, M: Int, x: [T; N], y: [T; M]) -> Int { return 40; }
+@comptime func axis(T: Type, N: Int, M: Int, x: [T; M], y: [T; N]) -> Int { return 2; }
+]=])
+file(WRITE "${path}" "${axes}func main() -> Int { return axis(Int,2,3,[1,2],[3,4,5]) + axis(Int,3,2,[1,2],[3,4,5]); }")
+run("${path}" 42)
+reject_comptime("${axes}func main() -> Int { return axis([1,2],[3,4,5]); }" "Ambiguous overload: axis")

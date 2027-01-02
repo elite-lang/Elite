@@ -2,7 +2,7 @@
 #include "IRTranslate.h"
 #include "IR/Reflection.h"
 #include "TypeSystem/InferenceContext.h"
-#include "Diagnostic.h"
+#include "TypeDomain.h"
 #include <algorithm>
 #include <limits>
 
@@ -77,6 +77,23 @@ const IR::ValueExpr& Translation::coerce(const IR::ValueExpr& value, const IR::T
     return context.create<IR::ConversionExpr>(value.origin, target, IR::Conversion::Numeric, value);
 }
 
+void Translation::bindRequirements(Callable& candidate, AST::Parameter param) {
+    auto annotation = param.type();
+    Requirements constraint;
+    if (annotation.is<AST::ApplyType>()) {
+        auto args = annotation.as<AST::ApplyType>().arguments();
+        if (args.empty()) throw std::invalid_argument("Expected Type(Constraint)");
+        if (args.size() > 1 && args.back().is<AST::ValueArgument>()) {
+            candidate.guards.push_back(args.back().as<AST::ValueArgument>().expression());
+            args.pop_back();
+        }
+        Translation scope(run, this);
+        scope.constraintPolicy();
+        constraint = scope.requirements(args);
+    }
+    candidate.variables.emplace_back(param.name().name(), std::move(constraint));
+}
+
 bool Translation::declareGeneric(Callable& candidate, AST::FunctionDecl fn) {
     auto params = fn.parameters();
     if (params.empty()) return false;
@@ -95,18 +112,10 @@ bool Translation::declareGeneric(Callable& candidate, AST::FunctionDecl fn) {
             throw std::invalid_argument("Duplicate or defaulted generic parameter: " + name);
         if (plain || constrained) {
             if (!candidate.parameters.empty()) throw std::invalid_argument("Type parameters must come first");
-            Requirements constraint;
-            if (constrained) {
-                auto args = annotation.as<AST::ApplyType>().arguments();
-                if (args.empty()) throw std::invalid_argument("Expected Type(Constraint)");
-                Translation scope(run, this);
-                scope.constraintPolicy();
-                constraint = scope.requirements(args);
-            }
             auto* token = &placeholder(candidate.variables.size());
             candidate.placeholders.push_back(token);
             pattern.symbols.emplace(name, Meta{token});
-            candidate.variables.emplace_back(name, std::move(constraint));
+            bindRequirements(candidate, p);
             continue;
         }
         if (!p.modifiers().empty())
@@ -129,6 +138,70 @@ bool Translation::declareGeneric(Callable& candidate, AST::FunctionDecl fn) {
             throw std::invalid_argument("Cannot infer unused type parameter: " + candidate.variables[i].first);
     if (fn.result().is<AST::RefType>()) throw std::invalid_argument("Cannot return a borrowed reference");
     candidate.generic = fn;
+    return true;
+}
+
+// Evaluate only after all type variables are bound, in the declaration environment.
+// Guards and opaque predicates do not prove an ordering.
+CT::Domain Translation::overloadDomain(const Callable& fn) {
+    if (!fn.generic || !fn.guards.empty() || fn.variables.size() != 1) return {};
+    for (const auto& p : fn.parameters) if (p.type != fn.placeholders.front()) return {};
+    Translation owner(*fn.definingUnit);
+    auto lower = [&](auto& self, const Requirement& r) -> CT::Domain {
+        if (r.kind == Requirement::Kind::Policy && !r.predicate) {
+            if (r.expected) return CT::TypeDomain::operand(Meta{r.expected});
+            if (auto v = owner.constant(r.name); v && CT::typeValue(*v))
+                return CT::TypeDomain::operand(*v);
+            if (CT::TypeDomain::builtin(r.name)) return std::make_shared<CT::TypeDomain>(r.name);
+        }
+        if (r.kind != Requirement::Kind::Reflected || r.children.empty()) return {};
+        if (r.name != "inference.AllOf" && r.name != "inference.AnyOf" && r.name != "inference.Not") return {};
+        auto result = self(self, r.children.front());
+        if (!result) return {};
+        if (r.name == "inference.Not") return CT::TypeDomain::combine("~", result);
+        for (size_t i = 1; i < r.children.size(); ++i) {
+            auto child = self(self, r.children[i]);
+            if (!child) return {};
+            result = CT::TypeDomain::combine(r.name == "inference.AllOf" ? "&" : "|", result, child);
+        }
+        return result;
+    };
+    CT::Domain result = std::make_shared<CT::TypeDomain>("Any");
+    for (auto& r : fn.variables.front().second) {
+        auto child = lower(lower, r);
+        if (!child) return {};
+        result = CT::TypeDomain::combine("&", result, child);
+    }
+    return result;
+}
+
+size_t Translation::narrowestDomain(const std::vector<CT::Domain>& sets) {
+    for (size_t i = 0; i < sets.size(); ++i) {
+        bool wins = true;
+        for (size_t j = 0; j < sets.size(); ++j) {
+            if (i == j) continue;
+            if (!sets[i] || !sets[j] ||
+                !CT::TypeDomain::combine("-", sets[i], sets[j])->empty(builder.types) ||
+                CT::TypeDomain::combine("-", sets[j], sets[i])->empty(builder.types)) {
+                wins = false;
+                break;
+            }
+        }
+        if (wins) return i;
+    }
+    return sets.size();
+}
+
+bool Translation::guardsMatch(const Callable& fn, const IR::Types& bindings) {
+    if (fn.guards.empty()) return true;
+    Translation scope(*fn.definingUnit);
+    for (size_t i = 0; i < bindings.size(); ++i)
+        scope.symbols.emplace(fn.variables[i].first, Meta{bindings[i]});
+    for (auto guard : fn.guards) {
+        auto flag = dynamic_cast<const IR::BoolConstant*>(&scope.fold(scope.expression(guard)));
+        if (!flag) throw std::invalid_argument("Expected compile-time Bool in where");
+        if (!flag->value) return false;
+    }
     return true;
 }
 
@@ -163,7 +236,8 @@ const IR::FunctionSymbol& Translation::functionReference(const Candidates& choic
             auto result = solver.solve();
             if (result.failure) continue;
             solution = std::move(result.bindings);
-            rank = overloadRank(0, 0, 0, std::ranges::any_of(item->variables,
+            if (!guardsMatch(*item, solution)) continue;
+            rank = overloadRank(0, 0, 0, !item->guards.empty() || std::ranges::any_of(item->variables,
                 [](auto& p) { return !p.second.empty(); }) ? 1 : 2);
         } else if (!item->function || !matches(item->function->signature)) continue;
         if (rank < 0 || (best && rank > minimum)) continue;
@@ -339,12 +413,12 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
         const IR::Type* hint, const std::string& name, LambdaProbe* scope) {
     const Callable* best = nullptr;
     int minimum = 0;
-    IR::Types bindings;
-    const Callable* tie = nullptr;
     ConstraintFailure failure;
-    std::vector<size_t> order;
     // Prune with known operands first. No candidate is allowed to translate
     // a lambda body until its input context is unique.
+    // Retain all equal-cost solutions until the complete frontier is known.
+    // A later candidate may dominate two previously incomparable signatures.
+    std::vector<Selection> frontier;
     Candidates viable;
     bool hasHoles = std::ranges::any_of(actual, [](const Actual& a) {
         return !a.type && a.syntax.is<AST::LambdaExpr>();
@@ -486,6 +560,7 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
         auto result = solver.solve(probe);
         if (result.failure) return reject(*result.failure);
         auto& solution = result.bindings;
+        if (!probe && !guardsMatch(candidate, solution)) return;
         for (size_t j = 0; j < actual.size(); ++j) {
             const auto& arg = actual[j];
             const auto& target = instantiate(indices[j], solution);
@@ -545,22 +620,28 @@ Translation::Selection Translation::selectOverload(const Candidates& choices, st
             return;
         }
         if (cost > INT32_MAX) throw std::invalid_argument("Overload cost overflow: " + name);
-        int priority = !candidate.generic ? 0 : std::ranges::any_of(candidate.variables,
+        int priority = !candidate.generic ? 0 : !candidate.guards.empty() || std::ranges::any_of(candidate.variables,
             [](auto& p) { return !p.second.empty(); }) ? 1 : 2;
         int rank = choices.size() == 1 && !candidate.generic ? 0 :
             overloadRank(cost, conversions, params.size() - actual.size(), priority);
         if (rank < 0 || (best && rank > minimum)) return;
-        tie = best && rank == minimum ? best : nullptr;
+        if (!best || rank < minimum) frontier.clear();
         minimum = rank;
-        bindings = std::move(solution);
         best = &candidate;
-        order = std::move(indices);
+        frontier.push_back({best, std::move(solution), std::move(indices)});
     };
     if (hasHoles && choices.size() > 1) {
         for (auto candidate : choices) consider(*candidate, true);
     } else viable = choices;
     for (auto candidate : viable) consider(*candidate, false);
-    return {best, std::move(bindings), std::move(order), tie, failure};
+    if (frontier.empty()) return {nullptr, {}, {}, nullptr, failure};
+    if (frontier.size() == 1) return std::move(frontier.front());
+    std::vector<CT::Domain> sets;
+    for (auto& choice : frontier) sets.push_back(overloadDomain(*choice.best));
+    auto winner = narrowestDomain(sets);
+    if (winner < sets.size()) return std::move(frontier[winner]);
+    frontier.front().tie = frontier[1].best;
+    return std::move(frontier.front());
 }
 
 // Each operand constrains a single unknown result type T by source -> T.

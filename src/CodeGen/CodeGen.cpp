@@ -1,4 +1,5 @@
 #include "Elite/CodeGen/CodeGen.h"
+#include "CrossTarget.h"
 #include <llvm-c/Transforms/PassBuilder.h>
 #include "IR/Traversal.h"
 #include "Translater/IRTranslate.h"
@@ -247,6 +248,11 @@ class Generator {
 #if !defined(__linux__) || !defined(__x86_64__)
             fail(t, "C records require x86-64 Linux");
 #endif
+            if (auto triple = EliteTarget::triple()) {
+                llvm::Triple abi(triple);
+                if (abi.getArch() != llvm::Triple::x86_64 || !abi.isOSLinux())
+                    fail(t, "C records require x86-64 Linux");
+            }
             if (LLVMPointerSize(target) != 8 || LLVMByteOrder(target) != LLVMLittleEndian) fail(t, "Unsupported C data layout");
             bool integer[2]{};
             classify(t, 0, integer);
@@ -1747,7 +1753,9 @@ void optimize(llvm::Module& module, int level) {
 
 std::string emitIR(const IR::Module& source, std::span<const IR::Module* const> dependencies, int level) {
     llvm::LLVMContext context;
-    auto module = lower(source, context, dependencies);
+    auto module = EliteTarget::triple() ? lower(source, context, llvm::DataLayout(EliteTarget::layout()), dependencies)
+                                         : lower(source, context, dependencies);
+    if (EliteTarget::triple()) LLVMSetTarget(llvm::wrap(module.get()), EliteTarget::triple());
     optimize(*module, level);
     LLVMMessage result(LLVMPrintModuleToString(llvm::wrap(module.get())), LLVMDisposeMessage);
     if (!result) throw std::runtime_error("LLVM failed to print module");

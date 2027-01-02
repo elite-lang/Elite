@@ -72,6 +72,19 @@ specialize Frames = std.Vector(Frame);
     return construct(site, binding, slots);
 }
 
+@private func identicalDomain(t: AstTree, x: Int, y: Int) -> Bool {
+    let a = astNode(t, x);
+    let b = astNode(t, y);
+    if (a.kind != b.kind || a.count != b.count) { return false; }
+    for (let i = 0; i < a.count; i++) {
+        let u = astAt(t, x, i);
+        let v = astAt(t, y, i);
+        if (u.field != v.field || u.tag != v.tag || u.text != v.text || u.number != v.number) { return false; }
+        if (u.child != 0 && !identicalDomain(t, u.child, v.child)) { return false; }
+    }
+    return true;
+}
+
 @private func applyBinding(site: BuildSite, slots: AstSlots, binding: Binding) -> AstResult {
     if (binding.kind == "GenericStructDecl") { return recordDecl(site, slots, binding); }
     if (binding.callee != "") {
@@ -86,6 +99,32 @@ specialize Frames = std.Vector(Frame);
         let children = flattenSlots(slots, 0);
         slots.clear();
         slots.push(children);
+    }
+    if (binding.kind == "ApplyType" && (site.rule.ctor == "Guarded" || site.rule.ctor == "SetDifference" ||
+        site.rule.ctor == "SetUnion" || site.rule.ctor == "SetIntersection")) {
+        if (site.rule.ctor == "SetUnion" || site.rule.ctor == "SetIntersection") {
+            let left = partAt(slotAt(slots, 0), 0);
+            let right = partAt(slotAt(slots, 1), 0);
+            if (identicalDomain(site.tree, left.id, right.id)) { return AstResult(left.id, ""); }
+        }
+        let operands = flattenSlots(slots, 0);
+        slots.clear();
+        slots.push(operands);
+    }
+    if (site.rule.ctor == "TypeBinding" && binding.kind == "Parameter") {
+        slots.push(makeParts()); // empty modifiers
+    }
+    if (site.rule.ctor == "WhereFunction" && binding.kind == "FunctionDecl") {
+        let params = slotAt(slots, 4);
+        let args = slotAt(slots, 2);
+        for (let i = 0; i < args.size(); i++) { params.push(partAt(args, i)); }
+        let lowered = makeAstSlots();
+        lowered.push(slotAt(slots, 0));
+        lowered.push(slotAt(slots, 1));
+        lowered.push(params);
+        lowered.push(slotAt(slots, 3));
+        lowered.push(slotAt(slots, 5));
+        return construct(site, binding, lowered);
     }
     if (site.rule.ctor == "VariadicFunction") {
         let tag = namedNode(site, "Identifier", "$variadic");

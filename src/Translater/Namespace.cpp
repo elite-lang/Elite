@@ -105,7 +105,10 @@ struct Binder {
             auto space = decl.as<A::NamespaceDecl>();
             auto label = space.name();
             if (!label && modifier) throw std::invalid_argument("Anonymous namespace cannot have visibility");
-            auto child = join(path, label ? label.value().name() : "$anon" + std::to_string(serial++));
+            auto id = label ? label.value().name() : "$anon" + std::to_string(serial++);
+            bool instance = id.starts_with("$instance$");
+            if (instance) id.erase(0, 10);
+            auto child = join(path, id);
             if (names.contains(child) || (spaces.contains(child) && spaces.at(child) != level))
                 throw std::invalid_argument("Conflicting namespace: " + child);
             spaces[child] = level;
@@ -116,10 +119,18 @@ struct Binder {
                 origin.line = decl.node()->source.line;
                 origin.column = decl.node()->source.column;
                 symbols[child] = &context.create<IR::NamespaceSymbol>(origin,
-                    label ? label.value().name() : "", container, IR::SymbolScope{enclosing, level});
+                    label ? id : "", container, IR::SymbolScope{enclosing, level});
             }
             for (auto stmt : space.body().statements())
                 collect(A::Decl(stmt.node()), child, level, boundary, !label);
+            // Expansion has already renamed Self to the instance identifier.
+            if (instance) {
+                auto key = join(child, id);
+                if (auto it = names.find(key); it != names.end()) {
+                    names.emplace(child, it->second);
+                    if (index.exports.contains(key)) index.exports[child] = it->second;
+                }
+            }
             return;
         }
         if (!(decl.is<A::FunctionDecl>() || decl.is<A::StructDecl>() || decl.is<A::EnumDecl>() ||

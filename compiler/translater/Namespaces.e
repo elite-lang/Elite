@@ -48,7 +48,7 @@ struct Space {
 }
 
 // Collect names before rewriting bodies, including reopened namespaces.
-@private func collect(s: Space, block: Int, prefix: String, hidden: Bool, anonymous: Bool, internal: Bool) -> Void {
+@private func collect(s: Space, block: Int, prefix: String, hidden: Bool, anonymous: Bool, internal: Bool, defaultName: String) -> Void {
     let t = s.a.tree;
     let body = astNode(t, block);
     for (let i = 0; i < body.count; i++) {
@@ -58,15 +58,24 @@ struct Space {
         let local = hidden || modifier(t, raw, "private") || (anonymous && !modifier(t, raw, "public"));
         let restricted = internal || modifier(t, raw, "internal");
         if (kindOf(t, id) == "NamespaceDecl") {
+            let instance = startsWith(name, "$instance$");
+            if (instance) { name = name[10:len(name)]; }
             let path = prefix;
             if (name != "") { path = prefix + name + "."; }
-            collect(s, childOf(t, id, "body"), path, local, name == "", restricted);
+            let entry = "";
+            if (instance) { entry = name; }
+            collect(s, childOf(t, id, "body"), path, local, name == "", restricted, entry);
         } else if (name != "" && (prefix != "" || anonymous)) {
             let path = prefix + name;
             let target = "$ns" + toString(s.unit) + "$" + path;
             if (anonymous && !local) { target = name; }
             s.names.put(path, target);
             if (!local) { s.exports.push(SpaceName(s.unit, path, target, restricted)); }
+            if (prefix != "" && modifier(t, raw, "private")) { s.names.put("$owner$" + target, prefix); }
+            if (name == defaultName) {
+                s.names.put(name, target);
+                if (!local) { s.exports.push(SpaceName(s.unit, name, target, restricted)); }
+            }
         }
     }
 }
@@ -102,7 +111,11 @@ struct Space {
         if (node.kind == "NamedType") { path = textOf(t, id, "name"); }
         if (path != "" && !startsWith(path, ".")) {
             let target = lookup(s, prefix, path);
-            if (target != "") { return renamed(t, id, target); }
+            if (target != "") {
+                let owner = s.names.getOr("$owner$" + target, "");
+                if (owner != "" && !startsWith(prefix, owner)) { return AstResult(0, "Private declaration: " + path); }
+                return renamed(t, id, target);
+            }
         }
     }
     let fields = makeAstValues();
@@ -155,6 +168,8 @@ struct Space {
         let kind = kindOf(t, id);
         let name = declName(t, id);
         if (kind == "NamespaceDecl") {
+            let instance = startsWith(name, "$instance$");
+            if (instance) { name = name[10:len(name)]; }
             let path = prefix;
             if (name != "") { path = prefix + name + "."; }
             let err = statements(scopeCopy(s), childOf(t, id, "body"), path, out, global, name == "");
@@ -200,7 +215,7 @@ func expandNamespaces(a: Analysis, root: Int, exports: SpaceNames, first: Int) -
         if (kindOf(t, id) == "ImportDecl" && importSpace(s, textOf(t, id, "path"))) { active = true; }
     }
     if (!active) { return AstResult(root, ""); }
-    collect(s, root, "", false, false, false);
+    collect(s, root, "", false, false, false, "");
     let fields = makeAstValues();
     let err = statements(s, root, "", fields, true, false);
     if (err != "") { return AstResult(0, err); }

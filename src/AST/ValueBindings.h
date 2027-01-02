@@ -28,6 +28,8 @@ inline NodeRef bindValues(const Registry& r, Syntax syntax, ValueBindings bindin
         if (field.type != Type::Child || field.target == Identifier::kindName()) continue;
         if (syntax.is<ForEachStmt>() && field.name == "body")
             bindings.erase(syntax.as<ForEachStmt>().name().name());
+        if (syntax.is<ComptimeFor>() && field.name == "body")
+            bindings.erase(syntax.as<ComptimeFor>().name().name());
         auto slot = node->get(field.name);
         bool changed = false;
         for (auto& item : slot) {

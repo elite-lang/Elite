@@ -61,7 +61,7 @@ import std.strings;
                 decl = constant;
             }
         }
-        if (decl == 0 && read && typeOperand(s, id) != "") { return "Type"; }
+        if (decl == 0 && read && (typeOperand(s, id) != "" || builtinDomain(name))) { return "Type"; }
         if (decl == 0 && read) { return functionReference(s, id, name, expected); }
         if (decl == 0) { return reject(s, id, "Unbound variable: " + name); }
         a.bindings.put(id, decl);
@@ -172,6 +172,15 @@ import std.strings;
         return "false";
     }
     let rule = s.analysis.rules.getOr(id, ReflectedRule("", 0));
+    if (kind == "Singleton") {
+        if (rule.kind == "domain") {
+            if (domainAccepts(s, id, rule.fn, ty)) { return "true"; }
+            return "false";
+        }
+        if (rule.kind != "singleton") { return ""; }
+        if (loadedRecord(s, ty) == rule.fn) { return "true"; }
+        return "false";
+    }
     if (rule.kind == "facts" && matchesFacts(s.analysis.tree, rule.fn, ty)) { return "true"; }
     if (rule.kind == "body" && runRule(s, id, rule.fn, ty,
         (child: Int, receiver: String) => testRule(s, child, receiver))) { return "true"; }
@@ -219,8 +228,9 @@ import std.strings;
     let t = s.analysis.tree;
     let params = parameters(t, id);
     let target = expected;
-    // A later unconstrained visit must keep a C pointer chosen by context.
-    if (target == "" && familyName(s.analysis.types.getOr(id, "")) == "CFn") {
+    // A template argument can already carry a contextual Fn signature.
+    // Preserve it, as well as C pointers chosen by an earlier visit.
+    if (target == "" && fnParts(s.analysis.types.getOr(id, "")).size() > 0) {
         target = s.analysis.types.getOr(id, "");
     }
     let context = fnParts(target);
@@ -338,6 +348,47 @@ import std.strings;
 }
 
 struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
+specialize CandidateMatches = std.Map(Int, Candidate);
+
+// Preserve every distinct lower bound. A pairwise join can introduce Int64
+// from Int and UInt32 and then wrongly rule out an exact Float conversion.
+@private func commonArgument(s: Scope, params: Symbols, args: Symbols, targets: TypeParts, key: String) -> String {
+    if (!s.inference) { return ""; }
+    let a = s.analysis;
+    let t = a.tree;
+    let sources = makePredicates();
+    for (let i = 0; i < args.size(); i++) {
+        let arg = args.getOr(i, 0);
+        if (arg == 0 || targets.getOr(i, "") != key || pendingCall(a, arg)) { continue; }
+        let kind = kindOf(t, arg);
+        if (kind == "IntLiteral" || kind == "LambdaExpr") { continue; }
+        sources.add(a.types.getOr(arg, ""));
+    }
+    if (sources.size() < 2) { return ""; }
+    let param = 0;
+    for (let i = 0; i < params.size(); i++) {
+        let p = params.getOr(i, 0);
+        if (declName(t, p) == key) { param = p; break; }
+    }
+    let candidates = ["Int8", "UInt8", "Int16", "UInt16", "Int", "UInt32", "Int64", "UInt64", "Float32", "Float"];
+    let best = "";
+    let minimum = 100000;
+    for (let i = 0; i < len(candidates); i++) {
+        let target = candidates[i];
+        let score = 0;
+        for (let j = 0; j < sources.size(); j++) {
+            let cost = conversion(sources.getOr(j, ""), target, true);
+            if (cost < 0) { score = -1; break; }
+            score = score + cost;
+        }
+        if (score < 0 || score > minimum) { continue; }
+        let check = testConstraint(s, param, target);
+        if (!check.matches) { continue; }
+        if (score == minimum) { best = ""; }
+        else { best = target; minimum = score; }
+    }
+    return best;
+}
 
 @private func candidate(s: Scope, fn: Int, args: Symbols, expected: String, unique: Bool, explicit: TypeParts) -> Candidate {
     let a = s.analysis;
@@ -347,10 +398,58 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
 
     let targets = makeTypeParts();
     let fixed = makeTypeArgs();
+    let joinedKeys = makePredicates();
     let defaults = 0;
     let bad = Candidate(-1, "", makeTypeArgs());
     let result = signatureType(a, fn, "result");
     let penalty = 0;
+    let prefix = dependentPrefix(a, fn, params);
+    if (prefix > 0) {
+        let missing = params.size() - args.size();
+        if (missing < 0 || missing > prefix) { return bad; }
+        // A sole candidate reports exact conflicts at execution. Probe
+        // overloads without mutating interpreter locals or emitting errors.
+        let binder = params.getOr(0, 0);
+        let constrained = kindOf(t, childOf(t, binder, "type")) == "ApplyType";
+        if (unique && !constrained) { return Candidate(0, result, bound); }
+        let suppliedType = typeOperand(s, args.getOr(0, 0));
+        if (suppliedType == "" && missing != prefix) { return bad; }
+        if (suppliedType != "" && missing != 0) { return bad; }
+        let element = suppliedType;
+        let lengths = makeTypeArgs();
+        // Known explicit lengths constrain the probe just like array shapes.
+        // Leave frame-dependent expressions to the interpreter.
+        if (missing == 0) {
+            for (let j = 1; j < prefix; j++) {
+                let arg = args.getOr(j, 0);
+                if (a.types.getOr(arg, "") != "Int") { return bad; }
+                let n = constantInt(t, arg, a.bindings, a.types);
+                if (n.ok) { lengths.put(declName(t, params.getOr(j, 0)), toString(n.value)); }
+            }
+        }
+        for (let i = prefix; i < params.size(); i++) {
+            let arg = args.getOr(i-missing, 0);
+            let actual = a.types.getOr(arg, "");
+            if (actual == "") { return bad; }
+            let pattern = childOf(t, params.getOr(i, 0), "type");
+            if (kindOf(t, pattern) == "ArrayType") {
+                let shape = arrayShape(actual);
+                if (axes(shape).size() != 1 || fixedLength(shape) < 0 || arrayElement(actual) == "") { return bad; }
+                let key = textOf(t, childOf(t, pattern, "size"), "name");
+                if (lengths.getOr(key, shape) != shape) { return bad; }
+                lengths.put(key, shape);
+                actual = arrayElement(actual);
+            } else { penalty++; }
+            if (element != "" && element != actual) { return bad; }
+            element = actual;
+        }
+        if (constrained) {
+            let evidence = makeTypeArgs();
+            evidence.put(declName(t, binder), element);
+            if (!testConstraint(s, binder, element).matches || !guardsMatch(s, params, evidence)) { return bad; }
+        }
+        return Candidate(penalty, result, bound);
+    }
     for (let i = 0; i < params.size(); i++) {
         let param = params.getOr(i, 0);
         let target = signatureType(a, param, "type");
@@ -404,10 +503,11 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
                     let previous = bound.getOr(pattern, "");
                     if (previous == "") { bound.put(pattern, ty); }
                     else if (!literal && previous != ty) {
-                        if (fixed.contains(pattern)) { continue; }
-                        let joined = commonType(previous, ty, s.inference);
+                        if (fixed.contains(pattern) || joinedKeys.contains(pattern)) { continue; }
+                        let joined = commonArgument(s, params, args, targets, pattern);
                         if (joined == "") { return bad; }
                         bound.put(pattern, joined);
+                        joinedKeys.add(pattern);
                     }
                 }
             }
@@ -442,6 +542,7 @@ struct Candidate { let score: Int; let result: String; let bound: TypeArgs; }
             }
         }
     }
+    if (bound.size() > 0 && !guardsMatch(s, params, bound)) { return bad; }
     let cost = 0;
     for (let i = 0; i < args.size(); i++) {
         let arg = args.getOr(i, 0);
@@ -754,7 +855,7 @@ func typeOperand(s: Scope, id: Int) -> String {
     let count = args.size();
     let valid = count == 1;
     if (name == "fields") { valid = count <= 1; }
-    if (name == "sameType" || name == "typeArgument" || name == "Fields.append") { valid = count == 2; }
+    if (name == "isSubsetType" || name == "containsType" || name == "sameType" || name == "typeArgument" || name == "Fields.append") { valid = count == 2; }
     if (name == "hasField" || name == "hasMethod") { valid = count == 2 || count == 3; }
     if (name == "arrayOf") { valid = count >= 2; }
     if (name == "recordOf") { valid = count == 1 || (count > 0 && count % 2 == 0); }
@@ -1209,6 +1310,8 @@ func typeOperand(s: Scope, id: Int) -> String {
     let instance = makeTypeArgs();
     let result = "";
     let tied = false;
+    let frontier = makeSymbols();
+    let matches = makeCandidateMatches();
     let only = overloads.getOr(0, 0);
     for (let i = 0; i < found; i++) {
         let fn = overloads.getOr(i, 0);
@@ -1221,14 +1324,31 @@ func typeOperand(s: Scope, id: Int) -> String {
         if (aligned.size() < values.size()) { continue; }
         let matchResult = candidate(s, fn, aligned, target, found == 1, supplied);
         if (matchResult.score < 0) { continue; }
+        if (found > 1) { matches.put(fn, matchResult); }
         if (best < 0 || matchResult.score < best) {
+            frontier.clear();
+            frontier.push(fn);
             best = matchResult.score;
             result = matchResult.result;
             selected = fn;
             selectedArgs = aligned;
             instance = matchResult.bound;
             tied = false;
-        } else if (matchResult.score == best) { tied = true; }
+        } else if (matchResult.score == best) { frontier.push(fn); tied = true; }
+    }
+    if (tied) {
+        let winner = narrowestDomain(s, frontier);
+        if (winner != 0) {
+            tied = false;
+            selected = winner;
+            selectedArgs = runtimeArgs;
+            if (a.names.metadata.contains(winner)) { selectedArgs = args; }
+            if (named) { selectedArgs = orderedArgs(t, winner, selectedArgs, a.names.metadata.contains(winner)); }
+            // Reuse the successful probe, including its original bindings.
+            let chosen = matches.getOr(winner, Candidate(-1, "", makeTypeArgs()));
+            instance = chosen.bound;
+            result = chosen.result;
+        }
     }
     if (found == 0) { return reject(s, callee, "Unknown function: " + name); }
     let suppliedCount = args.size();
@@ -1986,6 +2106,7 @@ func typeOperand(s: Scope, id: Int) -> String {
             kindOf(t, childOf(t, left, "operand")) == "IntLiteral")) && argumentCost(s, left, x, y) == 1) { x = y; }
         if ((kindOf(t, right) == "IntLiteral" || (kindOf(t, right) == "UnaryExpr" && textOf(t, right, "op") == "-" &&
             kindOf(t, childOf(t, right, "operand")) == "IntLiteral")) && argumentCost(s, right, y, x) == 1) { y = x; }
+        if (x == "Type" && y == "Type" && (op == "&" || op == "|" || op == "-")) { return "Type"; }
         let result = binaryResult(s, id, op, x, y);
         if (result == "") {
             if (x == y && numericWidth(x) == 0 && !floating(x) && x != "String") {
@@ -2000,6 +2121,7 @@ func typeOperand(s: Scope, id: Int) -> String {
         let hint = "";
         if ((op == "-" || op == "+") && expected == "Float32") { hint = expected; }
         let ty = inferExpected(s, operand, hint);
+        if (op == "~" && ty == "Type") { return "Type"; }
         if (op == "&" && (sliceElement(ty) != "" || (kindOf(t, operand) == "IndexExpr" &&
             sliceElement(s.analysis.types.getOr(childOf(t, operand, "object"), "")) != ""))) {
             return reject(s, id, "Cannot take a raw address through a borrowed slice");
@@ -2150,7 +2272,7 @@ func inferExpected(s: Scope, id: Int, expected: String, initializerOwner: Int = 
             let constraint = testConstraint(s, p, ty);
             if (ty == "" || !constraint.matches) { valid = false; break; }
         }
-        if (!valid) { continue; }
+        if (!valid || !guardsMatch(s, params, bound)) { continue; }
         if (selected != 0) {
             if ((instance.size() == 0) == (bound.size() == 0)) { tied = true; continue; }
             if (instance.size() == 0) { continue; }
