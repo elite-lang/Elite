@@ -60,7 +60,7 @@ file(READ library/inference/rules.e ELITE_CONSTRAINT_RULES)
 embed_elite_sources(ELITE_STD_TEMPLATES library/std/templates "")
 target_sources(Elite PRIVATE src/Parser/StdSpecialization.cpp)
 configure_file(src/Translater/StandardLibrary.h.in generated/StandardLibrary.h @ONLY)
-foreach(feature IN ITEMS variant oo result)
+foreach(feature IN ITEMS variant oo result thread)
     set(grammar_file "library/${feature}.sdf3")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${grammar_file}")
     file(STRINGS "${grammar_file}" header LIMIT_COUNT 1)
@@ -71,13 +71,15 @@ foreach(feature IN ITEMS variant oo result)
 endforeach()
 file(READ library/variant.sdf3 VARIANT_SOURCE)
 file(READ library/result.sdf3 RESULT_SOURCE)
+file(READ library/thread.sdf3 THREAD_SOURCE)
 if(CMAKE_CROSSCOMPILING)
     # Target executables may not run on the build host.
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        library/variant/src/rules.e library/oo/src/rules.e library/result/src/rules.e)
+        library/variant/src/rules.e library/oo/src/rules.e library/result/src/rules.e library/thread/src/rules.e)
     file(READ library/variant/src/rules.e VARIANT_RULES)
     file(READ library/oo/src/rules.e OO_RULES)
     file(READ library/result/src/rules.e RESULT_RULES)
+    file(READ library/thread/src/rules.e THREAD_RULES)
     target_compile_definitions(Elite PRIVATE ELITE_SOURCE_RULES)
 else()
     add_executable(elite_embed_syntax tools/EmbedSyntax.cpp)
@@ -88,7 +90,8 @@ else()
             variantRules "${CMAKE_CURRENT_SOURCE_DIR}/library/variant/src/rules.e"
             ooRules "${CMAKE_CURRENT_SOURCE_DIR}/library/oo/src/rules.e"
             resultRules "${CMAKE_CURRENT_SOURCE_DIR}/library/result/src/rules.e"
-        DEPENDS elite_embed_syntax library/variant/src/rules.e library/oo/src/rules.e library/result/src/rules.e
+            threadRules "${CMAKE_CURRENT_SOURCE_DIR}/library/thread/src/rules.e"
+        DEPENDS elite_embed_syntax library/variant/src/rules.e library/oo/src/rules.e library/result/src/rules.e library/thread/src/rules.e
         VERBATIM)
     target_sources(Elite PRIVATE "${rule_data}")
 endif()

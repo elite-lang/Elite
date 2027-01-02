@@ -119,6 +119,8 @@ struct Engine::Impl {
         runtime("elite_string_slice", &elite_string_slice);
         runtime("elite_string_concat", &elite_string_concat);
         runtime("elite_format_int", &elite_format_int);
+        runtime("elite_thread_start", &elite_thread_start);
+        runtime("elite_thread_join", &elite_thread_join);
         runtime("elite_arena_epoch", &elite_arena_epoch);
         runtime("elite_compile_project", &elite_compile_project);
         runtime("elite_build_executable", &elite_build_executable);
