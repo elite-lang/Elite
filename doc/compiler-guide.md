@@ -131,6 +131,11 @@ build/bin/elite --watch examples/generics/main.e -o demo
 
 `--watch` rebuilds the executable when the import graph fingerprint changes.
 
+`--serve` handles one command at a time. Concurrent `--build`, `--serve` and
+`--watch` processes may share a cache directory; each entry cache is locked
+while it is read or published. If sources change during compilation, that
+result is not stored.
+
 ## Run Elite source
 
 After building with LLVM enabled, run trusted source in the current process.

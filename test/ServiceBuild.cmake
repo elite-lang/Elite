@@ -75,3 +75,17 @@ execute_process(COMMAND "${app}" RESULT_VARIABLE status)
 if(NOT status EQUAL 42)
     message(FATAL_ERROR "Serve-built executable returned ${status}")
 endif()
+
+set(parallelA "${work}/parallel-a")
+set(parallelB "${work}/parallel-b")
+execute_process(COMMAND bash -c
+    "\"${ELITE}\" --build \"${entry}\" -o \"${parallelA}\" --cache \"${cache}\" & \"${ELITE}\" --build \"${entry}\" -o \"${parallelB}\" --cache \"${cache}\" & wait"
+    RESULT_VARIABLE parallelStatus)
+if(NOT parallelStatus EQUAL 0)
+    message(FATAL_ERROR "Parallel builds failed: ${parallelStatus}")
+endif()
+execute_process(COMMAND "${parallelA}" RESULT_VARIABLE statusA)
+execute_process(COMMAND "${parallelB}" RESULT_VARIABLE statusB)
+if(NOT statusA EQUAL 42 OR NOT statusB EQUAL 42)
+    message(FATAL_ERROR "Parallel builds returned ${statusA} and ${statusB}")
+endif()

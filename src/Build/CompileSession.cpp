@@ -15,10 +15,19 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#ifdef _WIN32
+#include <process.h>
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 namespace Elite::Build {
 namespace fs = std::filesystem;
@@ -35,8 +44,14 @@ std::string readFile(const fs::path& path) {
 
 void writeFile(const fs::path& path, std::string_view text) {
     fs::create_directories(path.parent_path());
-    auto temporary = path;
-    temporary += ".tmp";
+    auto temporary = path.parent_path() /
+        (path.filename().string() + "." + std::to_string(
+#ifdef _WIN32
+            _getpid()
+#else
+            getpid()
+#endif
+        ) + ".tmp");
     {
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
         if (!output) throw std::runtime_error("Cannot write " + temporary.string());
@@ -44,6 +59,75 @@ void writeFile(const fs::path& path, std::string_view text) {
     }
     fs::rename(temporary, path);
 }
+
+class CacheLock {
+public:
+    explicit CacheLock(const fs::path& directory) {
+        fs::create_directories(directory);
+#ifdef _WIN32
+        auto file = directory / "lock";
+        handle = CreateFileW(file.wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE)
+            throw std::runtime_error("Cannot open cache lock " + file.string());
+        OVERLAPPED overlapped{};
+        if (!LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &overlapped))
+            throw std::runtime_error("Cannot lock cache " + directory.string());
+#else
+        auto file = directory / "lock";
+        fd = ::open(file.c_str(), O_CREAT | O_RDWR, 0644);
+        if (fd < 0) throw std::runtime_error("Cannot open cache lock " + file.string());
+        if (flock(fd, LOCK_EX) != 0) throw std::runtime_error("Cannot lock cache " + directory.string());
+#endif
+    }
+
+    CacheLock(const CacheLock&) = delete;
+    CacheLock& operator=(const CacheLock&) = delete;
+
+    ~CacheLock() {
+#ifdef _WIN32
+        if (handle != INVALID_HANDLE_VALUE) {
+            OVERLAPPED overlapped{};
+            UnlockFileEx(handle, 0, 1, 0, &overlapped);
+            CloseHandle(handle);
+        }
+#else
+        if (fd >= 0) {
+            flock(fd, LOCK_UN);
+            ::close(fd);
+        }
+#endif
+    }
+
+private:
+#ifdef _WIN32
+    HANDLE handle = INVALID_HANDLE_VALUE;
+#else
+    int fd = -1;
+#endif
+};
+
+bool cacheKeyMatches(const fs::path& keyPath, const std::string& fingerprint) {
+    return fs::is_regular_file(keyPath) && readFile(keyPath) == fingerprint;
+}
+
+std::unique_ptr<CacheLock> heldCacheLock;
+
+} // namespace
+
+struct SessionCacheLock {
+    CompileSession& session;
+    SessionCacheLock(CompileSession& session, const fs::path& directory) : session(session) {
+        if (session.cacheLockDepth++ == 0)
+            heldCacheLock = std::make_unique<CacheLock>(directory);
+    }
+    ~SessionCacheLock() {
+        if (--session.cacheLockDepth == 0) heldCacheLock.reset();
+    }
+};
+
+namespace {
 
 // Compact SHA-256. Cache keys need collision resistance across source edits.
 struct Sha256 {
@@ -287,77 +371,106 @@ Snapshot CompileSession::snapshot(const fs::path& entryPath) const {
 }
 
 bool CompileSession::check(const fs::path& entry, bool* cacheHit) {
-    auto snap = snapshot(entry);
-    auto directory = cacheDirectory(snap);
-    auto marker = directory / "check";
-    bool hit = !rebuild && lastCheck == snap.fingerprint;
-    if (!hit && !rebuild && fs::is_regular_file(marker) && readFile(marker) == snap.fingerprint)
-        hit = true;
-    if (cacheHit) *cacheHit = hit;
-    note(hit);
-    if (hit) {
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        auto snap = snapshot(entry);
+        SessionCacheLock lock(*this, cacheDirectory(snap));
+        snap = snapshot(entry);
+        auto directory = cacheDirectory(snap);
+        auto marker = directory / "check";
+        bool hit = !rebuild && lastCheck == snap.fingerprint;
+        if (!hit && !rebuild && cacheKeyMatches(marker, snap.fingerprint))
+            hit = cacheKeyMatches(marker, snapshot(entry).fingerprint);
+        if (hit) {
+            if (cacheHit) *cacheHit = true;
+            note(true);
+            lastCheck = snap.fingerprint;
+            return true;
+        }
+        IR::IRContext context;
+        Translater::compileSource(context, snap.entry, parser);
+        if (snapshot(entry).fingerprint != snap.fingerprint) continue;
+        writeFile(marker, snap.fingerprint);
         lastCheck = snap.fingerprint;
+        if (cacheHit) *cacheHit = false;
+        note(false);
         return true;
     }
-    IR::IRContext context;
-    Translater::compileSource(context, snap.entry, parser);
-    writeFile(marker, snap.fingerprint);
-    lastCheck = snap.fingerprint;
-    return true;
+    throw std::runtime_error("Sources changed during check");
 }
 
 #ifdef ELITE_HAS_JIT
 std::string CompileSession::llvmIR(const fs::path& entry, bool* cacheHit) {
-    auto snap = snapshot(entry);
-    auto directory = cacheDirectory(snap);
-    auto irPath = directory / "program.ll";
-    auto keyPath = directory / "fingerprint";
-    bool hit = !rebuild && lastIRKey == snap.fingerprint && !lastIR.empty();
-    if (!hit && !rebuild && fs::is_regular_file(irPath) && fs::is_regular_file(keyPath) &&
-        readFile(keyPath) == snap.fingerprint) {
-        lastIR = readFile(irPath);
-        lastIRKey = snap.fingerprint;
-        hit = true;
-    }
-    if (cacheHit) *cacheHit = hit;
-    note(hit);
-    if (hit) return lastIR;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        auto snap = snapshot(entry);
+        SessionCacheLock lock(*this, cacheDirectory(snap));
+        snap = snapshot(entry);
+        auto directory = cacheDirectory(snap);
+        auto irPath = directory / "program.ll";
+        auto keyPath = directory / "fingerprint";
+        bool hit = !rebuild && lastIRKey == snap.fingerprint && !lastIR.empty();
+        if (!hit && !rebuild && fs::is_regular_file(irPath) && cacheKeyMatches(keyPath, snap.fingerprint)) {
+            lastIR = readFile(irPath);
+            hit = cacheKeyMatches(keyPath, snap.fingerprint) &&
+                  snapshot(entry).fingerprint == snap.fingerprint;
+            if (hit) lastIRKey = snap.fingerprint;
+        }
+        if (hit) {
+            if (cacheHit) *cacheHit = true;
+            note(true);
+            return lastIR;
+        }
 
-    IR::IRContext context;
-    auto modules = Translater::compileSource(context, snap.entry, parser);
-    auto [root, dependencies] = CodeGen::selectProgram(snap.entry, modules, true, true, snap.root);
-    lastIR = CodeGen::emitIR(*root, dependencies);
-    lastIRKey = snap.fingerprint;
-    writeFile(irPath, lastIR);
-    writeFile(keyPath, snap.fingerprint);
-    writeFile(directory / "check", snap.fingerprint);
-    lastCheck = snap.fingerprint;
-    std::error_code ignored;
-    fs::remove(directory / "program.o", ignored);
-    return lastIR;
+        IR::IRContext context;
+        auto modules = Translater::compileSource(context, snap.entry, parser);
+        auto [root, dependencies] = CodeGen::selectProgram(snap.entry, modules, true, true, snap.root);
+        auto ir = CodeGen::emitIR(*root, dependencies);
+        if (snapshot(entry).fingerprint != snap.fingerprint) continue;
+        writeFile(irPath, ir);
+        writeFile(directory / "check", snap.fingerprint);
+        std::error_code ignored;
+        fs::remove(directory / "program.o", ignored);
+        writeFile(keyPath, snap.fingerprint);
+        lastIR = std::move(ir);
+        lastIRKey = snap.fingerprint;
+        lastCheck = snap.fingerprint;
+        if (cacheHit) *cacheHit = false;
+        note(false);
+        return lastIR;
+    }
+    throw std::runtime_error("Sources changed during compilation");
 }
 #endif
 
 #ifdef ELITE_LLC
 int CompileSession::build(const fs::path& entry, const fs::path& output, bool* cacheHit) {
-    bool irHit = false;
-    auto ir = llvmIR(entry, &irHit);
-    auto snap = snapshot(entry);
-    auto directory = cacheDirectory(snap);
-    auto object = directory / "program.o";
-    auto destination = fs::absolute(output);
-    auto stamp = directory / ("output-" + sha256Text(destination.generic_string()).substr(0, 16));
-    bool hit = irHit && fs::is_regular_file(object) && fs::is_regular_file(destination) &&
-               fs::is_regular_file(stamp) && readFile(stamp) == snap.fingerprint;
-    if (cacheHit) *cacheHit = hit;
-    if (hit) return 0;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        auto snap = snapshot(entry);
+        SessionCacheLock lock(*this, cacheDirectory(snap));
+        bool irHit = false;
+        auto ir = llvmIR(entry, &irHit);
+        snap = snapshot(entry);
+        auto directory = cacheDirectory(snap);
+        auto object = directory / "program.o";
+        auto destination = fs::absolute(output);
+        auto stamp = directory / ("output-" + sha256Text(destination.generic_string()).substr(0, 16));
+        auto keyPath = directory / "fingerprint";
+        bool hit = irHit && fs::is_regular_file(object) && fs::is_regular_file(destination) &&
+                   cacheKeyMatches(stamp, snap.fingerprint) && cacheKeyMatches(keyPath, snap.fingerprint);
+        if (hit) {
+            if (cacheHit) *cacheHit = true;
+            return 0;
+        }
 
-    if (!fs::is_regular_file(object) || !irHit) {
-        if (elite_emit_object(ir.c_str(), object.c_str())) return 1;
+        if (!fs::is_regular_file(object) || !irHit || !cacheKeyMatches(keyPath, snap.fingerprint)) {
+            if (elite_emit_object(ir.c_str(), object.c_str())) return 1;
+        }
+        if (snapshot(entry).fingerprint != snap.fingerprint) continue;
+        if (elite_link_executable(object.c_str(), destination.c_str())) return 1;
+        writeFile(stamp, snap.fingerprint);
+        if (cacheHit) *cacheHit = false;
+        return 0;
     }
-    if (elite_link_executable(object.c_str(), destination.c_str())) return 1;
-    writeFile(stamp, snap.fingerprint);
-    return 0;
+    throw std::runtime_error("Sources changed during build");
 }
 #endif
 
