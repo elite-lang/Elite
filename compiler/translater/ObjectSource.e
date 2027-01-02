@@ -18,7 +18,7 @@ struct Projection {
     let file: SourceFile;
     let events: Events;
     let fields: FieldSlots;
-    let layout: StringBuilder;
+    let layout: std.Vector(UInt8);
     let owned: Symbols;
     let loops: NodeRefs;
 }
@@ -497,7 +497,7 @@ func lowerObjectSource(a: Analysis, files: SourceFiles, program: ScalarProgram) 
             if (generic) { continue; }
         }
         let file = files.getOr(fileOf(t, fn) - 1, SourceFile("", "", 0, makeLineStarts(), false));
-        let p = Projection(model, file, makeEvents(), makeFieldSlots(), stringBuilder(), makeSymbols(), makeNodeRefs());
+        let p = Projection(model, file, makeEvents(), makeFieldSlots(), std.Vector(UInt8)(), makeSymbols(), makeNodeRefs());
         let result = applyTypes(actual, annotation(t, fn, "result"));
         let body = childOf(t, fn, "body");
         if (body == 0) {

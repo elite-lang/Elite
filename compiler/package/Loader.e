@@ -106,10 +106,10 @@ func lessUnit(a: String, b: String) -> Bool { return a < b; }
 }
 
 struct Dependency { let unit: String; let origin: String; let qualifier: String; }
-specialize Dependencies = std.Vector(Dependency);
+specialize Dependencies = std.SharedVector(Dependency);
 // File ID zero denotes an embedded module.
 struct PackageUnit { let name: String; let fileId: Int; let imports: Dependencies; }
-specialize PackageGraph = std.Vector(PackageUnit);
+specialize PackageGraph = std.SharedVector(PackageUnit);
 
 func unitIndex(graph: PackageGraph, unit: String) -> Int {
     let missing = PackageUnit("", 0, makeDependencies());
@@ -142,7 +142,7 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
             }
         }
         if (project.semantic) {
-            let source = stringBuilder();
+            let source = std.Vector(UInt8)();
             for (let j = 0; j < item.declarations.size(); j++) {
                 if (!source.append(item.declarations.getOr(j, ""))) { return "too many declarations"; }
             }

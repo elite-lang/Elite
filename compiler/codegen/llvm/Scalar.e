@@ -23,7 +23,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
     if (kind == "Void") { return "void"; }
     let width = tupleWidth(kind);
     if (width == 0) { return "i32"; }
-    let text = stringBuilder();
+    let text = std.Vector(UInt8)();
     text.append("{ ");
     for (let i = 0; i < width; i++) {
         if (i > 0) { text.append(", "); }
@@ -90,7 +90,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
     return "cl." + toString(owner) + "." + toString(id);
 }
 
-@private func closureThunk(out: StringBuilder, inst: Instruction, name: String, entry: Int, program: ScalarProgram) -> Bool {
+@private func closureThunk(out: std.Vector(UInt8), inst: Instruction, name: String, entry: Int, program: ScalarProgram) -> Bool {
     let index = signatureIndex(program.signatures, inst.left);
     let sig = program.signatures.getOr(index, ScalarSignature(-1, "", makeSlotTypes()));
     if (index < 0 || program.externals.getOr(index, "") != "") { return false; }
@@ -148,7 +148,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
     return out.append(")\n  ret " + result + " %r\n}\n");
 }
 
-@private func closureValue(out: StringBuilder, f: ScalarFlow, inst: Instruction, name: String, dest: String) -> Bool {
+@private func closureValue(out: std.Vector(UInt8), f: ScalarFlow, inst: Instruction, name: String, dest: String) -> Bool {
     let env = "null";
     if (inst.arguments.size() > 0) {
         env = dest + ".env";
@@ -167,7 +167,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
     return out.append("  " + dest + " = insertvalue { ptr, ptr } { ptr @" + name + ", ptr null }, ptr " + env + ", 1\n");
 }
 
-@private func instruction(out: StringBuilder, f: ScalarFlow, id: Int, entry: Int, program: ScalarProgram, owner: Int) -> Bool {
+@private func instruction(out: std.Vector(UInt8), f: ScalarFlow, id: Int, entry: Int, program: ScalarProgram, owner: Int) -> Bool {
     let inst = f.code.getOr(id, intValue(-1, 0));
     if (inst.op == "parameter" || inst.op == "int" || inst.op == "bool" || inst.op == "string" || inst.op == "int64" || inst.op == "null") { return true; }
     let result = "%v" + toString(id);
@@ -284,7 +284,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
             out.append(dest + opcode(inst.op) + " i32 " + tmp + ", 0\n");
     }
     if (inst.op == "Concat") {
-        return out.append(dest + "call ptr @elite_string_concat(" + typed(f, inst.left) + ", " + typed(f, inst.right) + ")\n");
+        return out.append(dest + "call ptr @elite_bootstrap_concat(" + typed(f, inst.left) + ", " + typed(f, inst.right) + ")\n");
     }
     if (inst.op == "Slice") {
         let args = inst.arguments;
@@ -395,7 +395,7 @@ func scalarFunctionPointer(kind: String) -> Bool {
     return op != "" && out.append(op + " " + typed(f, inst.left) + ", " + value(f, inst.right) + "\n");
 }
 
-@private func terminator(out: StringBuilder, f: ScalarFlow, block: Block) -> Bool {
+@private func terminator(out: std.Vector(UInt8), f: ScalarFlow, block: Block) -> Bool {
     if (block.op == "trap") { return out.append("  call void @llvm.trap()\n  unreachable\n"); }
     if (block.op == "return") {
         if (block.operand < 0) { return out.append("  ret void\n"); }
@@ -406,9 +406,9 @@ func scalarFunctionPointer(kind: String) -> Bool {
         ", label %b" + toString(block.first) + ", label %b" + toString(block.second) + "\n");
 }
 
-specialize BlockValues = std.Vector(FlowQueue);
+specialize BlockValues = std.SharedVector(FlowQueue);
 
-@private func functionIR(out: StringBuilder, f: ScalarFlow, sig: ScalarSignature, entry: Int, program: ScalarProgram) -> Bool {
+@private func functionIR(out: std.Vector(UInt8), f: ScalarFlow, sig: ScalarSignature, entry: Int, program: ScalarProgram) -> Bool {
     let live = closureLiveness(f);
     for (let i = 0; i < f.code.size(); i++) {
         let inst = f.code.getOr(i, intValue(-1, 0));
@@ -459,7 +459,7 @@ specialize BlockValues = std.Vector(FlowQueue);
     return out.append("}\n");
 }
 
-@private func stringGlobals(out: StringBuilder, program: ScalarProgram) -> Bool {
+@private func stringGlobals(out: std.Vector(UInt8), program: ScalarProgram) -> Bool {
     let hex = "0123456789ABCDEF";
     for (let i = 0; i < program.literals.size(); i++) {
         let text = program.literals.getOr(i, "");
@@ -472,24 +472,24 @@ specialize BlockValues = std.Vector(FlowQueue);
         if (!out.append("\\00\"\n")) { return false; }
     }
     return out.append("declare i64 @strlen(ptr)\ndeclare i32 @strcmp(ptr, ptr)\n") &&
-        out.append("declare ptr @elite_string_concat(ptr, ptr)\n");
+        out.append("declare ptr @elite_bootstrap_concat(ptr, ptr)\n");
 }
 
 // Check both bounds before pointer arithmetic. Unsigned comparisons reject negative indices.
-@private func sliceHelper(out: StringBuilder) -> Bool {
-    return out.append("declare ptr @elite_string_slice(ptr, i32)\n") &&
+@private func sliceHelper(out: std.Vector(UInt8)) -> Bool {
+    return out.append("declare ptr @elite_bootstrap_slice(ptr, i32)\n") &&
         out.append("define internal ptr @elite.slice(ptr %s, i32 %lo, i32 %hi) {\n") &&
         out.append("  %len = call i64 @strlen(ptr %s)\n  %end = zext i32 %hi to i64\n") &&
         out.append("  %ordered = icmp ule i32 %lo, %hi\n  %inside = icmp ule i64 %end, %len\n") &&
         out.append("  %ok = and i1 %ordered, %inside\n  br i1 %ok, label %copy, label %bad\n") &&
         out.append("bad:\n  call void @llvm.trap()\n  unreachable\ncopy:\n") &&
         out.append("  %start = getelementptr i8, ptr %s, i32 %lo\n  %count = sub i32 %hi, %lo\n") &&
-        out.append("  %result = call ptr @elite_string_slice(ptr %start, i32 %count)\n  ret ptr %result\n}\n");
+        out.append("  %result = call ptr @elite_bootstrap_slice(ptr %start, i32 %count)\n  ret ptr %result\n}\n");
 }
 
 // Call only after lowerSource succeeds. Publish the module as a single string.
 func scalarLLVM(program: ScalarProgram, entry: Int) -> String {
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     if (usesArrays(program)) { out.append(arrayRuntime()); }
     if (!stringGlobals(out, program)) { return ""; }
     let trapUsed = false;

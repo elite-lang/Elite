@@ -49,6 +49,8 @@ inline std::string buildSetting(std::string_view path) {
         auto arch = "ARM64";
 #elif defined(__i386__) || defined(_M_IX86)
         auto arch = "X86";
+#elif defined(__riscv)
+        auto arch = __riscv_xlen == 32 ? "RV32" : "RV64";
 #elif defined(__arm__) || defined(_M_ARM)
         auto arch = "ARM";
 #else
@@ -66,7 +68,7 @@ inline std::string buildSetting(std::string_view path) {
     if (field == "pointerWidth") {
         auto arch = buildSetting(target ? "target.arch" : "host.arch");
         auto width = choose("ELITE_TARGET_POINTER_WIDTH", target && !setting("ELITE_TARGET_ARCH").empty()
-            ? (arch == "Arch.X86" || arch == "Arch.ARM" ? "32" : "64") : std::to_string(sizeof(void*) * 8));
+            ? (arch == "Arch.X86" || arch == "Arch.ARM" || arch == "Arch.RV32" ? "32" : "64") : std::to_string(sizeof(void*) * 8));
         if (width != "32" && width != "64") throw std::invalid_argument("Invalid ELITE_TARGET_POINTER_WIDTH");
         return width;
     }

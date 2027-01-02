@@ -2,7 +2,7 @@
 import std.strings;
 
 func objectViewPolicy() -> String {
-    let source = stringBuilder();
+    let source = std.Vector(UInt8)();
     source.append("syntax library.oo.views {\n");
     source.append("use Elite\n");
     source.append("sorts Parent Contracts\n");

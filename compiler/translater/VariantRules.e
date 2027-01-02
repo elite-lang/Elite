@@ -2,7 +2,7 @@
 import std.strings;
 
 func variantRules() -> String {
-    let source = stringBuilder();
+    let source = std.Vector(UInt8)();
     source.append("// The case order determines both the discriminant and the union layout.\n");
     source.append("func expandVariant(decl: Syntax) -> Syntax {\n");
     source.append("    let name = decl.child(\"name\");\n");

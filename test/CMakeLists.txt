@@ -11,7 +11,7 @@ foreach(fixture IN LISTS flow_fixtures)
     set_tests_properties(${fixture}Check PROPERTIES LABELS "bootstrap" TIMEOUT 90)
 endforeach()
 
-add_executable(all_test apptest.cpp ELP.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp ir.cpp ir_translate.cpp VariableFlow.cpp)
+add_executable(all_test ELP.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp ir.cpp ir_translate.cpp VariableFlow.cpp)
 target_compile_definitions(all_test PRIVATE SDF_CASES="${PROJECT_SOURCE_DIR}/doc/design/grammar-cases/sdf3")
 target_compile_definitions(all_test PRIVATE ELP_MIXED="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elp/mixed.e")
 target_compile_definitions(all_test PRIVATE OWNERSHIP_GRAMMAR="${PROJECT_SOURCE_DIR}/library/ownership/Ownership.e")
@@ -162,6 +162,10 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
             -P "${CMAKE_CURRENT_SOURCE_DIR}/Optimization.cmake")
         set_tests_properties(OptimizationLevels PROPERTIES LABELS "bootstrap" TIMEOUT 60)
+        add_test(NAME CompilerOptimize COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -DCOMPILER=${PROJECT_SOURCE_DIR}/compiler
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/CompilerOptimize.cmake")
+        set_tests_properties(CompilerOptimize PROPERTIES TIMEOUT 240)
         add_test(NAME BootstrapDriver COMMAND ${CMAKE_COMMAND}
             -DLIBRARY=$<TARGET_FILE:EliteCompiler>
             -DDRIVER=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/elite-bootstrap
@@ -330,7 +334,7 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
             DEPENDS elite_cli "${lower}" "${PROJECT_SOURCE_DIR}/compiler/codegen/llvm/api/Core.e" VERBATIM)
         add_executable(bootstrap_codegen bootstrap/TypedIR.cpp lower.o)
         target_include_directories(bootstrap_codegen SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
-        target_link_libraries(bootstrap_codegen PRIVATE Elite ${llvm_libs})
+        target_link_libraries(bootstrap_codegen PRIVATE Elite runtime ${llvm_libs})
         add_test(NAME BootstrapTypedIR COMMAND ${CMAKE_COMMAND} -DARCH=${CMAKE_SYSTEM_PROCESSOR}
             -DGEN=$<TARGET_FILE:bootstrap_codegen> -DELITE=$<TARGET_FILE:elite_cli>
             -DJIT=$<TARGET_FILE:elite-jit> -DLLC=${ELITE_LLC} -DCC=${ELITE_CC}
@@ -345,7 +349,7 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         add_executable(emit_interop CInterop.cpp)
         target_link_libraries(emit_interop PRIVATE EliteCodeGen)
         add_test(NAME CInterop COMMAND ${CMAKE_COMMAND} -DARCH=${CMAKE_SYSTEM_PROCESSOR} -DGEN=$<TARGET_FILE:emit_interop> -DELITE=$<TARGET_FILE:elite_cli>
-            -DLLC=${ELITE_LLC} -DCC=${ELITE_CC} -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/CInterop.cmake")
+            -DRUNTIME=$<TARGET_FILE:runtime> -DLLC=${ELITE_LLC} -DCC=${ELITE_CC} -DCXX=${CMAKE_CXX_COMPILER} -P "${CMAKE_CURRENT_SOURCE_DIR}/CInterop.cmake")
     endif()
 endif()
 

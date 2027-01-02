@@ -94,7 +94,7 @@ struct Backend {
     let op = inst.op;
     if (op == "parameter") { return LLVMGetParam(fn, inst.left); }
     if (op == "int" || op == "bool") {
-        return LLVMConstInt(scalarType(e.ctx, inst.kind), Int64(inst.left), 0);
+        return LLVMConstInt(scalarType(e.ctx, inst.kind), Int64(inst.left), 1);
     }
     if (op == "null") { return LLVMConstNull(LLVMPointerTypeInContext(e.ctx, 0)); }
     if (op == "double") {
@@ -173,7 +173,7 @@ struct Backend {
     if (op == "Store") { return LLVMBuildStore(b, values[inst.right].value, x); }
     if (op == "FieldGEP") {
         let cell = LLVMInt32TypeInContext(e.ctx);
-        let offset = LLVMConstInt(cell, Int64(inst.right), 0);
+        let offset = LLVMConstInt(cell, Int64(inst.right), 1);
         return LLVMBuildGEP2(b, cell, x, &offset, 1, "");
     }
     if (op == "GEP" || op == "BackGEP") {

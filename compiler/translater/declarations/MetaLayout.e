@@ -18,7 +18,8 @@ func metaLayout(s: Scope, id: Int, ty: String, index: Int, depth: Int = 0) -> Me
     if (depth >= 64) { reject(s, id, "Recursive value layout"); return bad; }
     let width = numericWidth(ty) / 8;
     if (ty == "Bool") { width = 1; }
-    if (ty == "String" || pointerBase(ty) != "") { width = targetPointerBytes(); }
+    if (ty == "String") { return MetaLayout(16, targetAlignment(8), -1); }
+    if (pointerBase(ty) != "") { width = targetPointerBytes(); }
     if (width > 0) { return MetaLayout(width, targetAlignment(width), -1); }
     let element = arrayElement(ty);
     if (element != "") {

@@ -21,7 +21,7 @@ void check(LLVMErrorRef error) {
 struct JitOwner {
     LLVMOrcLLJITRef ref = nullptr;
     JitOwner() {
-        static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter();
+        static const bool ready = !LLVMInitializeNativeTarget() && !LLVMInitializeNativeAsmPrinter() && !LLVMInitializeNativeAsmParser();
         if (!ready) throw std::runtime_error("LLVM native target unavailable");
     }
     JitOwner(const JitOwner&) = delete;
@@ -50,6 +50,9 @@ struct Engine::Impl {
         std::vector<Kind> args;
     };
     std::unordered_map<std::string, Signature> entries;
+    // LLVM can report an assembly error and still return an address.
+    // Keep the diagnostic alive until the last ORC context is released.
+    std::string codegenError;
     JitOwner jit;
     // LLVM 23 has no C bindings for LLJIT::initialize/deinitialize.
     std::unique_ptr<llvm::orc::LLJIT> lifecycleJit;
@@ -77,6 +80,11 @@ struct Engine::Impl {
                 LLVMOrcLLJITGetGlobalPrefix(jit.ref), nullptr, nullptr));
             LLVMOrcJITDylibAddGenerator(LLVMOrcLLJITGetMainJITDylib(jit.ref), generator);
         }
+        LLVMContextSetDiagnosticHandler(llvm::wrap(ctx.get()), [](LLVMDiagnosticInfoRef info, void* data) {
+            if (LLVMGetDiagInfoSeverity(info) != LLVMDSError) return;
+            CodeGen::LLVMMessage message(LLVMGetDiagInfoDescription(info), LLVMDisposeMessage);
+            *static_cast<std::string*>(data) = message.get();
+        }, &codegenError);
         install(std::move(module), std::move(ctx));
     }
 
@@ -117,6 +125,12 @@ struct Engine::Impl {
             if (auto* decl = module->getFunction(name); decl && decl->isDeclaration())
                 symbols.emplace_back(name, reinterpret_cast<uintptr_t>(fn));
         };
+        runtime("elite_bootstrap_concat", &elite_bootstrap_concat);
+        runtime("elite_bootstrap_slice", &elite_bootstrap_slice);
+        runtime("elite_string_export", &elite_string_export);
+        runtime("elite_string_free", &elite_string_free);
+        runtime("elite_string_retain", &elite_string_retain);
+        runtime("elite_string_release", &elite_string_release);
         runtime("elite_string_slice", &elite_string_slice);
         runtime("elite_string_concat", &elite_string_concat);
         runtime("elite_format_int", &elite_format_int);
@@ -159,6 +173,7 @@ struct Engine::Impl {
         runtime("elite_arg", &elite_arg);
         runtime("elite_write_error", &elite_write_error);
         runtime("elite_read_chunk", &elite_read_chunk);
+        runtime("elite_read_into", &elite_read_into);
         runtime("elite_read_text", &elite_read_text);
         runtime("elite_write_text", &elite_write_text);
         runtime("elite_text_data", &elite_text_data);
@@ -270,6 +285,7 @@ std::uintptr_t Engine::lookup(std::string_view name, Kind result, std::vector<Ki
     if (impl->lifecycleJit) return unwrap(impl->lifecycleJit->lookup(name)).getValue();
     LLVMOrcExecutorAddress address = 0;
     check(LLVMOrcLLJITLookup(impl->jit.ref, &address, it->first.c_str()));
+    if (!impl->codegenError.empty()) throw std::runtime_error(impl->codegenError);
     return address;
 }
 }

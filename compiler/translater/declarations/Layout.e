@@ -26,7 +26,8 @@ func nativeLayout(s: Scope, ty: String, index: Int = 0, depth: Int = 0) -> Layou
     if (depth > 64) { return invalid; }
     let width = numericWidth(ty) / 8;
     if (ty == "Bool") { width = 1; }
-    if (pointerBase(ty) != "" || ty == "String") { width = targetPointerBytes(); }
+    if (ty == "String") { return Layout(16, targetAlignment(8), -1); }
+    if (pointerBase(ty) != "") { width = targetPointerBytes(); }
     if (width > 0) { return Layout(width, targetAlignment(width), -1); }
     let element = arrayElement(ty);
     if (element != "") {

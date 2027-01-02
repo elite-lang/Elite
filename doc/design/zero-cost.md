@@ -52,7 +52,7 @@ return item.value();
 
 **已实现**　[Option](../../library/std/templates/Option.e) 和 [Result](../../library/std/templates/Result.e) 现在与 Variant 一样，用标签加联合保存载荷。`none` 只写一个空分支，因此 `T` 仍不需要默认构造。`some(42)` 和 `ok(42)` 是内联值，复制它们不增加堆引用计数。载荷本身带生命周期钩子时，例如 `Option(Vector(String))`，翻译器按标签只复制或释放当前有效的那一支。联合里写入受管值时先取得独立所有权。
 
-字符串也还没有长度字段。`len` 走 `strlen`，短字符串优化仍是候选。切片和 `StringView` 已经证明“指针加长度”可以不复制；拥有型字符串还没有用上同一条信息。
+内建 String 现在保存长度，`len` 为常数时间。最多 14 字节的字符串直接内联，`view` 借用只读字节切片。详见[字符串布局](layout.md)。
 
 ## 10.4　共享泛型保住了一份机器码，也挡住了静态调用的内联
 

@@ -24,3 +24,30 @@ if(ARCH MATCHES "^(x86_64|amd64|AMD64)$")
                     COMMAND_ERROR_IS_FATAL ANY)
     execute_process(COMMAND ./c_abi COMMAND_ERROR_IS_FATAL ANY)
 endif()
+
+# String arguments can start at any byte. A returned SSO value must survive
+# the Elite stack frame, and a long result must survive dropping its input.
+file(WRITE string_abi.e [=[
+@c func decorate(s: String) -> String { return s + "!"; }
+@c func twice(s: String) -> String { return decorate(decorate(s)); }
+]=])
+file(WRITE string_abi.c [=[
+#include "string_abi.h"
+#include <string.h>
+int main(void) {
+    _Alignas(8) char input[] = "_1234567890123456789";
+    const char *small = twice(input + 17);
+    const char *large = twice(input + 1);
+    memset(input, 0, sizeof input);
+    int error = strcmp(small, "789!!") || strcmp(large, "1234567890123456789!!");
+    elite_string_free(small);
+    elite_string_free(large);
+    return error;
+}
+]=])
+execute_process(COMMAND "${ELITE}" --emit-c-header string_abi.e OUTPUT_FILE string_abi.h COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${ELITE}" --emit-llvm string_abi.e OUTPUT_FILE string_abi.ll COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${LLC}" -filetype=obj -relocation-model=pic string_abi.ll -o string_abi.o COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CC}" -std=c11 -Werror -c string_abi.c -o string_c.o COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CXX}" string_c.o string_abi.o "${RUNTIME}" -o string_abi COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND ./string_abi COMMAND_ERROR_IS_FATAL ANY)

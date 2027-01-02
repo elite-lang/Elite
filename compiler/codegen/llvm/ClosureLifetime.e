@@ -6,7 +6,7 @@ import std.strings;
 
 // Arguments are borrowed for the duration of a call. Closure, call result
 // and phi definitions each own a reference until their last live CFG edge.
-specialize LiveEnvironments = std.Vector(BitSet);
+specialize LiveEnvironments = std.SharedVector(BitSet);
 struct ClosureLives {
     let owned: FlowQueue;
     let incoming: LiveEnvironments;
@@ -59,7 +59,7 @@ func closureLiveness(f: ScalarFlow) -> ClosureLives {
     return live;
 }
 
-@private func edgeAction(out: StringBuilder, term: Block, block: Int, id: Int, action: String, yes: Bool, no: Bool) -> Bool {
+@private func edgeAction(out: std.Vector(UInt8), term: Block, block: Int, id: Int, action: String, yes: Bool, no: Bool) -> Bool {
     let gate = "true";
     if (term.op == "branch" && yes != no) {
         gate = "%edge." + toString(block);
@@ -70,7 +70,7 @@ func closureLiveness(f: ScalarFlow) -> ClosureLives {
 
 // Retain every incoming phi value before dropping any outgoing ownership.
 // In particular a loop can swap two closures on its backedge.
-func closeEdge(out: StringBuilder, f: ScalarFlow, live: ClosureLives, block: Int, term: Block, condition: String) -> Bool {
+func closeEdge(out: std.Vector(UInt8), f: ScalarFlow, live: ClosureLives, block: Int, term: Block, condition: String) -> Bool {
     if (term.op == "trap") { return true; }
     if (term.op == "return") {
         let result = f.code.getOr(term.operand, intValue(-1, 0));
@@ -104,7 +104,7 @@ func closeEdge(out: StringBuilder, f: ScalarFlow, live: ClosureLives, block: Int
 // The environment header holds the reference count, destructor, and a link
 // used only after the count reaches zero. Destruction is iterative even for
 // arbitrarily deep chains of closures capturing earlier closures.
-func closureRuntime(out: StringBuilder, arrays: Bool) -> Bool {
+func closureRuntime(out: std.Vector(UInt8), arrays: Bool) -> Bool {
     if (!arrays && !out.append("declare ptr @calloc(i64, i64)\ndeclare void @free(ptr)\n")) { return false; }
     return out.append("%elite.env = type { i64, ptr, ptr }\n" +
         "define internal ptr @elite.capture(ptr %drop, i64 %size) {\n" +

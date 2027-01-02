@@ -38,6 +38,6 @@ func main() -> Int {
     let items = makeItems();
     let batch = okBatch(items);
     let copy = transfer(batch);
-    if (!copy.isOk() || items.getOr(0, 0) != 42) { return 3; }
+    if (!copy.isOk() || items.size() != 0 || copy.valueOr(makeItems()).getOr(0, 0) != 42) { return 3; }
     return 42;
 }

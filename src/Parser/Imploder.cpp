@@ -114,7 +114,7 @@ AST::NodeRef construct(const AST::Registry& registry, const AstBinding& binding,
         auto token = slots.at(0).at(0).text;
         if (token.size() < 2 || token.front() != '"' || token.back() != '"')
             throw std::invalid_argument("Expected quoted string");
-        std::string value;
+        std::string value = binding.stringPrefix;
         for (size_t i = 1; i < token.size() - 1; ++i) {
             if (token[i] != '\\') {
                 value += token[i];

@@ -87,8 +87,8 @@ struct LayoutQuery {
         case TypeKind::Reference:
         case TypeKind::HeapArray:
         case TypeKind::Pointer:
-        case TypeKind::String:
             return {pointer, pointer, {}};
+        case TypeKind::String: return {16, wideAlignment, {}};
         case TypeKind::Function:
             if (static_cast<const FunctionType&>(type).convention == Convention::CPointer)
                 return {pointer, pointer, {}};

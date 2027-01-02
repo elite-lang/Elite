@@ -6,7 +6,7 @@ import compiler.ir.ssa.Scalar;
 import compiler.ir.typed.Model;
 import std.strings;
 
-@private func storage(out: StringBuilder) -> Void {
+@private func storage(out: std.Vector(UInt8)) -> Void {
     out.append("; Views are word offsets. Reallocation never invalidates an existing view.\n");
     out.append("@oo.data = internal global ptr null\n");
     out.append("@oo.used = internal global i32 0\n");
@@ -57,7 +57,7 @@ import std.strings;
 }
 
 @private func arguments(sig: ScalarSignature) -> String {
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     for (let i = 0; i < sig.parameters.size(); i++) {
         if (i > 0) { out.append(", "); }
         out.append(word(sig.parameters.getOr(i, "")) + " %a" + toString(i));
@@ -65,7 +65,7 @@ import std.strings;
     return out.toString();
 }
 
-@private func constructor(out: StringBuilder, sig: ScalarSignature) -> Void {
+@private func constructor(out: std.Vector(UInt8), sig: ScalarSignature) -> Void {
     let head = "@oo.free." + toString(sig.binding);
     out.append("  %first = load i32, ptr " + head + "\n  %empty = icmp eq i32 %first, -1\n");
     out.append("  br i1 %empty, label %fresh, label %reuse\nfresh:\n");
@@ -86,7 +86,7 @@ import std.strings;
 }
 
 // The tag becomes a free-list link only after releasing all owned fields.
-@private func lifetime(out: StringBuilder, ir: ObjectIR, release: Bool) -> Void {
+@private func lifetime(out: std.Vector(UInt8), ir: ObjectIR, release: Bool) -> Void {
     out.append("  %rc = call ptr @oo.slot(i32 %a0, i32 1)\n  %old = load i32, ptr %rc\n");
     if (!release) {
         out.append("  %more = add i32 %old, 1\n  store i32 %more, ptr %rc\n  ret i32 %a0\n");
@@ -96,7 +96,7 @@ import std.strings;
     out.append("  br i1 %last, label %destroy, label %done\ndestroy:\n");
     out.append("  %slot = call ptr @oo.slot(i32 %a0, i32 0)\n  %tag = load i32, ptr %slot\n");
     out.append("  switch i32 %tag, label %invalid [\n");
-    let cases = stringBuilder();
+    let cases = std.Vector(UInt8)();
     for (let i = 0; i < ir.fields.size(); i++) {
         let leaf = ir.fields.keyOr(i, 0);
         let tag = toString(leaf);
@@ -118,7 +118,7 @@ import std.strings;
 }
 
 // The lexical owner's fields are a prefix of every subclass layout.
-@private func accessor(out: StringBuilder, ir: ObjectIR, field: Int, ty: String, write: Bool) -> Void {
+@private func accessor(out: std.Vector(UInt8), ir: ObjectIR, field: Int, ty: String, write: Bool) -> Void {
     out.append("  %slot = call ptr @oo.slot(i32 %a0, i32 " + toString(ir.getters.getOr(field, 0)) + ")\n");
     if (ir.managed.contains(field)) {
         let retain = ir.retain;
@@ -135,14 +135,14 @@ import std.strings;
     }
 }
 
-@private func dispatch(out: StringBuilder, ir: ObjectIR, method: Int, ty: String, args: String) -> Void {
+@private func dispatch(out: std.Vector(UInt8), ir: ObjectIR, method: Int, ty: String, args: String) -> Void {
     let targets = ir.targets.getOr(method, makeDispatchTargets());
     out.append("  %slot = call ptr @oo.slot(i32 %a0, i32 0)\n  %tag = load i32, ptr %slot\n");
     emitDispatch(out, targets, "%tag", ty, args);
 }
 
 func objectLLVM(ir: ObjectIR, program: ScalarProgram, entry: Int) -> String {
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     storage(out);
     for (let i = 0; i < ir.fields.size(); i++) {
         let id = ir.fields.keyOr(i, 0);

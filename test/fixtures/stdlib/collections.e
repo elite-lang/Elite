@@ -17,7 +17,7 @@ func main() -> Int {
     let copy = v.clone();
     let fallback = Token("", -1);
     if (!alias.set(0, Token("start", 42)) || copy.getOr(0, fallback).offset != 0) { return 1; }
-    if (v.getOr(0, fallback).offset != 42 || !v.insert(1, Token("new", 12))) { return 2; }
+    if (alias.getOr(0, fallback).offset != 42 || v.getOr(0, fallback).offset != 0 || !v.insert(1, Token("new", 12))) { return 2; }
     if (!v.removeAt(1) || v.getOr(1, fallback).offset != 1 || v.removeAt(-1)) { return 3; }
     if (v.size() != 65 || v.getOr(65, fallback).offset != -1) { return 4; }
     let words = makeWords();

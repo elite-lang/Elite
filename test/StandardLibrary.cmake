@@ -23,6 +23,8 @@ run("${root}/local/main.e" 42 "")
 
 run("${SOURCE}/examples/stdlib/snapshots.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/collections.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/vector_value.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/vector_lifetime.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/values.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/inline_option.e" 42 "")
 file(WRITE "${root}/inline_ir.e" [=[
@@ -68,10 +70,21 @@ function(reject program reason)
 endfunction()
 reject("specialize M = std.Map(String);" "wrong type argument count")
 reject("specialize M = std.NoSuchTemplate(Int);" "not a standard template")
-reject("specialize M = std.Vector(Void);" "Void field")
+reject("specialize M = std.Vector(Void);" "Invalid heap array type")
 reject("specialize V = std.Vector(Int); func bad() -> Void { let v = makeV(); v.push(true); }" "type mismatch")
 
 run("${SOURCE}/test/fixtures/stdlib/text.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/string_lifetime.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/borrow_text.e" 42 "")
+reject("func bad(s: Slice(UInt8)) -> Void { s[0] = UInt8(1); }" "Invalid assignment")
+reject("func bad() -> Void { let bytes = view(\"text\"); bytes[0] = UInt8(1); }" "Invalid assignment")
+reject([=[func bad() -> Int { let s = "short"; let v = view(s); s = ""; return len(v); }]=] "conflicting borrow")
+reject([=[func bad() -> Int { let s = "longer than 14 bytes"; let v = view(s); let sub = v[1:]; s = ""; return len(sub); }]=] "conflicting borrow")
+reject([=[
+func change(s: *String) -> Int { *s = ""; return 0; }
+func bad() -> Int { let s = "some text"; let v = view(s)[change(&s):]; return len(v); }
+]=] "conflicting borrow")
+reject([=[func bad() -> Slice(UInt8) { let s = "local"; return view(s); }]=] "Slice")
 run("${SOURCE}/test/fixtures/stdlib/convert.e" 42 "")
 file(MAKE_DIRECTORY "${root}/pkg" "${root}/pkg2")
 run("${SOURCE}/test/fixtures/stdlib/fs.e" 42 "")
@@ -427,7 +440,7 @@ func main() -> Int {
     set.add(41);
     let hash = std.HashSet(String)();
     hash.add("ok");
-    return total(set.entries, hash.entries);
+    return total(set.entries.handle.items, hash.entries);
 }
 ]=])
 run("${bound}/app/storage.e" 42 "")

@@ -18,7 +18,7 @@ func readWord(c: *ElpCursor) -> Int64 {
 func readKey(c: *ElpCursor) -> String {
     let n = readWord(c);
     if (n < Int64(1) || n > Int64(1024) || n > Int64(len(c.data) - c.pos)) { return ""; }
-    let key = stringBuilder();
+    let key = std.Vector(UInt8)();
     for (let i = 0; i < Int(n); i++) {
         if (!key.appendByte(Int(c.data[c.pos + i]))) { return ""; }
     }

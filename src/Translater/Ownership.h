@@ -17,6 +17,7 @@ struct Ownership {
     std::set<const IR::ValueExpr*> moves;
     std::set<const IR::ValueExpr*> implicitDrops;
     using Rule = std::function<int(const char*, int, int)>;
+    void checkViews(const IR::IRNode&) const;
     void check(const IR::IRNode&, const Rule&) const;
     void verifyPointer(const IR::BlockStmt&, const IR::ParameterSymbol&) const;
 };

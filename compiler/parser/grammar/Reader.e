@@ -2,7 +2,7 @@ import compiler.source;
 import std.strings;
 
 specialize SdfNames = std.Set(String);
-specialize SdfWords = std.Vector(String);
+specialize SdfWords = std.SharedVector(String);
 
 // Each declaration owns a half-open range of tokens in the module's word pool.
 struct SdfLine {
@@ -12,7 +12,7 @@ struct SdfLine {
     let first: Int;
     let limit: Int;
 }
-specialize SdfLines = std.Vector(SdfLine);
+specialize SdfLines = std.SharedVector(SdfLine);
 
 specialize ImportLocations = std.Map(String, Int);
 struct SdfModule {
@@ -36,7 +36,7 @@ struct SdfModule {
         || (c >= 48 && c <= 57) || c == 95 || c == 45;
 }
 
-@private func tokenize(s: StringView, begin: Int, end: Int, words: SdfWords) -> SdfLine {
+@private func tokenize(s: Slice(UInt8), begin: Int, end: Int, words: SdfWords) -> SdfLine {
     let first = words.size();
     let start = begin;
     let last = begin;
@@ -66,7 +66,7 @@ struct SdfModule {
                 i++;
             }
         }
-        if (!words.push(toString(s.subview(token, i)))) {
+        if (!words.push(toString(s[token:i]))) {
             return SdfLine("too many tokens", token, end, first, first);
         }
         last = i;
@@ -113,7 +113,7 @@ func readSdf(file: SourceFile) -> SdfModule {
         }
         if (braced && head == "}" && i + 1 == line.limit) {
             // Binding discovery must not read the following Elite declarations.
-            declaration = indexSource(file.path, text.subview(0, line.end).toString());
+            declaration = indexSource(file.path, text[0:line.end].toString());
             braced = false;
             break;
         }

@@ -113,6 +113,8 @@ rules
   Stmt.AnnotationDecl = "annotation" "@" Name "=" Name "(" Name ")" ";"
   Stmt.LifecycleDecl = "lifecycle" "@" Name "=" Name "(" Name "," INT ")" ";"
   Modifier = "@" Name
+  Modifier.Intrinsic = "@" "intrinsic" "(" TEXT ")"
+  Modifier.Assembly = "@" "asm" "(" TEXT ")"
   WhereGuard.ValueArgument = "&&" Expr
   WhereRule.Guarded = "in" DomainUnion WhereGuard
   WhereRule.Domain = "in" DomainUnion

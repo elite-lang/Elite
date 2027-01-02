@@ -10,7 +10,7 @@ struct ElpRecord {
     let offset: Int;
     let length: Int;
 }
-specialize ElpRecords = std.Vector(ElpRecord);
+specialize ElpRecords = std.SharedVector(ElpRecord);
 struct ElpPackage { let version: Int; let records: ElpRecords; let bytes: ElpBytes; let error: String; }
 
 @private func beforeRecord(a: ElpRecord, b: ElpRecord) -> Bool { return keyBefore(a.key, b.key); }

@@ -15,15 +15,15 @@ func main() -> Int {
     let held = someMaybeNames(names);
     let alias = held;
     names.push("Stmt");
-    if (!alias.isSome() || alias.getOr(makeNames()).getOr(1, "") != "Stmt") { return 3; }
+    if (!alias.isSome() || alias.getOr(makeNames()).size() != 1 || alias.getOr(makeNames()).getOr(0, "") != "Expr") { return 3; }
     let missing = noneMaybeNames();
     if (missing.isSome() || missing.getOr(makeNames()).size() != 0) { return 4; }
 
     let ok = okBatch(names);
     let same = ok;
     names.set(0, "Decl");
-    if (!same.isOk() || same.valueOr(makeNames()).getOr(0, "") != "Decl") { return 5; }
-    let bad = errBatch("missing");
-    if (!bad.isError() || bad.errorOr("") != "missing") { return 6; }
+    if (!same.isOk() || same.valueOr(makeNames()).getOr(0, "") != "Expr") { return 5; }
+    let bad = errBatch("missing long " + "payload");
+    if (!bad.isError() || bad.errorOr("") != "missing long payload") { return 6; }
     return 42;
 }

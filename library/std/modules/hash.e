@@ -1,3 +1,5 @@
+import std.strings;
+
 // Stable, non-cryptographic hash codes. Overload both functions for record keys.
 func hashKey(key: Int) -> Int { return key; }
 func hashKey(key: Bool) -> Int {
@@ -5,9 +7,10 @@ func hashKey(key: Bool) -> Int {
     return 0;
 }
 func hashKey(key: String) -> Int {
+    let v = view(key);
     let h = Int64(0);
-    for (let i = 0; i < len(key); i++) {
-        h = (h * Int64(131) + Int64(key[i])) % Int64(2147483647);
+    for (let i = 0; i < len(v); i++) {
+        h = (h * Int64(131) + Int64(v[i])) % Int64(2147483647);
     }
     return Int(h);
 }

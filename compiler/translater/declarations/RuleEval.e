@@ -730,7 +730,7 @@ func dependentPrefix(a: Analysis, fn: Int, params: Symbols) -> Int {
     }
     if (record == 0) {
         if ((family == "Platform" && (member == "Linux" || member == "Windows" || member == "MacOS")) ||
-            (family == "Arch" && (member == "X86_64" || member == "X86" || member == "ARM" || member == "ARM64")) ||
+            (family == "Arch" && (member == "X86_64" || member == "X86" || member == "ARM" || member == "ARM64" || member == "RV32" || member == "RV64")) ||
             (family == "BuildMode" && (member == "Debug" || member == "Release")) ||
             (family == "ABI" && (member == "SysV" || member == "MSVC" || member == "Darwin" || member == "GNU" || member == "Musl" || member == "EABI")) ||
             (family == "Endian" && (member == "Little" || member == "Big"))) {

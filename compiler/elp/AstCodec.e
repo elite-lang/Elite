@@ -7,7 +7,7 @@ import std.strings;
 // ELP positions are wider than AstSpan. Preserve them by one-based node ID,
 // including positions for nodes introduced by the v1 enum upgrade.
 struct WireSpan { let begin: UInt64; let end: UInt64; let line: UInt64; let column: UInt64; }
-specialize WireSpans = std.Vector(WireSpan);
+specialize WireSpans = std.SharedVector(WireSpan);
 struct ElpTree { let tree: AstTree; let spans: WireSpans; let root: Int; let error: String; }
 
 @private func wireTag(target: String) -> Int {
@@ -17,7 +17,7 @@ struct ElpTree { let tree: AstTree; let spans: WireSpans; let root: Int; let err
     return 2;
 }
 
-@private func fieldCount(rule: StringView, start: Int) -> Int {
+@private func fieldCount(rule: Slice(UInt8), start: Int) -> Int {
     let count = 0;
     for (let i = start; i < rule.size(); i++) {
         if (rule.byteAt(i) == 124) { count++; }
@@ -54,7 +54,7 @@ struct AstReader {
         if (Int(r.data[i]) == 0) { escaped = true; break; }
     }
     if (escaped && !binary) { r.error = "NUL in AST name"; return astText(field, ""); }
-    let out = stringBuilder();
+    let out = std.Vector(UInt8)();
     while (r.pos < stop) {
         let b = Int(r.data[r.pos]);
         r.pos += 1;

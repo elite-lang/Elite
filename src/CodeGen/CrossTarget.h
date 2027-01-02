@@ -46,7 +46,8 @@ inline void configure() {
     llvm::Triple t(llvm::Triple::normalize(triple()));
     auto arch = t.isAArch64() ? "ARM64" : t.isARM() || t.isThumb() ? "ARM" :
                 t.getArch() == llvm::Triple::x86_64 ? "X86_64" :
-                t.getArch() == llvm::Triple::x86 ? "X86" : "";
+                t.getArch() == llvm::Triple::x86 ? "X86" :
+                t.getArch() == llvm::Triple::riscv32 ? "RV32" : t.getArch() == llvm::Triple::riscv64 ? "RV64" : "";
     auto os = t.isOSWindows() ? "Windows" : t.isMacOSX() ? "MacOS" : t.isOSLinux() ? "Linux" : "";
     if (!*os || !*arch) throw std::invalid_argument("Unsupported ELITE_TARGET_TRIPLE");
     auto put = [](const char* key, const char* value) {

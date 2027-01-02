@@ -89,6 +89,8 @@ func builtinBindings() -> Bindings {
     b.put("Elite.WhereParam.TypeBinding", bindKind("Parameter", "", "", "defaultValue", "201"));
     b.put("Elite.Stmt.WhereFunction", bindKind("FunctionDecl", "", "", "", "13240"));
     b.put("Elite.Stmt.FunctionDecl", bindKind("FunctionDecl", "", "", "", "13240"));
+    b.put("Elite.Modifier.Intrinsic", bindKind("Identifier"));
+    b.put("Elite.Modifier.Assembly", bindKind("Identifier"));
     b.put("Elite.Stmt.ExternalFunction", bindKind("FunctionDecl", "", "", "body", "1320"));
     b.put("Elite.Stmt.VariadicFunction", bindKind("FunctionDecl", "", "", "body", "1320"));
     return Bindings(b, makeRuleLocations());

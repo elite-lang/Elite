@@ -6,6 +6,8 @@ void loadElite(Grammar& grammar, AstBindings& bindings)
 {
     grammar.loadSource({"Elite.e", eliteSource});
     bindings.constructors["Elite.Expr.IntLiteral"] = {"Elite.IntLiteral", {}, {}, {}, "Elite.WideIntLiteral"};
+    bindings.constructors["Elite.Modifier.Intrinsic"] = {"Elite.Identifier", {}, {}, {}, {}, {}, true, "$intrinsic:"};
+    bindings.constructors["Elite.Modifier.Assembly"] = {"Elite.Identifier", {}, {}, {}, {}, {}, true, "$asm:"};
     bindings.constructors["Elite.ScalarArg.StringLiteral"] = {"Elite.StringLiteral", {}, {}, {}, {}, {}, true};
     bindings.constructors["Elite.ScalarArg.True"] = {"Elite.BoolLiteral", {{"value", "1"}}};
     bindings.constructors["Elite.ScalarArg.False"] = {"Elite.BoolLiteral", {{"value", "0"}}};

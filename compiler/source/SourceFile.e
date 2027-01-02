@@ -1,7 +1,7 @@
 import std.io;
 import std.strings;
 
-specialize LineStarts = std.Vector(Int);
+specialize LineStarts = std.SharedVector(Int);
 
 struct SourceFile {
     let path: String;
@@ -48,7 +48,7 @@ func locate(file: SourceFile, offset: Int) -> SourceLocation {
 }
 
 // File IDs are one-based and local to an append-only collection of snapshots.
-specialize SourceFiles = std.Vector(SourceFile);
+specialize SourceFiles = std.SharedVector(SourceFile);
 
 func addSource(files: SourceFiles, file: SourceFile) -> Int {
     if (!file.ok || !files.push(file)) { return 0; }

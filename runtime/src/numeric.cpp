@@ -28,9 +28,9 @@ extern "C" int32_t elite_float_class(double value) noexcept {
     return 0;
 }
 
-extern "C" const char* elite_format_float(double value) noexcept {
+extern "C" EliteString elite_format_float(double value) noexcept {
     char buffer[64];
     auto result = std::to_chars(buffer, buffer + sizeof buffer, value);
-    if (result.ec != std::errc{}) return "";
+    if (result.ec != std::errc{}) return {};
     return elite_string_slice(buffer, static_cast<int32_t>(result.ptr - buffer));
 }

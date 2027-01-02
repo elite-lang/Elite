@@ -120,15 +120,17 @@ std::string emitCHeader(const IR::Module& module) {
     std::set<std::string> names;
     HeaderTypes types;
     std::ostringstream prototypes;
+    bool returnsText = false;
     for (auto member : module.members) {
         auto fn = dynamic_cast<const IR::FunctionDecl*>(member);
-        if (!fn || !fn->isPublic || fn->function.name == "main") continue;
+        if (!fn || !fn->isPublic || !fn->function.builtin.empty() || fn->function.name == "main") continue;
         if (!fn->parameters.empty() && fn->parameters.front()->type.kind == IR::TypeKind::RuntimeType) continue;
         const auto& name = fn->function.name;
         if (!identifier(name) || !names.insert(name).second)
             throw std::invalid_argument("Invalid or duplicate C function name: " + name);
         if (fn->function.signature.convention == Convention::Elite)
             throw std::invalid_argument("Use @c for C exports: " + name);
+        if (fn->body && fn->function.signature.result.kind == TypeKind::String) returnsText = true;
         prototypes << types.spelling(fn->function.signature.result) << ' ' << name << '(';
         if (fn->parameters.empty()) prototypes << "void";
         std::set<std::string> params;
@@ -145,6 +147,7 @@ std::string emitCHeader(const IR::Module& module) {
     }
     for (const auto& name : types.records) out << name << ";\n";
     out << types.definitions.str() << prototypes.str();
+    if (returnsText) out << "void elite_string_free(const char *);\n";
     out << "\n#ifdef __cplusplus\n}\n#endif\n";
     return out.str();
 }

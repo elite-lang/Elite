@@ -66,7 +66,7 @@ specialize Answer = Sum([10, 12, 20]);
 | 环境变量 | 对应表达式 | 取值示例 |
 | --- | --- | --- |
 | `ELITE_TARGET_OS` | `target.os` | Windows、MacOS、Linux |
-| `ELITE_TARGET_ARCH` | `target.arch` | X86、X86_64、ARM、ARM64 |
+| `ELITE_TARGET_ARCH` | `target.arch` | X86、X86_64、ARM、ARM64、RV32、RV64 |
 | `ELITE_TARGET_ABI` | `target.abi` | MSVC、Darwin、SysV、GNU、Musl、EABI |
 | `ELITE_TARGET_ENDIAN` | `target.endian` | Little、Big |
 | `ELITE_TARGET_POINTER_WIDTH` | `target.pointerWidth` | 32、64 |
@@ -92,7 +92,7 @@ elite-bootstrap --build src/Parser/Elite.e main.e -o bootstrap.o
 
 `--emit-llvm` 在优化前设置三元组和数据布局。`--build` 使用 llc 生成目标代码，输出路径以 `.o` 或 `.obj` 结束时保存目标文件。其他输出路径需要设置 `ELITE_TARGET_LINKER`，其值是可执行文件的绝对路径。驱动按 `linker program.o -o output` 传参。可用包装脚本指定交叉工具链、sysroot、启动文件和程序依赖的目标版 Elite 运行库。驱动不会将宿主静态库链接到目标程序。更换链接器或运行库后重新链接，仍可复用缓存的目标文件。
 
-支持的架构族为 x86、x86-64、ARM 和 AArch64，系统为 Linux、Windows 和 macOS。具体组合取决于 LLVM 安装和目标工具链。按值传递 C 结构体的 ABI 适配目前限于 x86-64 Linux。设置三元组时禁用宿主 JIT，使用 `unset ELITE_TARGET_TRIPLE` 恢复本地执行。目标程序应在对应系统或模拟器上验证。
+支持的架构族为 x86、x86-64、ARM、AArch64、RV32 和 RV64，系统为 Linux、Windows 和 macOS。具体组合取决于 LLVM 安装和目标工具链。按值传递 C 结构体的 ABI 适配目前限于 x86-64 Linux。设置三元组时禁用宿主 JIT，使用 `unset ELITE_TARGET_TRIPLE` 恢复本地执行。目标程序应在对应系统或模拟器上验证。
 
 ## 自举端导入 ELP
 

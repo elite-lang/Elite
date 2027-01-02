@@ -7,14 +7,14 @@ import std.strings;
 import std.bitset;
 
 struct StackEdge { let prev: Int; let node: Int; }
-specialize Edges = std.Vector(StackEdge);
+specialize Edges = std.SharedVector(StackEdge);
 struct StackTop { let state: Int; let pos: Int; let edges: Edges; }
-specialize StackNodes = std.Vector(StackTop);
+specialize StackNodes = std.SharedVector(StackTop);
 
 // A module absent from scopes is active everywhere. Multiple half-open
 // ranges for the same module are alternatives, never a combined span.
 struct SyntaxRange { let name: String; let begin: Int; let end: Int; }
-specialize SyntaxScopes = std.Vector(SyntaxRange);
+specialize SyntaxScopes = std.SharedVector(SyntaxRange);
 
 @private func inScope(scopes: SyntaxScopes, name: String, begin: Int, end: Int) -> Bool {
     let limited = false;
@@ -36,7 +36,6 @@ struct Machine {
     let filters: Filters;
     let stacks: StackNodes;
     let forest: Forest;
-    let input: StringView;
     let budget: Int;
     let follow: FollowMap;
     let spareFollow: BitSet;
@@ -48,8 +47,8 @@ struct Machine {
         let key = forbidden.getOr(i, "");
         let cut = -1;
         let text = view(key);
-        for (let j = 0; j < text.length; j++) {
-            if (Int(text.data[j]) == 32) { cut = j; }
+        for (let j = 0; j < len(text); j++) {
+            if (Int(text[j]) == 32) { cut = j; }
         }
         if (cut < 0) { continue; }
         let parsed = parseInt(key[cut + 1:len(key)]);
@@ -67,7 +66,7 @@ struct Machine {
     if (index < 0 || index >= m.stacks.size()) {
         return StackTop(-1, -1, makeEdges());
     }
-    return m.stacks.state.slots[index].box.value;
+    return m.stacks.handle.items.state.slots[index];
 }
 
 @private func connect(m: Machine, front: Frontier, state: Int, prev: Int, node: Int) -> Bool {
@@ -80,7 +79,7 @@ struct Machine {
     let top = stackAt(m, index);
     let i = 0;
     while (i < top.edges.size()) {
-        let edge = top.edges.state.slots[i].box.value;
+        let edge = top.edges.handle.items.state.slots[i];
         if (edge.prev == prev && edge.node == node) { return false; }
         if (edge.prev > prev || (edge.prev == prev && edge.node > node)) { break; }
         i++;
@@ -89,16 +88,16 @@ struct Machine {
     return true;
 }
 
-@private func reducePath(m: Machine, front: Frontier, id: Int, r: SdfRule, top: Int, path: Ids) -> Bool {
+@private func reducePath(m: Machine, input: Slice(UInt8), front: Frontier, id: Int, r: SdfRule, top: Int, path: Ids) -> Bool {
     let stack = stackAt(m, top);
     if (path.size() < r.rhs.size()) {
         let changed = false;
         // New edges may arrive during a nullable reduction. The outer fixed
         // point revisits this stack even if an insertion precedes our cursor.
         for (let i = 0; i < stack.edges.size(); i++) {
-            let edge = stack.edges.state.slots[i].box.value;
+            let edge = stack.edges.handle.items.state.slots[i];
             path.push(edge.node);
-            if (reducePath(m, front, id, r, edge.prev, path)) { changed = true; }
+            if (reducePath(m, input, front, id, r, edge.prev, path)) { changed = true; }
             path.removeAt(path.size() - 1);
         }
         return changed;
@@ -108,16 +107,16 @@ struct Machine {
     let target = row.jumps.getOr(id, -1);
     if (target < 0) { return false; }
     if (m.filters.rejected.contains(r.sort)) {
-        let key = stringBuilder();
+        let key = std.Vector(UInt8)();
         key.append(r.sort);
-        for (let j = stack.pos; j < front.pos; j++) { key.append(" " + toString(m.input.byteAt(j))); }
+        for (let j = stack.pos; j < front.pos; j++) { key.append(" " + toString(input.byteAt(j))); }
         if (m.table.grammar.rejected.contains(key.toString())) { return false; }
     }
     let node = pack(m.table, m.filters, m.forest, front, id, stack.pos, path, m.budget);
     return node >= 0 && connect(m, front, target, top, node);
 }
 
-@private func saturate(m: Machine, front: Frontier, byte: Int) -> Void {
+@private func saturate(m: Machine, input: Slice(UInt8), front: Frontier, byte: Int) -> Void {
     let path = makeIds();
     let changed = true;
     while (changed) {
@@ -130,7 +129,7 @@ struct Machine {
                 let id = row.reductions.getOr(j, -1);
                 let r = sdfRuleAt(m.table.grammar.rules, id);
                 if (byte >= 0 && m.follow.contains(r.sort) && contains(m.follow.getOr(r.sort, m.spareFollow), byte)) { continue; }
-                if (reducePath(m, front, id, r, top, path)) { changed = true; }
+                if (reducePath(m, input, front, id, r, top, path)) { changed = true; }
             }
         }
     }
@@ -146,7 +145,7 @@ struct Machine {
         if (!row.accept) { continue; }
         let top = stackAt(m, front.stacks.getOr(state, -1));
         for (let j = 0; j < top.edges.size(); j++) {
-            let edge = top.edges.state.slots[j].box.value;
+            let edge = top.edges.handle.items.state.slots[j];
             if (edge.prev != 0) { continue; }
             let n = nodeAt(m.forest, edge.node);
             if (cost < 0 || n.cost < cost || (n.cost == cost && n.skipped < skipped)) {
@@ -161,14 +160,15 @@ struct Machine {
 }
 
 func runSglr(t: LR, text: String, budget: Int, scopes: SyntaxScopes) -> ParseResult {
-    let m = Machine(scopes, t, prepareFilters(t), makeStackNodes(), makeForest(), view(text), budget,
+    let input = view(text);
+    let m = Machine(scopes, t, prepareFilters(t), makeStackNodes(), makeForest(), budget,
                     buildFollow(t.grammar.forbidden), bitSet(0));
     let active = makeFrontier(0);
     active.stacks.put(0, 0);
     m.stacks.push(StackTop(0, 0, makeEdges()));
     for (let pos = 0; pos <= len(text); pos++) {
-        let byte = m.input.byteAt(pos);
-        saturate(m, active, byte);
+        let byte = input.byteAt(pos);
+        saturate(m, input, active, byte);
         if (pos == len(text)) {
             let roots = bestRoots(m, active);
             if (roots.size() > 0) {

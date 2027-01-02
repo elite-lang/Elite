@@ -1,3 +1,4 @@
+#include "IR/Builtin.h"
 #include "Elite/CodeGen/CodeGen.h"
 #include "CrossTarget.h"
 #include <llvm-c/Transforms/PassBuilder.h>
@@ -9,7 +10,9 @@
 #include "LLVMMessage.h"
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <algorithm>
+#include <cstring>
 #include <limits>
 
 namespace Elite::CodeGen {
@@ -64,6 +67,8 @@ class Generator {
 
     std::unordered_map<const FunctionSymbol*, llvm::Function*> functions;
     std::unordered_map<const Type*, Value*> descriptors;
+    std::unordered_set<const FunctionSymbol*> textExports;
+    std::unordered_set<const VariableSymbol*> addressTaken;
     std::unordered_map<const VariableSymbol*, Value*> slots;
     std::unordered_map<const FunctionSymbol*, const FunctionDecl*> closures;
     std::unordered_map<const FunctionSymbol*, llvm::Function*> adapters;
@@ -86,6 +91,71 @@ class Generator {
         const auto bits = std::min(61u, module.getDataLayout().getIndexSizeInBits(0) - 1);
         return (std::uint64_t{1} << bits) - 1;
     }
+
+    // Keep the named type distinct from ordinary two-word records. The
+    // layout and tag bits are shared with runtime/src/stdlib_api.h.
+    llvm::StructType* stringTy = nullptr;
+    llvm::StructType* textType() {
+        if (!stringTy) {
+            stringTy = b.namedStruct("elite.String");
+            b.setBody(stringTy, {b.getInt64Ty(), b.getInt64Ty()});
+        }
+        return stringTy;
+    }
+
+    Value* literal(const std::string& bytes) {
+        Value* first;
+        uint64_t second = 0;
+        if (bytes.size() <= 14) {
+            uint64_t words[2] = {(bytes.size() << 1) | 1, 0};
+            for (size_t i = 0; i < bytes.size(); ++i)
+                words[(i+1)/8] |= uint64_t(uint8_t(bytes[i])) << (8*((i+1)%8));
+            first = b.getInt64(words[0]);
+            second = words[1];
+        } else {
+            auto* data = b.CreateGlobalString(bytes);
+            first = b.CreatePtrToInt(b.CreateGEP(b.getInt8Ty(), data, b.getInt64(2)), b.getInt64Ty());
+            second = bytes.size();
+        }
+        auto* v = b.CreateInsertValue(b.undef(textType()), first, 0);
+        return b.CreateInsertValue(v, b.getInt64(second), 1);
+    }
+
+    Value* raw(Value* v, Value* storage = nullptr) {
+        if (v->getType() != textType()) return v;
+        if (!storage) {
+            storage = scratch(textType(), "text.bytes");
+            b.CreateStore(v, storage);
+        }
+        auto* bits = b.CreateExtractValue(v, 0);
+        auto* small = b.CreateTrunc(bits, b.getInt1Ty());
+        auto* fixed = b.CreateIsNotNull(b.CreateAnd(bits, b.getInt64(2)));
+        auto* offset = b.CreateSelect(fixed, b.getInt64(-2), b.getInt64(8));
+        auto* external = b.CreateIntToPtr(b.CreateAdd(bits, offset), b.getPtrTy());
+        auto* local = b.CreateGEP(b.getInt8Ty(), storage, b.getInt64(1));
+        return b.CreateSelect(b.CreateOr(small, b.CreateIsNull(bits)), local, external);
+    }
+
+    Value* textValue(Value* v) {
+        // A C result may be unaligned or borrowed. Copy before dropping args.
+        guard(b.CreateIsNotNull(v), "null.string");
+        auto* n = b.CreateCall(module.getOrInsertFunction("strlen", wordType(), b.getPtrTy()), {v});
+        guard(b.CreateICmp(LLVMIntULE, n, b.integer(wordType(), INT32_MAX)), "string.too.long");
+        auto copy = module.getOrInsertFunction("elite_string_slice", textType(), b.getPtrTy(), b.getInt32Ty());
+        return b.CreateCall(copy, {v, b.CreateIntCast(n, b.getInt32Ty(), false)});
+    }
+
+    void textRef(Value* data, bool retain) {
+        if (llvm::isa<llvm::Constant>(data)) return;
+        auto op = module.getOrInsertFunction(retain ? "elite_string_retain" : "elite_string_release",
+                                             b.getVoidTy(), b.getInt64Ty());
+        b.CreateCall(op, {b.CreateExtractValue(data, 0)});
+    }
+
+    // Option and Result overlap their alternatives. Only the enclosing
+    // record knows which payload owns native references.
+    struct Alternatives { llvm::Type *yes, *no; };
+    std::unordered_map<llvm::Type*, Alternatives> tagged;
 
     llvm::StructType* record(const StructDecl& decl) {
         if (auto it = records.find(&decl.record); it != records.end()) {
@@ -121,6 +191,17 @@ class Generator {
             fields = {b.array(fields.front(), 0), b.array(b.getInt8Ty(), bytes)};
         }
         b.setBody(result, fields);
+        if (!decl.isUnion && fields.size() == 2 && fields[0] == b.getInt1Ty() &&
+            decl.fields[1]->name.ends_with("$payload") && decl.fields[1]->type.kind == TypeKind::Struct) {
+            const auto& payload = definition(decl.fields[1]->type);
+            bool option = decl.fields[0]->name.ends_with("$present");
+            if (payload.isUnion && payload.fields.size() == 2 &&
+                (option || decl.fields[0]->name.ends_with("$ok"))) {
+                auto* yes = type(payload.fields[option ? 1 : 0]->type);
+                auto* no = type(payload.fields[option ? 0 : 1]->type);
+                if (managed(yes) || managed(no)) tagged.emplace(result, Alternatives{yes, no});
+            }
+        }
         if (sizeOf(result) > maxBytes())
             fail(decl, "struct layout overflow");
         return result;
@@ -166,7 +247,7 @@ class Generator {
             if (static_cast<const FunctionType&>(t).convention == Convention::CPointer) return b.getPtrTy();
             return fnType();
         case TypeKind::Slice: return b.structure({b.getPtrTy(), b.getInt64Ty()});
-        case TypeKind::String:
+        case TypeKind::String: return textType();
         case TypeKind::HeapArray:
         case TypeKind::Pointer:
         case TypeKind::RuntimeType:
@@ -192,6 +273,7 @@ class Generator {
     // A SysV record occupies one or two eightbytes, or a single stack slot.
     struct ABIArg {
         unsigned first;
+        bool rawText = false;
         llvm::Type* memory = nullptr;
         std::vector<llvm::Type*> parts;
     };
@@ -223,6 +305,11 @@ class Generator {
             ABIArg a{};
             a.first = args.size();
             auto* ty = type(t);
+            if (sig.convention != Convention::Elite && t.kind == TypeKind::String) {
+                a.rawText = true;
+                ty = b.getPtrTy();
+                if (result) plan.result = a;
+            }
             if (sig.convention == Convention::Elite || !ty->isAggregateType()) {
                 // SysV returns aggregates larger than 16 bytes through a hidden
                 // pointer. Use that buffer directly so callers can supply the
@@ -309,7 +396,7 @@ class Generator {
     }
 
     void explode(Value* v, const ABIArg& a, std::vector<Value*>& out) {
-        if (!a.memory && a.parts.empty()) return out.push_back(v);
+        if (!a.memory && a.parts.empty()) return out.push_back(a.rawText ? raw(v) : v);
         auto* ptr = scratch(v->getType(), "c.arg");
         b.CreateStore(v, ptr);
         if (a.memory) return out.push_back(ptr);
@@ -320,7 +407,7 @@ class Generator {
     template<class Get>
     Value* unpack(const Type& t, const ABIArg& a, Get get) {
         if (a.memory) return b.CreateLoad(type(t), get(0));
-        if (a.parts.empty()) return get(0);
+        if (a.parts.empty()) return a.rawText ? textValue(get(0)) : get(0);
         auto* ptr = scratch(type(t), "c.record");
         for (unsigned i = 0; i < a.parts.size(); ++i)
             b.CreateStore(get(i), partAddress(ptr, i), 1);
@@ -389,9 +476,9 @@ class Generator {
         return slot;
     }
 
-    void bind(const VariableSymbol& v, Value* init) {
+    void bind(const VariableSymbol& v, Value* init, bool imported = false) {
         auto* slot = allocateSlot(v);
-        if (dynamic_cast<const ParameterSymbol*>(&v)) b.CreateStore(init, slot); // borrowed
+        if (!imported && dynamic_cast<const ParameterSymbol*>(&v)) b.CreateStore(init, slot); // borrowed
         else initialize(slot, type(v.type), init, nrvo && &v == nrvo);
     }
 
@@ -475,12 +562,11 @@ class Generator {
     }
 
     Value* stringLength(Value* text) {
-        guard(b.CreateIsNotNull(text), "null.string");
-        auto* word = wordType();
-        auto length = module.getOrInsertFunction("strlen", word, b.getPtrTy());
-        auto* n = b.CreateCall(length, {text});
-        guard(b.CreateICmp(LLVMIntULE, n, b.integer(word, INT32_MAX)), "string.too.long");
-        return b.CreateIntCast(n, b.getInt32Ty(), false);
+        auto* bits = b.CreateExtractValue(text, 0);
+        auto* tag = b.CreateAnd(bits, b.getInt64(255));
+        auto* n = b.CreateSelect(b.CreateTrunc(bits, b.getInt1Ty()),
+                                 b.CreateLShr(tag, b.getInt64(1)), b.CreateExtractValue(text, 1));
+        return b.CreateTrunc(n, b.getInt32Ty());
     }
 
     Value* address(const PlaceExpr& p) {
@@ -503,12 +589,13 @@ class Generator {
             if (item->object.type.kind == TypeKind::String) {
                 if (item->indices.size() != 1 || item->indices.front()->type.kind != TypeKind::Integer)
                     fail(p, "invalid string index");
-                auto* text = b.CreateLoad(b.getPtrTy(), address(item->object));
+                auto* storage = address(item->object);
+                auto* text = b.CreateLoad(textType(), storage);
                 auto& i = *item->indices.front();
                 auto* index = b.CreateIntCast(value(i), b.getInt64Ty(), signedInt(i.type));
                 auto* size = b.CreateZExt(stringLength(text), b.getInt64Ty());
                 guard(b.CreateICmp(LLVMIntULT, index, size), "string.bounds");
-                return b.CreateInBoundsGEP(b.getInt8Ty(), text, index);
+                return b.CreateInBoundsGEP(b.getInt8Ty(), raw(text, storage), index);
             }
             if (item->object.type.kind == TypeKind::Slice) {
                 auto* view = b.CreateLoad(type(item->object.type), address(item->object));
@@ -606,9 +693,12 @@ class Generator {
         auto* c = value(x.right);
         if (x.type.kind == TypeKind::String) {
             if (x.operation != BinaryOp::Add) fail(x, "invalid string operation");
-            guard(b.CreateAnd(b.CreateIsNotNull(a), b.CreateIsNotNull(c)), "null.string");
-            auto concat = module.getOrInsertFunction("elite_string_concat", b.getPtrTy(), b.getPtrTy(), b.getPtrTy());
-            return b.CreateCall(concat, {a, c});
+            auto concat = module.getOrInsertFunction("elite_string_concat", textType(), b.getPtrTy(),
+                                                     b.getInt32Ty(), b.getPtrTy(), b.getInt32Ty());
+            auto* joined = b.CreateCall(concat, {raw(a), stringLength(a), raw(c), stringLength(c)});
+            release(a);
+            release(c);
+            return joined;
         }
         if (x.type.kind == TypeKind::Float) {
             switch (x.operation) {
@@ -677,9 +767,11 @@ class Generator {
         auto* c = value(x.right);
         bool sign = signedInt(x.left.type);
         if (x.left.type.kind == TypeKind::String) {
-            guard(b.CreateAnd(b.CreateIsNotNull(a), b.CreateIsNotNull(c)), "null.string");
             auto cmp = module.getOrInsertFunction("strcmp", b.getInt32Ty(), b.getPtrTy(), b.getPtrTy());
-            a = b.CreateCall(cmp, {a, c});
+            auto* order = b.CreateCall(cmp, {raw(a), raw(c)});
+            release(a);
+            release(c);
+            a = order;
             c = b.getInt32(0);
             sign = true;
         }
@@ -842,7 +934,7 @@ class Generator {
     }
 
     bool managed(llvm::Type* ty) {
-        if (ty == fnType()) return true;
+        if (ty == textType() || ty == fnType() || tagged.contains(ty)) return true;
         if (auto* array = llvm::dyn_cast<llvm::ArrayType>(ty)) return managed(array->getElementType());
         if (auto* record = llvm::dyn_cast<llvm::StructType>(ty))
             for (auto* field : record->elements()) if (managed(field)) return true;
@@ -870,7 +962,24 @@ class Generator {
 
     void manageAt(llvm::Type* ty, Value* ptr, bool retain) {
         if (!managed(ty)) return;
-        if (ty == fnType()) {
+        if (ty == textType()) {
+            textRef(b.CreateLoad(ty, ptr, 1), retain);
+        } else if (auto it = tagged.find(ty); it != tagged.end()) {
+            auto [yes, no] = it->second;
+            auto* fn = b.GetInsertBlock()->getParent();
+            auto* present = b.appendBlock("payload.yes", fn);
+            auto* absent = b.appendBlock("payload.no", fn);
+            auto* end = b.appendBlock("payload.end", fn);
+            auto* data = b.CreateStructGEP(ty, ptr, 1);
+            b.CreateCondBr(b.CreateLoad(b.getInt1Ty(), ptr, 1), present, absent);
+            b.SetInsertPoint(present);
+            manageAt(yes, data, retain);
+            b.CreateBr(end);
+            b.SetInsertPoint(absent);
+            manageAt(no, data, retain);
+            b.CreateBr(end);
+            b.SetInsertPoint(end);
+        } else if (ty == fnType()) {
             auto* owner = b.CreateLoad(b.getPtrTy(), b.CreateStructGEP(ty, ptr, 1));
             b.CreateCall(refOperation(retain), {owner});
         } else if (auto* array = llvm::dyn_cast<llvm::ArrayType>(ty)) {
@@ -883,7 +992,7 @@ class Generator {
         }
     }
 
-    Value* scratch(llvm::Type* ty, const char* name) {
+    llvm::AllocaInst* scratch(llvm::Type* ty, const char* name) {
         auto& entry = function(*current)->getEntryBlock();
         CBuilder alloc(&entry, entry.begin());
         return alloc.CreateAlloca(ty, nullptr, name);
@@ -891,6 +1000,7 @@ class Generator {
 
     void release(Value* v) {
         if (!v || !managed(v->getType())) return;
+        if (v->getType() == textType()) return textRef(v, false);
         if (v->getType() == fnType()) {
             b.CreateCall(refOperation(false), {b.CreateExtractValue(v, 1)});
             return;
@@ -1001,6 +1111,35 @@ class Generator {
 
     // Address identity distinguishes even equal-sized, nominally different types.
     // Do not give these constants unnamed_addr: their addresses are observable.
+    // Plain descriptors remain a single size word, including foreign types.
+    // Managed descriptors additionally supply operations on erased storage.
+    static constexpr uint64_t managedFlag = uint64_t{1} << 63;
+    std::vector<Value*> erasedResults;
+
+    Value* erasedOperation(llvm::Type* ty, bool retain) {
+        CBuilder::InsertPointGuard restore(b);
+        auto* sig = b.signature(b.getVoidTy(), {b.getPtrTy()}, false);
+        auto* op = b.addFunction(sig, LLVMInternalLinkage, retain ? "type.retain" : "type.release", module);
+        b.SetInsertPoint(b.appendBlock("entry", op));
+        manageAt(ty, op->getArg(0), retain);
+        b.CreateRetVoid();
+        return op;
+    }
+
+    void manageErased(Value* slot, bool retain) {
+        auto* tag = function(*current)->getArg(0);
+        auto* word = b.CreateLoad(b.getInt64Ty(), tag);
+        auto* run = block("type.managed");
+        auto* end = block("type.done");
+        b.CreateCondBr(b.CreateICmp(LLVMIntSLT, word, b.getInt64(0)), run, end);
+        b.SetInsertPoint(run);
+        auto* layout = b.structure({b.getInt64Ty(), b.getPtrTy(), b.getPtrTy()});
+        auto* op = b.CreateLoad(b.getPtrTy(), b.CreateStructGEP(layout, tag, retain ? 1 : 2));
+        b.CreateCall(b.signature(b.getVoidTy(), {b.getPtrTy()}, false), op, {slot});
+        b.CreateBr(end);
+        b.SetInsertPoint(end);
+    }
+
     Value* descriptor(const Type& t) {
         auto& global = descriptors[&t];
         if (!global) {
@@ -1009,8 +1148,12 @@ class Generator {
             // User-defined types currently have identity within one import graph.
             bool builtin = t.kind == TypeKind::Integer || t.kind == TypeKind::Float ||
                            t.kind == TypeKind::String || t.kind == TypeKind::Bool;
+            auto* init = b.getInt64(size);
+            if (managed(type(t)))
+                init = b.constantStruct({b.getInt64(size | managedFlag), erasedOperation(type(t), true),
+                                         erasedOperation(type(t), false)});
             global = b.constantGlobal(module, builtin ? "__elite.type." + typeName(t) : "elite.type",
-                                      builtin ? LLVMWeakODRLinkage : LLVMPrivateLinkage, b.getInt64(size));
+                                      builtin ? LLVMWeakODRLinkage : LLVMPrivateLinkage, init);
         }
         return global;
     }
@@ -1019,7 +1162,7 @@ class Generator {
         auto* v = value(input);
         if (input.type.kind == TypeKind::Parameter) return v;
         auto* slot = scratch(v->getType(), "generic.arg");
-        b.CreateStore(v, slot);
+        initialize(slot, v->getType(), v);
         return slot;
     }
 
@@ -1030,9 +1173,12 @@ class Generator {
         auto* fn = function(*current);
         auto& entry = fn->getEntryBlock();
         CBuilder alloc(&entry, entry.begin());
-        auto* bytes = alloc.CreateLoad(b.getInt64Ty(), fn->getArg(0));
+        auto* bytes = alloc.CreateAnd(alloc.CreateLoad(b.getInt64Ty(), fn->getArg(0)), b.getInt64(~managedFlag));
         auto* slot = alloc.CreateAlloca(b.getInt8Ty(), bytes, "generic.result");
         LLVMSetAlignment(llvm::wrap(slot), 16);
+        alloc.zeroBytes(slot, bytes);
+        erasedResults.push_back(slot);
+        manageErased(slot, false);
         return slot;
     }
 
@@ -1151,20 +1297,24 @@ class Generator {
             args.push_back(dest ? dest : scratch(plan.result.memory, "sret"));
         for (unsigned i = 0; i < x.arguments.size(); ++i) {
             auto* arg = x.arguments[i];
-            auto* v = value(*arg);
-            originals.push_back(v);
+            // A parameter (including a snapshot capture) is immutable and
+            // already borrowed for the entire invocation. Forward that loan.
+            auto* load = dynamic_cast<const LoadExpr*>(arg);
+            bool borrowed = load && dynamic_cast<const ParameterRefExpr*>(&load->place);
+            auto* v = borrowed ? b.CreateLoad(type(arg->type), address(load->place)) : value(*arg);
+            if (!borrowed) originals.push_back(v);
             forwarded.push_back(v);
             if (i < plan.params.size()) {
                 explode(v, plan.params[i], args);
                 continue;
             }
             auto* ty = v->getType();
-            if (ty->isAggregateType() || ty->isVoidTy() || arg->type.kind == TypeKind::HeapArray)
+            if ((ty->isAggregateType() && ty != textType()) || ty->isVoidTy() || arg->type.kind == TypeKind::HeapArray)
                 fail(*arg, "Expected scalar C variadic argument");
             if (ty->isFloatTy()) v = b.CreateFPExt(v, b.getDoubleTy());
             if (ty->isIntegerTy() && ty->getIntegerBitWidth() < 32)
                 v = b.CreateIntCast(v, b.getInt32Ty(), signedInt(arg->type));
-            args.push_back(v);
+            args.push_back(raw(v));
         }
         auto ordinary = [&]() -> Value* {
             if (env) args.push_back(env);
@@ -1199,6 +1349,18 @@ class Generator {
                 result = phi;
             }
         } else result = ordinary();
+        if (plan.result.rawText) {
+            auto* data = result;
+            result = textValue(data);
+            // Direct calls to Elite-defined @c exports receive an owned C
+            // copy. Ordinary foreign results are borrowed, including argv.
+            auto* direct = dynamic_cast<const DirectCallExpr*>(&x);
+            if (direct && textExports.contains(&direct->function)) {
+                auto drop = module.getOrInsertFunction("elite_string_free", b.getVoidTy(), b.getPtrTy());
+                b.CreateCall(drop, {data});
+            }
+            plan.result.rawText = false;
+        }
         for (auto* v : originals) release(v);
         if (pair) release(pair);
         if (dest && plan.result.memory) return dest;
@@ -1251,6 +1413,25 @@ class Generator {
     }
 
     Value* slice(const SliceExpr& x) {
+        if (x.object.type.kind == TypeKind::String && x.type.kind == TypeKind::Slice) {
+            // A view borrows a stable address, never an SSA spill of an
+            // inline value. Each computed source has its own owning slot.
+            Value* storage;
+            auto* load = dynamic_cast<const LoadExpr*>(&x.object);
+            const PlaceExpr* root = load ? &load->place : nullptr;
+            while (auto* field = dynamic_cast<const FieldRefExpr*>(root)) root = &field->object;
+            auto* local = dynamic_cast<const LocalRefExpr*>(root);
+            if ((local && !addressTaken.contains(&local->variable)) || dynamic_cast<const ParameterRefExpr*>(root)) {
+                storage = address(load->place);
+            } else {
+                auto* tmp = scratch(textType(), "view.owner");
+                initialize(tmp, textType(), value(x.object));
+                storage = tmp;
+            }
+            auto* text = b.CreateLoad(textType(), storage);
+            auto* view = b.CreateInsertValue(b.undef(type(x.type)), raw(text, storage), 0);
+            return b.CreateInsertValue(view, b.CreateZExt(stringLength(text), b.getInt64Ty()), 1);
+        }
         auto* base = x.object.type.kind == TypeKind::Array
             ? address(dynamic_cast<const LoadExpr&>(x.object).place) : value(x.object);
         auto* size = extent(x.object.type, base);
@@ -1263,9 +1444,16 @@ class Generator {
         guard(b.CreateAnd(b.CreateICmp(LLVMIntULE, first, last), b.CreateICmp(LLVMIntULE, last, size)), "slice.bounds");
         auto* count = b.CreateSub(last, first);
         if (x.type.kind == TypeKind::String) {
-            auto fn = module.getOrInsertFunction("elite_string_slice", b.getPtrTy(), b.getPtrTy(), b.getInt32Ty());
-            auto* start = b.CreateInBoundsGEP(b.getInt8Ty(), base, first);
-            return b.CreateCall(fn, {start, b.CreateTrunc(count, b.getInt32Ty())});
+            auto helper = x.object.type.kind == TypeKind::Slice ? "elite_text_copy" : "elite_string_slice";
+            auto fn = module.getOrInsertFunction(helper, textType(), b.getPtrTy(), b.getInt32Ty());
+            if (x.object.type.kind == TypeKind::Slice) {
+                guard(b.CreateICmp(LLVMIntULE, count, b.getInt64(INT32_MAX)), "string.too.long");
+                base = b.CreateExtractValue(base, 0);
+            }
+            auto* start = b.CreateInBoundsGEP(b.getInt8Ty(), raw(base), first);
+            auto* result = b.CreateCall(fn, {start, b.CreateTrunc(count, b.getInt32Ty())});
+            release(base);
+            return result;
         }
         auto* element = type(dynamic_cast<const SliceType&>(x.type).element);
         Value* data = base;
@@ -1282,7 +1470,9 @@ class Generator {
         if (auto* x = dynamic_cast<const TypeValueExpr*>(&e)) return descriptor(x->represented);
         if (auto* x = dynamic_cast<const TypeViewExpr*>(&e)) {
             if (x->type.kind == TypeKind::Parameter) return erased(x->operand);
-            return b.CreateLoad(type(x->type), value(x->operand), 1);
+            auto* storage = value(x->operand);
+            manageAt(type(x->type), storage, true);
+            return b.CreateLoad(type(x->type), storage, 1);
         }
         if (auto* x = dynamic_cast<const GenericCallExpr*>(&e)) return genericCall(*x);
         if (auto* x = dynamic_cast<const BoundGenericExpr*>(&e)) return bindGeneric(*x);
@@ -1324,7 +1514,7 @@ class Generator {
             return b.floating(type(e.type), x->value);
         }
         if (auto* x = dynamic_cast<const BoolConstant*>(&e)) return b.getInt1(x->value);
-        if (auto* x = dynamic_cast<const StringConstant*>(&e)) return b.CreateGlobalString(x->value);
+        if (auto* x = dynamic_cast<const StringConstant*>(&e)) return literal(x->value);
         if (dynamic_cast<const NullConstant*>(&e)) return b.nullValue(b.getPtrTy());
         if (auto* x = dynamic_cast<const FunctionRefExpr*>(&e)) {
             if (type(e.type)->isPointerTy()) return function(x->function);
@@ -1389,13 +1579,16 @@ class Generator {
         if (auto* x = dynamic_cast<const CompareExpr*>(&e)) return compare(*x);
         if (auto* x = dynamic_cast<const ConversionExpr*>(&e)) return convert(*x);
         if (auto* x = dynamic_cast<const UnaryExpr*>(&e)) {
-            auto* v = value(x->operand);
             if (x->operation == UnaryOp::Length) {
+                // No user code runs between the load and the length query.
+                auto* load = dynamic_cast<const LoadExpr*>(&x->operand);
+                auto* v = load ? b.CreateLoad(type(load->type), address(load->place)) : value(x->operand);
                 auto* size = extent(x->operand.type, v);
                 guard(b.CreateICmp(LLVMIntULE, size, b.getInt64(INT32_MAX)), "length.overflow");
-                release(v);
+                if (!load) release(v);
                 return b.CreateTrunc(size, b.getInt32Ty());
             }
+            auto* v = value(x->operand);
             if (v->getType()->isFloatingPointTy() && x->operation == UnaryOp::Negate)
                 return b.CreateFNeg(v);
             if (!v->getType()->isIntegerTy()) fail(e, "invalid unary operand");
@@ -1531,6 +1724,8 @@ class Generator {
             if (current->signature.result.kind == TypeKind::Parameter) {
                 auto* fn = function(*current);
                 auto* bytes = b.CreateLoad(b.getInt64Ty(), fn->getArg(0));
+                manageErased(result, true);
+                bytes = b.CreateAnd(bytes, b.getInt64(~managedFlag));
                 b.CreateMemCpy(fn->getArg(fn->arg_size() - 1), result, bytes);
                 result = nullptr;
             }
@@ -1547,6 +1742,11 @@ class Generator {
                         packed = b.CreateInsertValue(packed, parts[i], i);
                 }
                 b.CreateRet(packed);
+            } else if (plan.result.rawText) {
+                auto exportText = module.getOrInsertFunction("elite_string_export", b.getPtrTy(), b.getPtrTy());
+                auto* data = b.CreateCall(exportText, {raw(result)});
+                release(result);
+                b.CreateRet(data);
             } else if (result) b.CreateRet(result);
             else b.CreateRetVoid();
         } else if (auto* x = dynamic_cast<const VariableDeclStmt*>(&s)) {
@@ -1599,11 +1799,13 @@ public:
     void declare(const FunctionDecl& d, const std::string& prefix) {
         const auto& f = d.function;
         const auto name = prefix + f.name;
-        if (name == "elite_string_concat" || name == "elite_string_slice") fail(f, "reserved string runtime symbol");
+        if (name == "elite_string_concat" || name == "elite_string_slice" ||
+            name == "elite_string_retain" || name == "elite_string_release" ||
+            name == "elite_string_export" || name == "elite_string_free") fail(f, "reserved string runtime symbol");
         if (name == "calloc" || name == "free") fail(f, "reserved allocator symbol " + name);
         if (f.name.empty() || name.starts_with("llvm.") || module.getNamedValue(name))
             fail(f, "invalid or duplicate function " + f.name);
-        auto linkage = d.body && !d.isPublic ? LLVMInternalLinkage
+        auto linkage = !f.builtin.empty() || (d.body && !d.isPublic) ? LLVMInternalLinkage
                                              : LLVMExternalLinkage;
         if (!d.captures.empty()) closures.emplace(&f, &d);
         auto* fn = b.addFunction(signature(f.signature, !d.captures.empty()), linkage, name, module);
@@ -1618,6 +1820,7 @@ public:
         }
         functions.emplace(&f, fn);
         auto plan = abi(f.signature);
+        if (d.body && plan.result.rawText) textExports.insert(&f);
         for (unsigned i = 0; i < d.parameters.size(); ++i) {
             auto& param = d.parameters[i]->name;
             LLVMSetValueName2(LLVMGetParam(llvm::wrap(fn), plan.params[i].first), param.data(), param.size());
@@ -1640,20 +1843,83 @@ public:
         return unique ? found : nullptr;
     }
 
+    void emitBuiltin(const FunctionSymbol& f) {
+        const auto& sig = f.signature;
+        auto op = checkBuiltin(f.builtin, &sig);
+        auto fn = llvm::wrap(function(f));
+        current = &f;
+        b.SetInsertPoint(block("entry"));
+        std::vector<Value*> args;
+        for (unsigned i = 0; i < sig.parameters.size(); ++i)
+            args.push_back(llvm::unwrap(LLVMGetParam(fn, i)));
+        auto output = sig.result.kind != TypeKind::Void;
+        LLVMValueRef callee;
+        LLVMTypeRef ty;
+        if (op.name == "asm" || op.name.starts_with("arm.") || op.name.starts_with("riscv.")) {
+            std::string constraints = output ? "=&r" : "";
+            for (size_t i = 0; i < args.size(); ++i)
+                constraints += constraints.empty() ? "r" : ",r";
+            if (!constraints.empty()) constraints += ",";
+            if (targetFamily() == "x86") constraints += "~{flags},";
+            if (targetFamily() == "arm") constraints += "~{cc},";
+            constraints += "~{memory}";
+            ty = LLVMGlobalGetValueType(fn);
+            std::string code(op.llvmName);
+            // AArch64 defaults to X registers even for i32 operands.
+            if (targetFamily() == "arm" && targetRegisterBits() == 64) {
+                for (size_t i = 0; i < code.size(); ++i) {
+                    if (code[i] != '$' || code[++i] == '$') continue;
+                    size_t index = code[i] - '0';
+                    auto t = output && !index ? &sig.result : sig.parameters[index - output];
+                    if (static_cast<const IntegerType*>(t)->bits == 32) {
+                        code.replace(i, 1, "{" + std::to_string(index) + ":w}");
+                        i += 4;
+                    }
+                }
+            }
+            callee = LLVMGetInlineAsm(ty, code.data(), code.size(),
+                constraints.data(), constraints.size(), true, false,
+                targetFamily() == "x86" ? LLVMInlineAsmDialectIntel : LLVMInlineAsmDialectATT, false);
+        } else {
+            auto id = LLVMLookupIntrinsicID(op.llvmName.data(), op.llvmName.size());
+            if (!id) fail(f, "LLVM intrinsic unavailable: " + std::string(op.name));
+            auto result = LLVMGetReturnType(LLVMGlobalGetValueType(fn));
+            callee = LLVMGetIntrinsicDeclaration(llvm::wrap(&module), id, &result, op.arity ? 1 : 0);
+            ty = LLVMGlobalGetValueType(callee);
+            if (op.name == "clz" || op.name == "ctz") args.push_back(b.getFalse());
+            if (op.arity == 2) args = {args.front(), args.front(), args.back()};
+        }
+        auto value = b.CreateCall(llvm::cast<llvm::FunctionType>(llvm::unwrap(ty)), llvm::unwrap(callee), args);
+        if (output) b.CreateRet(value);
+        else b.CreateRetVoid();
+    }
+
     void define(const FunctionDecl& d) {
+        if (!d.function.builtin.empty()) return emitBuiltin(d.function);
         if (!d.body) return;
         current = &d.function;
         frame = d.body;
         nrvo = namedResult(d);
         slots.clear();
         owned.clear();
+        erasedResults.clear();
+        // A pre-existing raw pointer can overwrite the owner behind a loan.
+        // Materialize a stable source for these bindings just as for rvalues.
+        addressTaken.clear();
+        IR::walk(*d.body, [&](const IRNode& node) {
+            auto* addr = dynamic_cast<const AddressOfExpr*>(&node);
+            if (!addr) return;
+            const PlaceExpr* root = &addr->place;
+            while (auto* field = dynamic_cast<const FieldRefExpr*>(root)) root = &field->object;
+            if (auto* local = dynamic_cast<const LocalRefExpr*>(root)) addressTaken.insert(&local->variable);
+        });
         b.SetInsertPoint(block("entry"));
         auto plan = abi(current->signature);
         for (unsigned i = 0; i < d.parameters.size(); ++i) {
             auto& a = plan.params[i];
             bind(*d.parameters[i], unpack(d.parameters[i]->type, a, [&](unsigned j) -> Value* {
                 return function(*current)->getArg(a.first + j);
-            }));
+            }), a.rawText);
         }
         if (!d.captures.empty()) {
             auto* layout = captureLayout(d);
@@ -1670,7 +1936,7 @@ public:
             b.CreateRetVoid();
         }
         nrvo = nullptr;
-        if (owned.empty()) return;
+        if (owned.empty() && erasedResults.empty()) return;
         std::vector<llvm::ReturnInst*> exits;
         for (auto& bb : *function(*current))
             if (auto* ret = llvm::dyn_cast<llvm::ReturnInst>(bb.getTerminator())) exits.push_back(ret);
@@ -1679,6 +1945,7 @@ public:
             auto* bb = ret->getParent();
             ret->eraseFromParent();
             b.SetInsertPoint(bb);
+            for (auto* slot : erasedResults) manageErased(slot, false);
             for (auto* slot : owned) manageAt(slot->getAllocatedType(), slot, false);
             if (result) b.CreateRet(result);
             else b.CreateRetVoid();
@@ -1724,7 +1991,7 @@ std::unique_ptr<llvm::Module> lower(const IR::Module& source, llvm::LLVMContext&
             }
             auto* fn = dynamic_cast<const IR::FunctionDecl*>(member);
             if (!fn) fail(*member, "unsupported declaration");
-            gen.declare(*fn, fn->body ? prefix : "");
+            gen.declare(*fn, fn->body || !fn->function.builtin.empty() ? prefix : "");
             functions.push_back(fn);
         }
     };

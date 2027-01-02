@@ -35,7 +35,7 @@ func main() -> Int {
     if (toString(Int64(-9223372036854775807) - Int64(1)) != "-9223372036854775808") { return 21; }
     if (toString(UInt64(18446744073709551615)) != "18446744073709551615") { return 22; }
     if (toString(true) != "true" || toString(false) != "false") { return 23; }
-    let wide = stringBuilder();
+    let wide = std.Vector(UInt8)();
     if (!wide.appendInt64(Int64(-42)) || wide.toString() != "-42") { return 24; }
 
     let min64 = parseInt64("-9223372036854775808");

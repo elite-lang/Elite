@@ -1,7 +1,9 @@
 import std.process;
 
 func targetPointerBytes() -> Int {
-    if (getEnv("ELITE_TARGET_TRIPLE").value == "") { return sizeOf(String); }
+    if (getEnv("ELITE_TARGET_TRIPLE").value == "") {
+        @comptime if (host.pointerWidth == 32) { return 4; } else { return 8; }
+    }
     if (getEnv("ELITE_TARGET_POINTER_WIDTH").value == "32") { return 4; }
     return 8;
 }

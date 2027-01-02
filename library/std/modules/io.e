@@ -1,7 +1,7 @@
 import std.bytes;
 import std.errors;
 
-@private func elite_read_text(file: *Void, line: Int, status: *Int, code: *Int, offset: *Int64) -> String;
+@native @private func elite_read_text(file: *Void, line: Int, status: *Int, code: *Int, offset: *Int64) -> String;
 @private func elite_write_text(file: *Void, text: String, newline: Int) -> Int;
 @private func elite_errno() -> Int;
 @private func elite_io_einval() -> Int;
@@ -262,7 +262,7 @@ func appendFileStatus(path: String, text: String) -> IoStatus {
 }
 
 @private func elite_write_error(text: String, newline: Int) -> Int;
-@private func elite_read_chunk(stream: *Void, limit: Int, status: *Int, code: *Int, offset: *Int64) -> String;
+@native @private func elite_read_chunk(stream: *Void, limit: Int, status: *Int, code: *Int, offset: *Int64) -> String;
 
 func eprint(text: String) -> Bool { return elite_write_error(text, 0) == 0; }
 func eprintln(text: String) -> Bool { return elite_write_error(text, 1) == 0; }
@@ -372,4 +372,12 @@ func appendFileBytes(path: String, data: Bytes) -> IoStatus {
     let code = f.state.code;
     if (!close(f)) { return IoStatus(false, f.state.code, written); }
     return IoStatus(ok, code, written);
+}
+
+@private func elite_read_into(stream: *Void, data: *UInt8, count: Int) -> Int;
+
+// Binary input into caller-owned storage. Zero means EOF, -1 means error.
+func readInto(f: File, buffer: [UInt8;]) -> Int {
+    if (!isOpen(f) || f.state.writable || len(buffer) == 0) { return -1; }
+    return elite_read_into(f.state.stream, &buffer[0], len(buffer));
 }

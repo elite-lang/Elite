@@ -8,15 +8,15 @@ import compiler.parser.grammar.Objects;
 
 // A lexical pass for source dependencies before the full parser is available.
 struct SourceImport { let name: String; let start: Int; let local: Bool; }
-specialize SourceImports = std.Vector(SourceImport);
+specialize SourceImports = std.SharedVector(SourceImport);
 struct SyntaxSite { let name: String; let start: Int; let next: Int; let end: Int; let depth: Int; }
-specialize SyntaxSites = std.Vector(SyntaxSite);
+specialize SyntaxSites = std.SharedVector(SyntaxSite);
 
 @private func initial(c: Int) -> Bool {
     return c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 }
 
-@private func wordEnd(s: StringView, start: Int) -> Int {
+@private func wordEnd(s: Slice(UInt8), start: Int) -> Int {
     if (!initial(s.byteAt(start))) { return start; }
     let i = start + 1;
     while (i < s.size()) {
@@ -27,7 +27,7 @@ specialize SyntaxSites = std.Vector(SyntaxSite);
     return i;
 }
 
-@private func layoutEnd(s: StringView, start: Int) -> Int {
+@private func layoutEnd(s: Slice(UInt8), start: Int) -> Int {
     let i = start;
     while (i < s.size()) {
         let c = s.byteAt(i);
@@ -64,7 +64,7 @@ specialize SyntaxSites = std.Vector(SyntaxSite);
 
 
 // Return the first malformed import offset, or -1 on success.
-func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites, entry: String, file: String, localPackages: Bool = false) -> Int {
+func scanImports(s: Slice(UInt8), packages: SourceImports, sites: SyntaxSites, entry: String, file: String, localPackages: Bool = false) -> Int {
     let depth = 0;
     let i = 0;
     let boundary = true;
@@ -89,9 +89,9 @@ func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites, ent
         if (c == 64 && conditional < 0) {
             let modifier = layoutEnd(s, i + 1);
             let end = wordEnd(s, modifier);
-            if (toString(s.subview(modifier, end)) == "comptime") {
+            if (toString(s[modifier:end]) == "comptime") {
                 let branch = layoutEnd(s, end);
-                let word = toString(s.subview(branch, wordEnd(s, branch)));
+                let word = toString(s[branch:wordEnd(s, branch)]);
                 if (word == "if" || word == "match" || word == "for") { conditional = depth; }
             }
         }
@@ -107,13 +107,13 @@ func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites, ent
             depth--;
             if (depth == conditional) {
                 let next = layoutEnd(s, i + 1);
-                if (toString(s.subview(next, wordEnd(s, next))) != "else") { conditional = -1; }
+                if (toString(s[next:wordEnd(s, next)]) != "else") { conditional = -1; }
             }
         }
         if (!initial(c)) { i++; continue; }
         let token = i;
         i = wordEnd(s, i);
-        if (i - token != 6 || toString(s.subview(token, i)) != "import") { continue; }
+        if (i - token != 6 || toString(s[token:i]) != "import") { continue; }
         i = layoutEnd(s, i);
         let quoted = s.byteAt(i) == 34;
         if (quoted) { i++; }
@@ -125,7 +125,7 @@ func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites, ent
             if (s.byteAt(i) != 46) { break; }
             i++;
         }
-        let name = toString(s.subview(begin, i));
+        let name = toString(s[begin:i]);
         if (conditional >= 0) { continue; }
         if (!quoted && syntaxPackage(name, entry, file)) {
             i = layoutEnd(s, i);

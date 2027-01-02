@@ -7,7 +7,9 @@ file(WRITE "${source}" [=[
 @comptime if (target.arch == Arch.ARM64 && target.os == Platform.Linux) {
     func main() -> Int { return 42; }
 } else {
-    func main() -> Int { return sizeOf(String); }
+    @comptime if (target.pointerWidth == 32) {
+        func main() -> Int { return sizeOf(String); }
+    } else { func main() -> Int { return 0; } }
 }
 ]=])
 function(check_target tool triple magic value)
@@ -36,7 +38,7 @@ endfunction()
 
 foreach(tool IN ITEMS ELITE DRIVER)
     check_target(${tool} aarch64-unknown-linux-gnu "7f454c460201......................00b700" 42)
-    check_target(${tool} i686-pc-windows-msvc "4c01" 4)
+    check_target(${tool} i686-pc-windows-msvc "4c01" 16)
 endforeach()
 
 # Exercise the linker hook without a target libc. The entry stub calls the
