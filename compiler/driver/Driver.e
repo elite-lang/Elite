@@ -1,3 +1,4 @@
+import compiler.translater.Extensions;
 import compiler.ir.typed.Model;
 import compiler.driver.CHeader;
 import compiler.codegen.llvm.Native;
@@ -72,7 +73,7 @@ import std.strings;
         let sites = makeSyntaxSites();
         if (scanImports(view(file.text), makeSourceImports(), sites) < 0 && sites.size() > 0) {
             let a = analysis(astTree());
-            let result = loadExtended(a, indexSource("Elite.sdf3", base), makeSdfNames(), file, 0, sites, "");
+            let result = loadExtended(a, indexSource("Elite.sdf3", base), makeSdfNames(), file, 0, sites, "", makeSyntaxExtensions(), path, makeSourceFiles());
             if (result.error != "") { return failure(path, result.error); }
             if (!println(astPrint(a.tree, result.id))) { return 1; }
             return 0;

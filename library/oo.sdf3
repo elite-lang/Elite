@@ -8,3 +8,5 @@ context-free syntax
   Contracts = "implements" {Name ","}+
   Stmt.OOClassDecl = "class" Name Parent? Contracts? Body
   Stmt.OOInterfaceDecl = "interface" Name Body
+// @node Elite.Stmt.OOClassDecl Elite.OOClassDecl
+// @node Elite.Stmt.OOInterfaceDecl Elite.OOInterfaceDecl

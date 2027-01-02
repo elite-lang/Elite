@@ -653,8 +653,9 @@ elite(0 --lib "${root}/library/compiler/ir.e" -o compiler/ir.elp)
 # Nested compiler/ir directories are namespaces, so compiler.ir resolves to the library.
 configure_file("${work}/compiler/ir.elp" "${work}/library/compiler/ir.elp" COPYONLY)
 # Ordinary eval opts in through a direct import, including from binary packages.
-elite(0 --lib "${root}/library/compiler/evaluator.e" -o compiler/evaluator.elp)
-configure_file("${work}/compiler/evaluator.elp" "${work}/library/compiler/evaluator.elp" COPYONLY)
+elite(0 --lib "${root}/library/compiler/evaluator.e" -o library/compiler/evaluator.elp)
+# Both public and qualified imports must resolve without a source checkout.
+configure_file("${work}/library/compiler/evaluator.elp" "${work}/compiler/evaluator.elp" COPYONLY)
 configure_file("${root}/examples/compiler/eval.e" "${work}/client/eval.e" COPYONLY)
 elite(0 --emit-ir client/eval.e)
 if(NOT log MATCHES "IntegerConstant : Int32 42" OR log MATCHES "DirectCallExpr")

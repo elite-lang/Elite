@@ -81,11 +81,6 @@ func builtinBindings() -> Bindings {
     b.put("Elite.Stmt.FunctionDecl", bindKind("FunctionDecl", "", "", "", "13240"));
     b.put("Elite.Stmt.ExternalFunction", bindKind("FunctionDecl", "", "", "body", "1320"));
     b.put("Elite.Stmt.VariadicFunction", bindKind("FunctionDecl", "", "", "body", "1320"));
-    b.put("library.variant:Elite.Stmt.VariantDecl", bindKind("VariantDecl"));
-    b.put("library.variant:Elite.Stmt.VariantTrailing", bindKind("VariantDecl"));
-    b.put("library.variant:library.variant.Alternative.VariantCase", bindKind("VariantCase"));
-    b.put("library.oo:Elite.Stmt.OOClassDecl", bindKind("OOClassDecl"));
-    b.put("library.oo:Elite.Stmt.OOInterfaceDecl", bindKind("OOInterfaceDecl"));
     return Bindings(b, makeRuleLocations());
 }
 

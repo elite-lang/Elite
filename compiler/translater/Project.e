@@ -4,6 +4,8 @@ import compiler.translater.Annotations;
 import compiler.translater.Macros;
 import compiler.translater.declarations.RuleEval;
 import compiler.translater.Script;
+import compiler.translater.Extensions;
+import compiler.translater.Templates;
 import compiler.translater.VariantRules;
 import compiler.translater.ResultRules;
 import compiler.parser.grammar;
@@ -101,7 +103,7 @@ func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
 
 // Directly imported source packages may extend the grammar for this file.
 // Build a fresh table and bindings so sibling files do not inherit extensions.
-func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFile, fileId: Int, sites: SyntaxSites, style: String) -> AstResult {
+func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFile, fileId: Int, sites: SyntaxSites, style: String, active: SyntaxExtensions, entry: String, files: SourceFiles) -> AstResult {
     let scope = makeScope();
     let core = readSdf(base);
     let error = registerSdf(scope, core);
@@ -122,14 +124,12 @@ func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFi
     let ranges = makeSyntaxScopes();
     for (let i = 0; i < sites.size(); i++) {
         let site = sites.getOr(i, SyntaxSite("", 0, 0, 0, 0));
-        if (site.name != "library.variant" && site.name != "library.oo" && site.name != "library.result") {
-            return AstResult(0, formatLocation(file, locate(file, site.start)) + ": unsupported syntax module: " + site.name);
-        }
-        if (!scope.modules.contains(site.name)) {
-            let syntax = variantGrammar();
-            if (site.name == "library.oo") { syntax = objectGrammar(); }
-            if (site.name == "library.result") { syntax = resultGrammar(); }
-            let ext = readSdf(indexSource(site.name + ".sdf3", syntax));
+        if (lookupSyntax(active, site.name).name == "") {
+            error = registerSyntax(active, a, files, site.name, entry, file.path);
+            if (error != "") { return AstResult(0, formatLocation(file, locate(file, site.start)) + ": " + error); }
+            let item = lookupSyntax(active, site.name);
+            let ext = readSdf(indexSource(site.name + ".sdf3", item.grammar));
+            if (ext.name != site.name) { return AstResult(0, "expected syntax module " + site.name); }
             error = registerSdf(scope, ext);
             if (error != "") { return AstResult(0, error); }
             imports = imports + " " + ext.name;
@@ -194,7 +194,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             }
         }
         // The generated retain/release operations implement the standard view hooks.
-        if (endsWith(file.path, "/library/oo/views.e") && file.path != canonicalPath(entry).path) {
+        if (endsWith(file.path, "/" + replace(objectGrammarName(), ".", "/") + "/views.e") && file.path != canonicalPath(entry).path) {
             if (file.text != objectViewPolicy()) {
                 eprintln(file.path + ": unsupported custom object view policy");
                 return 1;
@@ -221,6 +221,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             }
         }
         let result = AstResult(0, "");
+        let active = makeSyntaxExtensions();
         let sites = makeSyntaxSites();
         if (!embedded && find(view(file.text), "syntax") >= 0) {
             let bad = scanImports(view(file.text), makeSourceImports(), sites);
@@ -228,51 +229,44 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         }
         if (paths.size() == 0 && sites.size() == 0) {
             result = loadAst(a, grammar, bindings, file, unit.fileId, makeSyntaxScopes(), style);
-        } else { result = loadExtended(a, base, paths, file, unit.fileId, sites, style); }
+        } else { result = loadExtended(a, base, paths, file, unit.fileId, sites, style, active, entry, files); }
         if (result.error != "") { eprintln(result.error); return 1; }
-        let objects = false;
-        let variants = false;
-        let results = false;
-        for (let j = 0; j < sites.size(); j++) {
-            let site = sites.getOr(j, SyntaxSite("", 0, 0, 0, 0));
-            if (site.name == "library.oo") { objects = true; }
-            if (site.name == "library.variant") { variants = true; }
-            if (site.name == "library.result") { results = true; }
-        }
-        if (objects) {
+        for (let k = 0; k < active.size(); k++) {
+            let item = active.getOr(k, noExtension());
+            if (item.views == "") { continue; }
             let views = false;
             for (let j = 0; j < unit.imports.size(); j++) {
                 let dep = unit.imports.getOr(j, Dependency("", "", ""));
-                if (dep.qualifier == "library.oo.views") { views = true; }
+                if (dep.qualifier == item.views) { views = true; }
             }
             if (!views) {
                 let program = astNode(a.tree, result.id);
                 for (let j = 0; j < program.count; j++) {
-                    let item = astAt(a.tree, result.id, j);
-                    if (objectKind(kindOf(a.tree, item.child))) {
-                        eprintln(locationOf(a, files, item.child) + ": Unknown package: library.oo.views");
+                    let member = astAt(a.tree, result.id, j);
+                    if (objectKind(kindOf(a.tree, member.child))) {
+                        eprintln(locationOf(a, files, member.child) + ": Unknown package: " + item.views);
                         return 1;
                     }
                 }
             }
         }
-        if (variants) {
-            let source = indexSource("@library.variant", variantRules());
-            let rulesId = addSource(files, source);
-            if (rulesId == 0) { eprintln("Cannot register variant rules"); return 1; }
-            let rules = loadAst(a, grammar, bindings, source, rulesId, makeSyntaxScopes(), style);
-            if (rules.error != "") { eprintln(rules.error); return 1; }
-            result = expandRules(a, result.id, rules.id, files);
+        for (let k = 0; k < active.size(); k++) {
+            let item = active.getOr(k, noExtension());
+            let root = item.root;
+            if (item.rules != "") {
+                let source = indexSource("@" + item.name, item.rules);
+                let rulesId = addSource(files, source);
+                if (rulesId == 0) { eprintln("Cannot register " + item.name); return 1; }
+                let rules = loadAst(a, grammar, bindings, source, rulesId, makeSyntaxScopes(), style);
+                if (rules.error != "") { eprintln(rules.error); return 1; }
+                root = rules.id;
+            }
+            if (root == 0) { continue; }
+            result = expandRules(a, result.id, root, files);
+            if (result.error != "") { eprintln(item.name + ": " + result.error); return 1; }
         }
-        if (results) {
-            let source = indexSource("@library.result", resultRules());
-            let rulesId = addSource(files, source);
-            if (rulesId == 0) { eprintln("Cannot register result rules"); return 1; }
-            let rules = loadAst(a, grammar, bindings, source, rulesId, makeSyntaxScopes(), style);
-            if (rules.error != "") { eprintln(rules.error); return 1; }
-            result = expandRules(a, result.id, rules.id, files);
-        }
-        if (result.error != "") { eprintln(result.error); return 1; }
+        result = expandTemplates(a, result.id, files, grammar, bindings, entry);
+        if (result.error != "") { eprintln(file.path + ": " + result.error); return 1; }
         result = expandSyntax(a, result.id, files);
         if (result.error != "") { eprintln(result.error); return 1; }
         if (!embedded && file.path == canonicalPath(entry).path) {
