@@ -159,6 +159,8 @@ struct Translation::Run {
     unsigned steps = 100000;
     std::map<const I::FunctionSymbol*, A::FunctionDecl> sources;
     std::map<const I::FunctionSymbol*, const I::FunctionDecl*> definitions;
+    // Only immutable definitions share code. Never memoize generator evaluation.
+    std::map<const I::FunctionDecl*, const I::FunctionSymbol*> materializedFunctions;
     std::map<const I::StructType*, Callable> constructors;
     static void appendKey(std::vector<ScalarKey>& parts, const I::ValueExpr& value) {
         auto key = [](const I::ConstantExpr& c) -> ScalarKey {
@@ -1684,6 +1686,8 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
                         node = std::get_if<CT::Node>(&(*info)->items.at((*info)->fields.at("node")));
                     auto fn = node ? dynamic_cast<const I::FunctionDecl*>(node->value) : nullptr;
                     if (!fn) throw std::invalid_argument("functionOf expects a function node");
+                    if (auto hit = run.materializedFunctions.find(fn); hit != run.materializedFunctions.end())
+                        return hit->second;
                     auto& symbol = context.create<I::FunctionSymbol>(source(call),
                         "$generated" + std::to_string(run.serial++), fn->function.signature, run.module);
                     I::walk(*fn, [&](const auto&) { chargeIR(); });
@@ -1692,6 +1696,7 @@ std::optional<Translation::Meta> Translation::evaluate(A::Expr expr) {
                     run.generated.push_back(&decl);
                     run.definitions.emplace(&symbol, &decl);
                     if (runtimeOnly(fn->function)) run.runtimeOnly.insert(&symbol);
+                    run.materializedFunctions.emplace(fn, &symbol);
                     return &symbol;
                 }
                 auto& result = fold(expression(args.front()));

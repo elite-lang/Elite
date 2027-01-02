@@ -179,4 +179,4 @@ build/bin/elite --build examples/compiler/link.e -o elite-link
 | `ret(value)`、`ret()` | 关闭全部块后，添加有值或无值返回并验证定义 |
 | `build()` | 取得完整定义的 IRNode，传给 `irFunction` 检查或传给 `functionOf` 物化 |
 
-[组合](../../examples/compiler/compose.e)与[循环](../../examples/compiler/build_loop.e)展示调用顺序。内联使用独立的退出目标处理提前返回，递归调用保留原调用目标。内联要求具体函数体和完整实参，也支持[携带捕获值的编译时闭包](../../examples/compiler/staged_control.e)。call 和 inline 支持托管实参与返回值，emit 会清理丢弃的托管临时值。local 暂不支持托管局部变量。显式函数物化会复制定义并把递归自调用重定向到新函数。带外部捕获的闭包可通过普通求值生成，不能仅凭函数体恢复捕获值。
+[组合](../../examples/compiler/compose.e)与[循环](../../examples/compiler/build_loop.e)展示调用顺序。内联使用独立的退出目标处理提前返回，递归调用保留原调用目标。内联要求具体函数体和完整实参，也支持[携带捕获值的编译时闭包](../../examples/compiler/staged_control.e)。call 和 inline 支持托管实参与返回值，emit 会清理丢弃的托管临时值。local 暂不支持托管局部变量。[重复物化同一定义](../../examples/compiler/reuse.e)在本次翻译中共享一个生成函数。首次物化会复制定义并把递归自调用重定向到新函数。带外部捕获的闭包可通过普通求值生成，不能仅凭函数体恢复捕获值。
