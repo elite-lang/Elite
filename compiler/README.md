@@ -215,6 +215,12 @@ ctest --test-dir build -R '^Bootstrap(LLVM|TypedIR)$' --output-on-failure
 
 `resolveSpan(files, SourceSpan(id, start, end))` 返回路径、起止位置和片段。检查 `ok` 后再调用 `formatSpan`。参见[跨文件测试](../test/fixtures/bootstrap/SourceTest.e)。
 
+## 交叉编译与归档模板
+
+`ELITE_TARGET_TRIPLE=aarch64-unknown-linux-gnu build/bin/elite-bootstrap --build src/Parser/Elite.e main.e -o main.o` 生成 AArch64 Linux 目标文件。链接目标程序时用 `ELITE_TARGET_LINKER` 指定目标链接器或包装脚本。参见[交叉编译与运行库](../doc/design/template-control.md#交叉编译)。
+
+模板可以从一个 ELP 包导入，再绑定另一个包的具名函数。自举端使用[归档语法加载器](package/SyntaxArchive.e)重建模板节点，并由[标量 IR 读取器](package/Archive.e)恢复可执行表达式。仅有签名的函数可参与类型检查。如果程序需要执行无法恢复的函数体，驱动会报告该函数所属的 ELP 单元和名称。
+
 ## ELP 容器
 
 ```sh

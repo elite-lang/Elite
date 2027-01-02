@@ -1,5 +1,6 @@
 #include "IR/Builtin.h"
 #include "Elite/CodeGen/CodeGen.h"
+#include "CrossTarget.h"
 #include <llvm-c/Transforms/PassBuilder.h>
 #include "IR/Traversal.h"
 #include "Translater/IRTranslate.h"
@@ -334,6 +335,11 @@ class Generator {
 #if !defined(__linux__) || !defined(__x86_64__)
             fail(t, "C records require x86-64 Linux");
 #endif
+            if (auto triple = EliteTarget::triple()) {
+                llvm::Triple abi(triple);
+                if (abi.getArch() != llvm::Triple::x86_64 || !abi.isOSLinux())
+                    fail(t, "C records require x86-64 Linux");
+            }
             if (LLVMPointerSize(target) != 8 || LLVMByteOrder(target) != LLVMLittleEndian) fail(t, "Unsupported C data layout");
             bool integer[2]{};
             classify(t, 0, integer);
@@ -1854,13 +1860,13 @@ public:
             for (size_t i = 0; i < args.size(); ++i)
                 constraints += constraints.empty() ? "r" : ",r";
             if (!constraints.empty()) constraints += ",";
-            if (hostFamily == "x86") constraints += "~{flags},";
-            if (hostFamily == "arm") constraints += "~{cc},";
+            if (targetFamily() == "x86") constraints += "~{flags},";
+            if (targetFamily() == "arm") constraints += "~{cc},";
             constraints += "~{memory}";
             ty = LLVMGlobalGetValueType(fn);
             std::string code(op.llvmName);
             // AArch64 defaults to X registers even for i32 operands.
-            if (hostFamily == "arm" && sizeof(void*) == 8) {
+            if (targetFamily() == "arm" && targetRegisterBits() == 64) {
                 for (size_t i = 0; i < code.size(); ++i) {
                     if (code[i] != '$' || code[++i] == '$') continue;
                     size_t index = code[i] - '0';
@@ -1873,7 +1879,7 @@ public:
             }
             callee = LLVMGetInlineAsm(ty, code.data(), code.size(),
                 constraints.data(), constraints.size(), true, false,
-                hostFamily == "x86" ? LLVMInlineAsmDialectIntel : LLVMInlineAsmDialectATT, false);
+                targetFamily() == "x86" ? LLVMInlineAsmDialectIntel : LLVMInlineAsmDialectATT, false);
         } else {
             auto id = LLVMLookupIntrinsicID(op.llvmName.data(), op.llvmName.size());
             if (!id) fail(f, "LLVM intrinsic unavailable: " + std::string(op.name));
@@ -2014,7 +2020,9 @@ void optimize(llvm::Module& module, int level) {
 
 std::string emitIR(const IR::Module& source, std::span<const IR::Module* const> dependencies, int level) {
     llvm::LLVMContext context;
-    auto module = lower(source, context, dependencies);
+    auto module = EliteTarget::triple() ? lower(source, context, llvm::DataLayout(EliteTarget::layout()), dependencies)
+                                         : lower(source, context, dependencies);
+    if (EliteTarget::triple()) LLVMSetTarget(llvm::wrap(module.get()), EliteTarget::triple());
     optimize(*module, level);
     LLVMMessage result(LLVMPrintModuleToString(llvm::wrap(module.get())), LLVMDisposeMessage);
     if (!result) throw std::runtime_error("LLVM failed to print module");

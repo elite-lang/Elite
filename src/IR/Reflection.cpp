@@ -1,4 +1,5 @@
 #include "Reflection.h"
+#include "Parser/BuildSettings.h"
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -68,30 +69,40 @@ Size alignUp(Size n, Size alignment) {
 }
 
 struct LayoutQuery {
+    const bool cross = !Sdf::setting("ELITE_TARGET_TRIPLE").empty();
+    const Size pointer = cross ? (Sdf::buildSetting("target.pointerWidth") == "32" ? 4 : 8) : sizeof(void*);
+    const Size wideAlignment = cross ? (Sdf::buildSetting("target.arch") == "Arch.X86" &&
+        Sdf::buildSetting("target.os") == "Platform.Linux" ? 4 : 8) : alignof(std::uint64_t);
     std::set<const Type*> active;
     std::map<const Type*, Layout> records;
 
     Layout get(const Type& type) {
         switch (type.kind) {
-        case TypeKind::Slice: { struct View { void* data; std::uint64_t length; }; return scalar<View>(); }
+        case TypeKind::Slice: {
+            auto alignment = std::max(pointer, wideAlignment);
+            return {alignUp(alignUp(pointer, wideAlignment) + 8, alignment), alignment, {}};
+        }
         case TypeKind::Enum: return get(static_cast<const EnumType&>(type).underlying);
         case TypeKind::Bool: return scalar<bool>();
         case TypeKind::Reference:
         case TypeKind::HeapArray:
         case TypeKind::Pointer:
-            return scalar<void*>();
-        case TypeKind::String: return scalar<std::uint64_t[2]>();
-        case TypeKind::Function: return scalar<FunctionStorage>();
+            return {pointer, pointer, {}};
+        case TypeKind::String: return {16, wideAlignment, {}};
+        case TypeKind::Function:
+            if (static_cast<const FunctionType&>(type).convention == Convention::CPointer)
+                return {pointer, pointer, {}};
+            return {2 * pointer + sizeof(FunctionStorage::environment), pointer, {}};
         case TypeKind::Integer:
             switch (static_cast<const IntegerType&>(type).bits) {
             case 8: return scalar<std::uint8_t>();
             case 16: return scalar<std::uint16_t>();
             case 32: return scalar<std::uint32_t>();
-            case 64: return scalar<std::uint64_t>();
+            case 64: return {8, wideAlignment, {}};
             }
             break;
         case TypeKind::Float:
-            return static_cast<const FloatType&>(type).bits == 32 ? scalar<float>() : scalar<double>();
+            return static_cast<const FloatType&>(type).bits == 32 ? scalar<float>() : Layout{8, wideAlignment, {}};
         case TypeKind::Array: {
             auto& a = static_cast<const ArrayType&>(type);
             auto element = get(a.element);

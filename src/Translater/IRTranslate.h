@@ -267,9 +267,14 @@ private:
         std::vector<size_t> staticParameters;
         std::optional<AST::FunctionDecl> generic;
         std::vector<std::pair<std::string, TypeSystem::Requirements>> variables;
+        std::vector<AST::Expr> guards;
         IR::Types placeholders;
         const IR::Type* resultPattern = nullptr;
     };
+    void bindRequirements(Callable&, AST::Parameter);
+    CT::Domain overloadDomain(const Callable&);
+    size_t narrowestDomain(const std::vector<CT::Domain>&);
+    bool guardsMatch(const Callable&, const IR::Types&);
     static Callable runtimePattern(const Callable&);
     Run* recordFamily(const std::string& name, const std::string& package = {}) const;
     Run* recordFamily(AST::Expr callee, std::string& name) const;

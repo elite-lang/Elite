@@ -68,6 +68,9 @@ func scanImports(s: Slice(UInt8), packages: SourceImports, sites: SyntaxSites, e
     let depth = 0;
     let i = 0;
     let boundary = true;
+    // Conditional imports are resolved from the selected AST, after binding
+    // template arguments. Keep the lexical scanner out of both arms.
+    let conditional = -1;
     while (i < s.size()) {
         i = layoutEnd(s, i);
         let c = s.byteAt(i);
@@ -83,6 +86,15 @@ func scanImports(s: Slice(UInt8), packages: SourceImports, sites: SyntaxSites, e
             }
             continue;
         }
+        if (c == 64 && conditional < 0) {
+            let modifier = layoutEnd(s, i + 1);
+            let end = wordEnd(s, modifier);
+            if (toString(s[modifier:end]) == "comptime") {
+                let branch = layoutEnd(s, end);
+                let word = toString(s[branch:wordEnd(s, branch)]);
+                if (word == "if" || word == "match" || word == "for") { conditional = depth; }
+            }
+        }
         if (c == 123) { depth++; }
         if (c == 125 && depth > 0) {
             for (let j = sites.size() - 1; j >= 0; j--) {
@@ -93,6 +105,10 @@ func scanImports(s: Slice(UInt8), packages: SourceImports, sites: SyntaxSites, e
                 }
             }
             depth--;
+            if (depth == conditional) {
+                let next = layoutEnd(s, i + 1);
+                if (toString(s[next:wordEnd(s, next)]) != "else") { conditional = -1; }
+            }
         }
         if (!initial(c)) { i++; continue; }
         let token = i;
@@ -110,6 +126,7 @@ func scanImports(s: Slice(UInt8), packages: SourceImports, sites: SyntaxSites, e
             i++;
         }
         let name = toString(s[begin:i]);
+        if (conditional >= 0) { continue; }
         if (!quoted && syntaxPackage(name, entry, file)) {
             i = layoutEnd(s, i);
             if (!standalone || s.byteAt(i) != 59) { return token; }

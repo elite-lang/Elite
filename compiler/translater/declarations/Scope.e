@@ -207,6 +207,21 @@ func callName(t: AstTree, id: Int) -> String {
     return base + "." + textOf(t, childOf(t, id, "member"), "name");
 }
 
+// Canonical type text loses symbolic extents. Compare the formal slots
+// they refer to so renaming a length does not create another overload.
+@private func extentSlot(t: AstTree, params: Symbols, index: Int) -> Int {
+    let pattern = childOf(t, params.getOr(index, 0), "type");
+    if (kindOf(t, pattern) != "ArrayType") { return -1; }
+    let extent = childOf(t, pattern, "size");
+    if (kindOf(t, extent) != "Identifier") { return -1; }
+    let key = textOf(t, extent, "name");
+    for (let i = 0; i < index; i++) {
+        let p = params.getOr(i, 0);
+        if (annotation(t, p, "type") == "Int" && declName(t, p) == key) { return i; }
+    }
+    return -1;
+}
+
 func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
     let t = a.tree;
     let node = astNode(t, root);
@@ -268,6 +283,8 @@ func registerUnit(a: Analysis, root: Int, prefix: String = "") -> Void {
                 let y = params.getOr(k, 0);
                 if (applyTypes(rename, annotation(t, x, "type")) != annotation(t, y, "type") ||
                     constraintName(t, x) != constraintName(t, y)) { same = false; }
+                if (same && rename.size() > 0 && hasModifier(t, id, "comptime") && hasModifier(t, other, "comptime") &&
+                    extentSlot(t, prev, k) != extentSlot(t, params, k)) { same = false; }
             }
             if (same && rename.size() > 0) { report(a, id, "Duplicate generic signature: " + name); }
             if (same) { report(a, childOf(t, id, "name"), "Duplicate overload: " + name); }

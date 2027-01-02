@@ -1,6 +1,7 @@
 #include "InputError.h"
 #include "Imploder.h"
 #include "AST/EliteNodes.h"
+#include "AST/Print.h"
 #include <algorithm>
 #include <charconv>
 #include <iterator>
@@ -268,6 +269,26 @@ AST::NodeRef Imploder::implode(const Result& forest, std::string_view input) con
                     continue;
                 }
                 for (size_t i = 0; i < params.size(); ++i) slots[1][i].node = params[i].name().node();
+            }
+            // Binary set operators have two grammar slots but one argument list.
+            if (action.binding.kind == "Elite.ApplyType" &&
+                (p.constructor == "Guarded" || p.constructor == "SetDifference" ||
+                 p.constructor == "SetUnion" || p.constructor == "SetIntersection")) {
+                if ((p.constructor == "SetUnion" || p.constructor == "SetIntersection") &&
+                    AST::print(*slots.at(0).at(0).node) == AST::print(*slots.at(1).at(0).node)) {
+                    values.push_back(std::move(slots.front()));
+                    continue;
+                }
+                auto args = flatten(std::move(slots));
+                slots.clear();
+                slots.push_back(std::move(args));
+            }
+            // Lower trailing type binders to the existing leading Type(...) parameters.
+            if (p.constructor == "WhereFunction" && action.binding.kind == "Elite.FunctionDecl") {
+                auto& params = slots.at(2);
+                const auto& binders = slots.at(4);
+                params.insert(params.begin(), binders.begin(), binders.end());
+                slots.erase(slots.begin() + 4);
             }
             if (p.constructor == "VariadicFunction") {
                 auto tag = registry.make("Elite.Identifier", {{AST::Value(std::string("$variadic"))}}, range);

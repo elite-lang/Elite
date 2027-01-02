@@ -88,6 +88,8 @@ func binaryType(op: String, a: String, b: String, inference: Bool) -> String {
 }
 
 func satisfies(rule: String, ty: String) -> Bool {
+    if (rule == "Any") { return true; }
+    if (rule == "Never") { return false; }
     if (rule == "") { return true; }
     if (numericWidth(ty) == 0) { return false; }
     if (rule == "Numeric") { return true; }
@@ -97,4 +99,9 @@ func satisfies(rule: String, ty: String) -> Bool {
     if (rule == "Unsigned") { return unsignedInteger(ty); }
     if (rule == "Signed") { return !unsignedInteger(ty); }
     return false;
+}
+
+func builtinDomain(name: String) -> Bool {
+    return name == "Any" || name == "Never" || name == "Integer" || name == "Numeric" ||
+           name == "Unsigned" || name == "Signed" || name == "Floating";
 }

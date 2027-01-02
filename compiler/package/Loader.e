@@ -251,3 +251,27 @@ func loadPackage(entry: String, files: SourceFiles, graph: PackageGraph, order: 
     }
     return "";
 }
+
+// A compile-time branch can introduce a dependency after the lexical pass.
+func loadSelectedImport(entry: String, owner: String, path: String, files: SourceFiles,
+                        graph: PackageGraph, order: SourceNames) -> String {
+    let project = projectFor(canonicalPath(entry).path, true);
+    let units = makeSourceNames();
+    let error = lookup(project, owner, path, units);
+    if (error != "") { return owner + ": " + error; }
+    let index = unitIndex(graph, owner);
+    let unit = graph.getOr(index, PackageUnit("", 0, makeDependencies()));
+    let stack = makeSourceNames();
+    stack.push(owner);
+    for (let i = 0; i < units.size(); i++) {
+        let target = units.getOr(i, "");
+        if (target == owner) { return "Import cycle: " + owner; }
+        let failure = scanUnit(project, target, files, graph);
+        if (failure != "") { return failure; }
+        let problem = visit(project, target, files, graph, stack, order);
+        if (problem != "") { return problem; }
+        let imports = unit.imports;
+        imports.push(Dependency(target, owner + ": ", path));
+    }
+    return "";
+}
