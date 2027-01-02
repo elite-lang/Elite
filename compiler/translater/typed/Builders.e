@@ -59,7 +59,7 @@ import std.strings;
     return remember(s, id, IRHandle("constant", ty, owner, arg, makeSymbols()));
 }
 
-@private func operation(s: Scope, infer: Fn(Scope, Int, String), id: Int, owner: Int, op: String, args: Symbols) -> Int {
+@private func operation(s: Scope, infer: Fn(Scope, Int, String), resolve: Fn(Scope, Int, Int, Symbols, String), id: Int, owner: Int, op: String, args: Symbols) -> Int {
     let a = s.analysis;
     let t = a.tree;
     let ir = a.meta.ir;
@@ -86,7 +86,7 @@ import std.strings;
     let effect = false;
     let expected = makeTypeParts();
     if (op == "convert" && count == 2) {
-        let key = handleOf(s, infer, first);
+        let key = handleOf(s, infer, resolve, first);
         let input = ir.nodes.getOr(key, emptyHandle());
         let dest = args.getOr(1, 0);
         let name = callName(t, dest);
@@ -104,7 +104,7 @@ import std.strings;
         return remember(s, id, IRHandle(op, ty, owner, 0, operands));
     }
     if (op == "getField" && count == 2) {
-        let key = handleOf(s, infer, first);
+        let key = handleOf(s, infer, resolve, first);
         let input = ir.nodes.getOr(key, emptyHandle());
         let record = recordFor(s, input.ty);
         let body = childOf(t, record, "body");
@@ -135,12 +135,28 @@ import std.strings;
         token = textOf(t, first, "value");
         start = 1;
     } else if ((op == "inline" || op == "call") && count > 0) {
+        let bound = ir.nodes.getOr(handleOf(s, infer, resolve, first), emptyHandle());
         target = namedFunction(s, first);
-        if (target != 0) {
+        if (bound.op == "function") {
+            target = bound.target;
+            expected = fnParts(bound.ty);
+        } else if (target != 0) {
             if (childOf(t, target, "body") == 0 || hasModifier(t, target, "comptime")) {
                 return invalidIR(s, id, "Expected a concrete runtime function");
             }
             expected = fnParts(signature(t, target));
+            if (expected.getOr(0, "") == "Type") {
+                let operands = makeSymbols();
+                for (let i = 1; i < count; i++) {
+                    let operand = handleOf(s, infer, resolve, args.getOr(i, 0));
+                    if (operand == 0) { return invalidIR(s, id, "Missing generic IR operand"); }
+                    operands.push(operand);
+                }
+                expected = fnParts(resolve(s, id, target, operands));
+                let sites = ir.genericSites.getOr(owner, makeSymbols());
+                sites.push(id);
+                ir.genericSites.put(owner, sites);
+            }
         } else if (op == "inline" && kindOf(t, first) == "CallExpr") {
             let factoryResult = infer(s, first);
             if (!startsWith(factoryResult, "Fn(")) { return invalidIR(s, first, "Expected a function result"); }
@@ -164,7 +180,7 @@ import std.strings;
     let inputs = makeSymbols();
     for (let i = start; i < count; i++) {
         let arg = args.getOr(i, 0);
-        let key = handleOf(s, infer, arg);
+        let key = handleOf(s, infer, resolve, arg);
         let input = ir.nodes.getOr(key, emptyHandle());
         if (input.owner != owner || (input.ty == "Void" && op != "emit") || input.ty == "" || input.op == "builder" || input.op == "definition") {
             return invalidIR(s, arg, "Expected an expression from this FunctionBuilder");
@@ -192,11 +208,10 @@ import std.strings;
         if ((token != "-" || x.ty != "Int") && (token != "!" || x.ty != "Bool")) { return invalidIR(s, id, "Invalid unary IR operator"); }
         ty = x.ty;
     } else if (op == "local") {
-        if (managedType(a, s.unit, x.ty)) { return invalidIR(s, id, "Builder local requires explicit lifecycle support"); }
         if (depth != 0) { return invalidIR(s, id, "Builder locals require function scope"); }
         ty = x.ty;
     } else if (op == "store") {
-        if (x.op != "local" || x.ty != y.ty) { return invalidIR(s, id, "Invalid IR store"); }
+        if (x.op != "local" || x.ty != y.ty || managedType(a, s.unit, x.ty)) { return invalidIR(s, id, "Invalid IR store"); }
     } else if (op == "branch" || op == "loop") {
         if (x.ty != "Bool" || depth >= 64) { return invalidIR(s, id, "Invalid IR condition or depth"); }
         ir.regions.put(owner, depth + 1);
@@ -224,6 +239,39 @@ import std.strings;
     return Int(value.number);
 }
 
+// A shared definition alone is insufficient. A source operand may refer to
+// a binding in a sibling branch, or one initialized after the new use.
+@private func visibleAt(t: AstTree, root: Int, use: Int, visible: Assigned) -> Bool {
+    if (root == use) { return true; }
+    let node = astNode(t, root);
+    for (let i = 0; i < node.count; i++) {
+        let child = astAt(t, root, i);
+        if (child.child == 0 || !visibleAt(t, child.child, use, visible)) { continue; }
+        if (node.kind == "Block" || node.kind == "ForStmt" || node.kind == "FunctionDecl") {
+            for (let j = 0; j < i; j++) {
+                let prior = astAt(t, root, j);
+                if (prior.child != 0) { visible.add(prior.child); }
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+@private func validOperand(a: Analysis, expr: Int, visible: Assigned) -> Bool {
+    let node = astNode(a.tree, expr);
+    if (node.kind == "Identifier") {
+        let decl = a.bindings.getOr(expr, 0);
+        let kind = kindOf(a.tree, decl);
+        if (kind == "VarDecl" || kind == "Parameter") { return visible.contains(decl); }
+    }
+    for (let i = 0; i < node.count; i++) {
+        let item = astAt(a.tree, expr, i);
+        if (item.child != 0 && !validOperand(a, item.child, visible)) { return false; }
+    }
+    return true;
+}
+
 // A reflected view keeps the selected definition as well as the bound
 // source node. Replacements are overlays, never mutations of that node.
 @private func viewNode(s: Scope, id: Int, root: Int, node: Int) -> Int {
@@ -242,8 +290,13 @@ import std.strings;
 // Generated definitions do not have a source statement for each IR node.
 // Keep the builder's typed operand IDs, excluding parameters and end markers
 // from block indexing. A region owns all operations up to its matching end.
-@private func generatedView(s: Scope, id: Int, root: Int, key: Int) -> Int {
+@private func generatedView(s: Scope, id: Int, root: Int, original: Int) -> Int {
+    let key = original;
     let nodes = s.analysis.meta.ir.nodes;
+    let def = nodes.getOr(root, emptyHandle());
+    for (let i = 0; i < def.args.size(); i += 2) {
+        if (def.args.getOr(i, 0) == key) { key = def.args.getOr(i + 1, 0); break; }
+    }
     let item = nodes.getOr(key, emptyHandle());
     if (item.op == "") { return invalidIR(s, id, "Missing generated IR operand"); }
     return remember(s, id, IRHandle("generatedView", item.ty, root, key, makeSymbols()));
@@ -294,7 +347,7 @@ import std.strings;
     return remember(s, id, IRHandle("value", "Bool", 0, 0, makeSymbols()));
 }
 
-@private func handleOf(s: Scope, infer: Fn(Scope, Int, String), id: Int) -> Int {
+@private func handleOf(s: Scope, infer: Fn(Scope, Int, String), resolve: Fn(Scope, Int, Int, Symbols, String), id: Int) -> Int {
     let a = s.analysis;
     let t = a.tree;
     let ir = a.meta.ir;
@@ -307,7 +360,7 @@ import std.strings;
         return 0;
     }
     if (kind == "IndexExpr" || kind == "MemberExpr") {
-        let key = handleOf(s, infer, childOf(t, id, "object"));
+        let key = handleOf(s, infer, resolve, childOf(t, id, "object"));
         if (key == 0) { return 0; }
         let obj = ir.nodes.getOr(key, emptyHandle());
         if (kind == "IndexExpr" && obj.op == "generatedBlock") {
@@ -384,14 +437,14 @@ import std.strings;
     if (kind != "CallExpr") { return 0; }
     let callee = childOf(t, id, "callee");
     if (kindOf(t, callee) == "MemberExpr") {
-        let base = handleOf(s, infer, childOf(t, callee, "object"));
+        let base = handleOf(s, infer, resolve, childOf(t, callee, "object"));
         if (base == 0) { return 0; }
         let obj = ir.nodes.getOr(base, emptyHandle());
         let op = textOf(t, childOf(t, callee, "member"), "name");
         let args = argumentsOf(t, id);
-        if (obj.op == "builder") { return operation(s, infer, id, base, op, args); }
+        if (obj.op == "builder") { return operation(s, infer, resolve, id, base, op, args); }
         if (op == "sameBinding" && args.size() == 1) {
-            let right = handleOf(s, infer, args.getOr(0, 0));
+            let right = handleOf(s, infer, resolve, args.getOr(0, 0));
             let lhs = bindingOf(a, obj);
             let rhs = bindingOf(a, ir.nodes.getOr(right, emptyHandle()));
             if (lhs == 0 || rhs == 0) { return invalidIR(s, id, "Expected bound IR nodes"); }
@@ -421,7 +474,7 @@ import std.strings;
         return remember(s, id, IRHandle("builder", ty, id, ir.control.getOr(ir.control.size() - 1, 0), makeSymbols()));
     }
     if (name == "irConstant" && args.size() == 1) { return scalarLiteral(s, id, first, 0); }
-    let key = handleOf(s, infer, first);
+    let key = handleOf(s, infer, resolve, first);
     let arg = ir.nodes.getOr(key, emptyHandle());
     if (name == "irOf" && args.size() == 1) {
         if (arg.op == "function") {
@@ -511,27 +564,41 @@ import std.strings;
         }
     }
     if (name == "replaceIR" && arg.op == "definition" && args.size() == 3) {
-        let old = ir.nodes.getOr(handleOf(s, infer, args.getOr(1, 0)), emptyHandle());
-        let fresh = ir.nodes.getOr(handleOf(s, infer, args.getOr(2, 0)), emptyHandle());
-        if (old.op != "view" || old.owner != key || fresh.op != "constant" || fresh.owner != 0 || old.ty != fresh.ty) {
+        let old = ir.nodes.getOr(handleOf(s, infer, resolve, args.getOr(1, 0)), emptyHandle());
+        let replacement = handleOf(s, infer, resolve, args.getOr(2, 0));
+        let fresh = ir.nodes.getOr(replacement, emptyHandle());
+        let literal = fresh.op == "constant" && fresh.owner == 0;
+        let view = "view";
+        if (arg.owner != 0) { view = "generatedView"; }
+        let bound = fresh.op == view && fresh.owner == key && kindOf(t, fresh.target) != "Parameter";
+        if (old.op != view || old.owner != key || old.ty == "" || old.ty == "Void" ||
+            kindOf(t, old.target) == "Parameter" || (!literal && !bound) || old.ty != fresh.ty) {
             return invalidIR(s, id, "Invalid IR replacement type or owner");
         }
+        if (bound && arg.owner == 0) {
+            let visible = makeAssigned();
+            if (!visibleAt(t, arg.target, old.target, visible) || !validOperand(a, fresh.target, visible)) {
+                return invalidIR(s, id, "IR replacement references an unavailable binding");
+            }
+        }
+        if (!literal || arg.owner == 0) { replacement = fresh.target; }
+        if (replacement == old.target) { return remember(s, id, arg); }
         let patch = makeSymbols();
         for (let i = 0; i < arg.args.size(); i++) { patch.push(arg.args.getOr(i, 0)); }
         for (let i = 0; i < patch.size(); i += 2) {
             if (patch.getOr(i + 1, 0) == old.target) {
-                patch.set(i + 1, fresh.target);
-                return remember(s, id, IRHandle("definition", arg.ty, 0, arg.target, patch));
+                patch.set(i + 1, replacement);
+                return remember(s, id, IRHandle("definition", arg.ty, arg.owner, arg.target, patch));
             }
         }
         patch.push(old.target);
-        patch.push(fresh.target);
-        return remember(s, id, IRHandle("definition", arg.ty, 0, arg.target, patch));
+        patch.push(replacement);
+        return remember(s, id, IRHandle("definition", arg.ty, arg.owner, arg.target, patch));
     }
     if (name == "sameType" && args.size() == 2 && arg.op == "type") {
         let other = args.getOr(1, 0);
         let ty = callName(t, other);
-        let rhs = ir.nodes.getOr(handleOf(s, infer, other), emptyHandle());
+        let rhs = ir.nodes.getOr(handleOf(s, infer, resolve, other), emptyHandle());
         if (rhs.op == "type") { ty = rhs.ty; }
         let result = 0;
         if (ty == arg.ty && ty != "") { result = 1; }
@@ -542,11 +609,23 @@ import std.strings;
     return invalidIR(s, id, "Invalid typed IR operation: " + name);
 }
 
-func builderType(s: Scope, infer: Fn(Scope, Int, String), id: Int) -> String {
-    let key = handleOf(s, infer, id);
+func builderType(s: Scope, infer: Fn(Scope, Int, String), resolve: Fn(Scope, Int, Int, Symbols, String), id: Int) -> String {
+    let key = handleOf(s, infer, resolve, id);
     if (key == 0) { return ""; }
     let a = s.analysis;
     let h = a.meta.ir.nodes.getOr(key, emptyHandle());
+    // Drafts survive inference passes. Commit their specialization sites
+    // only when checking the final materialization in its owning analysis.
+    if (s.checking && h.op == "function") {
+        let def = a.meta.ir.nodes.getOr(h.owner, emptyHandle());
+        let sites = a.meta.ir.genericSites.getOr(def.owner, makeSymbols());
+        for (let i = 0; i < sites.size(); i++) {
+            let site = sites.getOr(i, 0);
+            if (a.calls.contains(site)) { continue; }
+            let item = a.meta.ir.nodes.getOr(site, emptyHandle());
+            resolve(s, site, item.target, item.args);
+        }
+    }
     if (h.op == "function" || h.op == "value") { return h.ty; }
     if (h.op == "constant" && h.owner == 0 && kindOf(a.tree, id) == "MemberExpr") {
         let literal = astGet(a.tree, h.target, "value");

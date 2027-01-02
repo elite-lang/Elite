@@ -1,3 +1,4 @@
+import compiler.translater.declarations.Lifecycle;
 import compiler.typesystem.types.Types;
 import std.strings;
 import compiler.typesystem.inference.Shapes;
@@ -39,6 +40,76 @@ specialize MetaValues = std.SharedVector(RuleValue);
 @private func scalar(f: IRFrame, v: Value, n: Int64) -> Int {
     f.m.values.push(Value("literal", v.ty, v.source, 0, 0, n, makeIRIds()));
     return f.m.values.size();
+}
+
+// Preserve IEEE bits across frame boundaries, including negative zero.
+// Round at the declared precision before a later widening conversion.
+union FrameSingle { real: Float32; raw: Int; }
+union FrameDouble { real: Float; raw: Int64; }
+func strtof(text: String, end: *Void) -> Float32;
+func strtod(text: String, end: *Void) -> Float;
+@private func trunc(x: Float) -> Float;
+
+@private func realValue(f: IRFrame, v: Value, x: Float) -> Int {
+    let bits = FrameDouble(real: x);
+    let raw = bits.raw;
+    let ty = typeAt(f.m, v.ty);
+    if (ty.name == "Float32") {
+        let single = FrameSingle(real: Float32(x));
+        raw = Int64(single.raw);
+    }
+    return save(f, Value("real", v.ty, v.source, 0, 0, raw, makeIRIds()), makeIRIds());
+}
+
+@private func asReal(f: IRFrame, v: Value) -> Float {
+    let ty = typeAt(f.m, v.ty);
+    if (v.op == "real") {
+        if (ty.name == "Float32") {
+            let bits = FrameSingle(raw: Int(v.literal));
+            return Float(bits.real);
+        }
+        let bits = FrameDouble(raw: v.literal);
+        return bits.real;
+    }
+    if (ty.name == "UInt64") { return Float(UInt64(v.literal)); }
+    return Float(v.literal);
+}
+
+@private func realOperation(f: IRFrame, v: Value, left: Value, right: Value) -> Int {
+    let op = v.op;
+    let x = asReal(f, left);
+    if (op == "unary-") { return realValue(f, v, -x); }
+    if (op == "unary+") { return realValue(f, v, x); }
+    if (op == "convert") {
+        let dest = typeAt(f.m, v.ty);
+        if (floating(dest.name)) { return realValue(f, v, x); }
+        let width = numericWidth(dest.name);
+        let unsigned = unsignedInteger(dest.name);
+        if (!unsigned) { width--; }
+        let upper = 1.0;
+        for (let i = 0; i < width; i++) { upper *= 2.0; }
+        let n = trunc(x);
+        if (n != n || n >= upper || n < -upper || (unsigned && n < 0.0)) {
+            return failed(f, v.source, "Compile-time numeric conversion out of range");
+        }
+        if (unsigned) { return scalar(f, v, Int64(UInt64(n))); }
+        return scalar(f, v, Int64(n));
+    }
+    let y = asReal(f, right);
+    if (op == "+") { return realValue(f, v, x + y); }
+    if (op == "-") { return realValue(f, v, x - y); }
+    if (op == "*") { return realValue(f, v, x * y); }
+    if (op == "/") { return realValue(f, v, x / y); }
+    let test = false;
+    if (op == "==") { test = x == y; }
+    else if (op == "!=") { test = x != y; }
+    else if (op == "<") { test = x < y; }
+    else if (op == ">") { test = x > y; }
+    else if (op == "<=") { test = x <= y; }
+    else if (op == ">=") { test = x >= y; }
+    else { return failed(f, v.source, "Unsupported floating point operation"); }
+    if (test) { return scalar(f, v, 1); }
+    return scalar(f, v, 0);
 }
 
 @private func readPlace(f: IRFrame, id: Int) -> Int {
@@ -86,6 +157,60 @@ specialize MetaValues = std.SharedVector(RuleValue);
     writePlace(f, p.base, save(f, prior, args));
 }
 
+// Run the same ordered lifecycle declarations used by source projection.
+// Each handler has its own frame and shares only the caller's fuel.
+@private func lifecycleValue(f: IRFrame, site: Int, key: Int, event: String) -> Int {
+    let value = valueAt(f.m, key);
+    if (value.op != "construct") { return key; }
+    let info = typeAt(f.m, value.ty);
+    let a = f.analysis;
+    let unit = fileOf(a.tree, site);
+    let priorities = splitPriorities(lifePriorities(a, unit, info.name, event));
+    let current = key;
+    for (let i = 0; i < priorities.size(); i++) {
+        let priority = parseInt(priorities.getOr(i, ""));
+        if (!priority.ok) { continue; }
+        let handler = lifeHandler(a, unit, info.name, event, priority.value);
+        if (handler == 0) { continue; }
+        let args = makeIRIds();
+        args.push(current);
+        let call = Value("call", value.ty, site, handler, 0, 0, args);
+        let result = invoke(f, call, args, makeIRIds());
+        if (result == 0) { return 0; }
+        if (event == "onBindingCopied" && annotation(a.tree, handler, "result") == info.name) { current = result; }
+    }
+    if (event == "onScopeExit") {
+        for (let i = value.operands.size() - 1; i >= 0; i--) {
+            lifecycleValue(f, site, value.operands.getOr(i, 0), event);
+        }
+    }
+    return current;
+}
+
+// Keep the saved result while unwinding exactly the executed prefix.
+// A loop iteration gets a new prefix even when it exits via continue.
+@private func runSequence(f: IRFrame, body: IRIds) -> Void {
+    let end = 0;
+    while (end < body.size() && f.state.getOr(0, 0) == 0 && f.analysis.issues.size() == 0) {
+        let key = body.getOr(end, 0);
+        let v = valueAt(f.m, key);
+        if (v.op != "defer") { runValue(f, key); }
+        end++;
+    }
+    if (f.meta.active) { return; }
+    while (end > 0 && f.analysis.issues.size() == 0) {
+        end--;
+        let v = valueAt(f.m, body.getOr(end, 0));
+        if (v.op == "defer") { runValue(f, v.operands.getOr(0, 0)); }
+        if (v.op == "init") {
+            if (v.place != f.state.getOr(1, 0)) {
+                lifecycleValue(f, v.source, f.slots.getOr(v.place, 0), "onScopeExit");
+            }
+            f.slots.erase(v.place);
+        }
+    }
+}
+
 @private func invoke(f: IRFrame, v: Value, args: IRIds, captures: IRIds) -> Int {
     if (f.depth >= 128) { return failed(f, v.source, "Compile-time call depth exceeded"); }
     if (hasModifier(f.analysis.tree, v.decl, "runtime")) {
@@ -95,6 +220,7 @@ specialize MetaValues = std.SharedVector(RuleValue);
         let fn = f.m.functions.getOr(i, Function(0, "", 0, makeIRFields(), makeIRIds()));
         if (fn.decl != v.decl || fn.params.size() != args.size()) { continue; }
         let state = makeIRIds();
+        state.push(0);
         state.push(0);
         let callee = IRFrame(f.meta, f.analysis, f.m, makeTypeIndex(), makeTypeIndex(), state, f.fuel, f.depth + 1);
         let slots = f.analysis.captures.getOr(fn.decl, makeSymbols());
@@ -107,11 +233,14 @@ specialize MetaValues = std.SharedVector(RuleValue);
             let param = fn.params.getOr(j, IRField(0, "", 0));
             callee.slots.put(f.m.roots.getOr(param.decl, 0), args.getOr(j, 0));
         }
-        for (let j = 0; j < fn.body.size(); j++) {
-            runValue(callee, fn.body.getOr(j, 0));
-            if (state.getOr(0, 0) > 0) { return state.getOr(0, 0); }
-            if (f.analysis.issues.size() != 0) { return 0; }
+        if (fn.body.size() == 0 && childOf(f.analysis.tree, fn.decl, "body") == 0) {
+            return failed(f, v.source, "Missing compile-time function body");
         }
+        runSequence(callee, fn.body);
+        if (f.analysis.issues.size() != 0) { return 0; }
+        if (state.getOr(0, 0) > 0) { return state.getOr(0, 0); }
+        let result = typeAt(f.m, fn.result);
+        if (result.name == "Void") { return save(f, Value("void", fn.result, v.source, 0, 0, 0, makeIRIds()), makeIRIds()); }
         break;
     }
     return failed(f, v.source, "Expected a compile-time function result");
@@ -194,7 +323,13 @@ func runMetadata(a: Analysis, m: TypedModule, root: Int, apply: Fn(Value, RuleVa
         runValue(f, args.getOr(2, 0));
         return 0;
     }
-    if (op == "literal" || op == "string") { return save(f, v, makeIRIds()); }
+    if (op == "float") {
+        let text = f.m.strings.getOr(Int(v.literal), "");
+        let ty = typeAt(f.m, v.ty);
+        if (ty.name == "Float32") { return realValue(f, v, Float(strtof(text, null))); }
+        return realValue(f, v, strtod(text, null));
+    }
+    if (op == "literal" || op == "string" || op == "real") { return save(f, v, makeIRIds()); }
     if (op == "load") { return readPlace(f, v.place); }
     if (op == "init" || op == "store" || op == "postStore") {
         // A compound store shares its index with the matching load.
@@ -212,12 +347,27 @@ func runMetadata(a: Analysis, m: TypedModule, root: Int, apply: Fn(Value, RuleVa
         }
         let result = runValue(update, first);
         if (result == 0) { return 0; }
+        if (op == "init" && !f.meta.active) {
+            let initial = valueAt(f.m, first);
+            let event = "onBindingCreated";
+            if (initial.op == "load") { event = "onBindingCopied"; }
+            result = lifecycleValue(f, v.source, result, event);
+        }
         writePlace(update, v.place, result);
         if (op == "postStore") { return old; }
         return result;
     }
     if (op == "return") {
         let key = runValue(f, first);
+        if (!f.meta.active) {
+            let value = valueAt(f.m, first);
+            if (first == 0) { key = save(f, Value("void", v.ty, v.source, 0, 0, 0, makeIRIds()), makeIRIds()); }
+            if (value.op == "load") {
+                let loc = placeAt(f.m, value.place);
+                if (loc.kind == "local") { f.state.set(1, value.place); }
+                else { key = lifecycleValue(f, v.source, key, "onBindingCopied"); }
+            }
+        }
         if (key > 0) { f.state.set(0, key); }
         return 0;
     }
@@ -225,9 +375,7 @@ func runMetadata(a: Analysis, m: TypedModule, root: Int, apply: Fn(Value, RuleVa
     if (op == "BreakStmt") { f.state.set(0, -1); return 0; }
     if (op == "ContinueStmt") { f.state.set(0, -2); return 0; }
     if (op == "block") {
-        for (let i = 0; i < args.size() && f.state.getOr(0, 0) == 0; i++) {
-            runValue(f, args.getOr(i, 0));
-        }
+        runSequence(f, args);
         return 0;
     }
     if (op == "match") {
@@ -319,10 +467,10 @@ func runMetadata(a: Analysis, m: TypedModule, root: Int, apply: Fn(Value, RuleVa
         let direct = Value("call", v.ty, v.source, left.decl, 0, 0, inputs);
         return invoke(f, direct, inputs, left.operands);
     }
+    if (left.op == "real") { return realOperation(f, v, left, valueAt(f.m, inputs.getOr(1, 0))); }
     if (op == "convert" && left.op == "literal") {
         let dest = typeAt(f.m, v.ty);
-        let src = typeAt(f.m, left.ty);
-        if (floating(dest.name) || floating(src.name)) { return failed(f, v.source, "Expected integer conversion"); }
+        if (floating(dest.name)) { return realValue(f, v, asReal(f, left)); }
         let n = left.literal;
         if (dest.name == "Int") { n = Int64(Int(n)); }
         else if (dest.name == "UInt32") { n = Int64(UInt32(n)); }
@@ -368,6 +516,65 @@ func runMetadata(a: Analysis, m: TypedModule, root: Int, apply: Fn(Value, RuleVa
     return failed(f, v.source, "Unsupported compile-time TypedIR operation: " + op);
 }
 
+// Specialize after overload resolution. The original function stays available
+// for reflection. Each residual entry binds only its runtime parameters.
+@private func partialCalls(a: Analysis, m: TypedModule) -> Bool {
+    let templates = makeTypeIndex();
+    for (let i = 0; i < m.functions.size(); i++) {
+        let fn = m.functions.getOr(i, Function(0, "", 0, makeIRFields(), makeIRIds()));
+        if (fn.body.size() == 0 || hasModifier(a.tree, fn.decl, "comptime")) { continue; }
+        for (let j = 0; j < fn.params.size(); j++) {
+            let param = fn.params.getOr(j, IRField(0, "", 0));
+            if (hasModifier(a.tree, param.decl, "comptime")) { templates.put(fn.decl, i); break; }
+        }
+    }
+    if (templates.size() == 0) { return false; }
+    let changed = false;
+    let instances = makeTypeKeys();
+    let count = m.values.size();
+    for (let i = 0; i < count; i++) {
+        let call = valueAt(m, i + 1);
+        if (call.op != "call" || !templates.contains(call.decl)) { continue; }
+        let fn = m.functions.getOr(templates.getOr(call.decl, 0), Function(0, "", 0, makeIRFields(), makeIRIds()));
+        let params = makeIRFields();
+        let args = makeIRIds();
+        let body = makeIRIds();
+        let fuel = makeIRIds();
+        fuel.push(100000);
+        let frame = IRFrame(MetaOps(false, makeMetaValues(), noMeta), a, m, makeTypeIndex(), makeTypeIndex(), makeIRIds(), fuel, 0);
+        let signature = toString(fn.decl);
+        for (let j = 0; j < fn.params.size(); j++) {
+            let param = fn.params.getOr(j, IRField(0, "", 0));
+            let input = call.operands.getOr(j, 0);
+            if (!hasModifier(a.tree, param.decl, "comptime")) {
+                params.push(param);
+                args.push(input);
+                continue;
+            }
+            let key = runValue(frame, input);
+            if (key == 0 || a.issues.size() > 0) { return false; }
+            let constant = valueAt(m, key);
+            if (constant.op == "literal" || constant.op == "real") {
+                signature = signature + ":" + toString(Int(constant.literal)) + ":" + toString(Int(UInt64(constant.literal) >> UInt64(32)));
+            } else { signature = signature + ":site" + toString(call.source); }
+            let binding = makeIRIds();
+            binding.push(key);
+            m.values.push(Value("init", param.ty, param.decl, param.decl, m.roots.getOr(param.decl, 0), 0, binding));
+            body.push(m.values.size());
+        }
+        let target = instances.getOr(signature, 0);
+        if (target == 0) {
+            target = call.source;
+            instances.put(signature, target);
+            for (let j = 0; j < fn.body.size(); j++) { body.push(fn.body.getOr(j, 0)); }
+            m.functions.push(Function(target, fn.name + "$partial" + toString(target), fn.result, params, body));
+        }
+        m.values.set(i, Value("call", call.ty, call.source, target, 0, 0, args));
+        changed = true;
+    }
+    return changed;
+}
+
 func evaluateFrames(a: Analysis, m: TypedModule) -> Bool {
     let changed = false;
     let count = m.values.size();
@@ -397,6 +604,8 @@ func evaluateFrames(a: Analysis, m: TypedModule) -> Bool {
         if (result.ty != v.ty) { report(a, v.source, "Compile-time result type mismatch"); return false; }
         m.values.set(i, Value(result.op, v.ty, v.source, result.decl, 0, result.literal, result.operands));
     }
+    if (partialCalls(a, m)) { changed = true; }
+    if (a.issues.size() > 0) { return false; }
     if (changed) { publishBodies(m); }
     return true;
 }

@@ -15,6 +15,7 @@ specialize ArrayViews = std.Map(Int, ArrayView);
 specialize BlockStack = std.SharedVector(IRIds);
 @private struct Builder {
     let patches: TypeIndex;
+    let activePatches: TypeIndex;
     let a: Analysis;
     let m: TypedModule;
     let signatures: TypeIndex;
@@ -173,7 +174,7 @@ specialize BlockStack = std.SharedVector(IRIds);
                 return emit(b, id, "Distance", ty, 0, items);
             }
         }
-        if (decl == 0 && name == "Int" && numericWidth(b.a.types.getOr(input, "")) > 0) { return operand(b, input, ty); }
+        if (decl == 0 && numericWidth(canonicalType(name)) > 0 && numericWidth(b.a.types.getOr(input, "")) > 0) { return operand(b, input, ty); }
         if (decl == 0 && name == "Int") {
             let inputType = typeAt(b.m, resolveType(b.m, b.a, input, b.a.types.getOr(input, "")));
             if (inputType.kind == "enum") {
@@ -697,12 +698,21 @@ specialize BlockStack = std.SharedVector(IRIds);
         let operandValue = valueAt(b.m, input);
         return emit(b, id, "evaluate", operandValue.ty, 0, args);
     }
-    if (b.a.meta.ir.values.contains(id) || b.patches.contains(id)) {
-        let number = Int64(b.a.meta.ir.values.getOr(id, 0));
-        if (b.patches.contains(id)) {
-            let literal = astGet(b.a.tree, b.patches.getOr(id, 0), "value");
-            number = literal.number;
+    if (b.patches.contains(id)) {
+        let replacement = b.patches.getOr(id, 0);
+        let kind = kindOf(b.a.tree, replacement);
+        if (kind == "IntLiteral" || kind == "BoolLiteral") {
+            let literal = astGet(b.a.tree, replacement, "value");
+            return emit(b, id, "literal", resolveType(b.m, b.a, id, b.a.types.getOr(id, "")), 0, makeIRIds(), 0, literal.number);
         }
+        if (b.activePatches.contains(id)) { return fail(b, id, "Cyclic IR replacement"); }
+        b.activePatches.put(id, replacement);
+        let value = expression(b, replacement);
+        b.activePatches.erase(id);
+        return value;
+    }
+    if (b.a.meta.ir.values.contains(id)) {
+        let number = Int64(b.a.meta.ir.values.getOr(id, 0));
         return emit(b, id, "literal", resolveType(b.m, b.a, id, b.a.types.getOr(id, "")), 0, makeIRIds(), 0, number);
     }
     let end = b.a.meta.edits.getOr(id, 0);
@@ -1268,6 +1278,14 @@ specialize BlockStack = std.SharedVector(IRIds);
 
 @private func generatedValue(b: Builder, id: Int, depth: Int = 0) -> Int {
     if (depth > 128 || b.m.values.size() > 100000) { return fail(b, id, "IR expansion limit exceeded"); }
+    if (b.patches.contains(id)) {
+        if (b.activePatches.contains(id)) { return fail(b, id, "Cyclic IR replacement"); }
+        let replacement = b.patches.getOr(id, 0);
+        b.activePatches.put(id, replacement);
+        let value = generatedValue(b, replacement, depth + 1);
+        b.activePatches.erase(id);
+        return value;
+    }
     let h = b.a.meta.ir.nodes.getOr(id, emptyHandle());
     let ty = resolveType(b.m, b.a, id, h.ty);
     let args = makeIRIds();
@@ -1308,7 +1326,10 @@ specialize BlockStack = std.SharedVector(IRIds);
     let op = h.op;
     if (op == "inlineClosure") { return emit(b, id, op, ty, 0, args); }
     if (op == "call" || op == "inline") {
-        if (!b.signatures.contains(h.target)) { return fail(b, id, "Missing generated call target"); }
+        let target = h.target;
+        if (b.a.calls.contains(id)) { target = b.a.bindings.getOr(id, 0); }
+        if (!b.signatures.contains(target)) { return fail(b, id, "Missing generated call target"); }
+        return emit(b, id, op, ty, target, args);
     } else if (op != "convert" && args.size() == 1) { op = "unary" + op; }
     return emit(b, id, op, ty, h.target, args);
 }
@@ -1364,7 +1385,7 @@ specialize BlockStack = std.SharedVector(IRIds);
 // Collect signatures before bodies so calls can refer forward and recurse.
 func buildTyped(a: Analysis, m: TypedModule) -> Bool {
     if (a.issues.size() != 0 || !declareTypes(m, a)) { return false; }
-    let b = Builder(makeTypeIndex(), a, m, makeTypeIndex(), makeArrayViews(), makeTypeIndex(), makeTypeIndex(), makeTypeIndex());
+    let b = Builder(makeTypeIndex(), makeTypeIndex(), a, m, makeTypeIndex(), makeArrayViews(), makeTypeIndex(), makeTypeIndex(), makeTypeIndex());
     for (let i = 0; i < a.functions.size(); i++) {
         let fn = a.functions.getOr(i, 0);
         if (a.names.metadata.contains(fn)) { continue; }
@@ -1385,15 +1406,15 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
         if (ir.nodes.contains(fn.decl)) {
             let generated = ir.nodes.getOr(fn.decl, emptyHandle());
             let def = ir.nodes.getOr(generated.owner, emptyHandle());
+            for (let j = 0; j < def.args.size(); j += 2) {
+                b.patches.put(def.args.getOr(j, 0), def.args.getOr(j + 1, 0));
+            }
             if (def.owner != 0) {
                 if (!generatedBody(b, fn, ir.nodes.getOr(def.owner, emptyHandle()))) { return false; }
                 continue;
             }
             body = childOf(a.tree, def.target, "body");
             b.patches.put(def.target, fn.decl);
-            for (let j = 0; j < def.args.size(); j += 2) {
-                b.patches.put(def.args.getOr(j, 0), def.args.getOr(j + 1, 0));
-            }
         }
         if (body == 0) {
             let result = typeAt(m, fn.result);
