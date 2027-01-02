@@ -36,16 +36,32 @@ def main():
     count = 0
     failures = 0
     with tempfile.TemporaryDirectory() as work:
-        entry = Path(work) / "sample.e"
+        groups = {False: [], True: []}
         for label, power, source, expected in cases():
-            count += 1
+            entry = Path(work) / f"{count}.e"
             entry.write_text(source, encoding="utf8")
-            args = [POWER, entry, GRAMMAR] if power else [GRAMMAR, entry]
-            result = subprocess.run([sys.argv[1], "--parse", *args, "--ast"], cwd=work,
-                                    capture_output=True, encoding="utf8", timeout=30)
-            if result.returncode or result.stdout != expected or result.stderr:
-                failures += 1
-                print(label, repr(source), result.returncode, result.stderr, result.stdout, expected)
+            groups[power].append((entry, label, expected))
+            count += 1
+        for power, group in groups.items():
+            # Bound both command length and the number of forests per process.
+            for offset in range(0, len(group), 32):
+                batch = group[offset:offset+32]
+                first = batch[0][0]
+                args = [POWER, first, GRAMMAR] if power else [GRAMMAR, first]
+                args.append("--ast")
+                if len(batch) > 1:
+                    args.extend(["--", *(entry for entry, _, _ in batch[1:])])
+                result = subprocess.run([sys.argv[1], "--parse", *args], cwd=work,
+                                        capture_output=True, encoding="utf8", timeout=30)
+                lines = result.stdout.splitlines(keepends=True)
+                if result.returncode or result.stderr or len(lines) != len(batch):
+                    failures += 1
+                    print(batch[0][1], "expected", len(batch), "ASTs, got", len(lines),
+                          result.returncode, result.stderr)
+                for (_, label, expected), actual in zip(batch, lines):
+                    if actual != expected:
+                        failures += 1
+                        print(label, "got", actual, "expected", expected)
     print(f"{count} AST goldens, {failures} failures")
     return int(not count or failures != 0)
 

@@ -192,7 +192,7 @@ build/bin/elite-bootstrap --parse test/fixtures/Power.sdf3 build/expr.txt src/Pa
 
 ### 解析接口
 
-[buildLR](parser/Table.e) 接受已链接的 `SdfTable` 和标记恢复规则的位集，严格表使用 `bitSet(0)`。同一张表可多次传入 `parseBytes(lr, text, budget)` 或 `parseScoped(lr, text, budget, ranges)`。解析器对每个输入偏移共享相同状态的栈顶，先归约至不再增加前驱边，再移入一个字节。[边界分析](parser/Context.e) 处理间接递归、结合性、优先级及悬空前后缀。
+[buildLR](parser/Table.e) 接受已链接的 `SdfTable` 和标记恢复规则的位集，严格表使用 `bitSet(0)`。构表时为每个 LR 项预先记录可移入的字节、可展开的产生式或归约编号。同一非终结符的各条产生式共享跳转目标，按最小产生式编号确定状态顺序，再逐条写回跳转表。即使不同非终结符的产生式交错排列，状态编号也保持一致。同一张表可多次传入 `parseBytes(lr, text, budget)` 或 `parseScoped(lr, text, budget, ranges)`。解析器对每个输入偏移共享相同状态的栈顶，先归约至不再增加前驱边，再移入一个字节。[边界分析](parser/Context.e) 处理间接递归、结合性、优先级及悬空前后缀。
 
 [ParseResult](parser/Forest.e) 的 `roots` 为空表示失败，`offset` 是失败偏移。成功时从根索引调用 `nodeAt(result.forest, id)` 读取产生式编号、半开区间和各候选的子节点索引。根节点的 `cost` 大于 0 表示经过修复。严格结果调用 `ambiguityOffset(result)`，返回 -1 时可调用 `printTree(result, text)`。输出为语法构造器树。选用 `--ast` 时，驱动调用 [implode](implode/Implode.e)，按 Schema 构造 AST。该选项与 `--tree` 和正数恢复预算互斥。
 
@@ -223,6 +223,8 @@ build/bin/elite-bootstrap --parse build/sum.sdf3 build/sum.txt
 ### 独立命令与文法导入
 
 `--tree`、`--ast`、`--recover` 和 `--parse` 使用同一个[解析器](parser/Sglr.e)和解析森林。前三个命令在根文法目录中按模块名加载依赖，`--parse` 接受显式提供的依赖文件。`--ast` 允许自定义文法按 Schema 中的节点名直接绑定构造器，模块内的显式绑定优先。`--parse … --ast` 对无绑定的扩展保留完整构造器名。
+
+`--ast` 和 `--parse … --ast` 可在末尾用 `--` 追加一个或多个源文件。同一批输入共用文法、LR 表和构造器绑定，每个文件独立解析，按参数顺序每行打印一棵 AST。遇到错误时保留之前的输出并停止。批量模式不接受 `--scope`，因为作用域偏移量只对应单个源文件。
 
 语义检查与 `--ssa` 也使用同一条解析路径。[loadSyntax](implode/Syntax.e) 加载文法和构造器绑定，驱动为整个包创建一张 LR 表。[analyzeProject](sema/Project.e) 为各文件构造 AST 并生成共享的语义模型，SSA 直接使用其中的声明编号与重载绑定。
 

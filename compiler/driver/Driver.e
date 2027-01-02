@@ -21,7 +21,7 @@ import std.strings;
 }
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
+    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> [-- <file>...] | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]... [-- <file>...]";
 }
 
 @private func sources(root: String) -> Int {
@@ -63,10 +63,10 @@ import std.strings;
     return 0;
 }
 
-@private func parseFile(table: SdfTable, path: String, budget: Int, tree: Bool, ast: Bool, bindings: Bindings, ranges: SyntaxScopes, repairsOnly: Bool) -> Int {
+@private func parseFile(table: LR, path: String, budget: Int, tree: Bool, ast: Bool, bindings: Bindings, ranges: SyntaxScopes, repairsOnly: Bool) -> Int {
     let file = loadSource(path);
     if (!file.ok) { return failure(path, "cannot read source"); }
-    let parsed = parseScoped(buildLR(table, bitSet(0)), file.text, budget, ranges);
+    let parsed = parseScoped(table, file.text, budget, ranges);
     if (parsed.roots.size() == 0) {
         return failure(formatLocation(file, locate(file, parsed.offset)), "unexpected input");
     }
@@ -161,7 +161,8 @@ func runDriver() -> Int {
         if (error != "") { return failure(output, "ELP: " + error); }
         return 0;
     }
-    let standalone = count == 3 && (cmd == "--tree" || cmd == "--ast" || cmd == "--recover");
+    let standalone = (count == 3 && (cmd == "--tree" || cmd == "--recover")) ||
+        (cmd == "--ast" && (count == 3 || (count > 3 && argument(3).text == "--")));
     if (standalone || (count >= 2 && (cmd == "--link-sdf" || cmd == "--lr")) || (count >= 3 && cmd == "--parse")) {
         let scope = makeScope();
         let rootFile = loadSource(argument(1).text);
@@ -170,6 +171,7 @@ func runDriver() -> Int {
         let error = registerSdf(scope, root);
         let start = "";
         let first = 2;
+        let extra = count;
         let budget = 0;
         let tree = cmd == "--tree";
         let ast = cmd == "--ast";
@@ -181,6 +183,11 @@ func runDriver() -> Int {
         }
         for (let i = first; i < count && error == ""; i++) {
             let path = argument(i).text;
+            if (path == "--" && ast) {
+                extra = i + 1;
+                if (extra == count || ranges.size() > 0) { eprintln(usage()); return 2; }
+                break;
+            }
             if (path == "--scope" && cmd == "--parse") {
                 if (i + 3 >= count) { eprintln(usage()); return 2; }
                 let begin = parseInt(argument(i + 2).text);
@@ -221,7 +228,12 @@ func runDriver() -> Int {
                 error = extensionBindings(bindings, scope, root, table, standalone);
                 if (error != "") { eprintln(error); return 1; }
             }
-            return parseFile(table, argument(2).text, budget, tree, ast, bindings, ranges, cmd == "--recover");
+            let lr = buildLR(table, bitSet(0));
+            let status = parseFile(lr, argument(2).text, budget, tree, ast, bindings, ranges, cmd == "--recover");
+            for (let i = extra; i < count && status == 0; i++) {
+                status = parseFile(lr, argument(i).text, 0, false, true, bindings, ranges, false);
+            }
+            return status;
         }
         if (cmd == "--lr") {
             if (!println(dumpLR(buildLR(table, bitSet(0))))) { return 1; }

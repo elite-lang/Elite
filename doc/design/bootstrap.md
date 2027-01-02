@@ -94,7 +94,7 @@ B1–B9 逐项加入差异测试，B10 后再启用隔离自编译与 Stage 2/3 
 
 [Elite AST 模块](../../compiler/ast/README.md)可单独用 Stage 0 编译。当前从 `EliteNodes.def` 生成 86 个内建节点的字段描述，运行时检查类别、具体种类、字段顺序、数量和引用域。使用两组向量存储节点及连续字段值，保留文件编号和字节区间。相同节点在两个位置出现时，按路径改写可以保留另一处的绑定。代价是改写大列表要复制所在节点的字段，旧版本也会保留到整棵树释放。
 
-`BootstrapAstSchema` 在有 Python 3 时检查生成物。`BootstrapAst` 在 JIT 与原生构建下把手工构造的两棵调用树与 [access.golden](../../test/golden/access.golden) 对照，另测非法字段、共享子树和 600 层路径改写。改写前身编号只描述树内版本。`BootstrapGrammar` 使用完整文法解析 `compiler/main.e` 等输入，将 `--tree` 和 `--ast` 与 Stage 0 直接对照。接下来还需对接多文件编号，支持扩展 Schema、绑定与生成来源映射，扩大黄金用例覆盖，并测量重复解析时的峰值内存。
+`BootstrapAstSchema` 在有 Python 3 时检查生成物。`BootstrapAst` 在 JIT 与原生构建下把手工构造的两棵调用树与 [access.golden](../../test/golden/access.golden) 对照，另测非法字段、共享子树和 600 层路径改写。改写前身编号只描述树内版本。`BootstrapGrammar` 使用完整文法解析 `compiler/main.e` 等输入，将 `--tree` 和 `--ast` 与 Stage 0 直接对照。[BootstrapGoldenAst](../../test/bootstrap/CheckGoldenAst.cmake) 按 golden 文件和文法分批运行 `--ast`，由驱动自动加载依赖。[BootstrapAstGoldens](../../test/bootstrap/CheckAst.py) 显式传入依赖运行 `--parse … --ast`，同一文法每批最多 32 个输入。两条路径都在批内复用 LR 表，逐文件建立解析森林，按输入顺序核对输出。接下来还需对接多文件编号，支持扩展 Schema、绑定与生成来源映射，扩大黄金用例覆盖，并测量重复解析时的峰值内存。
 
 ## B9 LLVM 代码生成实验（D01）
 

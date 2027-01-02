@@ -7,7 +7,7 @@ function(check status out err)
     endif()
 endfunction()
 
-set(usage "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...\n")
+set(usage "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> [-- <file>...] | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]... [-- <file>...]\n")
 check(0 "${usage}" "" --help)
 check(0 "Elite bootstrap driver B0\n" "" --version)
 check(2 "" "${usage}")
@@ -82,6 +82,12 @@ file(WRITE "${grammar}" "module Test\ncontext-free sorts S\ncontext-free start-s
 file(WRITE "${input}" "x")
 file(APPEND "${grammar}" "// @node Test.S.X Elite.Identifier name x\n")
 check(0 "Elite.Identifier(name=\"x\")\n" "" --parse "${grammar}" "${input}" --ast)
+set(one "Elite.Identifier(name=\"x\")\n")
+check(0 "${one}${one}" "" --ast "${grammar}" "${input}" -- "${input}")
+check(1 "${one}" "${root}/missing: cannot read source\n"
+    --parse "${grammar}" "${input}" --ast -- "${root}/missing" "${input}")
+check(2 "" "${usage}" --ast "${grammar}" "${input}" --)
+check(2 "" "${usage}" --parse "${grammar}" "${input}" --ast --scope Test 0 1 -- "${input}")
 file(APPEND "${grammar}" "// @node Test.S.X Elite.Identifier name y\n")
 check(1 "" "${grammar}:6:1 (Test): duplicate AST constructor binding Test:Test.S.X\n" --parse "${grammar}" "${input}" --ast)
 
