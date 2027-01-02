@@ -10,6 +10,9 @@ inline std::vector<A::Decl> expandFunctionFactories(const std::vector<A::Decl>& 
     std::map<std::string, A::FunctionDecl> factories;
     auto isFactory = [](A::FunctionDecl fn) {
         if (!fn.result().is<A::NamedType>() || fn.result().as<A::NamedType>().name() != "Function") return false;
+        if (!fn.body()) return false;
+        auto statements = fn.body().value().statements();
+        if (statements.empty() || !statements.front().is<A::FunctionDecl>()) return false;
         for (auto m : fn.modifiers()) if (m.name() == "comptime") return true;
         return false;
     };

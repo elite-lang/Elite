@@ -1,6 +1,6 @@
 syntax Elite {
 start Program
-sorts StaticElse DomainExclusion WhereGuard DomainUnion DomainIntersection DomainAtom WhereParam WhereRule ValueBody ValuePrefix PlusToken MinusToken Program Stmt Expr Scoped MacroName TemplateName ScalarArg TypeArg Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
+sorts StaticElse DomainExclusion WhereGuard DomainUnion DomainIntersection DomainAtom WhereParam ContractClause WhereRule ValueBody ValuePrefix PlusToken MinusToken Program Stmt Expr Scoped MacroName TemplateName ScalarArg TypeArg Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
 tokens
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
@@ -127,6 +127,15 @@ rules
   DomainAtom = Type
   DomainAtom.SetComplement = "~" DomainAtom
   DomainAtom = "(" DomainUnion ")" {bracket}
+  WhereParam.LessEqual = Name "<=" Name
+  WhereParam.EqualSize = Name "." "size" "==" Name "." "size"
+  ContractClause.LessEqual = "requires" Name "<=" Name
+  ContractClause.Disjoint = "requires" "disjoint" "(" Name "," Name ")"
+  ContractClause.EqualSize = "requires" Name "." "size" "==" Name "." "size"
+  ContractClause.Initialized = "ensures" "initialized" "(" Name "[" "0" ":" "result" "]" ")"
+  ContractClause.ResultBound = "ensures" "result" "<=" Name
+  Stmt.ContractFunction = Modifier* "func" Name "(" {Param ","}* ")" "->" Type ContractClause+ Body
+  WhereParam.Disjoint = "disjoint" "(" Name "," Name ")"
   WhereParam.TypeBinding = Name WhereRule
   Stmt.WhereFunction = Modifier* "func" Name "(" {Param ","}* ")" "->" Type "where" {WhereParam ","}+ Body
   Stmt.FunctionDecl = Modifier* "func" Name "(" {Param ","}* ")" "->" Type Body

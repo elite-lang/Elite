@@ -756,6 +756,32 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         if (args.size() == 2) domain = CT::TypeDomain::combine("-", domain, operand(args.back()));
         return boolean(domain->empty(builder.types));
     }
+    if ((name == "functionsOf" || name == "isEmptyFunction" || name == "isSubsetFunction" ||
+         name == "containsFunction" || name == "liveConstraint" || name == "nestedCallConstraint" || name == "disjointConstraint")
+        && !shadowsBuiltin(name)) {
+        auto args = call.arguments();
+        // Resolve one overload by signature using the normal Fn ranking rules.
+        if (name == "functionsOf" && args.size() == 2) {
+            auto target = args.front();
+            if (!target.is<A::Identifier>() && !target.is<A::MemberExpr>())
+                throw std::invalid_argument("Expected a named overload set");
+            auto sig = dynamic_cast<const I::FunctionType*>(&reflectionTarget(args.back()));
+            if (!sig) throw std::invalid_argument("Expected Fn signature in functionsOf");
+            auto& fn = functionReference(lookupCallee(target), sig->parameters, &sig->result,
+                                         A::print(*target.node()), sig, true);
+            return Safety::Domain{{&fn}};
+        }
+        bool unary = name == "functionsOf" || name == "isEmptyFunction" || name == "disjointConstraint";
+        if (args.size() != (unary ? 1u : 2u)) throw std::invalid_argument("Wrong argument count: " + name);
+        auto a = functionDomain(args.front());
+        if (name == "functionsOf") return a;
+        if (name == "isEmptyFunction") return boolean(a.empty());
+        if (name == "disjointConstraint") return Safety::Contract{Safety::Contract::Disjoint, a, {}};
+        auto b = functionDomain(args.back());
+        if (name == "liveConstraint") return Safety::Contract{Safety::Contract::WhileLive, a, b};
+        if (name == "nestedCallConstraint") return Safety::Contract{Safety::Contract::During, a, b};
+        return boolean(name == "containsFunction" ? (b - a).empty() : (a - b).empty());
+    }
     if (name == "containsType" && !shadowsBuiltin(name)) {
         auto args = call.arguments();
         if (args.size() != 2) throw std::invalid_argument("containsType expects a domain and a concrete Type");

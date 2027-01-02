@@ -176,3 +176,37 @@ func twice(T: Type, x: T) -> T { return add(T, x, x); }
 固定输入分别运行共享、静态特化和可用的动态版本。比较值、错误路径、析构顺序及浮点约定。再在持有旧行视图期间加载字段顺序变化的新 Schema。旧句柄必须绑定旧数据或被明确拒绝，不能读到一个类型碰巧相同的不同字段。最终同时报告冷启动、稳定吞吐、峰值代码缓存、回退次数和卸载后残留引用。
 
 第一版建议把直接修改现存指令单独留作研究问题。只有需要改变在途执行语义时，才会超出上述函数版本替换模型。禁用 JIT 的目标应能选择[包](packages.md)中已有的实现或获得准确的缺失诊断。
+
+## 泛函数与绑定时机
+
+**术语约定**　安全规则中的泛函数可以参数化，实例化后得到[函数集合](resources.md#遍历期间如何防止迭代器失效)。判断一次调用属于哪个集合，无须先把成员转成统一的回调签名。下面的泛型函数传递和包装是独立议题。
+
+**D14 讨论候选。** [现有示例](../../examples/generics/main.e)先绑定 combine(Int)，再把结果交给 apply。若要把整族函数交给库，判别例是先传 combine，接收方再分别绑定 Int 和 Float。两次绑定复用同一个参数，且各自保留参数与返回类型之间的关系。只接受一个固定签名的回调无法表达这个要求。待验证未绑定函数的类型表示及跨包传递。
+
+另一种需求是对签名不同的函数施加相同变换。以[遍历保护](resources.md#遍历期间如何防止迭代器失效)为例，候选 protect(filter) 与 protect(findIf) 分别保留向量和整数返回值，只共享首参上的读保护。包装便于局部组合，却不能覆盖原入口的直接调用。库的强制约束仍须绑定原入口。两例都是设计示意。
+
+### M1 泛函数集合
+
+Stage 0 将 `Function` 作为编译期的函数集合类型。一个具体函数在集合上下文中自动提升为单元素集合。普通的局部函数值仍使用 `Fn(...)`。若源码已经声明名为 `Function` 的记录，记录类型优先。
+
+```elite
+func read(x: Int) -> Int { return x; }
+func clear(x: *Int) -> Void { *x = 0; }
+let Read = read;
+let Operations = Read | clear;
+
+@comptime func select(F: Function, S: Function) -> Function where F in S {
+    return F;
+}
+
+let Safe = select(Operations - clear, Read);
+func apply(F: Fn(Int, Int), n: Int) -> Int where F in Safe {
+    return F(n);
+}
+```
+
+`where F in S` 有两个使用场合。编译期形参 F 本身可以包含多个函数，要求 F 是 S 的子集。运行期形参 F 有确定的调用签名，要求传入的函数属于 S。两种情况均在编译期验证。对一个集合直接写 `Operations(42)` 会报错，编译器不会从中猜选回调。
+
+同名重载可以一起入集，`functionsOf(choose, Fn(Int, Int))` 按签名选出单个重载。跨包使用 `left.same` 和 `right.same` 保留声明来源。泛型函数须绑定类型实参。例如 `identity(Int)` 和 `identity(Float)` 即使共享一个执行入口也属于不同成员。特化泛型以声明和类型实参确定身份，实际调用时才生成函数体。集合支持并、交、差和补，补集保存排除项，不依赖当前已经加载的包数。
+
+[编译测试](../../test/FunctionDomains.cmake)比较同一份程序加入集合运算前后的 IR，另行检查仅在集合中出现的泛型实例不会生成运行期声明。关于嵌套调用规则和切片条件见[调用约束实验](resources.md#stage-0-调用约束实验)。

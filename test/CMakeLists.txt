@@ -12,6 +12,8 @@ foreach(fixture IN LISTS flow_fixtures)
 endforeach()
 
 add_executable(all_test ELP.cpp SdfTest.cpp ImploderTest.cpp ast.cpp elite_nodes.cpp ir.cpp ir_translate.cpp VariableFlow.cpp)
+target_sources(all_test PRIVATE CallSafety.cpp)
+target_compile_definitions(all_test PRIVATE CALL_SAFETY_CASE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/call_safety/main.e")
 target_compile_definitions(all_test PRIVATE SDF_CASES="${PROJECT_SOURCE_DIR}/doc/design/grammar-cases/sdf3")
 target_compile_definitions(all_test PRIVATE ELP_MIXED="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elp/mixed.e")
 target_compile_definitions(all_test PRIVATE OWNERSHIP_GRAMMAR="${PROJECT_SOURCE_DIR}/library/ownership/Ownership.e")
@@ -429,3 +431,11 @@ add_test(NAME ProjectImports COMMAND ${CMAKE_COMMAND}
 add_test(NAME NamespaceVisibility COMMAND ${CMAKE_COMMAND}
     -DELITE=$<TARGET_FILE:elite_cli> -DSOURCE=${PROJECT_SOURCE_DIR}
     -P "${CMAKE_CURRENT_SOURCE_DIR}/Namespaces.cmake")
+
+add_executable(call_safety_bench EXCLUDE_FROM_ALL ../tools/CallSafetyBench.cpp)
+target_link_libraries(call_safety_bench PRIVATE Elite)
+add_test(NAME CallConstraints COMMAND ${CMAKE_COMMAND}
+    -DELITE=$<TARGET_FILE:elite_cli> -DSOURCE=${PROJECT_SOURCE_DIR}
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/CallConstraints.cmake")
+add_test(NAME FunctionDomains COMMAND ${CMAKE_COMMAND}
+    -DELITE=$<TARGET_FILE:elite_cli> -P "${CMAKE_CURRENT_SOURCE_DIR}/FunctionDomains.cmake")

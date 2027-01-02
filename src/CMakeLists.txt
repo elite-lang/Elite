@@ -26,7 +26,7 @@ target_sources(Elite PRIVATE IR/Binary/Codec.cpp)
 target_sources(Elite PRIVATE
     IR/Aggregates.cpp IR/ControlFlow.cpp IR/IRBuilder.cpp
     IR/Print.cpp IR/Reflection.cpp IR/Traversal.cpp
-    Translater/Comptime.cpp Translater/IRTranslate.cpp Translater/Optimize.cpp
+    Translater/CallSafety.cpp Translater/SafetyQueries.cpp Translater/Comptime.cpp Translater/IRTranslate.cpp Translater/Optimize.cpp
     Translater/Specialize.cpp
     Translater/Ownership.cpp Translater/PassManager.cpp Translater/VariableFlow.cpp
     Translater/Escape.cpp Translater/ValueFlow.cpp Translater/DefiniteAssignment.cpp
