@@ -195,7 +195,7 @@ func bindRequirements(a: Analysis, root: Int, unit: PackageUnit, graph: PackageG
 // metadata function. Classify records in the declaring module, before
 // checking calls (including forward references).
 func metadataType(s: Scope, ty: String, seen: Assigned, irOnly: Bool = false) -> Bool {
-    if (ty == "IRNode" || ty == "IRFrame") { return true; }
+    if (ty == "IRNode" || ty == "IRFrame") { return recordFor(s, ty) == 0; }
     if (ty == "Type" || ty == "Field" || ty == "Fields") { return !irOnly; }
     let element = arrayElement(ty);
     if (element != "") { return metadataType(s, element, seen, irOnly); }

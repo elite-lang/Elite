@@ -179,6 +179,7 @@ func main() -> Int {
 endif()
 
 if(STANDARD_ONLY)
+    compare("@private struct IRFrame {let n:Int;} func read(f:IRFrame)->Int{return f.n;} func caller(n:Int)->Int{let f=IRFrame(n);return read(f);}" ok)
     compare("func f()->Int{return irOf(3).line;}" "irOf expects a named function")
     compare("func f()->Int{return 2;} func main()->Int{return irOf(f).unknown;}"
         "Unavailable IR property" "Unknown IRNode property")
