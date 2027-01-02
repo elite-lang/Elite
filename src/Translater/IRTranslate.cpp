@@ -1,9 +1,11 @@
+#include <ranges>
 #include "AST/Print.h"
 #include "FunctionFactory.h"
 #include "TypeDomain.h"
 #include "IR/Builtin.h"
 #include "Diagnostic.h"
 #include "IRTranslate.h"
+#include "Specialize.h"
 #include "ValueFlow.h"
 #include "Elite/IR/Binary.h"
 #include "SyntaxEditor.h"
@@ -151,6 +153,7 @@ struct Translation::Run {
     std::vector<std::pair<A::Syntax, const I::StructType*>> pendingLayouts;
     std::set<const I::StructType*> checkedLayouts;
     I::Declarations generated;
+    std::map<std::pair<const I::FunctionSymbol*, const I::Type*>, const I::FunctionDecl*> builderInstances;
     void registerShape(ShapeKey key, const I::StructType& type, const I::StructDecl& layout) {
         shapes.emplace(std::move(key), &type);
         auto& ctor = constructors[&type];
@@ -1705,10 +1708,15 @@ Translation::Meta Translation::buildOperation(CT::FunctionBuilder& draft, A::Cal
     if (op == "local") {
         check(1);
         auto& init = operand(0);
-        if (managed(init.type)) throw std::invalid_argument("Builder local requires explicit lifecycle support");
+        Translation site(run, this);
+        site.localOwner = draft.scope;
+        site.builder.setSource(at);
+        if (managed(init.type) && !draft.regions.empty())
+            throw std::invalid_argument("Managed builder locals require function scope");
+        auto& initial = managed(init.type) ? site.notifyBinding(site.own(init), Event::Created) : init;
         auto& tmp = context.create<I::LocalSymbol>(at, "$local" + std::to_string(draft.statements.size()),
                                                   init.type, true, draft.scope);
-        draft.statements.push_back(&context.create<I::VariableDeclStmt>(at, tmp, &init));
+        draft.statements.push_back(&context.create<I::VariableDeclStmt>(at, tmp, &initial));
         return CT::Node{&builder.load(builder.local(tmp))};
     }
     if (op == "store") {
@@ -1717,6 +1725,7 @@ Translation::Meta Translation::buildOperation(CT::FunctionBuilder& draft, A::Cal
         auto ref = load ? dynamic_cast<const I::LocalRefExpr*>(&load->place) : nullptr;
         if (!ref || ref->variable.owner != draft.scope)
             throw std::invalid_argument("Expected local in this FunctionBuilder");
+        if (managed(ref->type)) throw std::invalid_argument("Cannot overwrite a managed builder local");
         auto& stmt = context.create<I::ExprStmt>(at, builder.assign(*ref, operand(1)));
         draft.statements.push_back(&stmt);
         return CT::Node{&stmt};
@@ -1790,6 +1799,12 @@ Translation::Meta Translation::buildOperation(CT::FunctionBuilder& draft, A::Cal
         if (op == "inline" && args[0].is<A::Identifier>()) {
             if (auto binding = constant(identifier(args[0]))) known = runtimeConstant(*binding);
         }
+        I::Values inputs;
+        std::vector<size_t> order;
+        for (size_t i = 1; i < args.size(); ++i) {
+            inputs.push_back(&operand(i));
+            order.push_back(i - 1);
+        }
         if (known || (op == "inline" && args[0].is<A::CallExpr>())) {
             auto& target = known ? *known : fold(expression(args[0]));
             if (auto closure = dynamic_cast<const I::ClosureExpr*>(&target)) {
@@ -1799,15 +1814,38 @@ Translation::Meta Translation::buildOperation(CT::FunctionBuilder& draft, A::Cal
                 definition = &resolveBody(ref->function, false);
             } else throw std::invalid_argument("inline expects a compile-time function value");
         } else {
-            definition = &dynamic_cast<const I::FunctionDecl&>(*irFunction(args[0]).value);
+            auto choices = args[0].is<A::Identifier>() && constant(identifier(args[0]))
+                ? Candidates{} : lookupCallee(args[0]);
+            Callable projected;
+            if (choices.size() == 1 && choices.front()->parameter) {
+                auto& target = *choices.front();
+                projected = runtimePattern(target);
+                if (target.definingUnit->sources.contains(target.function)) {
+                    projected.generic = target.definingUnit->sources.at(target.function);
+                    projected.parameter = nullptr;
+                }
+                choices = {&projected};
+            }
+            if (choices.size() == 1 && (choices.front()->generic || choices.front()->parameter) && !choices.front()->comptime) {
+                // The operands are already typed. Reuse the ordinary constraint
+                // solver without evaluating their builder syntax a second time.
+                std::vector<Actual> actual;
+                for (size_t i = 0; i < inputs.size(); ++i)
+                    actual.push_back({{}, args[i + 1], nullptr, &inputs[i]->type, inputs[i]});
+                auto name = projected.parameter ? projected.function->name : choices.front()->generic->name().name();
+                auto selected = selectOverload(choices, actual, nullptr, name);
+                if (!selected.best) overloadError(name, choices, actual, false, &selected.failure);
+                if (projected.parameter) {
+                    definition = &concreteIR(*projected.function, *selected.bindings.at(0));
+                } else {
+                    auto& symbol = specialize(*selected.best, selected.bindings);
+                    definition = &Translation(*selected.best->definingUnit).resolveBody(symbol, false);
+                }
+            } else {
+                definition = &dynamic_cast<const I::FunctionDecl&>(*irFunction(args[0]).value);
+            }
         }
         auto& fn = *definition;
-        I::Values inputs;
-        std::vector<size_t> order;
-        for (size_t i = 1; i < args.size(); ++i) {
-            inputs.push_back(&operand(i));
-            order.push_back(i - 1);
-        }
         // Bind owned temporaries in the draft frame. Their cleanup runs after
         // result evaluation, including when the callee exits an inner loop.
         Translation site(run, this);
@@ -1847,14 +1885,28 @@ Translation::Meta Translation::buildOperation(CT::FunctionBuilder& draft, A::Cal
         Translation site(run, this);
         site.localOwner = draft.scope;
         site.builder.setSource(at);
-        auto result = args.empty() ? nullptr : &site.own(operand(0));
+        auto result = args.empty() ? nullptr : &operand(0);
+        auto load = dynamic_cast<const I::LoadExpr*>(result);
+        auto returned = load ? dynamic_cast<const I::LocalRefExpr*>(&load->place) : nullptr;
+        I::Cleanups actions;
+        bool moved = false;
+        for (auto stmt : std::views::reverse(draft.statements)) {
+            auto decl = dynamic_cast<const I::VariableDeclStmt*>(stmt);
+            if (!decl || !managed(decl->variable.type)) continue;
+            if (returned && &returned->variable == &decl->variable) {
+                moved = true;
+            } else if (managed(decl->variable.type, Event::Exit)) {
+                actions.push_back(&site.cleanup(site.lifetime(site.builder.local(decl->variable), Event::Exit)));
+            }
+        }
+        if (result) result = moved ? &site.notifyBinding(*result, Event::Moved) : &site.own(*result);
         I::Types types;
         for (auto p : draft.parameters) types.push_back(&p->type);
         auto cc = aggregate(draft.result) || std::ranges::any_of(types, aggregate)
             ? I::Convention::Elite : I::Convention::C;
         auto& sig = builder.types.function(std::move(types), *draft.result, cc);
         auto& fn = context.create<I::FunctionSymbol>(at, draft.scope->name, sig, run.module, draft.scope);
-        draft.statements.push_back(&context.create<I::ReturnStmt>(at, fn, result));
+        draft.statements.push_back(&context.create<I::ReturnStmt>(at, fn, result, std::move(actions)));
         auto& body = context.create<I::BlockStmt>(at, draft.statements);
         auto& decl = context.create<I::FunctionDecl>(at, fn, draft.parameters, &body, false);
         I::verify(decl);
@@ -2132,12 +2184,28 @@ const I::FunctionDecl& Translation::resolveBody(const I::FunctionSymbol& fn, boo
     throw std::invalid_argument("No compile-time body for " + fn.name);
 }
 
+const I::FunctionDecl& Translation::concreteIR(const I::FunctionSymbol& fn, const I::Type& type) {
+    checkRuntimeType(type);
+    auto& instance = run.builderInstances[{&fn, &type}];
+    if (!instance) {
+        auto& original = resolveBody(fn, false);
+        instance = &specializeIRTarget(context, original, type, *run.module, run.serial);
+        run.generated.push_back(instance);
+        run.definitions.emplace(&instance->function, instance);
+        if (runtimeOnly(fn)) run.runtimeOnly.insert(&instance->function);
+    }
+    return *instance;
+}
+
 Translation::Meta Translation::interpret(const I::ValueExpr& expr, bool staged) {
     if ((expr.type.kind == I::TypeKind::Struct || expr.type.kind == I::TypeKind::Array) && managed(expr.type))
         throw std::invalid_argument("Compile-time result requires runtime lifecycle handlers");
     auto result = evaluateValue(expr, [&](const I::FunctionSymbol& fn) -> const I::FunctionDecl& {
         return resolveBody(fn, true);
-    }, run.steps, run.depth, staged);
+    }, run.steps, run.depth, staged, nullptr,
+    [&](const I::FunctionSymbol& fn, const I::Type& type) -> const I::FunctionDecl& {
+        return concreteIR(fn, type);
+    });
     // Keep aggregates in the evaluator until a runtime expression needs IR.
     if (std::holds_alternative<Pack>(result)) return result;
     return &emitConstant(context, builder.source(), expr.type, result, run.steps);

@@ -316,6 +316,7 @@ private:
     };
     const IR::Type* solveBounds(const IR::Types&, const TypeSystem::Requirements&, bool diagnose,
                                 Run* definition = nullptr, ConstraintFailure* failure = nullptr);
+    const IR::FunctionDecl& concreteIR(const IR::FunctionSymbol&, const IR::Type&);
     const IR::FunctionSymbol& specialize(const Callable&, const IR::Types&);
     int implicitCost(const IR::Type&, const IR::Type&);
     int overloadRank(int cost, int converted, int defaults, int generic);

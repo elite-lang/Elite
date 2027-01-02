@@ -211,6 +211,10 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                 return CT::Node{decl};
             }
             auto& slots = (*frame)->slots;
+            auto expressionSlot = [](const CT::Local& local) {
+                auto expr = std::get_if<const I::ValueExpr*>(&local.value);
+                return expr ? *expr : nullptr;
+            };
             if (op == "peekIR" || op == "initPartIR") {
                 auto place = dynamic_cast<const I::PlaceExpr*>(nodeAt(0));
                 if (!place) throw std::invalid_argument("Expected an IR place");
@@ -253,10 +257,10 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                 auto legacy = slots.find(key);
                 if (!parent) {
                     if (op != "peekIR" || legacy == slots.end()) throw std::invalid_argument("Expected an aggregate element");
-                    if (auto value = legacy->second) return CT::Node{value};
+                    if (auto value = expressionSlot(legacy->second)) return CT::Node{value};
                     return CT::Node{place};
                 }
-                if (legacy != slots.end() && legacy->second)
+                if (legacy != slots.end() && expressionSlot(legacy->second))
                     throw std::invalid_argument("Expected a partially initialized local");
                 auto index = path.front();
                 std::reverse(path.begin(), path.end());
@@ -304,7 +308,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                         throw std::invalid_argument("Expected an uninitialized IR declaration");
                     // Re-entering a loop body starts a fresh lifetime for this slot.
                     (*frame)->partial.erase(&decl->variable);
-                    slots[&decl->variable] = nullptr;
+                    slots.insert_or_assign(&decl->variable, CT::Local{{}, decl->variable.writable});
                     return CT::Node{decl};
                 }
                 if (auto decl = dynamic_cast<const I::VariableDeclStmt*>(node))
@@ -321,15 +325,15 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             if (op == "readIR") {
                 auto it = slots.find(key);
                 if (it == slots.end()) throw std::invalid_argument("Unbound IR variable: " + key->name);
-                if (!it->second) throw std::invalid_argument("Uninitialized IR variable: " + key->name);
-                return CT::Node{it->second};
+                if (!expressionSlot(it->second)) throw std::invalid_argument("Uninitialized IR variable: " + key->name);
+                return CT::Node{expressionSlot(it->second)};
             }
             auto value = valueAt(1);
             // The Elite evaluator selects supported scalar families. Slots enforce exact IR types.
             if (!value || &value->type != &key->type)
                 throw std::invalid_argument("Expected a value matching the IR variable type");
             (*frame)->partial.erase(key);
-            slots[key] = value;
+            slots.insert_or_assign(key, CT::Local{value, key->writable});
             return CT::Node{value};
         }
         static const std::set<std::string> irMethods{

@@ -103,32 +103,32 @@ void charge(unsigned& budget, uint64_t cost = 1) {
 
 struct Frame {
     const ResolveBody& resolve;
+    const ResolveGeneric& generic;
     unsigned& budget;
     unsigned& depth;
     Value& result;
-    std::map<const VariableSymbol*, CT::Local> locals;
+    CT::IRFrame invocation;
     bool staged = false;
     const SemanticQuery* query = nullptr;
 
     // IR symbols are unique across lexical scopes. Release their values
     // after exit cleanups, including when a jump exits several blocks.
-    std::vector<const VariableSymbol*> declarations;
     const LabelSymbol* pendingBreak = nullptr;
     struct Scope {
         Frame& frame;
-        size_t start = frame.declarations.size();
+        size_t start = frame.invocation.declarations.size();
         ~Scope() {
-            while (frame.declarations.size() > start) {
-                frame.locals.erase(frame.declarations.back());
-                frame.declarations.pop_back();
+            while (frame.invocation.declarations.size() > start) {
+                frame.invocation.slots.erase(frame.invocation.declarations.back());
+                frame.invocation.declarations.pop_back();
             }
         }
     };
 
     void declare(const VariableSymbol& key, Value value) {
-        if (!locals.emplace(&key, CT::Local{std::move(value), key.writable}).second)
+        if (!invocation.slots.emplace(&key, CT::Local{std::move(value), key.writable}).second)
             fail("duplicate local " + key.name);
-        declarations.push_back(&key);
+        invocation.declarations.push_back(&key);
     }
 
     void tick(uint64_t cost = 1) { charge(budget, cost); }
@@ -137,12 +137,12 @@ struct Frame {
         const VariableSymbol* key = nullptr;
         if (auto x = dynamic_cast<const LocalRefExpr*>(&p)) key = &x->variable;
         if (auto x = dynamic_cast<const ParameterRefExpr*>(&p)) key = &x->variable;
-        if (staged && key && !locals.contains(key)) {
+        if (staged && key && !invocation.slots.contains(key)) {
             if (auto param = dynamic_cast<const ParameterSymbol*>(key)) throw RequiredParameter(*param);
             throw RequiredLocal();
         }
-        if (!key || !locals.contains(key)) fail("cannot access runtime storage");
-        return locals.at(key).value;
+        if (!key || !invocation.slots.contains(key)) fail("cannot access runtime storage");
+        return invocation.slots.at(key).value;
     }
 
     struct Step { uint64_t index, count; const Type& type; };
@@ -376,8 +376,16 @@ struct Frame {
             return eval(x->body);
         }
         if (auto ref = dynamic_cast<const FunctionRefExpr*>(&e)) return &ref->function;
-        if (auto x = dynamic_cast<const CallExpr*>(&e)) {
+        auto shared = dynamic_cast<const GenericCallExpr*>(&e);
+        auto x = dynamic_cast<const CallExpr*>(&e);
+        if (x || shared) {
             const FunctionSymbol* target = nullptr;
+            const auto& arguments = shared ? shared->arguments : x->arguments;
+            if (shared) {
+                auto tag = dynamic_cast<const TypeValueExpr*>(&shared->descriptor);
+                if (!generic || !tag) fail("expected a known generic descriptor");
+                target = &generic(shared->function, tag->represented).function;
+            }
             Aggregate environment;
             if (auto direct = dynamic_cast<const DirectCallExpr*>(x)) target = &direct->function;
             if (auto indirect = dynamic_cast<const IndirectCallExpr*>(x)) {
@@ -393,23 +401,24 @@ struct Frame {
             const auto& name = target->name;
             if (query && !fn.body && (name == "semanticInt" || name == "semanticText" || name == "semanticBuild")) {
                 std::vector<Value> args;
-                for (auto arg : x->arguments) args.push_back(eval(*arg));
+                for (auto arg : arguments) args.push_back(eval(*arg));
                 return (*query)(name, args);
             }
             if (!fn.body) fail("external function " + fn.function.name);
-            std::map<const VariableSymbol*, CT::Local> parameters;
+            CT::IRFrame callee;
+            callee.function = &fn;
             if (fn.captures.size() != (environment ? environment->items.size() : 0))
                 fail("missing closure environment");
             for (size_t i = 0; i < fn.captures.size(); ++i)
-                parameters.emplace(fn.captures[i], CT::Local(environment->items[i]));
-            return CT::call(depth, fn.function.name, fn.parameters, x->arguments.size(),
+                callee.slots.emplace(fn.captures[i], CT::Local(environment->items[i]));
+            return CT::call(depth, fn.function.name, fn.parameters, arguments.size(),
                 e.type.kind != TypeKind::Void,
-                [&](size_t i) { return eval(*x->arguments[i]); },
+                [&](size_t i) { return eval(*arguments[i]); },
                 [&](auto param, CT::Local local) {
-                    return parameters.emplace(param, std::move(local)).second;
+                    return callee.slots.emplace(param, std::move(local)).second;
                 },
                 [&](Value& output) {
-                    Frame child{resolve, budget, depth, output, std::move(parameters), false, query};
+                    Frame child{resolve, generic, budget, depth, output, std::move(callee), false, query};
                     return child.exec(*fn.body);
                 });
         }
@@ -522,9 +531,9 @@ CT::Value& CT::writableElement(Storage& storage, size_t index, unsigned& budget)
     return storage->items.at(index);
 }
 
-CT::Value evaluateValue(const IR::ValueExpr& expr, const ResolveBody& resolve, unsigned& budget, unsigned& depth, bool staged, const SemanticQuery* query) {
+CT::Value evaluateValue(const IR::ValueExpr& expr, const ResolveBody& resolve, unsigned& budget, unsigned& depth, bool staged, const SemanticQuery* query, const ResolveGeneric& generic) {
     CT::Value result;
-    return Frame{resolve, budget, depth, result, {}, staged, query}.eval(expr);
+    return Frame{resolve, generic, budget, depth, result, {}, staged, query}.eval(expr);
 }
 
 const IR::ValueExpr& emitConstant(IR::IRContext& ctx, IR::Origin origin, const IR::Type& type,
