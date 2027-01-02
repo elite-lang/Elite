@@ -192,6 +192,8 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         }
         if (unit.fileId <= 0) { eprintln("Unsupported binary module: " + name); return 1; }
         let file = snapshot(files, unit.fileId);
+        // IRNode and IRFrame are compiler handles without a target ABI.
+        if (name == "library/compiler/ir.e" && file.path != canonicalPath(entry).path) { continue; }
         let firstNode = a.tree.nodes.size() + 1;
         // The built-in inference policy uses compile-time Type reflection.
         // Its scalar conversion rules run in the bootstrap type checker.
@@ -358,6 +360,8 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
         }
         if (unit.fileId <= 0) { eprintln("Unsupported binary module: " + name); return 1; }
         let file = snapshot(files, unit.fileId);
+        // IRNode and IRFrame are compiler handles without a target ABI.
+        if (name == "library/compiler/ir.e" && file.path != canonicalPath(entry).path) { continue; }
         // Inference rules stay loaded so operatorToken and the conversion
         // policy resolve. Typed IR and object lowering omit these functions.
         if (endsWith(file.path, "/inference/rules.e") && file.path != canonicalPath(entry).path) {

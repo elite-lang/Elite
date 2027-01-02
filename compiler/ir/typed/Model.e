@@ -188,7 +188,34 @@ specialize MetaFloats = std.SharedVector(Float32);
 // to the input value at the current syntax node.
 struct SemanticOp { let op: String; let x: Int; let y: Int; let uses: Int; let base: Int; let cost: Int; }
 specialize SemanticOps = std.SharedVector(SemanticOp);
+// Handles use declaration IDs in the bound tree. A draft owns its
+// parameter/local slots and an ordered sequence of closed operations.
+struct IRHandle {
+    let op: String;
+    let ty: String;
+    let owner: Int;
+    let target: Int;
+    let args: Symbols;
+}
+specialize IRHandles = std.Map(Int, IRHandle);
+func emptyHandle() -> IRHandle { return IRHandle("", "", 0, 0, makeSymbols()); }
+struct Generation {
+    let fieldLoops: NodeRefs;
+    let evaluations: NodeRefs;
+    let control: Symbols;
+    let values: NodeRefs;
+    let nodes: IRHandles;
+    let functions: Symbols;
+    let materialized: NodeRefs;
+    let closed: Assigned;
+    let regions: NodeRefs;
+}
+func generation() -> Generation {
+    return Generation(makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeNodeRefs(), makeIRHandles(), makeSymbols(), makeNodeRefs(), makeAssigned(), makeNodeRefs());
+}
+
 struct MetaStore {
+    let ir: Generation;
     let parents: NodeRefs;
     let roots: NodeRefs;
     let edits: NodeRefs;
@@ -277,7 +304,7 @@ func noteType(a: Analysis, id: Int, ty: String) -> Void {
 }
 
 func analysis(tree: AstTree) -> Analysis {
-    let meta = MetaStore(makeNodeRefs(), makeNodeRefs(), makeNodeRefs(), makeSemanticOps(), makeMetaUnsigned(), makeMetaFloats(), makeGeneratedArguments(), makeAssigned(), makeFolded(), makeMetaObjects(), makeAssigned(), makeFieldLists(), makeNodeTypes(), makeTypeArgs());
+    let meta = MetaStore(generation(), makeNodeRefs(), makeNodeRefs(), makeNodeRefs(), makeSemanticOps(), makeMetaUnsigned(), makeMetaFloats(), makeGeneratedArguments(), makeAssigned(), makeFolded(), makeMetaObjects(), makeAssigned(), makeFieldLists(), makeNodeTypes(), makeTypeArgs());
     let names = Names(makeIntegerValues(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeAssigned(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs(), makeUnitQualifiers(), makeFunctionIndex(), makeFunctionIndex(), makeNodeRefs(), makeTypeArgs(), makeTypeArgs(), makeSymbols(), makeSymbols(), makeTypeArgs(), makeTypeArgs(), makeFunctionIndex(), makeAssigned());
     return Analysis(makeElementIds(), makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeNodeRefs(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypeTable(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues(), makeSymbols(), makeAssigned(), makeAssigned(), makeSymbols(), makeRevisions(), makeTemplateIds());
 }

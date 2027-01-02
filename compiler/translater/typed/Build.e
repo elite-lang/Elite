@@ -1,3 +1,4 @@
+import compiler.translater.typed.Frame;
 import std.strings;
 import compiler.ir.typed.Module;
 import compiler.translater.typed.Types;
@@ -11,7 +12,9 @@ import compiler.ast.Tree;
 struct ArrayView { let root: Int; let slot: Int; let setup: Int; let length: Int; }
 specialize ArrayViews = std.Map(Int, ArrayView);
 
+specialize BlockStack = std.SharedVector(IRIds);
 @private struct Builder {
+    let patches: TypeIndex;
     let a: Analysis;
     let m: TypedModule;
     let signatures: TypeIndex;
@@ -100,7 +103,13 @@ specialize ArrayViews = std.Map(Int, ArrayView);
 
 @private func call(b: Builder, id: Int) -> Int {
     let t = b.a.tree;
-    let decl = b.a.bindings.getOr(childOf(t, id, "callee"), 0);
+    let calleeId = childOf(t, id, "callee");
+    let decl = b.a.bindings.getOr(calleeId, 0);
+    let init = childOf(t, decl, "initializer");
+    if (kindOf(t, calleeId) == "CallExpr") { init = calleeId; }
+    let generated = b.a.meta.ir.nodes.getOr(init, emptyHandle());
+    if (generated.op == "function") { decl = generated.target; }
+    if (b.patches.contains(decl)) { decl = b.patches.getOr(decl, 0); }
     let ty = b.m.symbols.getOr(decl, 0);
     let params = makeIRFields();
     if (kindOf(t, decl) == "UnionDecl") { return unionValue(b, id, ty); }
@@ -674,6 +683,28 @@ specialize ArrayViews = std.Map(Int, ArrayView);
 }
 
 @private func expression(b: Builder, id: Int) -> Int {
+    if (b.a.meta.ir.nodes.contains(id)) {
+        let handle = b.a.meta.ir.nodes.getOr(id, emptyHandle());
+        if (handle.op == "function") {
+            return emit(b, id, "closure", resolveType(b.m, b.a, id, handle.ty), handle.target, makeIRIds());
+        }
+    }
+    if (b.a.meta.ir.evaluations.contains(id)) {
+        let input = expression(b, b.a.meta.ir.evaluations.getOr(id, 0));
+        if (input == 0) { return 0; }
+        let args = makeIRIds();
+        args.push(input);
+        let operandValue = valueAt(b.m, input);
+        return emit(b, id, "evaluate", operandValue.ty, 0, args);
+    }
+    if (b.a.meta.ir.values.contains(id) || b.patches.contains(id)) {
+        let number = Int64(b.a.meta.ir.values.getOr(id, 0));
+        if (b.patches.contains(id)) {
+            let literal = astGet(b.a.tree, b.patches.getOr(id, 0), "value");
+            number = literal.number;
+        }
+        return emit(b, id, "literal", resolveType(b.m, b.a, id, b.a.types.getOr(id, "")), 0, makeIRIds(), 0, number);
+    }
     let end = b.a.meta.edits.getOr(id, 0);
     if (end == 0) { return originalExpression(b, id); }
     let ops = b.a.meta.operations;
@@ -1038,6 +1069,20 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     let t = b.a.tree;
     let kind = kindOf(t, id);
     let args = makeIRIds();
+    if (kind == "ForEachStmt") {
+        let expanded = b.a.meta.ir.fieldLoops.getOr(id, 0);
+        if (expanded == 0) { return fail(b, id, "Missing field specialization"); }
+        return statement(b, fn, expanded);
+    }
+    let initId = childOf(t, id, "initializer");
+    if (kind == "ExprStmt") { initId = childOf(t, id, "expression"); }
+    if (initId != 0 && b.a.meta.ir.nodes.contains(initId)) {
+        let ty = b.a.types.getOr(initId, "");
+        let handle = b.a.meta.ir.nodes.getOr(initId, emptyHandle());
+        if (ty == "IRNode" || ty == "FunctionBuilder" || handle.op == "function") {
+            return emit(b, id, "block", resolveType(b.m, b.a, id, "Void"), 0, args);
+        }
+    }
     let action = id;
     if (kind == "DeferStmt") { action = childOf(t, id, "action"); }
     if (kindOf(t, action) == "DeleteArrayStmt") {
@@ -1189,10 +1234,137 @@ specialize ArrayViews = std.Map(Int, ArrayView);
     return fail(b, id, "Unsupported Typed IR statement: " + kind);
 }
 
+// Draft handles are compile-time identities. Materialize them into the same
+// places, values and functions used by ordinary checked definitions.
+@private func generatedSignature(b: Builder, site: Int) -> Bool {
+    let nodes = b.a.meta.ir.nodes;
+    let ref = nodes.getOr(site, emptyHandle());
+    let def = nodes.getOr(ref.owner, emptyHandle());
+    let params = makeIRFields();
+    let result = 0;
+    if (def.owner == 0) {
+        let index = b.signatures.getOr(def.target, -1);
+        if (index < 0) { fail(b, site, "Missing reflected definition"); return false; }
+        let original = b.m.functions.getOr(index, Function(0, "", 0, params, makeIRIds()));
+        params = original.params;
+        result = original.result;
+    } else {
+        let draft = nodes.getOr(def.owner, emptyHandle());
+        result = resolveType(b.m, b.a, site, draft.ty);
+        for (let i = 0; i < draft.args.size(); i++) {
+            let key = draft.args.getOr(i, 0);
+            let h = nodes.getOr(key, emptyHandle());
+            if (h.op != "parameter") { continue; }
+            let ty = resolveType(b.m, b.a, site, h.ty);
+            if (rootPlace(b, key, ty, "parameter", false) == 0) { return false; }
+            b.m.symbols.put(key, ty);
+            params.push(IRField(key, "$arg" + toString(i), ty));
+        }
+    }
+    b.signatures.put(site, b.m.functions.size());
+    b.m.symbols.put(site, result);
+    return result != 0 && b.m.functions.push(Function(site, "$generated" + toString(site), result, params, makeIRIds()));
+}
+
+@private func generatedValue(b: Builder, id: Int, depth: Int = 0) -> Int {
+    if (depth > 128 || b.m.values.size() > 100000) { return fail(b, id, "IR expansion limit exceeded"); }
+    let h = b.a.meta.ir.nodes.getOr(id, emptyHandle());
+    let ty = resolveType(b.m, b.a, id, h.ty);
+    let args = makeIRIds();
+    if (h.op == "inlineClosure") {
+        let factory = expression(b, h.target);
+        if (factory == 0) { return 0; }
+        args.push(factory);
+    }
+    if (h.op == "constant") {
+        let literal = astGet(b.a.tree, h.target, "value");
+        return emit(b, id, "literal", ty, 0, args, 0, literal.number);
+    }
+    if (h.op == "parameter" || h.op == "local") {
+        let root = b.m.roots.getOr(id, 0);
+        if (root == 0) { return fail(b, id, "Unbound generated local"); }
+        return emit(b, id, "load", ty, 0, args, root);
+    }
+    for (let i = 0; i < h.args.size(); i++) {
+        let input = generatedValue(b, h.args.getOr(i, 0), depth + 1);
+        if (input == 0) { return 0; }
+        args.push(input);
+    }
+    if (h.op == "getField" || h.op == "index") {
+        let base = valueAt(b.m, args.getOr(0, 0));
+        let p = 0;
+        if (h.op == "index") {
+            p = addPlace(b, Place("index", ty, id, false, 0, base.place, args.getOr(1, 0), 0));
+        } else {
+            let record = typeAt(b.m, base.ty);
+            for (let i = 0; i < record.fields.size(); i++) {
+                let field = record.fields.getOr(i, IRField(0, "", 0));
+                if (field.decl == h.target) { p = addPlace(b, Place("field", ty, id, false, h.target, base.place, 0, i)); }
+            }
+        }
+        if (p == 0) { return fail(b, id, "Invalid generated place"); }
+        return emit(b, id, "load", ty, 0, makeIRIds(), p);
+    }
+    let op = h.op;
+    if (op == "inlineClosure") { return emit(b, id, op, ty, 0, args); }
+    if (op == "call" || op == "inline") {
+        if (!b.signatures.contains(h.target)) { return fail(b, id, "Missing generated call target"); }
+    } else if (op != "convert" && args.size() == 1) { op = "unary" + op; }
+    return emit(b, id, op, ty, h.target, args);
+}
+
+@private func generatedBody(b: Builder, fn: Function, draft: IRHandle) -> Bool {
+    let nodes = b.a.meta.ir.nodes;
+    let blocks = makeBlockStack();
+    let body = fn.body;
+    let unit = resolveType(b.m, b.a, fn.decl, "Void");
+    for (let i = 0; i < draft.args.size(); i++) {
+        let id = draft.args.getOr(i, 0);
+        let h = nodes.getOr(id, emptyHandle());
+        if (h.op == "parameter") { continue; }
+        if (h.op == "end") {
+            if (blocks.size() == 0) { return false; }
+            body = blocks.getOr(blocks.size() - 1, makeIRIds());
+            blocks.removeAt(blocks.size() - 1);
+            continue;
+        }
+        let x = h.args.getOr(0, 0);
+        let args = makeIRIds();
+        if (h.op == "store") { args.push(generatedValue(b, h.args.getOr(1, 0))); }
+        else if (x != 0) { args.push(generatedValue(b, x)); }
+        let v = 0;
+        if (h.op == "local") {
+            let ty = resolveType(b.m, b.a, id, h.ty);
+            let root = rootPlace(b, id, ty, "local", true);
+            b.m.symbols.put(id, ty);
+            v = emit(b, id, "init", ty, id, args, root);
+        } else if (h.op == "store") {
+            let store = emit(b, id, "store", b.m.symbols.getOr(x, 0), 0, args, b.m.roots.getOr(x, 0));
+            let items = makeIRIds();
+            items.push(store);
+            v = emit(b, id, "discard", unit, 0, items);
+        } else if (h.op == "emit") { v = emit(b, id, "discard", unit, 0, args); }
+        else if (h.op == "ret") { v = emit(b, id, "return", fn.result, fn.decl, args); }
+        else if (h.op == "loop" || h.op == "branch") {
+            let op = "IfStmt";
+            if (h.op == "loop") { op = "WhileStmt"; }
+            let inner = makeIRIds();
+            args.push(emit(b, id, "block", unit, 0, inner));
+            v = emit(b, id, op, unit, 0, args);
+            blocks.push(body);
+            if (v == 0 || !body.push(v)) { return false; }
+            body = inner;
+            continue;
+        }
+        if (v == 0 || !body.push(v)) { return false; }
+    }
+    return blocks.size() == 0;
+}
+
 // Collect signatures before bodies so calls can refer forward and recurse.
 func buildTyped(a: Analysis, m: TypedModule) -> Bool {
     if (a.issues.size() != 0 || !declareTypes(m, a)) { return false; }
-    let b = Builder(a, m, makeTypeIndex(), makeArrayViews(), makeTypeIndex(), makeTypeIndex(), makeTypeIndex());
+    let b = Builder(makeTypeIndex(), a, m, makeTypeIndex(), makeArrayViews(), makeTypeIndex(), makeTypeIndex(), makeTypeIndex());
     for (let i = 0; i < a.functions.size(); i++) {
         let fn = a.functions.getOr(i, 0);
         if (a.names.metadata.contains(fn)) { continue; }
@@ -1202,9 +1374,27 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
     for (let i = 0; i < a.captures.size(); i++) {
         if (!signature(b, a.captures.keyOr(i, 0))) { return false; }
     }
+    let ir = a.meta.ir;
+    for (let i = 0; i < ir.functions.size(); i++) {
+        if (!generatedSignature(b, ir.functions.getOr(i, 0))) { return false; }
+    }
     for (let i = 0; i < m.functions.size(); i++) {
         let fn = m.functions.getOr(i, Function(0, "", 0, makeIRFields(), makeIRIds()));
         let body = childOf(a.tree, fn.decl, "body");
+        b.patches.clear();
+        if (ir.nodes.contains(fn.decl)) {
+            let generated = ir.nodes.getOr(fn.decl, emptyHandle());
+            let def = ir.nodes.getOr(generated.owner, emptyHandle());
+            if (def.owner != 0) {
+                if (!generatedBody(b, fn, ir.nodes.getOr(def.owner, emptyHandle()))) { return false; }
+                continue;
+            }
+            body = childOf(a.tree, def.target, "body");
+            b.patches.put(def.target, fn.decl);
+            for (let j = 0; j < def.args.size(); j += 2) {
+                b.patches.put(def.args.getOr(j, 0), def.args.getOr(j + 1, 0));
+            }
+        }
         if (body == 0) {
             let result = typeAt(m, fn.result);
             if (fn.name == "main" || (result.name != "Void" && !cAbi(result.name) && !cSignature(result.name)) ||
@@ -1243,5 +1433,5 @@ func buildTyped(a: Analysis, m: TypedModule) -> Bool {
             if (terminates(b, v)) { break; }
         }
     }
-    return a.issues.size() == 0 && checkHeapViews(b);
+    return a.issues.size() == 0 && evaluateFrames(a, m) && checkHeapViews(b);
 }

@@ -1,4 +1,5 @@
 #include "Traversal.h"
+#include "CloneFunction.h"
 #include "Schema.h"
 #include <optional>
 #include <typeindex>
@@ -47,6 +48,7 @@ struct Edges {
     IRContext* context = nullptr;
     const Results* results = nullptr;
     bool changed = false;
+    const Results* bindings = nullptr;
 
     template<class T> void scan(const T& x) {
         if constexpr (structural<T>) {
@@ -69,7 +71,11 @@ struct Edges {
     }
 
     template<class T> const T& mapped(const T& x) const {
-        if constexpr (structural<T>) {
+        if constexpr (std::is_base_of_v<Symbol, T>) {
+            if (bindings)
+                if (auto found = bindings->find(&x); found != bindings->end())
+                    return dynamic_cast<const T&>(*found->second);
+        } else if constexpr (structural<T>) {
             auto result = dynamic_cast<const T*>(results->at(&x));
             if (!result) invalid(x, "replacement incompatible with parent");
             return *result;
@@ -188,6 +194,103 @@ void walk(const IRNode& node, const Visit& visit, WalkOrder order) {
     if (order == WalkOrder::PreOrder) visit(node);
     forEachChild(node, [&](const IRNode& child) { walk(child, visit, order); });
     if (order == WalkOrder::PostOrder) visit(node);
+}
+
+static void freshLocals(IRContext& ctx, const FunctionDecl& src, const Symbol& dst, Results& bindings) {
+    walk(*src.body, [&](const IRNode& n) {
+        if (auto decl = dynamic_cast<const VariableDeclStmt*>(&n)) {
+            auto& v = decl->variable;
+            bindings.emplace(&v, &ctx.create<LocalSymbol>(v.origin, v.name, v.type, v.writable, &dst));
+        }
+        if (auto let = dynamic_cast<const LetExpr*>(&n)) {
+            auto& v = let->variable;
+            bindings.emplace(&v, &ctx.create<LocalSymbol>(v.origin, v.name, v.type, v.writable, &dst));
+        }
+        if (auto cleanup = dynamic_cast<const CleanupStmt*>(&n)) {
+            auto& l = cleanup->region;
+            bindings.emplace(&l, &ctx.create<LabelSymbol>(l.origin, l.name, &dst));
+        }
+        if (auto loop = dynamic_cast<const LoopStmt*>(&n)) {
+            auto& l = loop->label;
+            bindings.emplace(&l, &ctx.create<LabelSymbol>(l.origin, l.name, &dst));
+        }
+    });
+}
+
+const FunctionDecl& cloneFunction(IRContext& ctx, const FunctionDecl& src, const FunctionSymbol& dst) {
+    ctx.check(src);
+    ctx.check(dst);
+    if (!src.body || !src.captures.empty() || &src.function.signature != &dst.signature)
+        invalid(src, "functionOf requires a concrete function body without captures");
+    Results bindings{{&src.function, &dst}}, copies;
+    Parameters params;
+    for (auto p : src.parameters) {
+        auto& next = ctx.create<ParameterSymbol>(p->origin, p->name, p->type, p->writable, &dst);
+        bindings.emplace(p, &next);
+        params.push_back(&next);
+    }
+    freshLocals(ctx, src, dst.frame, bindings);
+    Visit copy = [&](const IRNode& n) {
+        if (copies.contains(&n)) return;
+        copies.emplace(&n, &Edges{copy, &ctx, &copies, true, &bindings}.apply(n));
+    };
+    copy(*src.body);
+    auto& body = dynamic_cast<const BlockStmt&>(*copies.at(src.body));
+    auto& decl = ctx.create<FunctionDecl>(dst.origin, dst, std::move(params), &body, false);
+    verify(decl);
+    return decl;
+}
+
+// An inline site is a value block. A labelled one-shot loop gives every
+// return a single local exit, even when it occurs inside a nested loop.
+const BlockExpr& inlineFunction(IRContext& ctx, IRBuilder& builder, const FunctionDecl& fn, const Symbol& scope,
+                                const Values& inputs, const Values& captures, Origin at) {
+    if (!fn.body || fn.captures.size() != captures.size() || fn.parameters.size() != inputs.size())
+        invalid(fn, "inline requires a concrete body with all arguments");
+    Results bindings, copies;
+    freshLocals(ctx, fn, scope, bindings);
+    Statements statements;
+    auto bind = [&](const Parameters& params, const Values& values) {
+        for (size_t i = 0; i < params.size(); ++i) {
+            auto param = params[i];
+            auto& tmp = ctx.create<LocalSymbol>(at, param->name, param->type, param->writable, &scope);
+            statements.push_back(&ctx.create<VariableDeclStmt>(at, tmp, values[i]));
+            bindings.emplace(param, &tmp);
+        }
+    };
+    bind(fn.captures, captures);
+    bind(fn.parameters, inputs);
+    auto& exit = ctx.create<LabelSymbol>(at, "$inline", &scope);
+    auto& type = fn.function.signature.result;
+    const LocalSymbol* slot = nullptr;
+    if (type.kind != TypeKind::Void) {
+        slot = &ctx.create<LocalSymbol>(at, "$result", type, true, &scope);
+        statements.push_back(&ctx.create<VariableDeclStmt>(at, *slot, nullptr));
+    }
+    Visit copy = [&](const IRNode& n) {
+        if (copies.contains(&n)) return;
+        if (auto ref = dynamic_cast<const ParameterRefExpr*>(&n)) {
+            auto& local = dynamic_cast<const LocalSymbol&>(*bindings.at(&ref->variable));
+            copies.emplace(&n, &ctx.create<LocalRefExpr>(n.origin, local));
+            return;
+        }
+        auto& next = Edges{copy, &ctx, &copies, true, &bindings}.apply(n);
+        if (auto ret = dynamic_cast<const ReturnStmt*>(&next)) {
+            Statements leave;
+            if (slot) leave.push_back(&ctx.create<ExprStmt>(ret->origin,
+                builder.assign(builder.local(*slot), *ret->result)));
+            leave.push_back(&ctx.create<BreakStmt>(ret->origin, exit, ret->onExit));
+            copies.emplace(&n, &ctx.create<BlockStmt>(ret->origin, std::move(leave)));
+        } else copies.emplace(&n, &next);
+    };
+    copy(*fn.body);
+    auto& body = dynamic_cast<const BlockStmt&>(*copies.at(fn.body));
+    auto& stop = ctx.create<BoolConstant>(at, builder.types.primitive(TypeKind::Bool), false);
+    statements.push_back(&ctx.create<WhileStmt>(at, exit, stop, body, WhileStmt::Test::DoWhile));
+    auto& block = ctx.create<BlockStmt>(at, std::move(statements));
+    const ValueExpr* result = slot ? static_cast<const ValueExpr*>(&builder.load(builder.local(*slot)))
+                                   : &ctx.create<VoidExpr>(at, type);
+    return ctx.create<BlockExpr>(at, block, *result);
 }
 
 const IRNode& rewrite(IRContext& ctx, const IRNode& root, const Rewrite& rule) {

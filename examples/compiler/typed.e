@@ -1,4 +1,4 @@
-import compiler.ir;
+import library.compiler.ir;
 
 func increment(n: Int) -> Int { return n + 1; }
 func compute() -> Int { return increment(40); }

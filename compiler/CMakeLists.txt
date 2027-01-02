@@ -100,6 +100,8 @@ set(compiler_sources
     translater/ownership/Check.e
     translater/statements/Statements.e
     translater/typed/Build.e
+    translater/typed/Builders.e
+    translater/typed/Frame.e
     translater/typed/Types.e
     typesystem/constraints/Constraints.e
     typesystem/inference/Policy.e

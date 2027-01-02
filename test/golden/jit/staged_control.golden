@@ -1,0 +1,203 @@
+#case static field choice while dynamic branches still execute at runtime
+<<< field_choice
+struct Row { let a: Int; let enabled: Bool; let b: Int; }
+func score(row: Row, extra: Int) -> Int {
+    let result = 0;
+    for (field in fields(Row)) {
+        if (sameType(field.type, Int)) {
+            result += field.get(row);
+        } else {
+            if (field.get(row)) { result += extra; }
+        }
+    }
+    return result;
+}
+func main() -> Int {
+    return score(Row(10, true, 10), 2) + score(Row(10, false, 10), 9);
+}
+>>> --run
+exit 42
+#case end
+#case expanded iteration handles jumps locally and runs each defer
+<<< field_jumps
+func emit(n: Int) -> Void { putchar(n); }
+func putchar(n: Int) -> Int;
+struct Row { let a: Int; let b: Int; let c: Int; let d: Int; }
+func scan(row: Row) -> Int {
+    let total = 0;
+    for (field in fields(Row)) {
+        let n = field.get(row);
+        defer emit(n);
+        if (n == 65) { continue; }
+        if (n == 67) { break; }
+        total += n;
+    }
+    return total;
+}
+func main() -> Int {
+    let result = scan(Row(65, 66, 67, 68));
+    putchar(10);
+    return result - 24;
+}
+>>> --run
+exit 42
+stdout:
+ABC
+#case end
+#case select only the demanded branch
+<<< static_branch
+func choose(@comptime flag: Bool, x: Int) -> Int {
+    if (flag) { return x + 1; } else { return $(x); }
+}
+func main() -> Int { let n = 41; return choose(true, n++); }
+>>> --run
+exit 42
+#case end
+#case inlining captures a frozen closure in the generated definition
+<<< captures
+func affine(a: Int, b: Int) -> Fn(Int, Int) {
+    return (x: Int) => x * a + b;
+}
+func main() -> Int {
+    let fn = irNewFunction(Int);
+    let x = fn.parameter(Int);
+    const twicePlusOne = affine(2, 1);
+    let y = fn.inline(twicePlusOne, x);
+    fn.ret(fn.inline(affine(1, 1), y));
+    let generated = functionOf(fn.build());
+    return generated(20);
+}
+>>> --run
+exit 42
+#case end
+#case temporary arguments drop once after an inlined early return
+<<< managed
+func putchar(n: Int) -> Int;
+struct Tag { let n: Int; }
+lifecycle @drop = onScopeExit(exclusive, 0);
+@drop func release(tag: Tag) -> Void { putchar(tag.n); }
+func make(n: Int) -> Tag { return Tag(n); }
+func take(a: Tag, b: Tag) -> Int {
+    if (a.n == 65) { putchar(67); return b.n - 24; }
+    return 0;
+}
+func main() -> Int {
+    let fn = irNewFunction(Int);
+    let a = fn.call(make, fn.constant(65));
+    let b = fn.call(make, fn.constant(66));
+    fn.ret(fn.inline(take, a, b));
+    let generated = functionOf(fn.build());
+    let result = generated();
+    putchar(10);
+    return result;
+}
+>>> --run
+exit 42
+stdout:
+CBA
+#case end
+#case inlined result is transferred once and a discarded result drops immediately
+<<< managed_result
+func putchar(n: Int) -> Int;
+func newline() -> Void { putchar(10); }
+struct Tag { let n: Int; }
+lifecycle @drop = onScopeExit(exclusive, 0);
+@drop func release(tag: Tag) -> Void { putchar(tag.n); }
+func make(n: Int) -> Tag { return Tag(n); }
+func main() -> Int {
+    defer newline();
+    let fn = irNewFunction(Tag);
+    fn.emit(fn.inline(make, fn.constant(65)));
+    fn.ret(fn.inline(make, fn.constant(66)));
+    let generated = functionOf(fn.build());
+    let result = generated();
+    putchar(67);
+    return result.n - 24;
+}
+>>> --run
+exit 42
+stdout:
+ACB
+#case end
+#case folded array drives static comparisons and a runtime loop body
+<<< known_array
+func offsets() -> [Int; 3] { return [1, 2, 3]; }
+func sum(x: Int) -> Int {
+    let n = 0;
+    for (k in offsets()) {
+        if (k > 1) { n += x + k; }
+        else { n += 1; }
+    }
+    return n;
+}
+func main() -> Int { return sum(18); }
+>>> --run
+exit 42
+#case end
+#case generic traversal requests the concrete record type
+<<< generic
+struct Pair { let a: Int; let b: Bool; }
+func sum(T: Type, x: T) -> Int {
+    let n = 0;
+    for (field in fields(T)) {
+        if (sameType(field.type, Int)) { n += field.get(x); }
+    }
+    return n;
+}
+func main() -> Int { return sum(Pair, Pair(42, false)); }
+>>> --run
+exit 42
+#case end
+#case short circuit specialization skips discarded expression
+<<< condition
+func choose(@comptime mode: Int, n: Int) -> Int {
+    return if (mode > 0 && mode < 3) { n + 1 } else { $(n) };
+}
+func main() -> Int { let n = 41; return choose(2, n++); }
+>>> --run
+exit 42
+#case end
+#case runtime predicate with static argument runs for each call
+<<< runtime
+func putchar(n: Int) -> Int;
+@runtime func check(n: Int) -> Bool { putchar(n); return true; }
+func take(@comptime code: Int, x: Int) -> Int {
+    if (check(code)) { return x; }
+    return 0;
+}
+func main() -> Int {
+    let sum = take(65, 20) + take(65, 22);
+    putchar(10);
+    return sum;
+}
+>>> --run
+exit 42
+stdout:
+AA
+#case end
+#case inline cannot run a runtime-only closure factory
+<<< restricted_factory
+@runtime func offset(n: Int) -> Fn(Int, Int) { return (x: Int) => n + x; }
+func main() -> Int {
+    let fn = irNewFunction(Int);
+    let x = fn.parameter(Int);
+    fn.ret(fn.inline(offset(2), x));
+    return 0;
+}
+>>> --check
+exit 1
+stderr:
+{input}: 5:5: Cannot execute @runtime function at compile time: offset
+#case end
+#case compile-time compound update evaluates the subscript once
+<<< compound_index
+func compute()->Int {
+    let items = [40, 0];
+    let i = 0;
+    items[i++] += 1;
+    return items[0]+i;
+}
+func main()->Int {return eval(compute());}
+>>> --run
+exit 42
+#case end

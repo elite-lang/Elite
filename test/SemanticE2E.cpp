@@ -953,7 +953,7 @@ TEST_CASE_FIXTURE(SemanticFile, "Syntax.StageDiagnostics") {
                func f() -> Int { return @bad(42); })", "Bool condition");
     rejects("func f() -> Int { let s = quote { 1; }; return $(s); }", "statement splice");
     rejects("func f() -> Int { let s = quote { 1 }; return $(s[0]); }", "out of bounds");
-    rejects("func f() -> Int { let x = 1; return $(x); }", "Expected Syntax");
+    rejects("func f() -> Int { let x = 1; return $(x); }", "runtime storage");
     rejects("func f(x: Int) -> Int { return $(literal(x)); }", "runtime storage");
     rejects("func f() -> Int { const s: Syntax = Int; return 1; }", "Syntax initializer");
     rejects("func g(s: Syntax) -> Syntax { const t: Syntax = s; t = s; return t; } "
