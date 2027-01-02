@@ -93,7 +93,11 @@ ctest --test-dir build -R '^BootstrapRecordIR$' --output-on-failure
 
 [构造器与反射](translater/typed/Builders.e)按已绑定的声明检查函数草稿。使用 `functionOf` 后，[构造阶段](translater/typed/Build.e)把生成定义加入同一个 TypedModule。用 `elite-bootstrap --typed-ir src/Parser/Elite.e examples/compiler/compose.e` 可查看 `inline` 和普通 `call`，用 `--ssa` 检查内联后的调用数量。[内联区域](ir/ssa/Scalar.e)隔离局部绑定和返回边。[作用域清理](translater/Source.e)按登记顺序统一记录延迟表达式和托管局部变量，在每条退出边逆序执行。
 
-自举端支持具体函数的直接调用和内联、标量常量替换、分支和循环构造。[IRFrame](translater/typed/Frame.e) 在函数体绑定完成后执行显式求值的普通函数调用，支持整型与布尔运算、分支、循环、记录和固定数组，以及按值捕获的闭包。字段循环按具体类型展开，随后分别检查重载和构造器操作。类型谓词、元数据和部分常量表达式仍走 RuleEval，构造器数值转换尚未迁移。
+自举端支持具体函数的直接调用和内联、标量常量替换、分支和循环构造。[IRFrame](translater/typed/Frame.e) 在函数体绑定完成后执行显式求值的普通函数调用，支持整型与布尔运算、分支、循环、记录和固定数组，以及按值捕获的闭包。字段循环按具体类型展开，随后分别检查重载和构造器操作。每次迭代保留自己的作用域，`continue` 跳过当前字段，`break` 跳过所有后续字段。嵌套的普通循环独立处理跳转。
+
+`builder.convert(value, Target)` 要求操作数来自同一个构造器。构造出的 TypedIR 使用普通 `convert` 指令，SSA 和 LLVM 根据目标位宽实现截断、符号扩展、零扩展以及整数和浮点之间的转换。
+
+类型谓词、元数据函数与常量表达式同样通过 IRFrame 执行。[RuleEval.e](translater/declarations/RuleEval.e) 在目标布局尚未确定时构造带类型标签的元数据操作。类型查询、约束实参、字段布局和未求值的 `typeOf` 操作数使用声明上下文。元数据句柄仅在本次调用中有效。
 
 ## 构建与运行
 
@@ -294,7 +298,7 @@ ctest --test-dir build -R '^BootstrapSema$' --output-on-failure
 - [Expressions.e](translater/expressions/Expressions.e) 检查运算符、调用、结构体字段和定长数组。重载按转换、默认参数和泛型约束排序。支持函数值调用、部分标注的函数引用和表达式 Lambda。嵌套调用可以从外层返回类型和其他实参获得类型信息。具名实参按候选函数的参数名匹配，暂不支持跳过中间的默认参数。
 - [Shapes.e](typesystem/inference/Shapes.e) 在泛型结构体、定长数组、指针和 `Fn` 签名中推导多个类型参数，按整组实参区分泛型实例。[Constraints.e](typesystem/constraints/Constraints.e) 检查数值、字段和二元运算符约束，复用标准推导包的运算符映射和默认返回类型。支持 `AllOf`、`AnyOf` 和 `Not` 组合。
 - [Reflection.e](translater/declarations/Reflection.e) 按声明文件的直接导入解析公开谓词。支持单条返回语句包装的 `hasField`、`sameType`，以及旧式 `(Int, Int, String) -> Bool` 谓词对类型类别、位宽和名称的字面量比较。[RuleEval.e](translater/declarations/RuleEval.e) 支持类型实参、字段反射、约束传递、列表遍历和条件短路。
-- 元编程函数的 `Type` 形参按值传递。普通泛型函数继续按类型参数推导。[RuleEval.e](translater/declarations/RuleEval.e) 在编译期执行顶层 `let`、生成类型的调用和显式 `eval`，把结果用于类型标注、数组长度、字段绑定和 Typed IR 常量。[MetaLayout.e](translater/declarations/MetaLayout.e) 计算原生布局并按有序字段列表复用生成的记录。
+- 元编程函数的 `Type` 形参按值传递。普通泛型函数继续按类型参数推导。[RuleEval.e](translater/declarations/RuleEval.e) 将顶层 `let`、生成类型的调用和需要提前求值的 `eval` 降为 TypedIR，调用 IRFrame 后将结果用于类型标注、数组长度、字段绑定和 Typed IR 常量。[MetaLayout.e](translater/declarations/MetaLayout.e) 计算原生布局并按有序字段列表复用生成的记录。
 - 矩形数组 `[Int;2,3]` 支持 `a[1,2]` 和线性下标 `a[5]`。嵌套数组 `[[Int;3];2]` 的 `a[1]` 返回一行。检查初始化列表各维长度、下标数量和常量边界。动态数组支持 `[Int;]`、`new Int[n,m]`、独立行 `new Int[n][m]` 和 `delete[]`。`--types` 用空维度表示运行期长度，例如 `[Int;,]` 表示二维动态数组。
 - 一维固定长度支持 Int 范围内的整数四则运算、取余、位运算、移位和负号。局部标注和函数签名可引用已绑定的整数常量和常量数组的 `len`。矩形数组各维长度须为整数字面量。未整体初始化的定长数组按常量下标跟踪写入，分支汇合时保留所有可达路径都已写入的位置。此分析限于至多 1024 个元素的非嵌套数组。
 - 仅含类型参数的结构体支持推导构造、具名字段、嵌套字段访问和部分类型标注。显式构造支持 `Pair(Int, Bool)(42, true)` 这类使用简单类型名的调用。

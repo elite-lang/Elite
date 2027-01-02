@@ -31,7 +31,9 @@ import std.strings;
     }
     if (inst.op == "Extract") { return " %" + toString(inst.left) + ", " + toString(inst.right); }
     if (inst.op == "int64") { return " " + wideText(UInt64(wideLiteral(inst))); }
-    if (inst.op == "Length" || inst.op == "Count" || inst.op == "Extend") { return " %" + toString(inst.left); }
+    if (inst.op == "Length" || inst.op == "Count" || inst.op == "Extend" || inst.op == "ZeroExtend" ||
+        inst.op == "PackSingle" || inst.op == "UnpackSingle" || inst.op == "SignedToReal" ||
+        inst.op == "UnsignedToReal" || inst.op == "RealToSigned" || inst.op == "RealToUnsigned") { return " %" + toString(inst.left); }
     if (arraySignature(inst.op) != "" || inst.op == "Strings" || inst.op == "Slice" || inst.op == "Pack" || inst.op == "DirectCall" || inst.op == "IndirectCall" || inst.op == "Closure") {
         if (inst.op == "DirectCall" || inst.op == "Closure") { text = " @" + toString(inst.left); }
         if (inst.op == "IndirectCall") { text = " %" + toString(inst.left); }
@@ -147,10 +149,9 @@ func processSSA(grammar: LR, bindings: Bindings, path: String, options: ScalarOp
     }
     if (options.command != "--ssa") { return emitModule(a, files, program, path, options); }
     for (let i = 0; i < program.bodies.size(); i++) {
-        let id = sourceFunction(a, i);
         let sig = program.signatures.getOr(i, ScalarSignature(-1, "", makeSlotTypes()));
+        let id = sig.binding;
         if (objects) {
-            id = sig.binding;
             if (id > a.tree.nodes.size()) {
                 let instance = a.instances.getOr(id - a.tree.nodes.size() - 1, specialization(0, makeTypeArgs()));
                 id = instance.fn;

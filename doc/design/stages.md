@@ -41,11 +41,13 @@ let b = square(readSensor())
 
 ### 使用点与执行限制
 
-自举前端保留普通调用上的显式求值请求，在绑定目标后复用[现有常量求值入口](../../compiler/translater/declarations/RuleEval.e)。[普通结构体](../../examples/compiler/staged_record.e)按值传给运行时，生成时按布局展开。语法引号中的插入仍要求 Syntax。
+自举前端保留普通调用上的显式求值请求，在绑定目标后通过 [IRFrame](../../compiler/translater/typed/Frame.e) 求值。[普通结构体](../../examples/compiler/staged_record.e)按值传给运行时，生成时按布局展开。语法引号中的插入仍要求 Syntax。
 
-[动态下标](../../examples/compiler/dynamic_index.e)演示了自举端如何将已知数组交给运行时使用。[定长数组示例](../../examples/compiler/staged_array.e)中编译期修改嵌套数组元素的操作目前仅在主编译器验证。
+[动态下标](../../examples/compiler/dynamic_index.e)演示了自举端如何将已知数组交给运行时使用。[定长数组示例](../../examples/compiler/staged_array.e)中，编译期写入只更新副本中选定的元素。两套编译器都验证了该行为。
 
-[闭包工厂](../../examples/compiler/staged_closure.e)在编译时计算捕获值，在运行时接收调用参数。下列阶段规则以主编译器为准。自举端通过 [IRFrame](../../compiler/translater/typed/Frame.e) 在 TypedIR 上求值普通函数调用，按值保存闭包捕获。字段循环在具体类型确定后展开，运行时条件保留在各次迭代中。类型谓词和元数据暂由 RuleEval 处理。
+[闭包工厂](../../examples/compiler/staged_closure.e)在编译时计算捕获值，在运行时接收调用参数。下列阶段规则以主编译器为准。自举端通过 [IRFrame](../../compiler/translater/typed/Frame.e) 在 TypedIR 上求值普通函数调用，按值保存闭包捕获。字段循环在具体类型确定后展开，运行时条件保留在各次迭代中。`continue` 结束当前字段的处理，`break` 结束本次遍历。内部普通循环的跳转不会改变字段遍历的状态。
+
+在类型标注、约束检查等早于目标布局的使用点，[RuleEval](../../compiler/translater/declarations/RuleEval.e) 先把类型谓词、元数据和常量表达式降为 TypedIR，再交给同一个 IRFrame 处理分支、循环、匹配与返回。元数据操作保留原声明位置和作用域，供绑定、反射和诊断使用。`typeOf` 等查询按需解析操作数，未选中的分支不会求值。
 
 普通函数可以在两个阶段使用。`@comptime` 和 `@runtime` 分别限制允许执行的阶段。编译时可以选择并传递运行时函数。即使实参全为常量，强制求值也不能越过运行时限制。包中含运行时限制时，主编译器通过重放声明保留限制。
 

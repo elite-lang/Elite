@@ -160,8 +160,14 @@ struct State { let locals: Registers; let stack: FlowQueue; let returns: Edges; 
         inst = binaryValue(block, "double", "Float", e.arg, -1);
     } else if (e.op == "Truncate") {
         inst = binaryValue(block, "Truncate", "Int", popValue(s), -1);
-    } else if (e.op == "Extend") {
-        inst = binaryValue(block, "Extend", "Int64", popValue(s), -1);
+    } else if (e.op == "Extend" || e.op == "ZeroExtend") {
+        inst = binaryValue(block, e.op, "Int64", popValue(s), -1);
+    } else if (e.op == "SignedToReal" || e.op == "UnsignedToReal" || e.op == "UnpackSingle") {
+        inst = binaryValue(block, e.op, "Float", popValue(s), -1);
+    } else if (e.op == "RealToSigned" || e.op == "RealToUnsigned" || e.op == "PackSingle") {
+        let dest = "Int";
+        if (e.arg == 64) { dest = "Int64"; }
+        inst = binaryValue(block, e.op, dest, popValue(s), -1);
     } else if (e.op == "Count") {
         inst = binaryValue(block, "Count", "Int", popValue(s), -1);
     } else if (e.op == "Strings") {

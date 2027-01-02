@@ -551,3 +551,20 @@ set(axes [=[
 file(WRITE "${path}" "${axes}func main() -> Int { return axis(Int,2,3,[1,2],[3,4,5]) + axis(Int,3,2,[1,2],[3,4,5]); }")
 run("${path}" 42)
 reject_comptime("${axes}func main() -> Int { return axis([1,2],[3,4,5]); }" "Ambiguous overload: axis")
+
+# The loop and the short circuit run before the result type has a target layout.
+file(WRITE "${path}" [=[
+func choose(T: Type, n: Int) -> Type {
+    let x = 0;
+    for (let i = 0; i < n; i++) {
+        if (i == 1) { continue; }
+        if (i == 4) { break; }
+        x = x + i;
+    }
+    if (x == 5 || 1 / 0 == 0) { return T; }
+    return Bool;
+}
+let Answer = choose(Int, 7);
+func main() -> Int { let x: Answer = 42; return x; }
+]=])
+run("${path}" 42)

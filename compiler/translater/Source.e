@@ -245,6 +245,7 @@ struct Projection {
     if (ty == "Int" || ty == "Bool" || startsWith(ty, "#")) { return ty; }
     if (numericWidth(ty) > 0 && numericWidth(ty) <= 32) { return "Int"; }
     if (ty == "Float") { return "#2"; }
+    if (ty == "UInt64") { return "Int64"; }
     let t = a.tree;
     if (flowValueType(ty) || pointerBase(ty) != "" || stringCount(ty) > 0) { return ty; }
     let key = known;
@@ -1351,12 +1352,47 @@ struct ArrayPlace {
         let input = valueAt(p.module, first);
         let from = typeAt(p.module, input.ty);
         expression(p, first);
-        if (numericWidth(from.name) > 0 && numericWidth(from.name) <= 32 && numericWidth(ty) > 0 &&
-            numericWidth(ty) <= 32 && !floating(from.name) && !floating(ty)) { return; }
-        if (from.name == "Float" && ty == "Int") { emit(p, id, "FloatJoin"); emit(p, id, "FloatToInt"); }
-        else if (from.name == "Int64" && ty == "Int") { emit(p, id, "Truncate"); }
-        else if (from.name == "Int" && ty == "Int64") { emit(p, id, "Extend"); }
-        else if (from.kind != "ptr" || info.kind != "constptr") { report(a, id, "Unsupported scalar conversion"); }
+        if (from.name == ty) { return; }
+        let origin = from.name;
+        if (kindOf(a.tree, from.decl) == "EnumDecl") {
+            origin = annotation(a.tree, from.decl, "underlying");
+            if (origin == "") { origin = "Int"; }
+        }
+        let bits = numericWidth(origin);
+        let width = numericWidth(ty);
+        if (bits > 0 && width > 0) {
+            if (origin == "Float") { emit(p, id, "FloatJoin"); }
+            if (origin == "Float32") { emit(p, id, "UnpackSingle"); }
+            if (floating(ty)) {
+                if (!floating(origin)) {
+                    if (unsignedInteger(origin)) { emit(p, id, "UnsignedToReal"); }
+                    else { emit(p, id, "SignedToReal"); }
+                }
+                if (ty == "Float32") { emit(p, id, "PackSingle"); }
+                else { emit(p, id, "FloatSplit"); }
+                return;
+            }
+            if (floating(origin)) {
+                if (unsignedInteger(ty)) { emit(p, id, "RealToUnsigned", width); }
+                else { emit(p, id, "RealToSigned", width); }
+            } else if (bits == 64 && width < 64) { emit(p, id, "Truncate"); }
+            else if (bits < 64 && width == 64) {
+                if (origin == "UInt32") { emit(p, id, "ZeroExtend"); }
+                else { emit(p, id, "Extend"); }
+            }
+            if (width < 32) {
+                packNarrow(p, id, ty);
+                if (!unsignedInteger(ty)) {
+                    let sign = (fieldMask(ty) + 1) / 2;
+                    emit(p, id, "int", sign);
+                    emit(p, id, "BitXor");
+                    emit(p, id, "int", sign);
+                    emit(p, id, "Subtract");
+                }
+            }
+            return;
+        }
+        if (from.kind != "ptr" || info.kind != "constptr") { report(a, id, "Unsupported scalar conversion"); }
         return;
     }
     if (op == "select" || op == "&&" || op == "||") {
@@ -1914,18 +1950,6 @@ struct ArrayPlace {
     report(p.model, id, "Missing inline definition");
 }
 
-func sourceFunction(a: Analysis, index: Int) -> Int {
-    let slot = index;
-    for (let i = 0; i < a.functions.size(); i++) {
-        let fn = a.functions.getOr(i, 0);
-        if (a.names.metadata.contains(fn)) { continue; }
-        if (slot == 0) { return fn; }
-        slot--;
-    }
-    if (slot >= a.captures.size()) { return a.meta.ir.functions.getOr(slot - a.captures.size(), 0); }
-    return a.captures.keyOr(slot, 0);
-}
-
 func lowerSource(a: Analysis, files: SourceFiles, program: ScalarProgram) -> FlowCheck {
     let module = typedModule();
     if (!buildTyped(a, module)) {
@@ -1993,7 +2017,8 @@ func lowerTyped(a: Analysis, module: TypedModule, files: SourceFiles, program: S
     }
     let checked = lowerEvents(streams, program);
     if (!checked.ok && checked.message == "Pointer results may escape local storage") {
-        report(a, sourceFunction(a, checked.slot), checked.message);
+        let signature = program.signatures.getOr(checked.slot, ScalarSignature(-1, "", makeSlotTypes()));
+        report(a, signature.binding, checked.message);
     }
     return checked;
 }

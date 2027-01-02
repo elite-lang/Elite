@@ -1,3 +1,4 @@
+import compiler.typesystem.types.Types;
 import compiler.ast.Tree;
 import compiler.ir.typed.Model;
 import compiler.typesystem.inference.Shapes;
@@ -84,6 +85,24 @@ import std.strings;
     let token = op;
     let effect = false;
     let expected = makeTypeParts();
+    if (op == "convert" && count == 2) {
+        let key = handleOf(s, infer, first);
+        let input = ir.nodes.getOr(key, emptyHandle());
+        let dest = args.getOr(1, 0);
+        let name = callName(t, dest);
+        ty = canonicalType(substitute(s, name));
+        if (input.owner != owner || key == 0) { return invalidIR(s, first, "Expected an expression from this FunctionBuilder"); }
+        let tag = kindOf(t, recordFor(s, input.ty)) == "EnumDecl" && !floating(ty);
+        if (localId(s, name, 0) != 0 && !s.arguments.contains(name)) {
+            return invalidIR(s, dest, "Expected numeric conversion target");
+        }
+        if (numericWidth(ty) == 0 || (!tag && numericWidth(input.ty) == 0)) {
+            return invalidIR(s, id, "Expected numeric conversion");
+        }
+        let operands = makeSymbols();
+        operands.push(key);
+        return remember(s, id, IRHandle(op, ty, owner, 0, operands));
+    }
     if (op == "getField" && count == 2) {
         let key = handleOf(s, infer, first);
         let input = ir.nodes.getOr(key, emptyHandle());

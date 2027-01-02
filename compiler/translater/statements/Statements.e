@@ -302,14 +302,38 @@ import std.strings;
     }
 }
 
+@private func fieldFlag(t: AstTree, span: AstSpan, flag: String) -> Int {
+    let data = makeAstValues();
+    data.push(astText("name", flag));
+    return astMake(t, "Identifier", span, data).id;
+}
+
+@private func boolNode(t: AstTree, span: AstSpan, value: Int) -> Int {
+    let data = makeAstValues();
+    data.push(astInteger("value", Int64(value)));
+    return astMake(t, "BoolLiteral", span, data).id;
+}
+
 // Instantiate each field in its own scope before overload resolution. Keep
 // declaration spans and give each iteration independent bindings and places.
-@private func fieldBody(s: Scope, id: Int, name: String, field: Int, jumps: Symbols) -> Int {
+@private func fieldBody(s: Scope, id: Int, name: String, field: Int, jumps: Symbols, flag: String) -> Int {
     let t = s.analysis.tree;
     let node = astNode(t, id);
     let data = makeAstValues();
-    if (node.kind == "ContinueStmt") { jumps.push(id); }
-    if (node.kind == "BreakStmt") { reject(s, id, "break in a field loop is unsupported"); return id; }
+    if (flag != "" && node.kind == "ContinueStmt") { jumps.push(1); }
+    if (flag != "" && node.kind == "BreakStmt") {
+        // End the one-shot iteration and suppress every later field.
+        jumps.push(2);
+        let store = makeAstValues();
+        store.push(astText("op", "="));
+        store.push(astChild("target", fieldFlag(t, node.span, flag)));
+        store.push(astChild("value", boolNode(t, node.span, 0)));
+        let stmt = makeAstValues();
+        stmt.push(astChild("expression", astMake(t, "AssignExpr", node.span, store).id));
+        data.push(astChild("statements", astMake(t, "ExprStmt", node.span, stmt).id));
+        data.push(astChild("statements", astMake(t, "BreakStmt", node.span, makeAstValues()).id));
+        return astMake(t, "Block", node.span, data).id;
+    }
     if ((node.kind == "VarDecl" || node.kind == "ConstDecl" || node.kind == "Parameter" || node.kind == "ForEachStmt") && declName(t, id) == name) {
         reject(s, id, "Cannot shadow the field binding"); return id;
     }
@@ -329,7 +353,7 @@ import std.strings;
             let block = childOf(t, id, "elseBranch");
             if (substitute(s, annotation(t, field, "type")) == ty) { block = childOf(t, id, "thenBranch"); }
             if (block == 0) { return astMake(t, "Block", node.span, data).id; }
-            return fieldBody(s, block, name, field, jumps);
+            return fieldBody(s, block, name, field, jumps, flag);
         }
     }
     if (node.kind == "MemberExpr" && callName(t, id) == name + ".name") {
@@ -344,14 +368,17 @@ import std.strings;
             if (item.field == "arguments") { count++; }
         }
         if (count != 1) { reject(s, id, "Expected one field receiver"); return id; }
-        data.push(astChild("object", fieldBody(s, arg, name, field, jumps)));
+        data.push(astChild("object", fieldBody(s, arg, name, field, jumps, flag)));
         data.push(astChild("member", childOf(t, field, "name")));
         return astMake(t, "MemberExpr", node.span, data).id;
     }
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, id, i);
         if (item.tag == "Child") {
-            data.push(astChild(item.field, fieldBody(s, item.child, name, field, jumps)));
+            let inner = flag;
+            if (node.kind == "ForStmt" || node.kind == "ForEachStmt" || node.kind == "WhileStmt" ||
+                node.kind == "DoWhileStmt" || node.kind == "DoUntilStmt" || node.kind == "LambdaExpr") { inner = ""; }
+            data.push(astChild(item.field, fieldBody(s, item.child, name, field, jumps, inner)));
         } else { data.push(item); }
     }
     return astMake(t, node.kind, node.span, data).id;
@@ -368,12 +395,14 @@ import std.strings;
     let layout = childOf(t, record, "body");
     let fields = astNode(t, layout);
     let loop = astNode(t, id);
+    let flag = "$fields" + toString(id);
+    let guarded = false;
     let body = makeAstValues();
     for (let i = 0; i < fields.count && s.analysis.issues.size() == 0; i++) {
         let item = astAt(t, layout, i);
         if (item.tag != "Child") { continue; }
         let jumps = makeSymbols();
-        let block = fieldBody(s, childOf(t, id, "body"), declName(t, id), item.child, jumps);
+        let block = fieldBody(s, childOf(t, id, "body"), declName(t, id), item.child, jumps, flag);
         if (jumps.size() > 0) {
             // A continue exits only this iteration, even under a runtime if.
             let literal = makeAstValues();
@@ -382,6 +411,22 @@ import std.strings;
             once.push(astChild("body", block));
             once.push(astChild("condition", astMake(t, "BoolLiteral", loop.span, literal).id));
             block = astMake(t, "DoWhileStmt", loop.span, once).id;
+        }
+        if (guarded) {
+            let branch = makeAstValues();
+            branch.push(astChild("condition", fieldFlag(t, loop.span, flag)));
+            branch.push(astChild("thenBranch", block));
+            block = astMake(t, "IfStmt", loop.span, branch).id;
+        } else {
+            for (let j = 0; j < jumps.size(); j++) {
+                if (jumps.getOr(j, 0) != 2) { continue; }
+                let decl = makeAstValues();
+                decl.push(astChild("name", fieldFlag(t, loop.span, flag)));
+                decl.push(astChild("initializer", boolNode(t, loop.span, 1)));
+                body.push(astChild("statements", astMake(t, "VarDecl", loop.span, decl).id));
+                guarded = true;
+                break;
+            }
         }
         body.push(astChild("statements", block));
     }

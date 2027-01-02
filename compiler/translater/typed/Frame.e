@@ -1,12 +1,22 @@
+import compiler.typesystem.types.Types;
+import std.strings;
 import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
 import compiler.ir.typed.Module;
 import compiler.ir.typed.Model;
 import compiler.translater.declarations.Scope;
 
-// Frame slots contain immutable IDs in the module value arena. Only closed
-// values can escape. Stores rebuild the affected path, preserving earlier copies.
+specialize MetaValues = std.SharedVector(RuleValue);
+@private struct MetaOps {
+    let active: Bool;
+    let values: MetaValues;
+    let apply: Fn(Value, RuleValue, RuleValue, RuleValue);
+}
+
+// Slots contain immutable handles. Each invocation owns its storage and
+// shares the instruction budget with calls in the same evaluation.
 @private struct IRFrame {
+    let meta: MetaOps;
     let analysis: Analysis;
     let m: TypedModule;
     let slots: TypeIndex;
@@ -86,7 +96,7 @@ import compiler.translater.declarations.Scope;
         if (fn.decl != v.decl || fn.params.size() != args.size()) { continue; }
         let state = makeIRIds();
         state.push(0);
-        let callee = IRFrame(f.analysis, f.m, makeTypeIndex(), makeTypeIndex(), state, f.fuel, f.depth + 1);
+        let callee = IRFrame(f.meta, f.analysis, f.m, makeTypeIndex(), makeTypeIndex(), state, f.fuel, f.depth + 1);
         let slots = f.analysis.captures.getOr(fn.decl, makeSymbols());
         if (slots.size() != captures.size()) { return failed(f, v.source, "Missing compile-time captures"); }
         for (let j = 0; j < slots.size(); j++) {
@@ -107,8 +117,61 @@ import compiler.translater.declarations.Scope;
     return failed(f, v.source, "Expected a compile-time function result");
 }
 
+@private func noMeta(v: Value, x: RuleValue, y: RuleValue) -> RuleValue {
+    return RuleValue("error", "", 0);
+}
+
+// Metadata participates in the same control flow as ordinary values. Its
+// handles stay local to the invocation and have no target representation.
+func runMetadata(a: Analysis, m: TypedModule, root: Int, apply: Fn(Value, RuleValue, RuleValue, RuleValue)) -> RuleValue {
+    let fuel = makeIRIds();
+    fuel.push(100000);
+    let flow = makeIRIds();
+    flow.push(0);
+    let values = makeMetaValues();
+    let frame = IRFrame(MetaOps(true, values, apply), a, m, makeTypeIndex(), makeTypeIndex(), flow, fuel, 0);
+    let result = runValue(frame, root);
+    if (a.issues.size() > 0 || flow.getOr(0, 0) == -3) { return RuleValue("error", "", 0); }
+    if (flow.getOr(0, 0) > 0) { result = flow.getOr(0, 0); }
+    return values.getOr(result - 1, RuleValue("", "", 0));
+}
+
+@private func metaValue(f: IRFrame, key: Int) -> RuleValue {
+    return f.meta.values.getOr(key - 1, RuleValue("", "", 0));
+}
+
+@private func conditionValue(f: IRFrame, id: Int) -> Bool {
+    let result = runValue(f, id);
+    if (f.meta.active) {
+        let x = metaValue(f, result);
+        if (x.kind != "Bool") {
+            let v = valueAt(f.m, id);
+            failed(f, v.source, "Expected Bool");
+            return false;
+        }
+        return x.number != 0;
+    }
+    return numberAt(f, result) != 0;
+}
+
+@private func metaOperation(f: IRFrame, v: Value) -> Int {
+    let apply = f.meta.apply;
+    let x = RuleValue("", "", 0);
+    let y = x;
+    if (v.operands.size() > 0) { x = metaValue(f, runValue(f, v.operands.getOr(0, 0))); }
+    if (v.operands.size() > 1) { y = metaValue(f, runValue(f, v.operands.getOr(1, 0))); }
+    if (f.analysis.issues.size() > 0) { return 0; }
+    let result = apply(v, x, y);
+    if (result.kind == "error") {
+        f.state.set(0, -3);
+        return 0;
+    }
+    f.meta.values.push(result);
+    return f.meta.values.size();
+}
+
 @private func runValue(f: IRFrame, id: Int) -> Int {
-    if (f.analysis.issues.size() != 0) { return 0; }
+    if (f.analysis.issues.size() != 0 || (f.meta.active && f.state.getOr(0, 0) == -3)) { return 0; }
     let v = valueAt(f.m, id);
     let op = v.op;
     let args = v.operands;
@@ -116,12 +179,27 @@ import compiler.translater.declarations.Scope;
     if (fuel <= 0) { return failed(f, v.source, "Compile-time evaluation limit exceeded"); }
     f.fuel.set(0, fuel - 1);
     let first = args.getOr(0, 0);
+    if (f.meta.active) {
+        if (op == "literal" || op == "string") {
+            let ty = typeAt(f.m, v.ty);
+            if (op == "string") { f.meta.values.push(RuleValue(ty.name, f.m.strings.getOr(Int(v.literal), ""), 0)); }
+            else { f.meta.values.push(RuleValue(ty.name, "", Int(v.literal))); }
+            return f.meta.values.size();
+        }
+        if (startsWith(op, "meta.")) { return metaOperation(f, v); }
+    }
+    if (op == "scope") {
+        runValue(f, first);
+        runValue(f, args.getOr(1, 0));
+        runValue(f, args.getOr(2, 0));
+        return 0;
+    }
     if (op == "literal" || op == "string") { return save(f, v, makeIRIds()); }
     if (op == "load") { return readPlace(f, v.place); }
     if (op == "init" || op == "store" || op == "postStore") {
         // A compound store shares its index with the matching load.
         // Nested updates have their own index cache.
-        let update = IRFrame(f.analysis, f.m, f.slots, makeTypeIndex(), f.state, f.fuel, f.depth);
+        let update = IRFrame(f.meta, f.analysis, f.m, f.slots, makeTypeIndex(), f.state, f.fuel, f.depth);
         let old = 0;
         if (op != "init") {
             let place = v.place;
@@ -138,7 +216,11 @@ import compiler.translater.declarations.Scope;
         if (op == "postStore") { return old; }
         return result;
     }
-    if (op == "return") { f.state.set(0, runValue(f, first)); return 0; }
+    if (op == "return") {
+        let key = runValue(f, first);
+        if (key > 0) { f.state.set(0, key); }
+        return 0;
+    }
     if (op == "discard" || op == "evaluate") { return runValue(f, first); }
     if (op == "BreakStmt") { f.state.set(0, -1); return 0; }
     if (op == "ContinueStmt") { f.state.set(0, -2); return 0; }
@@ -149,15 +231,21 @@ import compiler.translater.declarations.Scope;
         return 0;
     }
     if (op == "match") {
-        let subject = numberAt(f, runValue(f, first));
+        let subject = runValue(f, first);
         for (let i = 1; i + 1 < args.size(); i += 2) {
-            let pattern = numberAt(f, runValue(f, args.getOr(i, 0)));
-            if (pattern == subject) { return runValue(f, args.getOr(i + 1, 0)); }
+            let pattern = runValue(f, args.getOr(i, 0));
+            let equal = false;
+            if (f.meta.active) {
+                let x = metaValue(f, subject);
+                let y = metaValue(f, pattern);
+                equal = x.kind == y.kind && x.text == y.text && x.number == y.number;
+            } else { equal = numberAt(f, pattern) == numberAt(f, subject); }
+            if (equal) { return runValue(f, args.getOr(i + 1, 0)); }
         }
         return runValue(f, args.getOr(args.size() - 1, 0));
     }
     if (op == "IfStmt" || op == "select") {
-        if (numberAt(f, runValue(f, first)) != 0) { return runValue(f, args.getOr(1, 0)); }
+        if (conditionValue(f, first)) { return runValue(f, args.getOr(1, 0)); }
         if (args.size() > 2) { return runValue(f, args.getOr(2, 0)); }
         return 0;
     }
@@ -165,10 +253,10 @@ import compiler.translater.declarations.Scope;
         while (f.analysis.issues.size() == 0) {
             runValue(f, first);
             let flow = f.state.getOr(0, 0);
-            if (flow > 0) { return 0; }
+            if (flow > 0 || flow == -3) { return 0; }
             f.state.set(0, 0);
             if (flow == -1) { break; }
-            let yes = numberAt(f, runValue(f, args.getOr(1, 0))) != 0;
+            let yes = conditionValue(f, args.getOr(1, 0));
             if (yes == (op == "DoUntilStmt")) { break; }
         }
         return 0;
@@ -176,10 +264,10 @@ import compiler.translater.declarations.Scope;
     if (op == "ForStmt" || op == "WhileStmt") {
         let start = 0;
         if (op == "ForStmt") { runValue(f, first); start = 1; }
-        while (numberAt(f, runValue(f, args.getOr(start, 0))) != 0) {
+        while (conditionValue(f, args.getOr(start, 0))) {
             runValue(f, args.getOr(start + 1, 0));
             let flow = f.state.getOr(0, 0);
-            if (flow > 0) { return 0; }
+            if (flow > 0 || flow == -3) { return 0; }
             f.state.set(0, 0);
             if (flow == -1) { break; }
             if (start == 1) { runValue(f, args.getOr(3, 0)); }
@@ -231,6 +319,19 @@ import compiler.translater.declarations.Scope;
         let direct = Value("call", v.ty, v.source, left.decl, 0, 0, inputs);
         return invoke(f, direct, inputs, left.operands);
     }
+    if (op == "convert" && left.op == "literal") {
+        let dest = typeAt(f.m, v.ty);
+        let src = typeAt(f.m, left.ty);
+        if (floating(dest.name) || floating(src.name)) { return failed(f, v.source, "Expected integer conversion"); }
+        let n = left.literal;
+        if (dest.name == "Int") { n = Int64(Int(n)); }
+        else if (dest.name == "UInt32") { n = Int64(UInt32(n)); }
+        else if (dest.name == "Int16") { n = Int64(Int16(n)); }
+        else if (dest.name == "UInt16") { n = Int64(UInt16(n)); }
+        else if (dest.name == "Int8") { n = Int64(Int8(n)); }
+        else if (dest.name == "UInt8") { n = Int64(UInt8(n)); }
+        return scalar(f, v, n);
+    }
     if (op == "Count" && left.op == "array") { return scalar(f, v, Int64(left.operands.size())); }
     if (op == "unary!") {
         if (left.literal == 0) { return scalar(f, v, 1); }
@@ -276,7 +377,7 @@ func evaluateFrames(a: Analysis, m: TypedModule) -> Bool {
         changed = true;
         let fuel = makeIRIds();
         fuel.push(100000);
-        let frame = IRFrame(a, m, makeTypeIndex(), makeTypeIndex(), makeIRIds(), fuel, 0);
+        let frame = IRFrame(MetaOps(false, makeMetaValues(), noMeta), a, m, makeTypeIndex(), makeTypeIndex(), makeIRIds(), fuel, 0);
         if (v.op == "inlineClosure") {
             let target = runValue(frame, v.operands.getOr(0, 0));
             let closure = valueAt(m, target);

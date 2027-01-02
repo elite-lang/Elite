@@ -222,3 +222,7 @@ compare("func main()->Int{return eval(inc(41));} func inc(n:Int)->Int{return n+1
 compare("func inc(n:Int)->Int{return n+1;} func main()->Int{return $(inc(41));}" ok)
 compare("@runtime func inc(n:Int)->Int{return n+1;} func main()->Int{return eval(inc(41));}" "Cannot execute @runtime")
 compare("@runtime @comptime func bad(n:Int)->Int{return n;}" "Conflicting stages")
+compare("func main()->Int{let b=irNewFunction(Int);let x=b.parameter(Int);b.ret(b.convert(x,Bool));return 0;}"
+    "Expected numeric conversion")
+compare("func main()->Int{let a=irNewFunction(Int);let b=irNewFunction(Int);let x=a.parameter(Int);b.ret(b.convert(x,Int));return 0;}"
+    "binding outside its scope" "expression from this FunctionBuilder")

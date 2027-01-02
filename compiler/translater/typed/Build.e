@@ -1309,7 +1309,7 @@ specialize BlockStack = std.SharedVector(IRIds);
     if (op == "inlineClosure") { return emit(b, id, op, ty, 0, args); }
     if (op == "call" || op == "inline") {
         if (!b.signatures.contains(h.target)) { return fail(b, id, "Missing generated call target"); }
-    } else if (args.size() == 1) { op = "unary" + op; }
+    } else if (op != "convert" && args.size() == 1) { op = "unary" + op; }
     return emit(b, id, op, ty, h.target, args);
 }
 

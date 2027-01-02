@@ -155,3 +155,60 @@ if(NOT frame_ir MATCHES "main\\(\\) -> t[0-9]+[ \n]+%[0-9]+:t[0-9]+ = literal 36
     message(FATAL_ERROR "Missing evaluated recursive call: ${frame_ir}")
 endif()
 check_llvm("${path}" 42)
+
+# A nested loop owns its own break. Continue skips one field and break skips the tail.
+compare([=[
+struct Row { let a: Int; let b: Int; let c: Int; let d: Int; }
+func read(T: Type, row: T, limit: Int) -> Int {
+    let sum = 0;
+    for (field in fields(T)) {
+        let n = field.get(row);
+        if (n == 0) { continue; }
+        while (n > 0) { break; }
+        if (n == limit) { break; }
+        sum += n;
+    }
+    return sum;
+}
+func main() -> Int { return read(Row, Row(0, 42, 2, 3), 2); }
+]=] 42)
+
+# Narrowing to a signed byte must preserve the sign on subsequent widening.
+compare([=[
+func main() -> Int {
+    let fn = irNewFunction(Int);
+    let x = fn.parameter(Int);
+    let y = fn.convert(x, Int8);
+    fn.ret(fn.convert(y, Int));
+    let apply = functionOf(fn.build());
+    return apply(255) + 43;
+}
+]=] 42 "BitXor")
+
+# Widen unsigned 32-bit inputs without sign extension.
+compare([=[
+func main() -> Int {
+    let fn = irNewFunction(Int);
+    let x = fn.parameter(Int);
+    let y = fn.convert(x, UInt32);
+    let w = fn.convert(y, UInt64);
+    fn.ret(fn.convert(w, Int));
+    let apply = functionOf(fn.build());
+    return apply(42);
+}
+]=] 42 "ZeroExtend")
+
+# Exercise the same conversion chain through SSA, JIT and native lowering.
+compare([=[
+func main()->Int {
+    let fn = irNewFunction(Int);
+    let x = fn.parameter(Int);
+    let small = fn.convert(x, UInt8);
+    let wide = fn.convert(small, Int64);
+    let single = fn.convert(wide, Float32);
+    let real = fn.convert(single, Float);
+    fn.ret(fn.convert(real, Int));
+    let f = functionOf(fn.build());
+    return f(298);
+}
+]=] 42 "SignedToReal" "PackSingle" "UnpackSingle" "RealToSigned")
