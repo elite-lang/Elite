@@ -80,6 +80,10 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
                 "-DOPT=${ELITE_OPT}"
                 -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckLifecycle.cmake")
             set_tests_properties(BootstrapLifecycle PROPERTIES LABELS "bootstrap;integration" TIMEOUT 90)
+            add_test(NAME BootstrapVectorSpecialize COMMAND ${CMAKE_COMMAND}
+                "-DELITE=$<TARGET_FILE:elite_cli>" "-DDRIVER=$<TARGET_FILE:elite_bootstrap>"
+                -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckVectorSpecialize.cmake")
+            set_tests_properties(BootstrapVectorSpecialize PROPERTIES LABELS "bootstrap" TIMEOUT 60)
             add_test(NAME BootstrapResult COMMAND ${CMAKE_COMMAND}
                 "-DELITE=$<TARGET_FILE:elite_cli>" "-DDRIVER=$<TARGET_FILE:elite_bootstrap>"
                 "-DOPT=${ELITE_OPT}"
