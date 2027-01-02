@@ -689,12 +689,6 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
     let inference = inherited;
     let globals = makeSymbols();
     let ready = makeAssigned();
-    for (let i = 0; i < node.count; i++) {
-        let item = astAt(t, root, i);
-        if (kindOf(t, bareDecl(t, item.child)) == "ImportDecl" && textOf(t, bareDecl(t, item.child), "path") == "ownership") {
-            a.owners.add(fileOf(t, root));
-        }
-    }
     let moduleScope = Scope(a, fileOf(t, root), visible, globals, ready, "", inference, true, loopPaths(false), makeTypeArgs(), makeNodeTypes());
     for (let i = 0; i < node.count; i++) {
         let item = astAt(t, root, i);
@@ -772,7 +766,6 @@ func checkUnit(a: Analysis, root: Int, visible: Assigned, inherited: Bool = fals
         let kind = kindOf(t, id);
         if (kind == "ImportDecl") {
             if (textOf(t, id, "path") == "inference") { inference = true; }
-            if (textOf(t, id, "path") == "ownership") { a.owners.add(fileOf(t, root)); }
         } else if (kind == "FunctionDecl") { checkFunction(a, id, visible, inference, makeTypeArgs()); }
         else if (objectKind(kind)) {
             let body = childOf(t, id, "body");
@@ -814,7 +807,7 @@ func checkInstances(a: Analysis) -> Void {
             if (objectKind(kindOf(a.tree, target))) { instance.bindings.put(id, target); }
         }
         let isolated = Analysis(local.cells, local.captures, a.meta, a.names, a.rules, a.instances, instance.calls, a.imports, a.policies, a.tree, instance.types, instance.bindings,
-                                a.functions, a.records, a.layouts, a.constants, a.issues, a.clones, a.owners, a.lives, makeRevisions(), a.templates);
+                                a.functions, a.records, a.layouts, a.constants, a.issues, a.clones, a.owners, a.providers, a.lives, makeRevisions(), a.templates);
         checkFunction(isolated, instance.fn, visible, a.policies.contains(instance.fn), instance.actual);
         if (a.issues.size() > 0) { return; }
     }

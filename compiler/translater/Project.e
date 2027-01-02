@@ -21,7 +21,7 @@ import compiler.translater.declarations.Scope;
 import compiler.translater.statements.Statements;
 import compiler.translater.declarations.Generics;
 import compiler.translater.declarations.StdExpand;
-import compiler.translater.ownership.Check;
+import compiler.translater.Semantics;
 import compiler.package.Standard;
 import std.io;
 import std.fs;
@@ -125,6 +125,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
     let namespaceExports = makeSpaceNames();
     let trusted = makeAssigned();
     let policy = inferencePolicy();
+    let checks = registeredChecks(a);
     let empty = PackageUnit("", 0, makeDependencies());
     for (let i = 0; i < order.size(); i++) {
         let name = order.getOr(i, "");
@@ -172,7 +173,12 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             let entries = listDirectory(folder);
             for (let k = 0; k < entries.size(); k++) {
                 let leaf = entries.entryName(k);
-                if (extension(leaf) == ".sdf3") { paths.add(joinPath(folder, leaf)); }
+                if (extension(leaf) == ".sdf3") {
+                    let path = joinPath(folder, leaf);
+                    let diagnostic = registerProvider(checks, unit.fileId, imported.fileId, path);
+                    if (diagnostic != "") { eprintln(diagnostic); return 1; }
+                    paths.add(path);
+                }
             }
         }
         let result = AstResult(0, "");
@@ -361,7 +367,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
     if (a.issues.size() == 0) { checkLiteralDemands(a); }
     if (a.issues.size() == 0) { internRecords(a); }
     if (a.issues.size() == 0) { specializeInstances(a); }
-    if (a.issues.size() == 0) { checkOwnership(a); }
+    if (a.issues.size() == 0) { runChecks(a, checks); }
     if (a.issues.size() > 0) {
         let issue = a.issues.getOr(0, Issue(0, ""));
         let span = astNode(a.tree, issue.node).span;

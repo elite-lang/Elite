@@ -166,3 +166,15 @@ build/bin/elite --build examples/compiler/link.e -o elite-link
 导入名按点分隔，每一段都必须是 ASCII 标识符。搜索顺序为导入者所在目录、入口包父目录、项目根目录，最后在有标记的项目中尝试 `library`。标准库名称和显式 `library.*` 路径跳过最后一步。每个目录内优先选择 `.e` 文件，然后是包目录、`.elp` 归档。只有直接包含 `.e` 文件的目录才算包；仅含子目录的命名空间会继续向后查找。因此仓库根下的 `compiler/ir` 不会挡住 `import compiler.ir`。规范路径越界会立即报错。磁盘上没有匹配时，宿主检查内嵌标准库。
 
 [依赖状态表](project.e)在一次同步编译中有效。首次进入模块时标记为访问中，再次进入会报告循环。成功完成后，其余导入者复用该模块。语法分析、作用域内导入的发现、ELP 解码和模板实例化仍在宿主中执行。
+
+## compiler.flow
+
+`import compiler.flow;` 提供控制流图、反向边、去重工作队列和前向状态传播。参见[分支汇合与自环](../../examples/compiler/flow/main.e)。运行 `elite --run examples/compiler/flow/main.e` 应返回 42。自举驱动目前可检查该示例，运行示例仍需 Stage 0 的容器代码生成支持。
+
+用 `makeEdges()` 建图，每个程序点追加一个 `makePoints()`，从 0 编号。用 `addEdge` 连接有效的点。调用 `propagate(graph, entry, budget, visit, merge)` 前由调用方初始化入口状态。
+
+- `visit(point)` 计算出边共用的状态。返回 false 会中止分析。
+- `merge(from, to, first)` 更新目标的入口状态。首次到达时保存新状态并自动调度，以后只有返回 true 才重新调度目标。
+- 成功收敛时返回 true。入口或边越界、超出访问预算、调用方中止都会返回 false。调用方负责诊断，不能将未收敛的结果当成检查通过。
+
+[所有权分析](../../compiler/translater/ownership/Check.e)使用同一套接口。活跃性计算沿反向边调度，资源状态沿正向边传播，具体的转移与合并由规则包提供。
