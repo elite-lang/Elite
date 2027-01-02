@@ -62,6 +62,10 @@ check("import syntax plugin; func main() -> Int { return answer!; }" 42 "")
 file(RENAME "${work}/consumer/helper.elp" "${work}/author/helper.elp")
 check("import syntax plugin; func main() -> Int { return answer!; }" 1 "missing syntax dependency")
 
+# The copied package now imports itself through the helper name.
+configure_file("${work}/consumer/plugin.elp" "${work}/consumer/helper.elp" COPYONLY)
+check("import syntax plugin; func main() -> Int { return answer!; }" 1 "cyclic syntax dependency")
+
 # An external syntax package can target the same typed object nodes as OO.
 # There is no standard syntax or views import in this client.
 file(MAKE_DIRECTORY "${work}/author/shapes")
