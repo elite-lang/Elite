@@ -1849,12 +1849,14 @@ public:
         auto output = sig.result.kind != TypeKind::Void;
         LLVMValueRef callee;
         LLVMTypeRef ty;
-        if (op.name == "asm" || op.name.starts_with("arm.")) {
+        if (op.name == "asm" || op.name.starts_with("arm.") || op.name.starts_with("riscv.")) {
             std::string constraints = output ? "=&r" : "";
             for (size_t i = 0; i < args.size(); ++i)
                 constraints += constraints.empty() ? "r" : ",r";
             if (!constraints.empty()) constraints += ",";
-            constraints += hostFamily == "x86" ? "~{flags},~{memory}" : "~{cc},~{memory}";
+            if (hostFamily == "x86") constraints += "~{flags},";
+            if (hostFamily == "arm") constraints += "~{cc},";
+            constraints += "~{memory}";
             ty = LLVMGlobalGetValueType(fn);
             std::string code(op.llvmName);
             // AArch64 defaults to X registers even for i32 operands.
