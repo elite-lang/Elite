@@ -47,6 +47,11 @@ add_test(NAME KnownGeneric COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_
     -P "${CMAKE_CURRENT_SOURCE_DIR}/KnownGeneric.cmake")
 set_tests_properties(KnownGeneric PROPERTIES TIMEOUT 30)
 
+add_test(NAME ConcreteMethods COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+    -DSOURCE=${PROJECT_SOURCE_DIR}/test/fixtures/concrete_methods.e
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/ConcreteMethods.cmake")
+set_tests_properties(ConcreteMethods PROPERTIES LABELS "integration" TIMEOUT 30)
+
 add_test(NAME BootstrapCompilerModules COMMAND ${CMAKE_COMMAND} -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckCompilerModules.cmake")
 set_tests_properties(BootstrapCompilerModules PROPERTIES LABELS "bootstrap")
 

@@ -448,8 +448,11 @@ implementations. Signature comparisons use the syntax of each type, including
 nested function and pointer types. The same rules check member collisions,
 assemble inherited fields, bind method closures and generate the constructor,
 destructor and view projections. The same Elite module
-collects declarations and rejects uses of a bare borrowed receiver. A view holds a shared owner and one bound closure
-per method. The Elite lifetime hooks retain the owner on copy and destroy the
+collects declarations and rejects uses of a bare borrowed receiver. A class
+with no subclass stores a shared owner and the instance pointer; calls on that
+exact type go directly to the generated implementation. Interface values and
+base-class variables that may refer to a subclass keep one bound closure per
+method. The Elite lifetime hooks retain the owner on copy and destroy the
 concrete state on the final release. Keep views on one thread and avoid ownership cycles.
 The generated code uses the regular Elite runtime and needs no `--load`.
 The separate handle-based example below demonstrates loading native code.

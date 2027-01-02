@@ -27,6 +27,10 @@ namespace Translater {
 namespace A = AST;
 namespace I = IR;
 
+// Exact-class dispatch entries live on the defining unit. Comptime helpers
+// such as inference.hasMethod share the IR context but not that unit's tables.
+std::map<const I::IRContext*, std::map<std::pair<const I::ModuleSymbol*, std::string>, const I::FunctionSymbol*>> exactDispatch;
+
 
 // A syntax value can outlive the generator call. Share its history across
 // copies and bound the chain even for iterative rewrites. No AST or IR node
@@ -2296,6 +2300,8 @@ void Translation::prescan(A::Decl decl) {
         throw std::invalid_argument("Conflicting overload symbol: " + linkName);
     candidate.function = &context.create<I::FunctionSymbol>(source(fn), linkName, sig, run.module,
                                                            nullptr, run.namespaces.scopes.at(fn.node()));
+    if (linkName.starts_with("$call$"))
+        exactDispatch[&context][{run.module, linkName}] = candidate.function;
     for (const auto& modifier : hooks) {
         auto record = sig.parameters.size() == 1 ? dynamic_cast<const I::StructType*>(sig.parameters[0]) : nullptr;
         if (!record || record->symbol.owner != run.module || !fn.body() ||
@@ -2456,6 +2462,33 @@ void Translation::constraintPolicy() {
     visible.qualifiers.emplace("inference", visible.qualifiers.at("$constraints"));
 }
 
+Translation::Run* Translation::recordOwner(const I::StructType& record) const {
+    if (!record.symbol.owner || record.symbol.owner == run.module) return &run;
+    auto it = visible.units.find(record.symbol.owner->name);
+    return it == visible.units.end() ? nullptr : it->second;
+}
+
+// Exact class views store $instance and omit $method$ slots. Each method has
+// one $call$Class$Method entry that forwards to the leaf implementation.
+const I::FunctionSymbol* Translation::exactMethod(const I::StructType& record, const std::string& method) const {
+    auto key = "$call$" + record.symbol.name + "$" + method;
+    auto find = [&](Run* unit) -> const I::FunctionSymbol* {
+        if (!unit) return nullptr;
+        auto it = unit->callables.find(key);
+        if (it == unit->callables.end() || it->second.size() != 1) return nullptr;
+        return it->second.front().function;
+    };
+    if (auto* found = find(recordOwner(record))) return found;
+    if (auto it = exactDispatch.find(&context); it != exactDispatch.end()) {
+        auto owner = dynamic_cast<const I::ModuleSymbol*>(record.symbol.owner);
+        if (auto found = it->second.find({owner, key}); found != it->second.end()) return found->second;
+    }
+    if (auto* found = find(&run)) return found;
+    for (auto& [_, unit] : visible.units)
+        if (auto* found = find(unit)) return found;
+    return nullptr;
+}
+
 bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rule) {
     if (!inference() && run.addImport) {
         Translation scope(run, this);
@@ -2524,9 +2557,24 @@ bool Translation::satisfies(const I::Type& t, const TypeSystem::Requirement& rul
             return target == record || owner->callables.contains("$as$" + record->symbol.name + "$" + target->symbol.name);
         }
         auto key = rule.kind == Kind::Method ? "$method$" + rule.name : rule.name;
-        return std::ranges::any_of(fields, [&](auto field) {
-            return field->name == key && (!rule.expected || &field->type == rule.expected);
-        });
+        if (std::ranges::any_of(fields, [&](auto field) {
+                return field->name == key && (!rule.expected || &field->type == rule.expected);
+            }))
+            return true;
+        if (rule.kind != Kind::Method || fields.empty() || fields.front()->name != "$owner" ||
+            std::ranges::none_of(fields, [](auto field) { return field->name == "$instance"; }))
+            return false;
+        auto* impl = exactMethod(*record, rule.name);
+        if (!impl) return false;
+        if (!rule.expected) return true;
+        auto expected = dynamic_cast<const I::FunctionType*>(rule.expected);
+        auto& actual = impl->signature;
+        if (!expected || actual.parameters.size() != expected->parameters.size() + 1 ||
+            &actual.result != &expected->result)
+            return false;
+        for (size_t i = 0; i < expected->parameters.size(); ++i)
+            if (actual.parameters[i + 1] != expected->parameters[i]) return false;
+        return true;
     }
     auto& constraint = rule.name;
     auto fn = rule.predicate;
@@ -4275,13 +4323,32 @@ const I::ValueExpr& Translation::call(A::CallExpr syntax) {
             if (record) {
                 auto& fields = context.definition(record->symbol).fields;
                 if (!fields.empty() && fields.front()->name == "$owner") {
-                    auto key = "$method$" + member.member().name();
-                    if (std::ranges::none_of(fields, [&](auto f) { return f->name == key; }))
-                        throw std::invalid_argument("Unknown method: " + record->symbol.name + "." + member.member().name());
-                    // A temporary receiver must stay alive through the indirect call.
+                    auto method = member.member().name();
+                    auto key = "$method$" + method;
+                    bool slot = std::ranges::any_of(fields, [&](auto f) { return f->name == key; });
+                    bool exact = std::ranges::any_of(fields, [](auto f) { return f->name == "$instance"; });
+                    if (!slot && !exact)
+                        throw std::invalid_argument("Unknown method: " + record->symbol.name + "." + method);
+                    // A temporary receiver must stay alive through the call.
                     return bindArguments({&value}, {0}, nullptr, [&](I::Values args) -> const I::ValueExpr& {
                         auto& load = dynamic_cast<const I::LoadExpr&>(*args.front());
-                        return invoke(builder.load(builder.field(load.place, key)));
+                        if (slot) return invoke(builder.load(builder.field(load.place, key)));
+                        auto* impl = exactMethod(*record, method);
+                        if (!impl)
+                            throw std::invalid_argument("Unknown method: " + record->symbol.name + "." + method);
+                        auto actual = syntax.arguments();
+                        auto& signature = impl->signature;
+                        if (actual.size() + 1 != signature.parameters.size())
+                            throw std::invalid_argument("Wrong argument count");
+                        I::Values bound{&builder.load(builder.field(load.place, "$instance"))};
+                        std::vector<size_t> order{0};
+                        for (size_t i = 0; i < actual.size(); ++i) {
+                            bound.push_back(&checkedExpression(actual[i], *signature.parameters[i + 1]));
+                            order.push_back(i + 1);
+                        }
+                        return bindArguments(std::move(bound), order, nullptr, [&](I::Values ready) -> const I::ValueExpr& {
+                            return builder.call(*impl, std::move(ready));
+                        });
                     });
                 }
             }
