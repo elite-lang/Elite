@@ -68,7 +68,7 @@ exit 42
 #case end
 #case moving and replacing managed wrappers fires one drop per owned value
 <<< managed
->>> --run {root}/packages/managed_example/main.e
+>>> --run {root}/examples/packages/managed_example/main.e
 exit 42
 stdout:
 MCMABA

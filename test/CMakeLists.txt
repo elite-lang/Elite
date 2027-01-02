@@ -418,7 +418,7 @@ add_test(NAME BinaryPackages COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elit
     -P "${CMAKE_CURRENT_SOURCE_DIR}/ELP.cmake")
 
 add_test(NAME VariableFlow COMMAND ${CMAKE_COMMAND}
-    -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/packages/dataflow
+    -DELITE=$<TARGET_FILE:elite_cli> -DPACKAGE=${PROJECT_SOURCE_DIR}/examples/packages/dataflow
     -P "${CMAKE_CURRENT_SOURCE_DIR}/VariableFlow.cmake")
 add_test(NAME ProjectImports COMMAND ${CMAKE_COMMAND}
     -DELITE=$<TARGET_FILE:elite_cli> -P "${CMAKE_CURRENT_SOURCE_DIR}/ProjectImports.cmake")
