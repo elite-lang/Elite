@@ -88,7 +88,12 @@ public:
     llvm::IntegerType* getInt8Ty() { return getIntNTy(8); }
     llvm::IntegerType* getInt32Ty() { return getIntNTy(32); }
     llvm::IntegerType* getInt64Ty() { return getIntNTy(64); }
-    V* integer(T* type, uint64_t n) { return llvm::unwrap(LLVMConstInt(llvm::wrap(type), n, false)); }
+    V* integer(T* type, uint64_t n) {
+        // LLVMConstInt leaves unused high bits intact in Release builds.
+        const unsigned bits = type->getIntegerBitWidth();
+        if (bits < 64) n &= (uint64_t{1} << bits) - 1;
+        return llvm::unwrap(LLVMConstInt(llvm::wrap(type), n, false));
+    }
     V* floating(T* type, double n) { return llvm::unwrap(LLVMConstReal(llvm::wrap(type), n)); }
     V* nullValue(T* type) { return llvm::unwrap(LLVMConstNull(llvm::wrap(type))); }
     V* undef(T* type) { return llvm::unwrap(LLVMGetUndef(llvm::wrap(type))); }

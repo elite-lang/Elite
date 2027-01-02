@@ -487,7 +487,7 @@ struct Handle { let value: *Void; }
     }
     if (op == "integer" || op == "signedCast") {
         let ty = storageType(e.ctx, elite_ir_type(node, 0));
-        if (op == "integer") { return LLVMConstInt(ty, elite_ir_integer(node), 0); }
+        if (op == "integer") { return LLVMConstInt(ty, elite_ir_integer(node), 1); }
         let input = emitValue(e, elite_ir_operand(node, 0));
         if (input == null) { return null; }
         return LLVMBuildIntCast2(e.builder, input, ty, 1, "cast");
