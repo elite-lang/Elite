@@ -2,11 +2,147 @@ import compiler.typesystem.inference.Shapes;
 import compiler.ast.Tree;
 
 specialize NodeTypes = std.Map(Int, String);
-specialize NodeRefs = std.Map(Int, Int);
 specialize Symbols = std.Vector(Int);
 specialize Assigned = std.Set(Int);
 specialize FunctionIndex = std.Map(String, Symbols);
 specialize TemplateIds = std.Map(String, Int);
+specialize TypeSlots = std.Vector(String);
+specialize TypeFlags = std.Vector(Int);
+specialize QualifierList = std.Vector(String);
+specialize UnitQualifiers = std.Map(Int, QualifierList);
+
+// Node IDs are dense and one-based. A present flag keeps a stored empty type
+// distinct from a missing entry, and the key list preserves map iteration order.
+struct NodeTypeTable {
+    let values: TypeSlots;
+    let present: TypeFlags;
+    let keys: Symbols;
+    let order: Symbols;
+}
+func makeNodeTypeTable() -> NodeTypeTable {
+    let order = makeSymbols();
+    order.push(1);
+    return NodeTypeTable(makeTypeSlots(), makeTypeFlags(), makeSymbols(), order);
+}
+func size(table: NodeTypeTable) -> Int { return table.keys.size(); }
+func contains(table: NodeTypeTable, key: Int) -> Bool {
+    return key >= 0 && key < table.present.size() && table.present.getOr(key, 0) != 0;
+}
+func getOr(table: NodeTypeTable, key: Int, fallback: String) -> String {
+    if (!contains(table, key)) { return fallback; }
+    return table.values.getOr(key, fallback);
+}
+@private func siftTypeKeys(keys: Symbols, root: Int, count: Int) -> Void {
+    let i = root;
+    while (true) {
+        let child = i * 2 + 1;
+        if (child >= count) { return; }
+        if (child + 1 < count && keys.getOr(child, 0) < keys.getOr(child + 1, 0)) { child++; }
+        if (!(keys.getOr(i, 0) < keys.getOr(child, 0))) { return; }
+        let left = keys.getOr(i, 0);
+        keys.set(i, keys.getOr(child, 0));
+        keys.set(child, left);
+        i = child;
+    }
+}
+@private func sortTypeKeys(keys: Symbols) -> Void {
+    let n = keys.size();
+    let i = n / 2;
+    while (i > 0) {
+        i--;
+        siftTypeKeys(keys, i, n);
+    }
+    while (n > 1) {
+        n--;
+        let top = keys.getOr(0, 0);
+        keys.set(0, keys.getOr(n, 0));
+        keys.set(n, top);
+        siftTypeKeys(keys, 0, n);
+    }
+}
+@private func orderTypeKeys(table: NodeTypeTable) -> Void {
+    if (table.order.getOr(0, 1) != 0) { return; }
+    sortTypeKeys(table.keys);
+    table.order.set(0, 1);
+}
+func keyOr(table: NodeTypeTable, index: Int, fallback: Int) -> Int {
+    orderTypeKeys(table);
+    return table.keys.getOr(index, fallback);
+}
+func put(table: NodeTypeTable, key: Int, value: String) -> Bool {
+    if (key < 0) { return false; }
+    while (table.values.size() <= key) {
+        table.values.push("");
+        table.present.push(0);
+    }
+    if (table.present.getOr(key, 0) == 0) {
+        table.present.set(key, 1);
+        table.keys.push(key);
+        table.order.set(0, 0);
+    }
+    table.values.set(key, value);
+    return true;
+}
+func clone(table: NodeTypeTable) -> NodeTypeTable {
+    return NodeTypeTable(table.values.clone(), table.present.clone(), table.keys.clone(), table.order.clone());
+}
+
+// Same dense layout as node types. Zero is a stored cursor in ownership traces,
+// so presence cannot be inferred from the integer value.
+struct NodeRefs {
+    let values: Symbols;
+    let present: TypeFlags;
+    let keys: Symbols;
+    let order: Symbols;
+}
+func makeNodeRefs() -> NodeRefs {
+    let order = makeSymbols();
+    order.push(1);
+    return NodeRefs(makeSymbols(), makeTypeFlags(), makeSymbols(), order);
+}
+func size(refs: NodeRefs) -> Int { return refs.keys.size(); }
+func contains(refs: NodeRefs, key: Int) -> Bool {
+    return key >= 0 && key < refs.present.size() && refs.present.getOr(key, 0) != 0;
+}
+func getOr(refs: NodeRefs, key: Int, fallback: Int) -> Int {
+    if (!contains(refs, key)) { return fallback; }
+    return refs.values.getOr(key, fallback);
+}
+@private func sortRefKeys(refs: NodeRefs) -> Void {
+    if (refs.order.getOr(0, 1) != 0) { return; }
+    sortTypeKeys(refs.keys);
+    refs.order.set(0, 1);
+}
+func keyOr(refs: NodeRefs, index: Int, fallback: Int) -> Int {
+    sortRefKeys(refs);
+    return refs.keys.getOr(index, fallback);
+}
+func put(refs: NodeRefs, key: Int, value: Int) -> Bool {
+    if (key < 0) { return false; }
+    while (refs.values.size() <= key) {
+        refs.values.push(0);
+        refs.present.push(0);
+    }
+    if (refs.present.getOr(key, 0) == 0) {
+        refs.present.set(key, 1);
+        refs.keys.push(key);
+        refs.order.set(0, 0);
+    }
+    refs.values.set(key, value);
+    return true;
+}
+func erase(refs: NodeRefs, key: Int) -> Bool {
+    if (!contains(refs, key)) { return false; }
+    refs.present.set(key, 0);
+    refs.values.set(key, 0);
+    for (let i = 0; i < refs.keys.size(); i++) {
+        if (refs.keys.getOr(i, -1) == key) { refs.keys.removeAt(i); break; }
+    }
+    return true;
+}
+func clone(refs: NodeRefs) -> NodeRefs {
+    return NodeRefs(refs.values.clone(), refs.present.clone(), refs.keys.clone(), refs.order.clone());
+}
 struct Issue { let node: Int; let message: String; }
 specialize Issues = std.Vector(Issue);
 
@@ -15,12 +151,12 @@ specialize Issues = std.Vector(Issue);
 struct Instance {
     let fn: Int;
     let actual: TypeArgs;
-    let types: NodeTypes;
+    let types: NodeTypeTable;
     let bindings: NodeRefs;
     let calls: NodeRefs;
 }
 func specialization(fn: Int, actual: TypeArgs) -> Instance {
-    return Instance(fn, actual, makeNodeTypes(), makeNodeRefs(), makeNodeRefs());
+    return Instance(fn, actual, makeNodeTypeTable(), makeNodeRefs(), makeNodeRefs());
 }
 specialize Instances = std.Vector(Instance);
 specialize ImportsByFile = std.Map(Int, Assigned);
@@ -72,6 +208,7 @@ struct Names {
     let functions: NodeTypes;
     let files: NodeTypes;
     let imports: TypeArgs;
+    let importQualifiers: UnitQualifiers;
     let overloads: FunctionIndex;
     let leaves: FunctionIndex;
     let ranks: NodeRefs;
@@ -97,7 +234,7 @@ struct Analysis {
     let imports: ImportsByFile;
     let policies: Assigned;
     let tree: AstTree;
-    let types: NodeTypes;
+    let types: NodeTypeTable;
     let bindings: NodeRefs;
     let functions: Symbols;
     let records: Symbols;
@@ -132,6 +269,6 @@ func noteType(a: Analysis, id: Int, ty: String) -> Void {
 
 func analysis(tree: AstTree) -> Analysis {
     let meta = MetaStore(makeMetaUnsigned(), makeMetaFloats(), makeGeneratedArguments(), makeAssigned(), makeFolded(), makeMetaObjects(), makeAssigned(), makeFieldLists(), makeNodeTypes(), makeTypeArgs());
-    let names = Names(makeIntegerValues(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeAssigned(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs(), makeFunctionIndex(), makeFunctionIndex(), makeNodeRefs(), makeTypeArgs(), makeTypeArgs(), makeSymbols(), makeSymbols(), makeTypeArgs(), makeTypeArgs(), makeFunctionIndex(), makeAssigned());
-    return Analysis(makeElementIds(), makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeNodeRefs(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypes(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues(), makeSymbols(), makeAssigned(), makeSymbols(), makeRevisions(), makeTemplateIds());
+    let names = Names(makeIntegerValues(), makeNodeRefs(), makeNodeRefs(), makeSymbols(), makeAssigned(), makeAssigned(), makeNodeTypes(), makeNodeTypes(), makeTypeArgs(), makeUnitQualifiers(), makeFunctionIndex(), makeFunctionIndex(), makeNodeRefs(), makeTypeArgs(), makeTypeArgs(), makeSymbols(), makeSymbols(), makeTypeArgs(), makeTypeArgs(), makeFunctionIndex(), makeAssigned());
+    return Analysis(makeElementIds(), makeCaptureLayouts(), meta, names, makeReflectedRules(), makeInstances(), makeNodeRefs(), makeImportsByFile(), makeAssigned(), tree, makeNodeTypeTable(), makeNodeRefs(), makeSymbols(), makeSymbols(), makeRecordLayouts(), makeSymbols(), makeIssues(), makeSymbols(), makeAssigned(), makeSymbols(), makeRevisions(), makeTemplateIds());
 }

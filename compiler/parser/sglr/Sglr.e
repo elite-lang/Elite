@@ -163,7 +163,7 @@ struct Machine {
 func runSglr(t: LR, text: String, budget: Int, scopes: SyntaxScopes) -> ParseResult {
     let m = Machine(scopes, t, prepareFilters(t), makeStackNodes(), makeForest(), view(text), budget,
                     buildFollow(t.grammar.forbidden), bitSet(0));
-    let active = Frontier(0, makeIntMap(), makePackRules(), makePackBegins(), makePackNodes());
+    let active = makeFrontier(0);
     active.stacks.put(0, 0);
     m.stacks.push(StackTop(0, 0, makeEdges()));
     for (let pos = 0; pos <= len(text); pos++) {
@@ -176,7 +176,7 @@ func runSglr(t: LR, text: String, budget: Int, scopes: SyntaxScopes) -> ParseRes
                 return ParseResult(t, pos, roots, kept);
             }
         }
-        let next = Frontier(pos + 1, makeIntMap(), makePackRules(), makePackBegins(), makePackNodes());
+        let next = makeFrontier(pos + 1);
         for (let i = 0; i < active.stacks.size(); i++) {
             let state = active.stacks.keyOr(i, -1);
             let row = rowAt(t.rows, state);

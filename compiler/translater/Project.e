@@ -33,6 +33,16 @@ import std.strings;
     return files.getOr(id - 1, SourceFile("", "", 0, makeLineStarts(), false));
 }
 
+@private func rememberImport(a: Analysis, unit: Int, imported: Int, qualifier: String) -> Void {
+    a.names.imports.put(toString(unit) + ":" + toString(imported), qualifier);
+    let list = a.names.importQualifiers.getOr(unit, makeQualifierList());
+    if (!a.names.importQualifiers.contains(unit)) { a.names.importQualifiers.put(unit, list); }
+    for (let i = 0; i < list.size(); i++) {
+        if (list.getOr(i, "") == qualifier) { return; }
+    }
+    list.push(qualifier);
+}
+
 func locationOf(a: Analysis, files: SourceFiles, id: Int) -> String {
     let node = astNode(a.tree, id);
     let file = snapshot(files, node.span.file);
@@ -168,7 +178,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
                 a.names.imports.put("$block:" + key, dep.qualifier[7:]);
                 continue;
             }
-            a.names.imports.put(key, dep.qualifier);
+            rememberImport(a, unit.fileId, imported.fileId, dep.qualifier);
             let source = snapshot(files, imported.fileId);
             let folder = parentPath(source.path);
             if (folder == parentPath(file.path) || imported.fileId <= 0) { continue; }
@@ -319,7 +329,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
                 a.names.imports.put("$block:" + key, dep.qualifier[7:]);
                 continue;
             }
-            a.names.imports.put(key, dep.qualifier);
+            rememberImport(a, unit.fileId, imported.fileId, dep.qualifier);
         }
         let firstNode = a.tree.nodes.size() + 1;
         let result = loadAst(a, grammar, bindings, file, unit.fileId, makeSyntaxScopes(), style);
