@@ -245,6 +245,36 @@ func main() -> Int {
     return apply(t);
 }
 ]=])
+check_program(readonly_pointer 42 [=[
+struct Pair { let x: Int; let y: Int; }
+const base = Pair(20, 21);
+func read(p: *const Int) -> Int { return *p; }
+func readPair(p: *const Pair) -> Int { return p.x + p.y; }
+func main() -> Int {
+    let value = base;
+    const offset = 1;
+    let fixed: const Int = offset;
+    let pointer: *const Pair = &value;
+    return read(&value.x) + read(&fixed) + readPair(pointer) - base.x;
+}
+]=])
+foreach(case IN ITEMS const_local const_pointee)
+    if(case STREQUAL "const_local")
+        set(source "func main() -> Int { let x: const Int = 1; x = 2; return x; }")
+    else()
+        set(source "func main() -> Int { let x = 1; let p: *const Int = &x; *p = 2; return x; }")
+    endif()
+    set(path "${work}/${case}.e")
+    file(WRITE "${path}" "${source}\n")
+    execute_process(COMMAND "${ELITE}" --check "${path}" RESULT_VARIABLE reference ERROR_VARIABLE reference_error)
+    execute_process(COMMAND "${GEN}" "${path}" RESULT_VARIABLE generated
+        OUTPUT_VARIABLE generated_output ERROR_VARIABLE generated_error)
+    if(NOT "${reference}" STREQUAL "1" OR NOT "${generated}" STREQUAL "1" OR
+       NOT "${generated_output}" STREQUAL "" OR NOT reference_error MATCHES "Invalid assignment" OR
+       NOT generated_error MATCHES "Invalid assignment")
+        message(FATAL_ERROR "${case}: const mutation was not rejected by both compilers")
+    endif()
+endforeach()
 file(READ "${work}/pointer_callback.ll" callback_ir)
 if(NOT callback_ir MATCHES "call i32 %" OR NOT callback_ir MATCHES "call void @llvm.trap")
     message(FATAL_ERROR "Expected a guarded indirect call")
@@ -273,6 +303,53 @@ func main() -> Int {
     let back = q - 1;
     return back.x + (q + (0 - 1)).y;
 }
+]=])
+check_program(heap_pointer 42 [=[
+struct Box { let value: Int; let next: *Box; }
+func make(n: Int) -> *Box { return new Box(n, null); }
+func main() -> Int {
+    let p = make(20);
+    defer delete p;
+    let q = new Int(22);
+    defer delete q;
+    p.value = p.value + *q;
+    return p.value;
+}
+]=])
+file(READ "${work}/heap_pointer.ll" heap_ir)
+if(NOT heap_ir MATCHES "call ptr @calloc" OR NOT heap_ir MATCHES "call void @free")
+    message(FATAL_ERROR "Expected heap allocation and release calls")
+endif()
+check_program(heap_array 42 [=[
+func main() -> Int {
+    let n = 2;
+    let values = new Int[n++];
+    defer delete[] values;
+    values[0] = 20;
+    values[1] = 22;
+    let p = &values[0];
+    let q = p + 1;
+    if (q - p != 1 || *q != 22) { return 1; }
+    return values[0] + values[1] + n - 3;
+}
+]=])
+check_program(heap_zero 42 [=[
+func main() -> Int {
+    let empty = new Int[0];
+    defer delete[] empty;
+    let values = new Int[2];
+    defer delete[] values;
+    values[1] = 42;
+    return values[0] + values[1];
+}
+]=])
+file(READ "${work}/heap_array.ll" array_ir)
+if(NOT array_ir MATCHES "validLength" OR NOT array_ir MATCHES "inBounds" OR
+   NOT array_ir MATCHES "call void @llvm.trap")
+    message(FATAL_ERROR "Expected heap length and index guards")
+endif()
+reject(heap_matrix "Unsupported function body" [=[
+func main() -> Int { let values = new Int[2, 3]; defer delete[] values; return values[0, 0]; }
 ]=])
 file(READ "${work}/pointer_cursor.ll" cursor_ir)
 if(NOT cursor_ir MATCHES "getelementptr %Pair," OR cursor_ir MATCHES "getelementptr inbounds %Pair, ptr [^,]+, i64 ")

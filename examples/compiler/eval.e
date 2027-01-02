@@ -1,4 +1,4 @@
-import library.compiler.evaluator;
+import compiler.evaluator;
 
 func sum(n: Int) -> Int {
     let total = 0;

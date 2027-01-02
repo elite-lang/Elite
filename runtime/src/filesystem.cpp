@@ -1,8 +1,11 @@
 #include "stdlib_api.h"
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -96,6 +99,22 @@ extern "C" void* elite_fs_list(const char* path, int32_t* count, int32_t* code) 
     });
 }
 
+extern "C" void* elite_fs_walk(const char* path, int32_t* count, int32_t* code) noexcept {
+    *count = 0;
+    return checked<void*>(code, nullptr, [&] {
+        auto root = fs::path(path);
+        auto names = std::make_unique<Directory>();
+        auto options = fs::directory_options::skip_permission_denied;
+        for (const auto& entry : fs::recursive_directory_iterator(root, options)) {
+            if (names->size() == INT32_MAX) throw std::system_error(EOVERFLOW, std::generic_category());
+            names->push_back(fs::relative(entry.path(), root).generic_string());
+        }
+        std::sort(names->begin(), names->end());
+        *count = static_cast<int32_t>(names->size());
+        return names.release();
+    });
+}
+
 extern "C" const char* elite_fs_entry(void* handle, int32_t index) noexcept {
     auto* names = static_cast<Directory*>(handle);
     if (!names || index < 0 || static_cast<size_t>(index) >= names->size()) return "";
@@ -117,9 +136,54 @@ extern "C" int32_t elite_fs_change(int32_t op, const char* a, const char* b) noe
             break;
         case 2: fs::rename(a, b); break;
         case 3: fs::copy_file(a, b); break;
+        case 4:
+            if (!a || !*a) throw std::system_error(EINVAL, std::generic_category());
+            if (fs::remove_all(a) == 0) throw std::system_error(ENOENT, std::generic_category());
+            break;
+        case 5: fs::current_path(a); break;
         default: throw std::system_error(EINVAL, std::generic_category());
         }
         return true;
     });
     return code;
+}
+
+extern "C" int64_t elite_fs_mtime(const char* path, int32_t* code) noexcept {
+    return checked(code, int64_t{-1}, [&] {
+        auto stamp = fs::last_write_time(path);
+        auto system = std::chrono::clock_cast<std::chrono::system_clock>(stamp);
+        return static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(system.time_since_epoch()).count());
+    });
+}
+
+extern "C" const char* elite_fs_temp_dir(int32_t* code) noexcept {
+    return checked(code, "", [&] { return text(fs::temp_directory_path().generic_string()); });
+}
+
+extern "C" const char* elite_fs_temp_create(const char* prefix, int32_t* code) noexcept {
+    return checked(code, "", [&] {
+        std::string stem = prefix && *prefix ? prefix : "elite-";
+        if (stem.find('/') != std::string::npos || stem.find('\\') != std::string::npos || stem == "." || stem == "..")
+            throw std::system_error(EINVAL, std::generic_category());
+        auto dir = fs::temp_directory_path();
+#ifdef _WIN32
+        std::random_device entropy;
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            auto name = stem + std::to_string(entropy()) + "-" + std::to_string(attempt);
+            auto path = dir / name;
+            std::error_code error;
+            if (fs::create_directory(path, error)) return text(path.generic_string());
+            if (error && error != std::errc::file_exists)
+                throw std::system_error(error);
+        }
+        throw std::system_error(EEXIST, std::generic_category());
+#else
+        std::string pattern = (dir / (stem + "XXXXXX")).string();
+        std::vector<char> buffer(pattern.begin(), pattern.end());
+        buffer.push_back('\0');
+        if (!mkdtemp(buffer.data())) throw std::system_error(errno, std::generic_category());
+        return text(fs::path(buffer.data()).generic_string());
+#endif
+    });
 }

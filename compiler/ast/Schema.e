@@ -93,3 +93,99 @@ func astSchema(kind: String) -> String {
     if (kind == "TemplateDecl") { return "Decl|name:Identifier!|parameters:Syntax+|body:Block!|"; }
     return "";
 }
+
+func astKindCount() -> Int { return 90; }
+
+func astKindAt(index: Int) -> String {
+    if (index == 0) { return "Identifier"; }
+    if (index == 1) { return "IntLiteral"; }
+    if (index == 2) { return "WideIntLiteral"; }
+    if (index == 3) { return "FloatLiteral"; }
+    if (index == 4) { return "StringLiteral"; }
+    if (index == 5) { return "CharLiteral"; }
+    if (index == 6) { return "ByteLiteral"; }
+    if (index == 7) { return "BoolLiteral"; }
+    if (index == 8) { return "NullLiteral"; }
+    if (index == 9) { return "SymbolRef"; }
+    if (index == 10) { return "NamedType"; }
+    if (index == 11) { return "ConstType"; }
+    if (index == 12) { return "PointerType"; }
+    if (index == 13) { return "ArrayType"; }
+    if (index == 14) { return "ApplyType"; }
+    if (index == 15) { return "RectArrayType"; }
+    if (index == 16) { return "FunctionType"; }
+    if (index == 17) { return "UnaryExpr"; }
+    if (index == 18) { return "PostfixExpr"; }
+    if (index == 19) { return "BinaryExpr"; }
+    if (index == 20) { return "AssignExpr"; }
+    if (index == 21) { return "MemberExpr"; }
+    if (index == 22) { return "NamedArg"; }
+    if (index == 23) { return "CallExpr"; }
+    if (index == 24) { return "SliceExpr"; }
+    if (index == 25) { return "IndexExpr"; }
+    if (index == 26) { return "NewRows"; }
+    if (index == 27) { return "NewExpr"; }
+    if (index == 28) { return "CastExpr"; }
+    if (index == 29) { return "ExprStmt"; }
+    if (index == 30) { return "Block"; }
+    if (index == 31) { return "IfExpr"; }
+    if (index == 32) { return "EffectExpr"; }
+    if (index == 33) { return "BlockExpr"; }
+    if (index == 34) { return "EnumCase"; }
+    if (index == 35) { return "EnumDecl"; }
+    if (index == 36) { return "MatchArm"; }
+    if (index == 37) { return "MatchExpr"; }
+    if (index == 38) { return "MatchStmtArm"; }
+    if (index == 39) { return "MatchStmt"; }
+    if (index == 40) { return "IfStmt"; }
+    if (index == 41) { return "WhileStmt"; }
+    if (index == 42) { return "DoWhileStmt"; }
+    if (index == 43) { return "DoUntilStmt"; }
+    if (index == 44) { return "ForEachStmt"; }
+    if (index == 45) { return "ForStmt"; }
+    if (index == 46) { return "ReturnStmt"; }
+    if (index == 47) { return "BreakStmt"; }
+    if (index == 48) { return "ContinueStmt"; }
+    if (index == 49) { return "DeleteStmt"; }
+    if (index == 50) { return "DeleteArrayStmt"; }
+    if (index == 51) { return "DeferStmt"; }
+    if (index == 52) { return "AnnotationDecl"; }
+    if (index == 53) { return "LifecycleDecl"; }
+    if (index == 54) { return "DirectInit"; }
+    if (index == 55) { return "ConstDecl"; }
+    if (index == 56) { return "VarDecl"; }
+    if (index == 57) { return "Parameter"; }
+    if (index == 58) { return "LambdaExpr"; }
+    if (index == 59) { return "FunctionDecl"; }
+    if (index == 60) { return "UnionDecl"; }
+    if (index == 61) { return "VariantCase"; }
+    if (index == 62) { return "VariantDecl"; }
+    if (index == 63) { return "NamespaceDecl"; }
+    if (index == 64) { return "VisibleDecl"; }
+    if (index == 65) { return "StructDecl"; }
+    if (index == 66) { return "ImportDecl"; }
+    if (index == 67) { return "MacroDecl"; }
+    if (index == 68) { return "MacroCall"; }
+    if (index == 69) { return "WovenStmt"; }
+    if (index == 70) { return "ListNode"; }
+    if (index == 71) { return "Sequence"; }
+    if (index == 72) { return "QuoteExpr"; }
+    if (index == 73) { return "SpliceExpr"; }
+    if (index == 74) { return "Module"; }
+    if (index == 75) { return "Program"; }
+    if (index == 76) { return "RefType"; }
+    if (index == 77) { return "MoveDecl"; }
+    if (index == 78) { return "MoveStmt"; }
+    if (index == 79) { return "OOClassDecl"; }
+    if (index == 80) { return "OOInterfaceDecl"; }
+    if (index == 81) { return "StdSpecialization"; }
+    if (index == 82) { return "ExpansionDecl"; }
+    if (index == 83) { return "GenericStructDecl"; }
+    if (index == 84) { return "RecordSpecialization"; }
+    if (index == 85) { return "BoundConstant"; }
+    if (index == 86) { return "TypedConstant"; }
+    if (index == 87) { return "TypeLiteral"; }
+    if (index == 88) { return "ValueArgument"; }
+    if (index == 89) { return "TemplateDecl"; }
+    return "";
+}

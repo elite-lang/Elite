@@ -12,6 +12,7 @@
 
 #ifdef GOLDEN_COMMANDS
 #include "GoldenCommand.h"
+#include <llvm/Support/JSON.h>
 #endif
 
 namespace {
@@ -213,9 +214,14 @@ bool check(const Case& test, bool dump)
 
 int main(int argc, char** argv)
 {
+#ifdef GOLDEN_COMMANDS
+    bool json = argc == 3 && std::string_view(argv[2]) == "--json";
+#else
+    bool json = false;
+#endif
     bool exporting = argc == 4 && std::string_view(argv[2]) == "--export-ast";
-    if (!exporting && argc != 2 && !(argc == 3 && std::string_view(argv[2]) == "--dump")) {
-        std::cerr << "usage: golden_test FILE [--dump | --export-ast DIRECTORY]\n";
+    if (!json && !exporting && argc != 2 && !(argc == 3 && std::string_view(argv[2]) == "--dump")) {
+        std::cerr << "usage: golden_test FILE [--dump | --json | --export-ast DIRECTORY]\n";
         return 2;
     }
     try {
@@ -224,6 +230,22 @@ int main(int argc, char** argv)
             throw std::runtime_error("cannot open golden file");
         bool passed = true;
         for (const auto& test : readCases(file)) {
+#ifdef GOLDEN_COMMANDS
+            if (json) {
+                llvm::json::Object inputs;
+                for (const auto& [id, input] : test.inputs)
+                    inputs[id] = input.source;
+                llvm::json::Array outputs;
+                for (const auto& out : test.outputs)
+                    outputs.push_back(llvm::json::Object{
+                        {"input", out.input}, {"kind", out.kind}, {"command", out.command},
+                        {"line", out.line}, {"expected", out.expected}});
+                llvm::outs() << llvm::json::Value(llvm::json::Object{
+                    {"name", test.name}, {"inputs", std::move(inputs)},
+                    {"outputs", std::move(outputs)}}) << '\n';
+                continue;
+            }
+#endif
             if (exporting) {
                 exportAsts(test, argv[3]);
                 continue;

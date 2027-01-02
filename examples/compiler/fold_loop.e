@@ -1,4 +1,4 @@
-import library.compiler.ir;
+import compiler.ir;
 
 func twice(x: Int) -> Int { return x * 2; }
 

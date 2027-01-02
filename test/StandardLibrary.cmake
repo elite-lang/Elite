@@ -13,6 +13,7 @@ run("${SOURCE}/examples/stdlib/stdlib.e" 0 "sum = 42\n")
 run("${SOURCE}/test/fixtures/stdlib/core.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/containers.e" 42 "")
 run("${SOURCE}/test/fixtures/stdlib/io.e" 42 "Elite42\n")
+run("${SOURCE}/test/fixtures/stdlib/bytes.e" 42 "")
 
 # A local package wins over the embedded fallback.
 file(MAKE_DIRECTORY "${root}/local/std")
@@ -52,8 +53,11 @@ reject("specialize M = std.Vector(Void);" "Void field")
 reject("specialize V = std.Vector(Int); func bad() -> Void { let v = makeV(); v.push(true); }" "type mismatch")
 
 run("${SOURCE}/test/fixtures/stdlib/text.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/convert.e" 42 "")
 file(MAKE_DIRECTORY "${root}/pkg" "${root}/pkg2")
 run("${SOURCE}/test/fixtures/stdlib/fs.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/floats.e" 42 "")
+run("${SOURCE}/test/fixtures/stdlib/time.e" 42 "")
 if(UNIX)
     file(CREATE_LINK "../pkg2" "${root}/pkg/link" SYMBOLIC)
     file(CREATE_LINK "../no-such-path" "${root}/pkg/broken" SYMBOLIC)
@@ -70,8 +74,17 @@ endif()
 run("${SOURCE}/examples/stdlib/sources.e" 0 "a\nz\n")
 
 set(argsSource "${SOURCE}/test/fixtures/stdlib/process.e")
-run("${argsSource}" 42 "")
-set(program "${ELITE}" --run "${argsSource}" --)
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env
+    "ELITE_STDLIB_HOST_ENV=host-ok" "ELITE_STDLIB_EMPTY_ENV="
+    "${ELITE}" --run "${argsSource}"
+    WORKING_DIRECTORY "${root}" INPUT_FILE "${root}/stdin"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors)
+if(NOT status STREQUAL "42" OR NOT output STREQUAL "")
+    message(FATAL_ERROR "${argsSource} returned ${status}, expected 42. stdout=[${output}] ${errors}")
+endif()
+set(program "${CMAKE_COMMAND}" -E env
+    "ELITE_STDLIB_HOST_ENV=host-ok" "ELITE_STDLIB_EMPTY_ENV="
+    "${ELITE}" --run "${argsSource}" --)
 include("${CMAKE_CURRENT_LIST_DIR}/ProcessArgs.cmake")
 
 run("${SOURCE}/test/fixtures/stdlib/result.e" 42 "")
