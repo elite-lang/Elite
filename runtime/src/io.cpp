@@ -82,7 +82,11 @@ extern "C" int64_t elite_io_tell(void* stream, int32_t* code) noexcept {
         return -1;
     }
     errno = 0;
+#ifdef _WIN32
+    auto pos = _ftelli64(asFile(stream));
+#else
     auto pos = ftello(asFile(stream));
+#endif
     if (pos < 0) {
         *code = hostCode();
         return -1;
@@ -97,7 +101,11 @@ extern "C" int32_t elite_io_seek(void* stream, int64_t offset, int32_t origin, i
         return -1;
     }
     errno = 0;
+#ifdef _WIN32
+    if (_fseeki64(asFile(stream), offset, origin) != 0) {
+#else
     if (fseeko(asFile(stream), static_cast<off_t>(offset), origin) != 0) {
+#endif
         *code = hostCode();
         return -1;
     }

@@ -104,7 +104,7 @@ TEST_CASE("Files to AST: statement lists, optional values and call arguments")
 TEST_CASE("Files to AST: isolated operator extension and right associativity")
 {
     auto base = compile();
-    auto input = source("power.e");
+    auto input = source("power_expr.e");
     CHECK_THROWS(base.parse(input));
     AST::Program program(compile(true).parse(input));
     auto product = program.statements().at(0).as<AST::ReturnStmt>().value().value().as<AST::BinaryExpr>();

@@ -5,18 +5,22 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(WIN32)
+    # windows.h otherwise defines min/max macros that break std::min/std::max.
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
-file(GLOB model_sources CONFIGURE_DEPENDS src/Model/*.cpp)
 # Share the parser between the compiler and the build-time rule packer.
 add_library(EliteSyntax OBJECT src/AST/Schema.cpp src/AST/Print.cpp src/ELP/Package.cpp
     src/Parser/Sdf.cpp src/Parser/Sglr.cpp src/Parser/Recovery.cpp src/Parser/Imploder.cpp
     src/Parser/EliteGrammar.cpp)
 target_include_directories(EliteSyntax PUBLIC include src src/Parser PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set_target_properties(EliteSyntax PROPERTIES POSITION_INDEPENDENT_CODE ON)
-add_library(Elite ${model_sources} $<TARGET_OBJECTS:EliteSyntax> src/IR/Linear.cpp)
+add_library(Elite $<TARGET_OBJECTS:EliteSyntax> src/IR/Linear.cpp)
 target_include_directories(Elite PUBLIC include "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 target_compile_features(Elite PUBLIC cxx_std_20)
 if(MSVC)
