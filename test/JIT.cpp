@@ -21,8 +21,14 @@ TEST_CASE("Native instruction declarations pass inputs and return a register") {
         @asm("arm:add $0, $1, $2") func sum(a: Int, b: Int) -> Int;
         func main() -> Int { relax(); return sum(20, 22); }
     )";
+#elif defined(__riscv)
+    auto source = R"(
+        @intrinsic("riscv.fence") func barrier() -> Void;
+        @asm("riscv:add $0, $1, $2") func sum(a: Int, b: Int) -> Int;
+        func main() -> Int { barrier(); return sum(20, 22); }
+    )";
 #endif
-#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__arm__)
+#if defined(__x86_64__) || defined(__i386__) || defined(__aarch64__) || defined(__arm__) || defined(__riscv)
     auto syntax = AST::Program(Sdf::eliteParser().parse(source));
     IR::IRContext ctx;
     JIT::Engine jit(Translater::IRTranslate{}.translate(ctx, syntax, "native"));
@@ -48,7 +54,19 @@ TEST_CASE("Invalid builtin declarations fail before LLVM lowering") {
     CHECK_THROWS(check(R"(@intrinsic("popcount") func bad(x: Int) -> Float;)"));
     CHECK_THROWS(check(R"(@intrinsic("bswap") func bad(x: UInt8) -> UInt8;)"));
     CHECK_THROWS(check(R"(@intrinsic("clz") func bad(x: Int) -> Int { return x; })"));
+    CHECK_THROWS(check(R"(@asm("unknown:nop") func bad() -> Void;)"));
+    CHECK_THROWS(check(R"(@intrinsic("riscv.rdcycle") func bad() -> Int;)"));
+    CHECK_THROWS(check(R"(@intrinsic("riscv.wfi") func bad(x: Int) -> Void;)"));
+#if !defined(__riscv)
     CHECK_THROWS(check(R"(@asm("riscv:nop") func bad() -> Void;)"));
+#else
+    CHECK(check(R"(@intrinsic("riscv.wfi") func waitForInterrupt() -> Void;)"));
+#if __riscv_xlen == 64
+    CHECK(check(R"(@intrinsic("riscv.rdcycle") func ticks() -> UInt64;)"));
+#else
+    CHECK(check(R"(@intrinsic("riscv.rdcycle") func ticks() -> UInt32;)"));
+#endif
+#endif
     CHECK_THROWS(check(R"(@asm("x86:mov $0, $2") func bad(x: Int) -> Int;)"));
     CHECK_THROWS(check(R"(@asm("arm:add $0, $1, $2") func bad(x: Int) -> Int;)"));
 }

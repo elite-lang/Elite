@@ -2,6 +2,7 @@
 # and the template names used by specialize.
 set(ELITE_STD_MODULE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/atomic.e"
+    "${CMAKE_CURRENT_SOURCE_DIR}/modules/bits.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/bitset.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/bytes.e"
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/channel.e"

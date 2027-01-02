@@ -6,10 +6,18 @@
 namespace Elite::IR {
 // The driver currently compiles for the host. Keep target checks independent
 // of LLVM so --check and native code generation enforce the same contract.
+#if defined(__riscv)
+inline constexpr unsigned registerBits = __riscv_xlen;
+#else
+inline constexpr unsigned registerBits = sizeof(void*) * 8;
+#endif
+
 #if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
 inline constexpr std::string_view hostFamily = "x86";
 #elif defined(__aarch64__) || defined(__arm__) || defined(_M_ARM64) || defined(_M_ARM)
 inline constexpr std::string_view hostFamily = "arm";
+#elif defined(__riscv)
+inline constexpr std::string_view hostFamily = "riscv";
 #else
 inline constexpr std::string_view hostFamily = "";
 #endif
@@ -26,6 +34,8 @@ inline constexpr Builtin operations[] = {
     {"bitreverse", "llvm.bitreverse", 1},
     {"rotate_left", "llvm.fshl", 2}, {"rotate_right", "llvm.fshr", 2},
     {"x86.pause", "llvm.x86.sse2.pause", 0}, {"x86.rdtsc", "llvm.x86.rdtsc", 0},
+    {"riscv.rdcycle", "rdcycle $0", 0}, {"riscv.wfi", "wfi", 0},
+    {"riscv.fence", "fence rw, rw", 0},
     {"arm.yield", "yield", 0}, {"arm.wfi", "wfi", 0},
 };
 
@@ -39,13 +49,13 @@ inline Builtin checkBuiltin(std::string_view tag, const FunctionType* sig = null
         tag.remove_prefix(5);
         auto split = tag.find(':');
         if (split == tag.npos || split + 1 == tag.size())
-            throw std::invalid_argument("Expected @asm(\"x86:...\" or \"arm:...\")");
+            throw std::invalid_argument("Expected @asm(\"x86:...\", \"arm:...\" or \"riscv:...\")");
         target(tag.substr(0, split));
         auto code = tag.substr(split + 1);
         if (sig) {
             auto reg = [](const Type* t) {
                 auto i = dynamic_cast<const IntegerType*>(t);
-                return i && (i->bits == 32 || (i->bits == 64 && sizeof(void*) == 8));
+                return i && (i->bits == 32 || (i->bits == 64 && registerBits == 64));
             };
             bool output = sig->result.kind != TypeKind::Void;
             if ((output && !reg(&sig->result)) || sig->parameters.size() > 4 ||
@@ -75,6 +85,9 @@ inline Builtin checkBuiltin(std::string_view tag, const FunctionType* sig = null
     if (op->arity) {
         if (!i || (tag == "bswap" && i->bits % 16) ||
             !std::ranges::all_of(sig->parameters, [&](auto t) { return t == i; })) invalid();
+    } else if (tag == "riscv.rdcycle") {
+        // One cycle CSR read returns XLEN bits, including on RV32.
+        if (!i || i->isSigned || i->bits != registerBits) invalid();
     } else if (tag == "x86.rdtsc") {
         if (!i || i->bits != 64 || i->isSigned) invalid();
     } else if (sig->result.kind != TypeKind::Void) invalid();
