@@ -136,6 +136,9 @@ if(TARGET EliteCodeGen AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROS
         endforeach()
         add_test(NAME NativeBuild COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -P "${CMAKE_CURRENT_SOURCE_DIR}/NativeBuild.cmake")
+        add_test(NAME ServiceBuild COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/ServiceBuild.cmake")
+        set_tests_properties(ServiceBuild PROPERTIES TIMEOUT 60)
         add_test(NAME BootstrapAst COMMAND ${CMAKE_COMMAND} -DELITE=$<TARGET_FILE:elite_cli>
             -P "${PROJECT_SOURCE_DIR}/bootstrap/CheckAst.cmake")
         set_tests_properties(BootstrapAst PROPERTIES LABELS "bootstrap" TIMEOUT 90)

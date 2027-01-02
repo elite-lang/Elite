@@ -1,15 +1,22 @@
 #include "stdlib_api.h"
 
+#include <cstdio>
+
 #ifdef ELITE_LLC
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <spawn.h>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 #include <sys/wait.h>
+#include <system_error>
 #include <unistd.h>
 #include <vector>
 
-namespace {
+namespace EliteNative {
 namespace fs = std::filesystem;
 
 // Pass paths as individual arguments, including when they contain shell syntax.
@@ -45,9 +52,36 @@ void runTool(std::vector<std::string> args, bool llvm = false) {
             std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status)) + ")");
 }
 
-void buildExecutable(const char* ir, const fs::path& output) {
+void emitObject(const char* ir, const fs::path& object) {
+    if (object.extension() == ".e" || (fs::exists(object) && !fs::is_regular_file(object)))
+        throw std::invalid_argument("Invalid object output path");
+    fs::create_directories(object.parent_path());
+    auto pattern = (object.parent_path() / ".elite-XXXXXX").string();
+    if (!mkdtemp(pattern.data()))
+        throw std::system_error(errno, std::generic_category(), "Cannot stage object");
+    struct TempDirectory {
+        fs::path path;
+        ~TempDirectory() {
+            std::error_code ignored;
+            fs::remove_all(path, ignored);
+        }
+    } temp{pattern};
+    const auto source = (temp.path / "program.ll").string();
+    const auto staged = (temp.path / "program.o").string();
+    std::ofstream file;
+    file.exceptions(std::ios::failbit | std::ios::badbit);
+    file.open(source);
+    file << ir;
+    file.close();
+    runTool({ELITE_LLC, "-filetype=obj", "-relocation-model=pic", source, "-o", staged}, true);
+    fs::rename(staged, object);
+}
+
+void linkExecutable(const fs::path& object, const fs::path& output) {
     if (output.extension() == ".e" || (fs::exists(output) && !fs::is_regular_file(output)))
         throw std::invalid_argument("Invalid executable output path");
+    if (!fs::is_regular_file(object))
+        throw std::invalid_argument("Missing object file");
     // Stage on the destination filesystem so a failed build preserves the old executable.
     auto pattern = (output.parent_path() / ".elite-XXXXXX").string();
     if (!mkdtemp(pattern.data()))
@@ -59,35 +93,83 @@ void buildExecutable(const char* ir, const fs::path& output) {
             fs::remove_all(path, ignored);
         }
     } temp{pattern};
-    const auto source = (temp.path / "program.ll").string();
-    const auto object = (temp.path / "program.o").string();
     const auto binary = (temp.path / "program").string();
-    std::ofstream file;
-    file.exceptions(std::ios::failbit | std::ios::badbit);
-    file.open(source);
-    file << ir;
-    file.close();
-    runTool({ELITE_LLC, "-filetype=obj", "-relocation-model=pic", source, "-o", object}, true);
-    runTool({ELITE_CXX, object, "-Wl,--wrap=main", ELITE_RUNTIME, "-pthread",
+    runTool({ELITE_CXX, object.string(), "-Wl,--wrap=main", ELITE_RUNTIME, "-pthread",
              "-Wl,--as-needed", ELITE_COMPILER, "-o", binary});
     fs::rename(binary, output);
 }
-}
-#endif
 
-int32_t elite_build_executable(const char* ir, const char* path) noexcept {
-#ifdef ELITE_LLC
+void buildExecutable(const char* ir, const fs::path& output) {
+    if (output.extension() == ".e" || (fs::exists(output) && !fs::is_regular_file(output)))
+        throw std::invalid_argument("Invalid executable output path");
+    auto pattern = (output.parent_path() / ".elite-XXXXXX").string();
+    if (!mkdtemp(pattern.data()))
+        throw std::system_error(errno, std::generic_category(), "Cannot stage executable");
+    struct TempDirectory {
+        fs::path path;
+        ~TempDirectory() {
+            std::error_code ignored;
+            fs::remove_all(path, ignored);
+        }
+    } temp{pattern};
+    const auto object = temp.path / "program.o";
+    emitObject(ir, object);
+    linkExecutable(object, output);
+}
+
+template<class Action>
+int32_t nativeStatus(Action action) noexcept {
     try {
-        if (!ir || !path || !*path) throw std::invalid_argument("Missing IR or output path");
-        buildExecutable(ir, fs::absolute(path));
+        action();
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
     } catch (...) {
         std::fputs("Native build failed\n", stderr);
     }
-#else
-    std::fputs("Native build requires Linux and LLVM 23 llc\n", stderr);
-#endif
     return 1;
+}
+}
+#endif
+
+int32_t elite_emit_object(const char* ir, const char* path) noexcept {
+#ifdef ELITE_LLC
+    return EliteNative::nativeStatus([&] {
+        if (!ir || !path || !*path) throw std::invalid_argument("Missing IR or output path");
+        EliteNative::emitObject(ir, std::filesystem::absolute(path));
+    });
+#else
+    (void)ir;
+    (void)path;
+    std::fputs("Native build requires Linux and LLVM 23 llc\n", stderr);
+    return 1;
+#endif
+}
+
+int32_t elite_link_executable(const char* object, const char* path) noexcept {
+#ifdef ELITE_LLC
+    return EliteNative::nativeStatus([&] {
+        if (!object || !path || !*object || !*path) throw std::invalid_argument("Missing object or output path");
+        EliteNative::linkExecutable(std::filesystem::absolute(object), std::filesystem::absolute(path));
+    });
+#else
+    (void)object;
+    (void)path;
+    std::fputs("Native build requires Linux and LLVM 23 llc\n", stderr);
+    return 1;
+#endif
+}
+
+int32_t elite_build_executable(const char* ir, const char* path) noexcept {
+#ifdef ELITE_LLC
+    return EliteNative::nativeStatus([&] {
+        if (!ir || !path || !*path) throw std::invalid_argument("Missing IR or output path");
+        EliteNative::buildExecutable(ir, std::filesystem::absolute(path));
+    });
+#else
+    (void)ir;
+    (void)path;
+    std::fputs("Native build requires Linux and LLVM 23 llc\n", stderr);
+    return 1;
+#endif
 }
