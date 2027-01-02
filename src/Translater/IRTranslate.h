@@ -114,6 +114,9 @@ private:
     void constraintPolicy();
     const IR::ValueExpr& genericCall(const IR::FunctionSymbol&, const std::vector<AST::Expr>&);
     const IR::LabelSymbol* loop;
+    // A field expansion has a distinct continue target per generated iteration.
+    const IR::LabelSymbol* fieldIteration = nullptr;
+    bool specializing = false;
     const IR::LabelSymbol* region = nullptr;
     IR::Cleanups registered;
     std::map<const IR::LocalSymbol*, const IR::CleanupStmt*> owners;
@@ -182,6 +185,7 @@ private:
     bool lambdaFrame = false;
     bool expressionFrame = false;
     const IR::ValueExpr& blockValue(AST::Expr, const IR::Type* expected, bool lambdaBody = false);
+    std::optional<bool> staticCondition(const IR::ValueExpr&);
     const IR::ValueExpr& conditional(AST::IfExpr, const IR::Type* expected);
     IR::Parameters captures;
     IR::Values snapshots;

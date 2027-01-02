@@ -268,7 +268,8 @@ Translation::Translation(Run& r, Translation* outer)
       function(outer ? outer->function : nullptr), localOwner(outer ? outer->localOwner : nullptr),
       parameter(outer ? outer->parameter : nullptr), descriptor(outer ? outer->descriptor : nullptr),
       refinement(outer ? outer->refinement : nullptr),
-      loop(outer ? outer->loop : nullptr), quoteScope(outer ? outer->quoteScope : nullptr), interpreting(outer && outer->interpreting) {}
+      loop(outer ? outer->loop : nullptr), specializing(outer && outer->specializing),
+      quoteScope(outer ? outer->quoteScope : nullptr), interpreting(outer && outer->interpreting) {}
 
 static I::Origin source(const A::Syntax& syntax) {
     const auto& range = syntax.node()->source;
@@ -737,8 +738,34 @@ const I::ValueExpr& Translation::blockValue(A::Expr e, const I::Type* hint, bool
     return context.create<I::BlockExpr>(source(e), statements, result);
 }
 
+// Only look through operations whose inputs are already known. In particular,
+// a call with constant arguments can still have observable runtime effects.
+std::optional<bool> Translation::staticCondition(const I::ValueExpr& condition) {
+    if (!specializing) return {};
+    if (auto flag = dynamic_cast<const I::BoolConstant*>(&condition)) return flag->value;
+    if (auto neg = dynamic_cast<const I::UnaryExpr*>(&condition); neg && neg->operation == I::UnaryOp::Not) {
+        if (auto value = staticCondition(neg->operand)) return !*value;
+    }
+    if (auto logical = dynamic_cast<const I::LogicalExpr*>(&condition)) {
+        auto lhs = staticCondition(logical->left);
+        if (!lhs) return {};
+        if (*lhs == (logical->operation == I::LogicalOp::Or)) return lhs;
+        return staticCondition(logical->right);
+    }
+    if (auto cmp = dynamic_cast<const I::CompareExpr*>(&condition)) {
+        auto literal = [](const I::ValueExpr& e) {
+            return dynamic_cast<const I::ConstantExpr*>(&e) && !dynamic_cast<const I::NullConstant*>(&e);
+        };
+        if (literal(cmp->left) && literal(cmp->right))
+            return dynamic_cast<const I::BoolConstant&>(fold(condition)).value;
+    }
+    return {};
+}
+
 const I::ValueExpr& Translation::conditional(A::IfExpr x, const I::Type* hint) {
     auto& condition = expression(x.condition());
+    if (auto choice = staticCondition(condition))
+        return blockValue(*choice ? x.thenValue() : x.elseValue(), hint);
     auto& yes = blockValue(x.thenValue(), hint);
     auto& no = blockValue(x.elseValue(), hint);
     return context.create<I::ConditionalExpr>(source(x), condition, yes, no);
@@ -1521,29 +1548,70 @@ Translation::Meta Translation::buildOperation(CT::FunctionBuilder& draft, A::Cal
     }
     if (op == "call" || op == "inline") {
         if (args.empty()) throw std::invalid_argument("Expected a function target");
-        auto target = irFunction(args[0]);
-        auto& fn = dynamic_cast<const I::FunctionDecl&>(*target.value);
+        const I::FunctionDecl* definition = nullptr;
+        I::Values captures;
+        const I::ValueExpr* known = nullptr;
+        if (op == "inline" && args[0].is<A::Identifier>()) {
+            if (auto binding = constant(identifier(args[0]))) known = runtimeConstant(*binding);
+        }
+        if (known || (op == "inline" && args[0].is<A::CallExpr>())) {
+            auto& target = known ? *known : fold(expression(args[0]));
+            if (auto closure = dynamic_cast<const I::ClosureExpr*>(&target)) {
+                definition = &resolveBody(closure->function, false);
+                captures = closure->elements;
+            } else if (auto ref = dynamic_cast<const I::FunctionRefExpr*>(&target)) {
+                definition = &resolveBody(ref->function, false);
+            } else throw std::invalid_argument("inline expects a compile-time function value");
+        } else {
+            definition = &dynamic_cast<const I::FunctionDecl&>(*irFunction(args[0]).value);
+        }
+        auto& fn = *definition;
         I::Values inputs;
-        for (size_t i = 1; i < args.size(); ++i) inputs.push_back(&operand(i));
-        auto& invoke = builder.call(fn.function, inputs);
-        if (op == "call") return CT::Node{&invoke};
-        if (managed(fn.function.signature.result) ||
-            std::ranges::any_of(inputs, [&](auto v) { return managed(v->type); }))
-            throw std::invalid_argument("Managed arguments and results require a normal call");
-        draft.runtimeOnly |= runtimeOnly(fn.function);
-        I::walk(fn, [&](const auto&) { chargeIR(); });
-        return CT::Node{&I::inlineFunction(context, builder, fn, *draft.scope, inputs, at)};
+        std::vector<size_t> order;
+        for (size_t i = 1; i < args.size(); ++i) {
+            inputs.push_back(&operand(i));
+            order.push_back(i - 1);
+        }
+        // Bind owned temporaries in the draft frame. Their cleanup runs after
+        // result evaluation, including when the callee exits an inner loop.
+        Translation site(run, this);
+        site.localOwner = draft.scope;
+        site.builder.setSource(at);
+        auto& result = site.bindArguments(std::move(inputs), order, nullptr,
+            [&](I::Values bound) -> const I::ValueExpr& {
+                auto& call = site.builder.call(fn.function, bound);
+                if (op == "call") return call;
+                draft.runtimeOnly |= runtimeOnly(fn.function);
+                I::walk(fn, [&](const auto&) { chargeIR(); });
+                return I::inlineFunction(context, site.builder, fn, *draft.scope, bound, captures, at);
+            });
+        return CT::Node{&result};
     }
     if (op == "emit") {
         check(1);
-        auto& stmt = context.create<I::ExprStmt>(at, operand(0));
+        auto& value = operand(0);
+        if (managed(value.type, Event::Exit) && !dynamic_cast<const I::LoadExpr*>(&value)) {
+            auto& tmp = context.create<I::LocalSymbol>(at, "$discard", value.type, false, draft.scope);
+            auto& decl = context.create<I::VariableDeclStmt>(at, tmp, &value);
+            Translation site(run, this);
+            site.localOwner = draft.scope;
+            site.builder.setSource(at);
+            auto& drop = site.lifetime(site.builder.local(tmp), Event::Exit);
+            auto& block = context.create<I::BlockStmt>(at, I::Statements{&decl, &drop});
+            draft.statements.push_back(&block);
+            return CT::Node{&block};
+        }
+        auto& stmt = context.create<I::ExprStmt>(at, value);
         draft.statements.push_back(&stmt);
         return CT::Node{&stmt};
     }
     if (op == "ret") {
         if (!draft.regions.empty()) throw std::invalid_argument("Unclosed FunctionBuilder region");
         check(draft.result->kind == I::TypeKind::Void ? 0 : 1);
-        auto result = args.empty() ? nullptr : &operand(0);
+        Translation site(run, this);
+        site.localOwner = draft.scope;
+        site.builder.setSource(at);
+        auto result = args.empty() ? nullptr : &site.own(operand(0));
         I::Types types;
         for (auto p : draft.parameters) types.push_back(&p->type);
         auto cc = aggregate(draft.result) || std::ranges::any_of(types, aggregate)
@@ -2399,6 +2467,29 @@ void Translation::prescan(A::Decl decl) {
             specializeTypes |= !simple(t) || metaType(t, false);
             used |= simple(t) && t.as<A::NamedType>().name() == first.name().name();
         }
+        if (metaType(first.type(), false) && used && !specializeTypes && fn.body() && !shadowsBuiltin("fields")) {
+            // Traversing the fields of a type needs its concrete layout. Other
+            // uses of the descriptor keep the existing erased runtime ABI.
+            auto needsLayout = [&](auto& visit, A::Syntax node) -> bool {
+                if (node.is<A::QuoteExpr>() || node.is<A::FunctionDecl>()) return false;
+                if (node.is<A::ForEachStmt>()) {
+                    auto range = node.as<A::ForEachStmt>().iterable();
+                    if (range.is<A::CallExpr>()) {
+                        auto call = range.as<A::CallExpr>();
+                        auto args = call.arguments();
+                        if (call.callee().is<A::Identifier>() && identifier(call.callee()) == "fields" &&
+                            args.size() == 1 && args[0].is<A::Identifier>() &&
+                            identifier(args[0]) == first.name().name()) return true;
+                    }
+                }
+                for (auto& field : node.node()->schema().fields)
+                    if (field.type == A::Type::Child)
+                        for (auto child : node.node()->get(field.name))
+                            if (visit(visit, A::Syntax(child.asChild()))) return true;
+                return false;
+            };
+            specializeTypes = needsLayout(needsLayout, fn.body().value());
+        }
         if (metaType(first.type(), false) && !used && !specializeTypes) {
             // A descriptor may be inspected without appearing in any value
             // slot. An entirely unused binder, however, cannot be inferred.
@@ -2538,6 +2629,7 @@ const I::FunctionSymbol& Translation::specialize(const Callable& candidate, cons
     if (auto it = functions.find(key); it != functions.end()) return *it->second;
     Run::Expansion guard(unit);
     Translation body(unit);
+    body.specializing = true;
     for (size_t i = 0; i < bindings.size(); ++i)
         body.symbols.emplace(candidate.variables[i].first, Meta{bindings[i]});
     I::Types inputs;
@@ -2879,6 +2971,7 @@ const I::FunctionDecl* Translation::define(A::FunctionDecl fn, const I::Function
     auto target = run.declarations.at(fn.node());
     body.function = &symbol;
     body.interpreting = interpreting;
+    body.specializing = !known.empty();
     body.parameter = target->parameter;
     // A call from a constant can request a later definition before the module
     // walk reaches it. A null entry marks a body still being translated.
@@ -5743,6 +5836,11 @@ IRTranslate::IRTranslate() {
     onStmt(A::IfStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto branch = s.as<A::IfStmt>();
         const auto& condition = t.expression(branch.condition());
+        if (auto choice = t.staticCondition(condition)) {
+            if (*choice) return t.branch(branch.thenBranch());
+            if (auto other = branch.elseBranch()) return t.branch(other.value());
+            return t.context.create<I::BlockStmt>(source(s), I::Statements{});
+        }
         Translation positive(t.run, &t), negative(t.run, &t);
         if (t.descriptor) {
             auto guard = I::typeGuard(condition, *t.descriptor);
@@ -5771,17 +5869,43 @@ IRTranslate::IRTranslate() {
         auto loop = s.as<A::ForEachStmt>();
         auto value = t.evaluate(loop.iterable());
         auto fields = value ? std::get_if<Translation::Fields>(&*value) : nullptr;
-        if (!fields) throw std::invalid_argument("Expected compile-time Fields");
+        const I::ArrayExpr* array = nullptr;
+        if (!fields) {
+            auto input = value ? t.runtimeConstant(*value) : &t.expression(loop.iterable());
+            if (!input || input->type.kind != I::TypeKind::Array)
+                throw std::invalid_argument("Expected compile-time Fields or fixed array");
+            array = dynamic_cast<const I::ArrayExpr*>(&t.fold(*input, true));
+            if (!array) throw std::invalid_argument("Expected a compile-time fixed array");
+        }
+        auto count = fields ? fields->size() : array->elements.size();
+        auto at = source(s);
+        auto& exit = t.context.create<I::LabelSymbol>(at, "$fields", t.localOwner);
+        auto& stop = t.context.create<I::BoolConstant>(at, t.builder.types.primitive(I::TypeKind::Bool), false);
+        bool hasBreak = false;
         I::Statements statements;
-        for (size_t i = 0; i < fields->size(); ++i) {
+        for (size_t i = 0; i < count; ++i) {
             t.chargeIR();
             Translation iteration(t.run, &t);
-            // An expanded body must never jump to an enclosing runtime loop.
-            iteration.loop = nullptr;
-            iteration.symbols.emplace(loop.name().name(), CT::Local{fields->at(i)});
-            statements.push_back(&iteration.branch(loop.body()));
+            iteration.specializing = true;
+            iteration.loop = &exit;
+            iteration.fieldIteration = &t.context.create<I::LabelSymbol>(at, "$field", t.localOwner);
+            auto item = fields ? Translation::Meta{fields->at(i)} : Translation::Meta{array->elements[i]};
+            iteration.symbols.emplace(loop.name().name(), CT::Local{std::move(item)});
+            auto& body = iteration.branch(loop.body());
+            bool hasContinue = false;
+            I::walk(body, [&](const I::IRNode& n) {
+                if (auto jump = dynamic_cast<const I::JumpStmt*>(&n)) {
+                    hasBreak |= &jump->target == &exit;
+                    hasContinue |= &jump->target == iteration.fieldIteration;
+                }
+            });
+            if (hasContinue)
+                statements.push_back(&t.context.create<I::WhileStmt>(at, *iteration.fieldIteration, stop, body, Test::DoWhile));
+            else statements.push_back(&body);
         }
-        return t.context.create<I::BlockStmt>(source(s), std::move(statements));
+        auto& block = t.context.create<I::BlockStmt>(at, std::move(statements));
+        if (!hasBreak) return block;
+        return t.context.create<I::WhileStmt>(at, exit, stop, block, Test::DoWhile);
     });
     onStmt(A::ForStmt::kindName(), [](Translation& t, A::Stmt s) -> const I::Stmt& {
         auto loop = s.as<A::ForStmt>();
@@ -5813,6 +5937,9 @@ IRTranslate::IRTranslate() {
     });
     onStmt(A::ContinueStmt::kindName(), [](Translation& t, A::Stmt) -> const I::Stmt& {
         if (!t.loop) throw std::invalid_argument("Continue outside loop");
+        for (auto scope = &t; scope && scope->loop == t.loop; scope = scope->parent)
+            if (scope->fieldIteration)
+                return t.context.create<I::BreakStmt>(t.builder.source(), *scope->fieldIteration, t.cleanups(true));
         return t.context.create<I::ContinueStmt>(t.builder.source(), *t.loop, t.cleanups(true));
     });
 }

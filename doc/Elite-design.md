@@ -250,7 +250,7 @@ run(Package, Entry, Arguments, Host)   → Value
 
 ### 2.2　阶段与平台
 
-执行阶段由使用点决定，函数上的 `@comptime`、`@runtime` 限制实际执行阶段。详见[阶段规则](design/stages.md)与[函数物化](design/code-generation.md#typed-functions)。
+执行阶段由使用点决定，函数上的 `@comptime`、`@runtime` 限制实际执行阶段。[字段筛选示例](../examples/compiler/staged_control.e)在编译时选择字段类型，在运行时检查字段值。详见[阶段规则](design/stages.md)与[函数物化](design/code-generation.md#typed-functions)。
 
 [讨论 03 · 语言如何描述编译时和运行时](design/stages.md)从同一函数的不同调用出发，讨论阶段要求如何表达与推断。[03.2 的指针表示例](design/stages.md#stage-target)将立即求值、构造目标代码和查询平台布局分开。宿主执行的生成器可以同时计算宿主与目标的布局，目标设备访问则保留到生成的程序中。
 
@@ -1042,6 +1042,8 @@ syntax function_decl {
 
 **当前实现**　终端诊断可显示报错单元、行列和源码范围，并为重复形参及借用冲突标出关联位置。用户宏、语法生成函数与声明展开可显示最多五步[来源记录](design/code-generation.md#生成诊断的空间开销)。详见[源码诊断](compiler-guide.md#source-diagnostics)。
 
+[函数内联](design/code-generation.md#typed-functions)为每次调用分配独立的局部变量和退出目标。按值捕获的闭包可以在构造函数时内联，实参只求值一次。
+
 [讨论 04 · 语法的衔接与编译时代码生成](design/code-generation.md)从平方宏的调用位置出发，研究何时把实参作为代码交给生成函数，以及如何把结果放回原表达式。
 
 [04.2 的 Rust 宏实验](design/code-generation.md#rust-splicing)区分片段分组、绑定卫生、求值次数与展开后检查。语法片段保留分组，重复插入仍可能重复执行。
@@ -1803,6 +1805,8 @@ entry func main() { print("math") }
 **D14 匿名实例身份**　第 10.3 节补充跨模块参数传递的实现范围。嵌套容器递归引用子实例，包名相同但解析目标不同的用户类型保持独立。由共享模块统一持有实例和生命周期函数，避免同一容器产生多份互不兼容的声明。
 
 **修订条目模板**　编号、状态、适用范围、候选、最小反例、选择理由、代价、受影响章节、正反测试、重审条件。后续若推翻已采纳决议，保留旧理由并记录触发变化的证据。
+
+**D02、D10　混合控制流**　主编译器支持展开已知定长数组、保留动态跳转和内联带捕获的编译时闭包。
 
 **D02、D10　函数生成**　补充执行阶段约束和显式函数物化，区分反射副本与可调用定义。
 

@@ -208,18 +208,22 @@ const FunctionDecl& cloneFunction(IRContext& ctx, const FunctionDecl& src, const
 // An inline site is a value block. A labelled one-shot loop gives every
 // return a single local exit, even when it occurs inside a nested loop.
 const BlockExpr& inlineFunction(IRContext& ctx, IRBuilder& builder, const FunctionDecl& fn, const Symbol& scope,
-                                const Values& inputs, Origin at) {
-    if (!fn.body || !fn.captures.empty() || fn.parameters.size() != inputs.size())
+                                const Values& inputs, const Values& captures, Origin at) {
+    if (!fn.body || fn.captures.size() != captures.size() || fn.parameters.size() != inputs.size())
         invalid(fn, "inline requires a concrete body with all arguments");
     Results bindings, copies;
     freshLocals(ctx, fn, scope, bindings);
     Statements statements;
-    for (size_t i = 0; i < inputs.size(); ++i) {
-        auto param = fn.parameters[i];
-        auto& tmp = ctx.create<LocalSymbol>(at, param->name, param->type, param->writable, &scope);
-        statements.push_back(&ctx.create<VariableDeclStmt>(at, tmp, inputs[i]));
-        bindings.emplace(param, &tmp);
-    }
+    auto bind = [&](const Parameters& params, const Values& values) {
+        for (size_t i = 0; i < params.size(); ++i) {
+            auto param = params[i];
+            auto& tmp = ctx.create<LocalSymbol>(at, param->name, param->type, param->writable, &scope);
+            statements.push_back(&ctx.create<VariableDeclStmt>(at, tmp, values[i]));
+            bindings.emplace(param, &tmp);
+        }
+    };
+    bind(fn.captures, captures);
+    bind(fn.parameters, inputs);
     auto& exit = ctx.create<LabelSymbol>(at, "$inline", &scope);
     auto& type = fn.function.signature.result;
     const LocalSymbol* slot = nullptr;

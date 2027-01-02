@@ -20,6 +20,7 @@ echo $?
 | 编译期求值 | [用 Elite 递归折叠整数 IR](compiler/fold.e) | 返回 42 |
 | 编译期求值 | [用 Elite 求值带局部变量和分支的调用](compiler/fold_call.e) | 返回 42 |
 | 编译期求值 | [用独立调用帧执行循环和嵌套调用](compiler/fold_loop.e) | 返回 42 |
+| 函数生成 | [按字段类型选择分支，再内联闭包](compiler/staged_control.e) | 返回 42 |
 | 函数生成 | [遍历类型字段生成求和函数](compiler/make_sum.e) | 返回 42 |
 | 函数生成 | [从已验证副本生成新函数](compiler/materialize.e) | 返回 42 |
 | 函数生成 | [逐字段选择重载](compiler/fields.e) | 返回 42 |

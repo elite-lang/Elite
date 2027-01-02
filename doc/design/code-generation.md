@@ -158,7 +158,7 @@ func squareExpr(e: Expr) -> Expr {
 
 [改写并物化](../../examples/compiler/materialize.e)将 40 替换成 41。原函数返回 41，新函数返回 42。单独调用 `replaceIR` 只产生反射副本。`functionOf` 创建私有符号，重新绑定参数、局部变量、循环目标和递归调用，验证后参与代码生成。外部符号保留原身份。没有函数体或需要外部捕获环境的定义不能直接复制。
 
-[构造示例](../../examples/compiler/compose.e)使用 `irNewFunction` 创建编译时专用的 `FunctionBuilder`，按顺序绑定参数和操作。`call` 保留调用，`inline` 用局部绑定保证实参只求值一次。内联将返回值写入局部槽，再用带标签的跳转退出本次调用。原有返回边上的清理动作随跳转保留。具有托管参数或托管结果的函数使用普通调用。跨函数引用局部变量会在验证阶段失败。
+[构造示例](../../examples/compiler/compose.e)使用 `irNewFunction` 创建编译时专用的 `FunctionBuilder`，按顺序绑定参数和操作。`call` 保留调用，`inline` 用局部绑定保证实参只求值一次。内联将返回值写入局部槽，再用带标签的跳转退出本次调用。原有返回边上的清理动作随跳转保留。[闭包内联](../../examples/compiler/staged_control.e)先绑定编译时取得的捕获值，再绑定实参。主编译器按普通调用的规则清理托管实参，将返回值交给调用者。用 emit 丢弃托管临时结果时立即清理。跨函数引用局部变量会在验证阶段失败。
 
 [由类型生成函数](../../examples/compiler/make_sum.e)展示另一种用法。生成器接收 T，遍历 `fields(T)`，按字段名构造访问和累加操作，最后返回 `Fn(T, Int)`。这条路径由生成器显式指定目标，适用于字段类型都能与 Int 相加的记录。
 
