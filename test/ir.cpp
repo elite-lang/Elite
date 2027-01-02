@@ -1,6 +1,7 @@
 #include "Elite/IR/Binary.h"
 #include "IR/DataFlow.h"
 #include "IR/Traversal.h"
+#include "IR/Schema.h"
 #include "IR/IRBuilder.h"
 #include "TypeSystem/ConstraintSolver.h"
 #include "TypeSystem/InferenceContext.h"
@@ -403,4 +404,16 @@ TEST_CASE("SemanticIR.RuntimeTypeProofsAreBranchLocal") {
     CHECK(throwsInvalidArgument([&] { verify(badCall); }));
     auto& badBinding = ctx.create<BoundGenericExpr>({}, b.types.function({&i}, i), fn, token);
     CHECK(throwsInvalidArgument([&] { verify(badBinding); }));
+}
+
+TEST_CASE("IR.SchemaCatalog") {
+    CHECK(kindCount() > 0);
+    CHECK_EQ(nodeName(kindAt(0)), "Module");
+    auto kind = findKind("FunctionDecl");
+    CHECK(kind.has_value());
+    auto fields = fieldsOf(*kind);
+    CHECK_EQ(fields.size(), 5u);
+    CHECK_EQ(fields[0], "function");
+    CHECK_EQ(fields[2], "body");
+    CHECK(!findKind("Missing"));
 }

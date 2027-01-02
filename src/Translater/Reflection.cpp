@@ -1,9 +1,12 @@
 #include "IRTranslate.h"
 #include "IR/Reflection.h"
+#include "IR/Schema.h"
 #include <set>
 #include <algorithm>
 #include "SyntaxEditor.h"
 #include "AST/Rewrite.h"
+#include "AST/TypeSyntax.h"
+#include "AST/ValueBindings.h"
 #include "AST/Print.h"
 
 namespace Elite::Translater {
@@ -144,7 +147,7 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         auto member = call.callee().as<A::MemberExpr>();
         auto op = member.member().name();
         static const std::set<std::string> methods{
-            "fieldName", "fieldSize", "fieldType", "hasField", "text", "integer",
+            "fieldName", "fieldSize", "fieldType", "fieldCard", "fieldTarget", "fieldMatch", "hasField", "text", "integer",
             "child", "children", "withChild", "appendChild", "withoutChild", "instantiate", "rewrite",
             "symbolCount", "symbol", "sameTree", "sortedByName"
         };
@@ -331,14 +334,18 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
         static const std::set<std::string> irMethods{
             "materialized", "withElements", "withElement", "fieldOf", "indexOf", "flatIndexOf", "arrayExtent",
             "replacingParameterLoads", "replacingLocalLoads", "argument", "sameBinding", "replacing", "parameterName", "parameterType", "parameterId", "parameterRef",
+            "fieldName", "hasField",
             "caseBody", "casePattern", "isDefaultCase", "statement", "cleanup",
             "index", "dimension", "typeArgument", "element", "operand"
         };
+        std::optional<Meta> receiver;
         if (irMethods.contains(op)) {
-            auto base = object(member.object());
-            if (base)
-                if (auto node = std::get_if<CT::Node>(&*base)) return irResult(*node, irMethod(*node, op, call));
-            return {};
+            receiver = object(member.object());
+            if (receiver)
+                if (auto node = std::get_if<CT::Node>(&*receiver)) return irResult(*node, irMethod(*node, op, call));
+            // Syntax and IR nodes share fieldName and hasField. Keep going when
+            // the receiver is syntax so the method is not treated as a property.
+            if (!methods.contains(op)) return {};
         }
         if (op == "append") {
             auto base = object(member.object());
@@ -346,8 +353,8 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
                 if (auto fields = std::get_if<Fields>(&*base)) return appendField(*fields, call);
             return {};
         }
-        if (!methods.contains(op)) return {};
-        auto base = object(member.object());
+        if (!methods.contains(op) && !(embeddedSyntax() && (op == "renameNames" || op == "asType" || op == "bindValues"))) return {};
+        auto base = receiver ? receiver : object(member.object());
         if (!base) return {};
         auto tree = std::get_if<SyntaxValue>(&*base);
         if (!tree) return {};
@@ -415,6 +422,79 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             auto& r = edit.registry();
             return A::SpliceExpr(r, A::Identifier(r, id)).node();
         };
+        if (op == "bindValues") {
+            if (args.size() != 2) throw std::invalid_argument("Expected names and arguments");
+            auto sequence = [&](A::Expr e) {
+                auto value = evaluate(e);
+                if (!value || !std::holds_alternative<SyntaxValue>(*value))
+                    throw std::invalid_argument("Expected syntax sequence");
+                return std::get<SyntaxValue>(*value).fragment.as<A::Sequence>().items();
+            };
+            auto names = sequence(args[0]), values = sequence(args[1]);
+            if (names.size() != values.size()) throw std::invalid_argument("Mismatched syntax bindings");
+            A::ValueBindings bindings;
+            for (size_t i = 0; i < values.size(); ++i) {
+                auto name = names[i].as<A::Identifier>().name();
+                if (values[i].is<A::ValueArgument>())
+                    bindings.emplace(name, values[i].as<A::ValueArgument>().expression());
+                else
+                    bindings.emplace(name, A::TypeLiteral(SyntaxEditor::registry(), A::TypeExpr(values[i].node())));
+            }
+            auto result = *tree;
+            result.fragment = A::Syntax(A::bindValues(SyntaxEditor::registry(), tree->fragment, std::move(bindings)));
+            return result;
+        }
+        if (op == "asType") {
+            if (!args.empty()) throw std::invalid_argument("Expected Syntax.asType()");
+            auto result = *tree;
+            result.fragment = A::typeSyntax(SyntaxEditor::registry(), tree->fragment.as<A::Expr>());
+            return result;
+        }
+        // Bundled generators can introduce internal spellings. Match each
+        // original name once, including names on type applications and labels.
+        if (op == "renameNames") {
+            if (args.size() < 4 || (args.size() - 1) % 3)
+                throw std::invalid_argument("Expected protected types and name rewrite triples");
+            auto list = evaluate(args[0]);
+            auto syntax = list ? std::get_if<SyntaxValue>(&*list) : nullptr;
+            if (!syntax || !syntax->fragment.is<A::Sequence>())
+                throw std::invalid_argument("Expected a sequence of type parameter names");
+            std::set<std::string> protectedTypes;
+            for (auto id : syntax->fragment.as<A::Sequence>().items())
+                protectedTypes.insert(id.as<A::Identifier>().name());
+            struct Rule { std::string mode, pattern, replacement; };
+            std::vector<Rule> rules;
+            auto stringArg = [&](size_t i) {
+                auto value = dynamic_cast<const I::StringConstant*>(&fold(expression(args[i])));
+                if (!value) throw std::invalid_argument("Expected constant name rewrite string");
+                return value->value;
+            };
+            for (size_t i = 1; i < args.size(); i += 3) {
+                Rule rule{stringArg(i), stringArg(i + 1), stringArg(i + 2)};
+                if (rule.pattern.empty() || (rule.mode != "prefix" && rule.mode != "suffix" && rule.mode != "infix"))
+                    throw std::invalid_argument("Invalid name rewrite pattern");
+                rules.push_back(std::move(rule));
+            }
+            A::Rewrite walk{SyntaxEditor::registry()};
+            walk.after = [&](A::Syntax current, A::Rewrite::Edge) {
+                auto n = current.node();
+                if (!current.is<A::Identifier>() && !current.is<A::NamedType>() &&
+                    !current.is<A::ApplyType>() && !current.is<A::NamedArg>()) return n;
+                auto name = n->one("name").asText();
+                if (current.is<A::NamedType>() && protectedTypes.contains(name)) return n;
+                for (const auto& [mode, pattern, replacement] : rules) {
+                    auto pos = mode == "suffix" ? name.rfind(pattern) : name.find(pattern);
+                    if (pos == std::string::npos || (mode == "prefix" && pos != 0) ||
+                        (mode == "suffix" && pos + pattern.size() != name.size())) continue;
+                    name.replace(pos, pattern.size(), replacement);
+                    return walk.registry.replace(*n, "name", {A::Value(name)});
+                }
+                return n;
+            };
+            auto result = *tree;
+            result.fragment = A::Syntax(walk.visit(node));
+            return result;
+        }
         if (op == "rewrite") {
             if (args.size() < 2 || !args[1].is<A::Identifier>())
                 throw std::invalid_argument("Expected Syntax.rewrite(kind, rule)");
@@ -515,6 +595,17 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
             case A::Type::Reference: return text("reference");
             }
         }
+        if (op == "fieldCard") {
+            switch (field->count) {
+            case A::Count::One: return text("one");
+            case A::Count::Optional: return text("optional");
+            case A::Count::Many: return text("many");
+            case A::Count::OneOrMore: return text("oneOrMore");
+            }
+        }
+        if (op == "fieldTarget") return text(field->target);
+        if (op == "fieldMatch")
+            return text(field->match == A::Match::ExactKind ? "exactKind" : "category");
         if (op == "text" && field->type == A::Type::Text && slot.size() == 1)
             return text(slot.front().asText());
         if (op == "integer" && field->type == A::Type::Integer && slot.size() == 1)
@@ -561,6 +652,96 @@ std::optional<Translation::Meta> Translation::reflect(A::Expr expr) {
     }
     if (!call.callee().is<A::Identifier>()) return {};
     auto name = call.callee().as<A::Identifier>().name();
+    static const std::set<std::string> catalogs{
+        "syntaxKindCount", "syntaxKind", "syntaxHasKind", "syntaxFieldCount", "syntaxFieldName",
+        "syntaxFieldType", "syntaxFieldCard", "syntaxFieldTarget", "syntaxFieldMatch",
+        "irKindCount", "irKind", "irHasKind", "irFieldCount", "irFieldName"
+    };
+    if (catalogs.contains(name) && !shadowsBuiltin(name)) {
+        auto args = call.arguments();
+        auto stringArg = [&](size_t i) {
+            auto value = dynamic_cast<const I::StringConstant*>(&fold(expression(args.at(i))));
+            if (!value) throw std::invalid_argument(name + " expects a constant String");
+            return value->value;
+        };
+        auto indexArg = [&](size_t i) {
+            auto value = dynamic_cast<const I::IntegerConstant*>(&fold(expression(args.at(i))));
+            if (!value || value->value < 0)
+                throw std::invalid_argument(name + " expects a non-negative constant index");
+            return static_cast<size_t>(value->value);
+        };
+        auto cardName = [](A::Count count) {
+            switch (count) {
+            case A::Count::One: return "one";
+            case A::Count::Optional: return "optional";
+            case A::Count::Many: return "many";
+            case A::Count::OneOrMore: return "oneOrMore";
+            }
+            return "one";
+        };
+        auto typeName = [](A::Type type) {
+            switch (type) {
+            case A::Type::Child: return "child";
+            case A::Type::Text: return "text";
+            case A::Type::Integer: return "integer";
+            case A::Type::Reference: return "reference";
+            }
+            return "child";
+        };
+        auto syntaxField = [](const A::Schema& schema, const std::string& key) -> const A::Field& {
+            auto field = std::ranges::find(schema.fields, key, &A::Field::name);
+            if (field == schema.fields.end())
+                throw std::invalid_argument(schema.kind + ": unknown field " + key);
+            return *field;
+        };
+        auto irKind = [&](const std::string& kind) {
+            auto found = I::findKind(kind);
+            if (!found) throw std::invalid_argument("Unknown IR kind: " + kind);
+            return *found;
+        };
+        if (name == "syntaxKindCount" || name == "irKindCount") {
+            if (!args.empty()) throw std::invalid_argument(name + " expects no arguments");
+            return number(name == "syntaxKindCount" ? SyntaxEditor::registry().kindCount() : I::kindCount());
+        }
+        if (name == "syntaxKind" || name == "irKind") {
+            if (args.size() != 1) throw std::invalid_argument(name + " expects one index");
+            auto index = indexArg(0);
+            if (name == "syntaxKind") return text(SyntaxEditor::registry().kindAt(index));
+            return text(std::string(I::nodeName(I::kindAt(index))));
+        }
+        if (name == "syntaxHasKind" || name == "irHasKind") {
+            if (args.size() != 1) throw std::invalid_argument(name + " expects one kind");
+            auto kind = stringArg(0);
+            return boolean(name == "syntaxHasKind" ? SyntaxEditor::registry().contains(kind)
+                                                   : I::findKind(kind).has_value());
+        }
+        if (name == "syntaxFieldCount" || name == "irFieldCount") {
+            if (args.size() != 1) throw std::invalid_argument(name + " expects one kind");
+            auto kind = stringArg(0);
+            if (name == "syntaxFieldCount") return number(SyntaxEditor::registry().lookup(kind).fields.size());
+            return number(I::fieldsOf(irKind(kind)).size());
+        }
+        if (name == "syntaxFieldName" || name == "irFieldName") {
+            if (args.size() != 2) throw std::invalid_argument(name + " expects a kind and index");
+            auto kind = stringArg(0);
+            auto index = indexArg(1);
+            if (name == "syntaxFieldName") {
+                const auto& fields = SyntaxEditor::registry().lookup(kind).fields;
+                if (index >= fields.size()) throw std::invalid_argument("Syntax field index out of bounds");
+                return text(fields[index].name);
+            }
+            auto fields = I::fieldsOf(irKind(kind));
+            if (index >= fields.size()) throw std::invalid_argument("IR field index out of bounds");
+            return text(std::string(fields[index]));
+        }
+        if (args.size() != 2) throw std::invalid_argument(name + " expects a kind and field name");
+        const auto& schema = SyntaxEditor::registry().lookup(stringArg(0));
+        const auto& field = syntaxField(schema, stringArg(1));
+        if (name == "syntaxFieldType") return text(typeName(field.type));
+        if (name == "syntaxFieldCard") return text(cardName(field.count));
+        if (name == "syntaxFieldTarget") return text(field.target);
+        return text(field.match == A::Match::ExactKind ? "exactKind" : "category");
+    }
     if (name == "arrayOf" && !shadowsBuiltin(name)) {
         auto args = call.arguments();
         if (args.size() < 2) throw std::invalid_argument("arrayOf expects an element type and dimensions");

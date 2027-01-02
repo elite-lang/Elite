@@ -2,6 +2,7 @@
 #include "Elite/Translater/PassManager.h"
 #include "AST/EliteNodes.h"
 #include "TypeSystem/Requirement.h"
+#include "TypeSystem/Instantiation.h"
 #include "IR/IRBuilder.h"
 #include "Lifecycle.h"
 #include "ComptimeValue.h"
@@ -16,6 +17,7 @@
 namespace Elite {
 namespace Translater {
 
+struct TemplateEvaluation;
 class Translation;
 
 // A pass holds reusable rules only. Symbols and macro definitions belong to one run.
@@ -39,7 +41,7 @@ public:
         // its free names into an independent module.
         using Providers = std::map<std::string, std::set<std::string>>;
         std::function<AST::NodeRef(const std::string&, AST::NodeRef, const Providers&,
-                                   const Providers&)> expand;
+                                   const Providers&, const TemplateEvaluation&)> expand;
         VisitUnit visit;
         std::function<std::string_view(const std::string&)> loadIR;
         std::function<bool(const std::string&)> publishing;
@@ -85,7 +87,8 @@ public:
 
 private:
     friend class IRTranslate;
-    friend AST::Program expandEmbedded(const AST::Registry&, AST::Program, AST::Program);
+    friend AST::Syntax invokeEmbedded(const AST::Registry&, AST::Program, const std::string&,
+                                      const std::vector<AST::Syntax>&);
     bool embeddedSyntax() const;
     struct Run;
     Run& run;
@@ -261,8 +264,8 @@ private:
     static Callable runtimePattern(const Callable&);
     Run* recordFamily(const std::string& name, const std::string& package = {}) const;
     Run* recordFamily(AST::Expr callee, std::string& name) const;
-    using ScalarKey = std::variant<int64_t, uint64_t, bool, std::string>;
-    using InstanceKey = std::pair<AST::NodeRef, std::vector<ScalarKey>>;
+    using InstanceKey = TypeSystem::InstanceKey;
+    using ScalarKey = InstanceKey::Scalar;
     const Callable& materializeRecord(InstanceKey,
         const std::string&, AST::Block, AST::Syntax, const IR::Types&, const IR::Types*, Callable*);
     const Callable& instantiateRecord(Run&, const std::string&, const IR::Types&, AST::Syntax, Callable* = nullptr);

@@ -8,6 +8,8 @@ rules
   Contracts = "implements" {Name ","}+
   Stmt.OOClassDecl = "class" Name Parent? Contracts? Body
   Stmt.OOInterfaceDecl = "interface" Name Body
+bind node Elite.Stmt.OOClassDecl Elite.OOClassDecl
+bind node Elite.Stmt.OOInterfaceDecl Elite.OOInterfaceDecl
 }
 
 // Every projection owns one reference to the same concrete state.

@@ -82,6 +82,11 @@ template HashMap(K: Type, V: Type) {
         if (i < 0 || i >= size(m)) { return fallback; }
         return m.state.slots[i].box.key;
     }
+    // Slot indexes follow insertion order until a deletion moves the last entry.
+    func valueOr(m: Self, i: Int, fallback: V) -> V {
+        if (i < 0 || i >= size(m)) { return fallback; }
+        return m.state.slots[i].box.value;
+    }
 
     func put(m: Self, key: K, value: V) -> Bool {
         let p = m.state;
@@ -114,17 +119,28 @@ template HashMap(K: Type, V: Type) {
         p.slots[current].link = replacement;
     }
 
+    @private func __retarget(m: Self, from: Int, to: Int) -> Void {
+        let p = m.state;
+        for (let b = 0; b < len(p.heads); b++) {
+            if (p.heads[b] == from) { p.heads[b] = to; }
+        }
+        for (let i = 0; i < p.used; i++) {
+            if (p.slots[i].link == from) { p.slots[i].link = to; }
+        }
+    }
+
+    // Close the gap by shifting later slots down, so earlier indexes stay valid.
     func erase(m: Self, key: K) -> Bool {
         let i = __find(m, key, hashKey(key));
         if (i < 0) { return false; }
         let p = m.state;
         __redirect(m, i, p.slots[i].link);
         let old = p.slots[i].box;
-        p.used -= 1;
-        if (i != p.used) {
-            __redirect(m, p.used, i + 1);
-            p.slots[i] = p.slots[p.used];
+        for (let j = i + 1; j < p.used; j++) {
+            p.slots[j - 1] = p.slots[j];
+            __retarget(m, j + 1, j);
         }
+        p.used -= 1;
         delete old;
         return true;
     }

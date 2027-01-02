@@ -32,6 +32,12 @@ func erase(s: BitSet, i: Int) -> Bool {
     p.words[i / 32] = p.words[i / 32] ^ (1 << (i % 32));
     return true;
 }
+func toggle(s: BitSet, i: Int) -> Bool {
+    if (i < 0 || i >= size(s)) { return false; }
+    let p = s.state;
+    p.words[i / 32] = p.words[i / 32] ^ (1 << (i % 32));
+    return true;
+}
 func count(s: BitSet) -> Int {
     let n = 0;
     for (let i = 0; i < len(s.state.words); i++) {
@@ -57,6 +63,14 @@ func intersectWith(s: BitSet, other: BitSet) -> Bool {
     if (size(s) != size(other)) { return false; }
     for (let i = 0; i < len(s.state.words); i++) {
         s.state.words[i] = s.state.words[i] & other.state.words[i];
+    }
+    return true;
+}
+func differenceWith(s: BitSet, other: BitSet) -> Bool {
+    if (size(s) != size(other)) { return false; }
+    for (let i = 0; i < len(s.state.words); i++) {
+        // Keep unused high bits clear: s & ~other == s & (s xor other).
+        s.state.words[i] = s.state.words[i] & (s.state.words[i] ^ other.state.words[i]);
     }
     return true;
 }

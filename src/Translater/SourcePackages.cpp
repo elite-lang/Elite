@@ -34,6 +34,16 @@ static IRTranslate::Units sources(const fs::path& root, const fs::path& path) {
     return files;
 }
 
+// Nested-only directories such as compiler/ir are namespaces, not packages.
+static bool packageDirectory(const fs::path& path) {
+    if (!fs::is_directory(path)) return false;
+    for (const auto& entry : fs::directory_iterator(path)) {
+        if (entry.path().extension() == ".e" && !entry.is_symlink() && entry.is_regular_file())
+            return true;
+    }
+    return false;
+}
+
 static std::string readFile(const fs::path& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) throw std::runtime_error("Cannot open " + path.string());
@@ -147,7 +157,7 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
             for (const auto& base : Imports::searchPaths(root, local, packageParent, name)) {
                 for (auto suffix : {".e", "", ".elp"}) {
                     auto file = base / (relative + suffix);
-                    if (*suffix ? !fs::is_regular_file(file) : !fs::is_directory(file)) continue;
+                    if (*suffix ? !fs::is_regular_file(file) : !packageDirectory(file)) continue;
                     auto resolved = fs::canonical(file);
                     if (*resolved.lexically_relative(root).begin() == "..")
                         throw std::invalid_argument("Package outside import root: " + name);
@@ -268,10 +278,11 @@ IRTranslate::Modules compileSource(IR::IRContext& context, const fs::path& entry
     };
     IRTranslate::UnitIO io;
     io.expand = [&](const std::string& unit, AST::NodeRef tree, const IRTranslate::UnitIO::Providers& functions,
-                    const IRTranslate::UnitIO::Providers& typeOwners) -> AST::NodeRef {
+                    const IRTranslate::UnitIO::Providers& typeOwners, const TemplateEvaluation& evaluation) -> AST::NodeRef {
         if (unit.starts_with("@std.") || unit.starts_with(Sdf::instancePrefix) || owners.contains(unit)) return tree;
         auto program = AST::Program(tree);
         Sdf::TemplateImports imports;
+        imports.evaluation = &evaluation;
         auto providedBy = [](const auto& providers, const std::string& symbol, const std::string& module) {
             auto entry = providers.find(symbol);
             return entry != providers.end() && entry->second.size() == 1 && entry->second.contains(module);

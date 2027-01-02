@@ -29,6 +29,8 @@ Today, Elite supports functions, macros, structs, arrays, and enums. You can run
 
 On Linux with LLVM 23 and `llc`, [build a native executable](doc/compiler-guide.md#build-a-native-executable) with `build/bin/elite --build examples/basics/sum.e -o sum`, then run `./sum`.
 
+Use `-O0` through `-O3` with `--build`, `--emit-llvm` or `--run`, for example `build/bin/elite -O2 --run examples/basics/sum.e`. `-O` means `-O1`. Omitting the flag preserves the original LLVM defaults.
+
 ## Examples you can run
 
 Browse the [example index](examples/README.md) and [library index](library/README.md).

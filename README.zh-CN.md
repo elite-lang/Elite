@@ -34,6 +34,8 @@ Elite 是一门实验性编程语言。它想让程序员用写函数、写库�
 
 以下每段都是独立的 `.e` 文件。完成下方的 [LLVM 构建](#编译与测试)后，将任一段保存为 `demo.e`，运行 `build/bin/elite --run demo.e`。在 Bash 中紧接着执行 `echo $?` 查看返回值。
 
+`--build`、`--emit-llvm` 和 `--run` 支持 `-O0` 到 `-O3`，例如 `build/bin/elite -O2 --run demo.e`。`-O` 等同于 `-O1`。省略选项时沿用原有的 LLVM 默认设置。
+
 ### 写一个函数
 
 ```elite

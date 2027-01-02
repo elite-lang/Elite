@@ -85,11 +85,13 @@ std::vector<Import> scan(std::string& text, const fs::path& root, const fs::path
                 auto module = text.substr(first, next - first);
                 next = skip(next);
                 if (valid && next < text.size() && text[next] == ';') {
-                    const bool builtin = module == "library.variant" || module == "library.result";
+                    const char* builtin = nullptr;
+                    for (const auto& item : bundledExtensions)
+                        if (module == item.name) builtin = item.grammar;
                     auto path = builtin ? fs::path("library/" + module.substr(8) + ".e")
                                         : locate(root, file.parent_path(), module);
                     if (!path.empty()) {
-                        std::string code = builtin ? (module == "library.result" ? resultSource : variantSource)
+                        std::string code = builtin ? builtin
                                                    : readUnit(path);
                         auto declarations = extractSyntax(code);
                         for (auto& decl : declarations) {
@@ -150,15 +152,6 @@ fs::path locate(const fs::path& root, const fs::path& directory, std::string nam
 
 // Bind extension constructors to the same typed IR rules as ordinary Elite expressions.
 void bindRules(const fs::path& file, const std::string& module, const std::string& text, AstBindings& bindings) {
-    if (module == "library.variant") {
-        bindings.constructors[module + ":Elite.Stmt.VariantDecl"] = {"Elite.VariantDecl"};
-        bindings.constructors[module + ":Elite.Stmt.VariantTrailing"] = {"Elite.VariantDecl"};
-        bindings.constructors[module + ":library.variant.Alternative.VariantCase"] = {"Elite.VariantCase"};
-    }
-    if (module == "library.oo.views") {
-        for (std::string kind : {"OOClassDecl", "OOInterfaceDecl"})
-            bindings.constructors[module + ":Elite.Stmt." + kind] = {"Elite." + kind};
-    }
     std::istringstream lines(text);
     std::string line;
     while (std::getline(lines, line)) {
@@ -360,14 +353,10 @@ AST::NodeRef parseSource(const Grammar::Parser& base, std::string text,
     auto rootNode = parser.parse(text, scopes);
     // Each imported rule set implements expand(Syntax) -> Syntax. Keep the
     // order explicit so later passes see the declarations of earlier ones.
-    auto apply = [&]<auto& data>(const char* name) {
-        if (!scopes.contains(name)) return;
-        static const AST::Program rules(loadRules(data));
-        rootNode = Translater::expandEmbedded(parser.astRegistry(), rules, AST::Program(rootNode)).node();
-    };
-    apply.operator()<variantRules>("library.variant");
-    apply.operator()<ooRules>("library.oo.views");
-    apply.operator()<resultRules>("library.result");
+    for (const auto& item : bundledExtensions) {
+        if (scopes.contains(item.name))
+            rootNode = Translater::expandEmbedded(parser.astRegistry(), item.program(), AST::Program(rootNode)).node();
+    }
     return rootNode;
 }
 }

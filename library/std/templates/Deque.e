@@ -60,6 +60,15 @@ template Deque(T: Type) {
     func frontOr(q: Self, fallback: T) -> T { return getOr(q, 0, fallback); }
     func backOr(q: Self, fallback: T) -> T { return getOr(q, size(q) - 1, fallback); }
 
+    func set(q: Self, i: Int, value: T) -> Bool {
+        if (i < 0 || i >= size(q)) { return false; }
+        let slot = __index(q, i);
+        let old = q.state.slots[slot].box;
+        q.state.slots[slot] = __Slot(new __Box(value));
+        delete old;
+        return true;
+    }
+
     func popFront(q: Self) -> Bool {
         let p = q.state;
         if (p.used == 0) { return false; }
@@ -85,6 +94,16 @@ template Deque(T: Type) {
         let copy = makeSelf();
         reserve(copy, size(q));
         for (let i = 0; i < size(q); i++) { pushBack(copy, q.state.slots[__index(q, i)].box.value); }
+        return copy;
+    }
+
+    func cloneWith(q: Self, copyValue: Fn(T, T)) -> Self {
+        let snapshot = clone(q);
+        let copy = makeSelf();
+        reserve(copy, size(snapshot));
+        for (let i = 0; i < size(snapshot); i++) {
+            pushBack(copy, copyValue(snapshot.state.slots[__index(snapshot, i)].box.value));
+        }
         return copy;
     }
 

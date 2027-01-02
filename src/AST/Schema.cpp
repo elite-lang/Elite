@@ -52,6 +52,7 @@ void Registry::define(Schema schema) {
             throw std::invalid_argument(path + ": invalid target");
     }
     auto descriptor = std::make_shared<const Schema>(std::move(schema));
+    order.push_back(descriptor->kind);
     schemas.emplace(descriptor->kind, descriptor);
 }
 
@@ -59,6 +60,11 @@ const Schema& Registry::lookup(const std::string& kind) const {
     auto it = schemas.find(kind);
     if (it == schemas.end()) throw std::invalid_argument("Unknown kind: " + kind);
     return *it->second;
+}
+
+const std::string& Registry::kindAt(std::size_t index) const {
+    if (index >= order.size()) throw std::invalid_argument("Syntax kind index out of bounds");
+    return order[index];
 }
 
 NodeRef Registry::make(const std::string& kind, Fields fields, SourceRange source) const {
