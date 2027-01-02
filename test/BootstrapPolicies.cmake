@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/typed policies")
 file(MAKE_DIRECTORY "${root}/guard" "${root}/app")
-file(WRITE "${root}/guard/Guard.sdf3" "module Guard\nimports Elite\n// @semantic check acceptNode\n")
+file(WRITE "${root}/guard/Guard.e" "syntax Guard {\nuse Elite\nbind semantic check acceptNode\n}\n")
 function(policy code diagnostic source)
     file(WRITE "${root}/app/main.e" "${source}")
     execute_process(COMMAND "${DRIVER}" --check "${root}/app/main.e"

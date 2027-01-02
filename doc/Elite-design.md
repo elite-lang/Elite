@@ -14,7 +14,7 @@
 
 ```elite
 import database
-import syntax database.sql
+import database.sql
 
 func adults(db: Connection, age: int32) -> Result<Array<string>, DbError> {
     return sql {
@@ -331,7 +331,7 @@ let addN = jit.compile(makeAdder(readInt()))
 
 [更新与块表达式](design/features.md#更新与块表达式)复用条件与块的 IR。块尾值在清理前取得，复合赋值只定位一次。带生命周期钩子的替换仍返回 Void。
 
-[Result 提前返回](design/features.md#result-提前返回)已使用普通返回路径验证嵌套清理。语法由 SDF 扩展，展开由 Elite 规则完成。
+[Result 提前返回](design/features.md#result-提前返回)已使用普通返回路径验证嵌套清理。语法由 Elite 语法模块扩展，展开由 Elite 规则完成。
 
 判别实验是把 `defer` 完全移至库中。对正常退出、循环中途退出、错误传播和嵌套清理，分别检查释放顺序与执行次数。若库必须取得改写所有调用者的任意权限，核心可能缺少结构化退出接口。若每增加一种清理语法都要修改验证器，核心又可能包含了过多表面语法。D01 应根据该实验确定哪些语义必须跨语言共享。
 
@@ -1181,7 +1181,7 @@ export compiler pass SqlOptimizer {
 
 [自举与标准库覆盖](design/bootstrap.md)按当前编译器的实际依赖拆分验收。源码扫描示例已支持命令行目录和标准错误输出。哈希集合可用于去重，稳定输出仍需显式排序。[工作队列示例](../examples/stdlib/worklist.e)组合位集、双端队列和向量排序。[Arena 节点池](design/resources.md#arena-节点的生命周期)已支持按页分配和运行时代次校验。Elite 生成器已通过 LLVM C API 生成并运行带分支和函数调用的程序。现有编译器通过 C API 构建指令并装载普通 JIT 模块。B9 实验已通过只读接口读取 Stage 0 的类型化 IR，由 Elite 翻译整数表达式、多参数调用、布尔短路求值与条件分支。嵌套结构体的字段读写、按值调用、循环和显式 defer 的退出路径已通过对照测试。x86-64 Linux 下，整数类 C 结构体已覆盖双寄存器和内存传递，受管对象的自动释放仍待迁移。
 
-[分阶段自举计划](design/bootstrap.md#roadmap)以现有 C++ 编译器作为 Stage 0。先交付独立工程、源码管理与诊断、包加载器和 SDF 读取器，再迁移前端和后端。最终在移除 C++ 前端的环境中重编自身，比较 Stage 2 和 Stage 3。引导版本与开发主线的关系见[分支管理](design/bootstrap.md#branches)。[Ubuntu 自举检查](design/bootstrap.md#bootstrap-ci)先用当前 Stage 0 验证源码发现，固定种子编译编译器本身仍是后续目标。
+[分阶段自举计划](design/bootstrap.md#roadmap)以现有 C++ 编译器作为 Stage 0。先交付独立工程、源码管理与诊断、包加载器和语法模块读取器，再迁移前端和后端。最终在移除 C++ 前端的环境中重编自身，比较 Stage 2 和 Stage 3。引导版本与开发主线的关系见[分支管理](design/bootstrap.md#branches)。[Ubuntu 自举检查](design/bootstrap.md#bootstrap-ci)先用当前 Stage 0 验证源码发现，固定种子编译编译器本身仍是后续目标。
 
 [B5 AST 模块](design/bootstrap.md#bootstrap-ast)已能在 Elite 中独立校验和改写手工构造的树。与解析器的连接及扩展节点注册仍待实现。
 
@@ -1716,7 +1716,7 @@ entry func main() { print("math") }
 
 **D02 编译期聚合值**　第 2.2 节记录定长数组和结构体的值语义，按元素限制编译期结果展开的成本。
 
-**D01、D15 自举入口**　第 9.3 节所引的[自举计划](design/bootstrap.md#roadmap)已完成 B0、B1、B2 源码包加载和 B3 单模块 SDF 读取。独立驱动负责参数和退出码，源码区间定位与目录枚举由 Elite 模块提供。自编译仍待验证。
+**D01、D15 自举入口**　第 9.3 节所引的[自举计划](design/bootstrap.md#roadmap)已完成 B0、B1、B2 源码包加载和 B3 单个语法模块读取。独立驱动负责参数和退出码，源码区间定位与目录枚举由 Elite 模块提供。自编译仍待验证。
 
 **D01、D15 SSA 验证**　第 9.3 节增加单赋值指令及入边检查，双前驱分支及循环的自动 SSA 构造已纳入自举测试。
 

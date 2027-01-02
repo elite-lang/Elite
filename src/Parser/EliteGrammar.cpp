@@ -4,7 +4,7 @@
 namespace Elite::Sdf {
 void loadElite(Grammar& grammar, AstBindings& bindings)
 {
-    grammar.loadSource({"Elite.sdf3", eliteSource});
+    grammar.loadSource({"Elite.e", eliteSource});
     bindings.constructors["Elite.Expr.IntLiteral"] = {"Elite.IntLiteral", {}, {}, {}, "Elite.WideIntLiteral"};
     bindings.constructors["Elite.ScalarArg.StringLiteral"] = {"Elite.StringLiteral", {}, {}, {}, {}, {}, true};
     bindings.constructors["Elite.ScalarArg.True"] = {"Elite.BoolLiteral", {{"value", "1"}}};

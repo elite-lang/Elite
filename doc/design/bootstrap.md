@@ -2,9 +2,21 @@
 
 [设计总稿 §9.3](../Elite-design.md#elite-9) · [首次引导](dynamic.md#bootstrap) · [标准库现状](../standard-library.md) · [扫描明细](bootstrap-usage.md)
 
-**近期目标**　让用 Elite 编写的编译器在没有 C++ 前端的环境中重建自身。首批交付独立工程、源码管理与诊断、包加载器、SDF 文法读取器。先用真实编译任务暴露标准库缺口，已有的 Option、Result、Arena 和容器直接复用。
+**近期目标**　让用 Elite 编写的编译器在没有 C++ 前端的环境中重建自身。首批交付独立工程、源码管理与诊断、包加载器、语法模块读取器。先用真实编译任务暴露标准库缺口，已有的 Option、Result、Arena 和容器直接复用。
 
 以下是实施计划，尚未完成自举。B0–B11 表示工程里程碑，Stage 0–3 表示编译器的构建代次，原有 [P0a–P2](#建议的迁移顺序与验收) 保留为能力验收清单。目录、后端和[分支管理](#branches)均为建议，最终宿主边界仍属 D01。
+
+## 如何修改定义语法的语言
+
+`syntax` 是 `.e` 文件中的顶层声明，能与 `func`、`struct` 混写，也能单独存放。引导时有两个步骤。先由一个小型读取器识别 `syntax`、`use`、`tokens`、`rules`、`bind` 等声明，再根据 [Elite.e](../../src/Parser/Elite.e) 构造解析普通 Elite 程序的表。读取器识别声明的逻辑由代码直接实现。这使它可以在新表尚未生成时工作。
+
+当前 Stage 0 用 [C++ 读取器](../../src/Parser/Sdf.cpp) 构建包含 [Elite 读取器](../../compiler/parser/grammar/Reader.e) 的驱动。驱动可以读取同一份基础文法，用生成的表解析自己的读取器源码。`BootstrapParser` 比较两边得到的树，`BootstrapGrammar` 和 `BootstrapLrGrammar` 对照模块、链接结果和诊断。此处只验证前端，驱动还不能独立编译整个编译器。
+
+修改普通语言规则时，编辑基础文法，运行 `python3 tools/bootstrap_grammar.py` 刷新驱动内嵌的文本，再重建。该脚本只负责嵌入源码。修改元语言自身时分步升级，尤其要避免在同一次构建中让旧读取器直接读取它不认识的声明。
+
+1. 保留可复现的旧种子和旧文法。用旧版能编译的代码实现同时认识新旧写法的读取器。当前需同步更新 Stage 0 和 Elite 读取器，先用旧文法构建过渡版。
+2. 例如将 `rules` 改名为 `productions` 时，先用过渡版检查两份等价的小文法，比较解析树。随后迁移基础文法、库和测试，更新内嵌文本，再用过渡版构建新版。
+3. 完成自编译后，用新版对同一份源码再构建一代，比较 Stage 2 和 Stage 3 的产物。确认新种子可复现且所有输入已经迁移，再移除旧写法。若变化涉及普通 Elite 的语法，也要等过渡版能够解析新写法后，才在读取器源码中使用它。
 
 <a id="roadmap"></a>
 ## 从独立工程到自编译
@@ -18,7 +30,7 @@
 | B0 已实现 | [入口](../../compiler/main.e)与[构建说明](../../compiler/README.md) | Stage 0 能构建独立可执行文件，在仓库外启动并报告参数错误 |
 | B1 已实现 | [source](../../compiler/source/) 源文件、位置和诊断 | 同一字节区间可还原文件、行列和源码片段，覆盖空文件、换行、UTF-8 和文件末尾 |
 | B2 源码包已实现 | [包加载与导入解析](../../compiler/package/Loader.e) | 复用[源码扫描示例](../../examples/stdlib/sources.e)，按 P0b 与 [C++ 加载器](../../src/Translater/SourcePackages.cpp)对照文件顺序、依赖和失败位置 |
-| B3 多模块链接已接入 | [SDF 读取器](../../compiler/parser/grammar/Reader.e) | 读取 [Elite.sdf3](../../src/Parser/Elite.sdf3) 和库文法，与 [Sdf.cpp](../../src/Parser/Sdf.cpp) 对照产生式、优先级、限制及无效输入诊断 |
+| B3 多模块链接已接入 | [SDF 读取器](../../compiler/parser/grammar/Reader.e) | 读取 [Elite.e](../../src/Parser/Elite.e) 和库文法，与 [Sdf.cpp](../../src/Parser/Sdf.cpp) 对照产生式、优先级、限制及无效输入诊断 |
 | B4 已接入 `--parse` | [LR 解析表](../../compiler/parser/sglr/Table.e)、[SGLR](../../compiler/parser/sglr/Sglr.e) 与[错误恢复](../../compiler/parser/sglr/Recovery.e) | 文法与源文件组合相同，接受、拒绝、歧义和错误恢复位置可对照 |
 | B5 部分实现 | [AST 节点、Schema、语法树构造和改写](#bootstrap-ast) | 通过 AST 黄金测试，保留源码区间、绑定和展开来源，记录重复解析的峰值内存 |
 | B6 部分实现 | [内置文法和显式文法共用的语义检查](../../compiler/translater/Project.e)、[类型推导](../../compiler/translater/statements/Statements.e)与[对照测试](../../bootstrap/CheckSema.cmake) | 对照符号可见性、重载选择和类型错误，覆盖跨包调用。语法和 IR 模式目录与 Stage 0 使用同一套查询名 |
@@ -39,7 +51,7 @@
 ### 如何打破引导循环
 
 - **最小语言依赖**　先列出上一代编译器构建下一代实际需要的值、类型、控制流、模块、特化、内存操作、C ABI 和求值能力。沿用同一套 Elite 语法。编译器源码每新增一项依赖，都用固定的上一代编译器验证能否构建。
-- **文法**　现有 [SGLR](../../src/Parser/Sglr.cpp) 直接处理字符集合，首批从 SDF 读取器入手。候选方案是由上一代编译出的文法工具预生成基础解析表，动态导入仍组合和编译文法。比较冷启动时间、表大小及动态导入行为，再决定是否缓存。文法、扩展或表格式变更时须能重新生成。
+- **文法**　现有 [SGLR](../../src/Parser/Sglr.cpp) 直接处理字符集合，首批从 语法模块读取器入手。候选方案是由上一代编译出的文法工具预生成基础解析表，动态导入仍组合和编译文法。比较冷启动时间、表大小及动态导入行为，再决定是否缓存。文法、扩展或表格式变更时须能重新生成。
 - **语言包**　先由上一代提供基础库、求值器和语法扩展，使下一代可以使用这些能力。下一代须能从源码重建所需规则。若使用预构建 ELP，分别记录声明、编译期实现和目标代码的来源与版本。一直读取 Stage 0 生成的规则会掩盖缺失的生成能力。
 - **后端**　首版优先验证输出 LLVM IR 文本，经 LLVM 工具和系统链接器生成程序，按需链接运行库。文本易检查但增加解析成本，保留现有 C++ 后端可加快过渡，LLVM C API 可在后续评估。LLVM、链接器和小型运行库可列为显式依赖。独立工具链和从更小种子引导另行验收。
 
@@ -209,7 +221,7 @@ defer 注册点不执行动作。正常离开块时读取 onFallthrough，break�
 |---|---|---|
 | P0a | 泛型或可复用特化、Vector、Map、Set、Option、Result、缓冲区 | 实例化 Token 序列、嵌套集合和复合键。扩容、独立快照、重复键、错误退出、别名释放均有用例 |
 | P0b | args、stderr、路径、目录、批量 I/O 与包加载器 | 给定同一目录树，与 C++ 对比解析出的文件集合、顺序和错误位置。覆盖缺失文件、循环导入、符号链接越界和标准库回退 |
-| P1a | 文法读取、SGLR、恢复和 AST | 读取仓库内 Elite.sdf3，比较现有语法、错误恢复和 AST 黄金用例，并记录重复编译的峰值内存 |
+| P1a | 文法读取、SGLR、恢复和 AST | 读取仓库内 Elite.e，比较现有语法、错误恢复和 AST 黄金用例，并记录重复编译的峰值内存 |
 | P1b | 节点池、类型系统、语义检查、所有权、常量求值和 IR | 通过语义、生命周期、切片、重载与包测试。对照规范化 IR 和失败诊断 |
 | P2 | LLVM 边界、原生驱动及二次自编译 | 用 C++ 编译器生成 Elite 编译器 A，再由 A 构建 B，由 B 构建 C。在相同输入和工具链下比较 B/C 规范化产物、诊断及程序行为，记录仍需的宿主组件 |
 
@@ -217,7 +229,7 @@ defer 注册点不执行动作。正常离开块时读取 onFallthrough，break�
 
 [Elite 驱动](../../examples/compiler/link.e)通过 [compiler.project](../../library/compiler/project.e) 调用[进程内编译接口](../../src/CodeGen/CompileSource.cpp)，将包含依赖项的 LLVM IR 文本直接交给 [compiler.native](../../library/compiler/native.e)。[宿主适配层](../../runtime/src/native.cpp) 调用 llc 和 C++ 链接驱动生成可执行文件。驱动也接受已有的 LLVM IR 文件。
 
-[NativeBuild](../../test/NativeBuild.cmake) 用 JIT 执行驱动生成 A，再由 A 生成 B、B 生成 C。每一代都从同一个 `link.e` 入口重新编译，检查 A/B/C 字节一致性，并由 C 编译和运行带参数的程序和多文件包。三代都使用 Elite 选择项目根、枚举包、分块读取源码、解析导入路径、判定循环和复用已完成的模块。测试将共享依赖项目的二进制与 C++ CLI 逐字节比较，并对照空包、缺失导入、循环和越界链接的诊断。宿主按语法和作用域触发加载，保留 SDF 语法导入、ELP 解码、内嵌标准库、模板展开、语义检查和 LLVM 代码生成。参见[运行方法](../../library/compiler/README.md)。
+[NativeBuild](../../test/NativeBuild.cmake) 用 JIT 执行驱动生成 A，再由 A 生成 B、B 生成 C。每一代都从同一个 `link.e` 入口重新编译，检查 A/B/C 字节一致性，并由 C 编译和运行带参数的程序和多文件包。三代都使用 Elite 选择项目根、枚举包、分块读取源码、解析导入路径、判定循环和复用已完成的模块。测试将共享依赖项目的二进制与 C++ CLI 逐字节比较，并对照空包、缺失导入、循环和越界链接的诊断。宿主按语法和作用域触发加载，保留 语法模块导入、ELP 解码、内嵌标准库、模板展开、语义检查和 LLVM 代码生成。参见[运行方法](../../library/compiler/README.md)。
 
 ## 复查
 

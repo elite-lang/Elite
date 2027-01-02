@@ -3,13 +3,12 @@ if(DRIVER)
     set(root "${CMAKE_CURRENT_BINARY_DIR}/bootstrap/oo-views")
 endif()
 file(MAKE_DIRECTORY "${root}/library/oo")
-file(COPY "${SOURCE}/library/oo.sdf3" DESTINATION "${root}/library")
 file(COPY "${SOURCE}/library/oo/views.e" DESTINATION "${root}/library/oo")
-set(imports "import syntax library.oo;\nimport library.oo.views;\n")
+set(imports "import library.oo.views;\n")
 
 function(check file expected)
     if(DRIVER)
-        execute_process(COMMAND "${DRIVER}" --build "${SOURCE}/src/Parser/Elite.sdf3" "${file}" -o "${root}/program"
+        execute_process(COMMAND "${DRIVER}" --build "${SOURCE}/src/Parser/Elite.e" "${file}" -o "${root}/program"
             RESULT_VARIABLE build ERROR_VARIABLE error)
         if(NOT build STREQUAL "0")
             message(FATAL_ERROR "${file} failed to build. ${error}")
@@ -23,7 +22,7 @@ function(check file expected)
     endif()
 endfunction()
 if(DRIVER)
-    execute_process(COMMAND "${DRIVER}" --ast "${SOURCE}/src/Parser/Elite.sdf3" "${SOURCE}/examples/oo/interfaces.e"
+    execute_process(COMMAND "${DRIVER}" --ast "${SOURCE}/src/Parser/Elite.e" "${SOURCE}/examples/oo/interfaces.e"
         RESULT_VARIABLE status OUTPUT_VARIABLE ast ERROR_VARIABLE error)
     if(NOT status STREQUAL "0" OR NOT ast MATCHES "OOClassDecl" OR NOT ast MATCHES "OOInterfaceDecl")
         message(FATAL_ERROR "Cannot parse OO declarations. ${error}")
@@ -230,8 +229,8 @@ if(DRIVER)
     return()
 endif()
 file(WRITE "${root}/combined.e" "${imports}" [=[
-import syntax library.variant;
-import syntax library.result;
+import library.variant;
+import library.result;
 specialize Number = std.Result(Int, String);
 variant Choice { Some(n: Int), None }
 class Reader {

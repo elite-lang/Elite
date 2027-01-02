@@ -34,7 +34,7 @@ function(check_levels compiler)
 endfunction()
 
 check_levels("${ELITE}")
-check_levels("${DRIVER}" "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.sdf3")
+check_levels("${DRIVER}" "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.e")
 foreach(jit IN ITEMS "${ELITE}" "${DRIVER}")
     execute_process(COMMAND "${jit}" --run -O2 "${source}" -- -O4 RESULT_VARIABLE result)
     if(NOT result STREQUAL "42")

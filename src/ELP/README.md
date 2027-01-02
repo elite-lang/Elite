@@ -45,7 +45,7 @@ or host path is needed to reconstruct a unit.
   field stores name blob, type tag, count and values. Tags 0–3 denote text
   blob, signed 64-bit integer bits, nested node and domain blob with u64 ID.
   The registry validates field names, kinds and cardinalities on import.
-* `grammar/<file>.sdf3` — declarative grammar text including constructor
+* `grammar/<file>.e` — declarative grammar text including constructor
   bindings. `semantic/ownership` selects the host's loan analysis and the
   importing qualifier identifies the package providing Elite policy functions.
 * `import/<name>` — external dependency observed while translating the

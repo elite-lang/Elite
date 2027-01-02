@@ -36,7 +36,7 @@ func registerSyntax(active: SyntaxExtensions, a: Analysis, files: SourceFiles, n
     if (name == variantGrammarName()) {
         insertSyntax(active, SyntaxExtension(name, variantGrammar(), variantRules(), 0, "", 10));
     } else if (name == objectGrammarName()) {
-        insertSyntax(active, SyntaxExtension(name, objectGrammar(), "", 0, name + ".views", 15));
+        insertSyntax(active, SyntaxExtension(name, objectGrammar(), "", 0, name, 15));
     } else if (name == resultGrammarName()) {
         insertSyntax(active, SyntaxExtension(name, resultGrammar(), resultRules(), 0, "", 20));
     } else {

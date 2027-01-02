@@ -8,14 +8,14 @@ import compiler.source;
 import std.fs;
 import std.strings;
 
-struct Project { let root: String; let parent: String; let archives: ArchiveUnits; let manifests: ElpArchives; let semantic: Bool; }
+struct Project { let entry: String; let root: String; let parent: String; let archives: ArchiveUnits; let manifests: ElpArchives; let semantic: Bool; }
 
 @private func projectFor(entry: String, semantic: Bool) -> Project {
     let dir = entry;
     if (!isDirectory(entry)) { dir = parentPath(entry); }
     let root = projectRoot(entry);
-    if (root == dir) { return Project(root, root, makeArchiveUnits(), makeElpArchives(), semantic); }
-    return Project(root, parentPath(dir), makeArchiveUnits(), makeElpArchives(), semantic);
+    if (root == dir) { return Project(entry, root, root, makeArchiveUnits(), makeElpArchives(), semantic); }
+    return Project(entry, root, parentPath(dir), makeArchiveUnits(), makeElpArchives(), semantic);
 }
 
 @private func relative(root: String, path: String) -> String {
@@ -172,7 +172,7 @@ func unitIndex(graph: PackageGraph, unit: String) -> Int {
         let text = view(file.text);
         let names = makeSourceNames();
         let packages = makeSourceImports();
-        let bad = scanImports(text, packages, makeSyntaxSites(), project.semantic);
+        let bad = scanImports(text, packages, makeSyntaxSites(), project.entry, file.path, project.semantic);
         if (bad >= 0) {
             let at = locate(file, bad);
             return unit + ":" + toString(at.line) + ":" + toString(at.column) + ": invalid import";

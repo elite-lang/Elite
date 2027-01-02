@@ -110,7 +110,7 @@ Bad 在构造文法时就因重复定义失败。后两套文法均合法。完�
 
 ## 三　SDF3：让两个模块共同定义 Expr
 
-以下每一段 module 声明属于独立文件，完整版本见 [SDF3 示例目录](grammar-cases/sdf3)。这里省略布局规则。
+以下每一段 module 声明属于独立文件，对应的 [Elite 语法模块](grammar-cases/sdf3) 由编译器测试验证。这里省略布局规则。
 
 ```text
 module Base

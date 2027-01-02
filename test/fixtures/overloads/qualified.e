@@ -1,4 +1,4 @@
-import syntax Vector;
+import Operators;
 import vector;
 import other;
 func main() -> Int {

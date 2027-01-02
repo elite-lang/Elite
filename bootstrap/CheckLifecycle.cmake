@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap lifecycle")
 file(MAKE_DIRECTORY "${work}")
 set(path "${work}/main.e")
-set(grammar "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.sdf3")
+set(grammar "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.e")
 
 function(compare source)
     file(WRITE "${path}" "${source}\n")

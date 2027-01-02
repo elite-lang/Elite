@@ -79,7 +79,7 @@ def run(args):
     pattern = re.compile(args.filter)
     command = [args.compiler, "--build"]
     if args.bootstrap:
-        command.append(ROOT / "src/Parser/Elite.sdf3")
+        command.append(ROOT / "src/Parser/Elite.e")
     files = sorted(args.path.glob("*.e")) if args.path.is_dir() else [args.path]
     report = []
     failed = 0

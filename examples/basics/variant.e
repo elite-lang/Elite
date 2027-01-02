@@ -1,4 +1,4 @@
-import syntax library.variant;
+import library.variant;
 
 variant Shape {
     Point,

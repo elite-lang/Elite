@@ -39,7 +39,7 @@ def format_result(proc, source):
 
 def compare(out, source, ir, tools):
     driver = tools / "elite-bootstrap"
-    grammar = ROOT / "src/Parser/Elite.sdf3"
+    grammar = ROOT / "src/Parser/Elite.e"
     if out["kind"] == "ast":
         proc = execute([driver, "--ast", grammar, source])
         return ("compared", proc.stdout) if not proc.returncode else ("ast-error", proc.stderr)

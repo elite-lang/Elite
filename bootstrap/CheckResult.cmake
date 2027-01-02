@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap result")
 file(MAKE_DIRECTORY "${work}")
 set(path "${work}/main.e")
-set(grammar "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.sdf3")
+set(grammar "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.e")
 
 function(compare source)
     file(WRITE "${path}" "${source}\n")
@@ -22,7 +22,7 @@ function(compare source)
 endfunction()
 
 compare([=[
-import syntax library.result;
+import library.result;
 specialize Size = std.Result(Int, Int);
 func main() -> Int {
     let x = okSize(42);
@@ -31,7 +31,7 @@ func main() -> Int {
 }
 ]=])
 compare([=[
-import syntax library.result;
+import library.result;
 specialize Size = std.Result(Int, Int);
 func half(n: Int) -> Size {
     if (n < 0) { return errSize(1); }

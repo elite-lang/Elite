@@ -30,10 +30,8 @@ func registerProvider(checks: SemanticChecks, client: Int, provider: Int, path: 
         if (end < 0) { end = text.size(); }
         let line = text.subview(start, end).trim();
         start = end + 1;
-        if (!line.startsWith("//")) { continue; }
-        line = line.subview(2, line.size()).trim();
-        if (!line.startsWith("@semantic")) { continue; }
-        let name = line.subview(9, line.size()).trim().toString();
+        if (!line.startsWith("bind semantic ")) { continue; }
+        let name = line.subview(14, line.size()).trim().toString();
         if (startsWith(name, "check ")) {
             let predicate = name[6:len(name)];
             name = path + ":" + predicate;

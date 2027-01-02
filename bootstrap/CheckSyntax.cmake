@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-set(grammar "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.sdf3")
+set(grammar "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.e")
 set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap syntax")
 file(MAKE_DIRECTORY "${work}")
 

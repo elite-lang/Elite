@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 set(root "${CMAKE_CURRENT_LIST_DIR}/..")
 set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap comptime")
 file(MAKE_DIRECTORY "${work}")
-set(grammar "${root}/src/Parser/Elite.sdf3")
+set(grammar "${root}/src/Parser/Elite.e")
 
 # Compare both compilers with a known result. A shared failure or a
 # successful check that leaves the reflection call in IR cannot pass.

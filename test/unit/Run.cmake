@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 if(DRIVER STREQUAL "elite_bootstrap")
-    set(grammar "${CMAKE_CURRENT_LIST_DIR}/../../src/Parser/Elite.sdf3")
+    set(grammar "${CMAKE_CURRENT_LIST_DIR}/../../src/Parser/Elite.e")
 endif()
 
 execute_process(COMMAND "${COMPILER}" --build ${grammar} "${SOURCE}" -o "${OUTPUT}"

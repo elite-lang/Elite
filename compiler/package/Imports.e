@@ -1,4 +1,10 @@
 import std.strings;
+import std.fs;
+import library.compiler.loader;
+import compiler.elp.Package;
+import compiler.parser.grammar.Variant;
+import compiler.parser.grammar.Result;
+import compiler.parser.grammar.Objects;
 
 // A lexical pass for source dependencies before the full parser is available.
 struct SourceImport { let name: String; let start: Int; let local: Bool; }
@@ -33,9 +39,32 @@ specialize SyntaxSites = std.Vector(SyntaxSite);
     return i;
 }
 
-// Both scans must agree on the distinction between ordinary and syntax imports.
+// Inspect only the archive directory here. Decode its rules during expansion.
+@private func syntaxPackage(name: String, entry: String, file: String) -> Bool {
+    if (name == variantGrammarName() || name == resultGrammarName() || name == objectGrammarName()) { return true; }
+    if (entry == "" || startsWith(name, "std.")) { return false; }
+    let main = canonicalPath(entry).path;
+    let root = projectRoot(main);
+    let dir = main;
+    if (!isDirectory(main)) { dir = parentPath(main); }
+    let parent = root;
+    if (dir != root) { parent = parentPath(dir); }
+    let archive = locateArchive(root, parentPath(file), parent, name);
+    if (!endsWith(archive, ".elp")) { return false; }
+    let pkg = readElp(archive);
+    let grammar = false;
+    let rules = false;
+    for (let k = 0; k < pkg.records.size(); k++) {
+        let key = pkg.records.getOr(k, emptyRecord()).key;
+        if (startsWith(key, "grammar/")) { grammar = true; }
+        if (key == "ast/rules.e") { rules = true; }
+    }
+    return grammar && rules;
+}
+
+
 // Return the first malformed import offset, or -1 on success.
-func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites, localPackages: Bool = false) -> Int {
+func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites, entry: String, file: String, localPackages: Bool = false) -> Int {
     let depth = 0;
     let i = 0;
     let boundary = true;
@@ -72,17 +101,6 @@ func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites, loc
         i = layoutEnd(s, i);
         let quoted = s.byteAt(i) == 34;
         if (quoted) { i++; }
-        // Stage 0 loads syntax extensions separately from source packages.
-        // Keep ordinary imports of syntax, syntax.foo and "syntax" intact.
-        let extension = false;
-        if (!quoted && toString(s.subview(i, wordEnd(s, i))) == "syntax") {
-            let path = layoutEnd(s, i + 6);
-            if (initial(s.byteAt(path))) { extension = true; i = path; }
-        }
-        if (depth != 0 && !extension && !localPackages) {
-            if (quoted) { i--; }
-            continue;
-        }
         let begin = i;
         while (true) {
             let end = wordEnd(s, i);
@@ -92,11 +110,14 @@ func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites, loc
             i++;
         }
         let name = toString(s.subview(begin, i));
-        if (extension) {
+        if (!quoted && syntaxPackage(name, entry, file)) {
             i = layoutEnd(s, i);
             if (!standalone || s.byteAt(i) != 59) { return token; }
             i++;
             if (!sites.push(SyntaxSite(name, token, i, s.size(), depth))) { return token; }
+            if (name == objectGrammarName()) {
+                if (!packages.push(SourceImport(name, begin, depth != 0))) { return token; }
+            }
             boundary = true;
             continue;
         }
@@ -106,6 +127,7 @@ func scanImports(s: StringView, packages: SourceImports, sites: SyntaxSites, loc
             if (s.byteAt(i) != 59) { return token; }
             i++;
         }
+        if (depth != 0 && !localPackages) { continue; }
         // Local inference is enabled by the statement checker and does not
         // need to be loaded as a module-wide policy.
         if (depth != 0 && name == "inference") { continue; }

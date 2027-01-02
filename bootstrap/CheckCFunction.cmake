@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap C callbacks")
 file(MAKE_DIRECTORY "${work}")
 set(path "${work}/main.e")
-set(grammar "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.sdf3")
+set(grammar "${CMAKE_CURRENT_LIST_DIR}/../src/Parser/Elite.e")
 
 # Exercise both directions across a real C ABI boundary.
 file(WRITE "${work}/callback.c" [=[

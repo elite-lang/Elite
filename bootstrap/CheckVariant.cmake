@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(root "${CMAKE_CURRENT_LIST_DIR}/..")
-set(grammar "${root}/src/Parser/Elite.sdf3")
+set(grammar "${root}/src/Parser/Elite.e")
 set(work "${CMAKE_CURRENT_BINARY_DIR}/bootstrap variant")
 file(MAKE_DIRECTORY "${work}")
 set(sample "${root}/examples/basics/variant.e")
@@ -19,7 +19,7 @@ endif()
 # Exercise a single-word payload in the JIT and keep the caller's local
 # named subject distinct from the fresh match binding.
 file(WRITE "${path}" [=[
-import syntax library.variant;
+import library.variant;
 variant Option { None, Some(value: Int) }
 func read(item: Option) -> Int {
     let subject = 2;
@@ -38,7 +38,7 @@ endif()
 # A variant-derived bound, a dynamic borrow and an escaping closure share
 # one module. The array and closure allocators must coexist in LLVM IR.
 file(WRITE "${path}" [=[
-import syntax library.variant;
+import library.variant;
 variant Step { Skip, Add(value: Int) }
 func make(x: Int) -> Fn(Int, Int) { return (n: Int) => x + n; }
 func delta(s: Step) -> Int {
@@ -86,7 +86,7 @@ function(compare_payload source)
 endfunction()
 
 compare_payload([=[
-import syntax library.variant;
+import library.variant;
 struct Flags { let on: Bool; let off: Bool; }
 struct Data { let flags: Flags; let n: Int; }
 variant Item { Empty, Full(data: Data) }
@@ -112,7 +112,7 @@ func main() -> Int {
 ]=])
 
 compare_payload([=[
-import syntax library.variant;
+import library.variant;
 variant Bits { Empty, Flags(a: Bool, b: Bool, c: Bool, d: Bool, e: Bool) }
 variant Packet { Idle, Payload(first: Bool, inner: Bits, last: Bool) }
 func read(b: Bits) -> Int {
@@ -131,7 +131,7 @@ func main() -> Int { return unpack(Packet.Payload(false, Bits.Flags(true,false,t
 ]=])
 
 compare_payload([=[
-import syntax library.variant;
+import library.variant;
 variant Signal { Red, Green }
 variant Event { Nothing, Color(enabled: Bool, signal: Signal, ok: Bool) }
 func decode(s: Signal) -> Int { return match s { Signal.Red => 1, Signal.Green => 42 }; }
@@ -155,9 +155,9 @@ function(reject source reason)
     endforeach()
 endfunction()
 
-reject("import syntax library.variant; variant Choice { First, First }" "Duplicate variant case: First")
-reject("import syntax library.variant; variant Choice { First, Second }
+reject("import library.variant; variant Choice { First, First }" "Duplicate variant case: First")
+reject("import library.variant; variant Choice { First, Second }
     func main() -> Int { let x = Choice.Other; return 0; }" "Unknown variant case: Choice.Other")
-reject("variant Choice { First, Second } import syntax library.variant;" "[Uu]nexpected")
-reject("func f() -> Int { import syntax library.variant; return 1; }
+reject("variant Choice { First, Second } import library.variant;" "[Uu]nexpected")
+reject("func f() -> Int { import library.variant; return 1; }
     variant Choice { First, Second }" "[Uu]nexpected")

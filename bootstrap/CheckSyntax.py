@@ -31,7 +31,7 @@ def run(elite, driver, jit):
     selected = list(cases())
     if not selected:
         raise SystemExit("No syntax goldens found")
-    grammar = ROOT / "src/Parser/Elite.sdf3"
+    grammar = ROOT / "src/Parser/Elite.e"
     with TemporaryDirectory() as tmp:
         for index, (title, name, source, path, expected) in enumerate(selected, 1):
             if path.strip():

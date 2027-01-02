@@ -6,7 +6,7 @@ set(path "${work}/app/main.e")
 
 function(check source status)
     file(WRITE "${path}" "${source}\n")
-    execute_process(COMMAND "${DRIVER}" --typed-ir "${root}/src/Parser/Elite.sdf3" "${path}"
+    execute_process(COMMAND "${DRIVER}" --typed-ir "${root}/src/Parser/Elite.e" "${path}"
         RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
     if(NOT result STREQUAL status OR (status AND NOT output STREQUAL "") OR (NOT status AND NOT error STREQUAL ""))
         message(FATAL_ERROR "${source} returned ${result}\n${output}\n${error}")
@@ -52,7 +52,7 @@ check("import lib; struct Hidden { let n: Int; } func main() -> Int { return Hid
     0 "t1 = record Hidden @[0-9]+ [{]n:t3[}]" "t2 = record Hidden @[0-9]+ [{]n:t4[}]"
     ":t1 = construct" ":t2 = construct")
 # The SSA path must use the same scope-sensitive record identities.
-execute_process(COMMAND "${DRIVER}" --ssa "${root}/src/Parser/Elite.sdf3" "${path}"
+execute_process(COMMAND "${DRIVER}" --ssa "${root}/src/Parser/Elite.e" "${path}"
     RESULT_VARIABLE status OUTPUT_VARIABLE ir ERROR_VARIABLE error)
 if(NOT status STREQUAL "0" OR NOT ir MATCHES "Bool = bool 1" OR NOT ir MATCHES "Int = int 42")
     message(FATAL_ERROR "Record layout crossed module boundaries: ${error} ${ir}")

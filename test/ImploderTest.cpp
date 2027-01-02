@@ -8,20 +8,20 @@ using namespace Elite;
 TEST_CASE("Imploder builds typed Elite nodes with precedence, injections and rewrites")
 {
     Sdf::Grammar grammar;
-    auto module = grammar.loadSource({"arithmetic", R"sdf(module Elite
-context-free sorts Expr
-context-free start-symbols Expr
-lexical syntax
+    auto module = grammar.loadSource({"arithmetic", R"sdf(syntax Elite
+sorts Expr
+start Expr
+tokens
   LAYOUT = [\ ]
   INT = [0-9]+
   ID = [a-z]+
-context-free syntax
+rules
   Expr.IntLiteral = INT
   Expr.Identifier = ID
   Expr.Paren = "(" Expr ")" {bracket}
   Expr.Add = Expr "+" Expr {left}
   Expr.Mul = Expr "*" Expr {left}
-context-free priorities
+priorities
   {Expr.Mul} > {Expr.Add}
 )sdf"});
     Sdf::AstBindings bindings;
@@ -45,11 +45,11 @@ context-free priorities
 TEST_CASE("Imploder preserves empty and repeated fields in schema order")
 {
     Sdf::Grammar grammar;
-    auto module = grammar.loadSource({"calls", R"sdf(module Elite
-context-free sorts Expr Stmt
-lexical syntax
+    auto module = grammar.loadSource({"calls", R"sdf(syntax Elite
+sorts Expr Stmt
+tokens
   ID = [a-z]
-context-free syntax
+rules
   Expr.Identifier = ID
   Expr.CallExpr = Expr "(" {Expr ","}* ")"
   Stmt.ReturnStmt = "return" Expr? ";"?
@@ -67,8 +67,8 @@ TEST_CASE("Imploder returns independent ASTs for third party grammar extensions"
 {
     auto ast = [] {
         Sdf::Grammar g;
-        g.loadSource({"base", "module Base\ncontext-free sorts E\ncontext-free syntax\nE.Wrap = \"(\" E \")\""});
-        g.loadSource({"ext", "module Ext\nimports Base\nlexical syntax\nID = [a-z]+\ncontext-free syntax\nE.Ref = \"$\" ID"});
+        g.loadSource({"base", "syntax Base\nsorts E\nrules\nE.Wrap = \"(\" E \")\""});
+        g.loadSource({"ext", "syntax Ext\nuse Base\ntokens\nID = [a-z]+\nrules\nE.Ref = \"$\" ID"});
         return g.compile("Ext", "E").parse(std::string("($name)"));
     }();
     CHECK_EQ(ast->schema().kind, "Base.E.Wrap");
@@ -80,11 +80,11 @@ TEST_CASE("Imploder returns independent ASTs for third party grammar extensions"
 TEST_CASE("Imploder validates custom schemas and rejects nonunique or invalid input")
 {
     Sdf::Grammar g;
-    auto name = g.loadSource({"test", R"(module Names
-context-free sorts E
-lexical syntax
+    auto name = g.loadSource({"test", R"(syntax Names
+sorts E
+tokens
   ID = [a-z]+
-context-free syntax
+rules
   E.Name = ID
   E.Other = "x"
 )"});
@@ -109,18 +109,18 @@ context-free syntax
 TEST_CASE("Imploder embeds a typed Elite expression in an independently registered SQL node")
 {
     Sdf::Grammar g;
-    g.loadSource({"elite", R"(module Elite
-context-free sorts Expr
-lexical syntax
+    g.loadSource({"elite", R"(syntax Elite
+sorts Expr
+tokens
   Number = [0-9]+
-context-free syntax
+rules
   Expr.IntLiteral = Number
 )"});
-    g.loadSource({"sql", R"(module SQL
-imports Elite
-context-free sorts Query
-context-free start-symbols Query
-context-free syntax
+    g.loadSource({"sql", R"(syntax SQL
+use Elite
+sorts Query
+start Query
+rules
   Query.Param = "$" "{" embed(Elite.Expr) "}"
 )"});
     Sdf::AstBindings bindings;

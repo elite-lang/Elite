@@ -186,23 +186,38 @@ brace. Nested blocks inherit the imports. When two imports expose the same
 name, qualify the call, for example `helpers.twice(3)`. Dependencies of a
 code module are not implicitly re-exported.
 
-Use `import syntax Power;` to load a grammar from `Power.sdf3`. Syntax imports
-always take effect after the semicolon, including at file scope. Each file
-is scanned independently. The compiler ignores strings and line comments,
-preserves source offsets, composes the imported grammars with Elite, and
-restricts each extension's productions to its active source ranges during
-parsing. Importing a syntax module also activates its SDF3 dependencies.
+A top-level `syntax` declaration may appear between ordinary declarations.
+Its rules are available after the closing brace in the same file. An
+`import Power;` makes the module's code and syntax available together.
+Imported syntax starts after the semicolon and ends at the enclosing brace.
+The compiler ignores strings and line comments when finding declarations
+and preserves source positions for diagnostics.
+
+For a larger package, put the rules in `math/notation.e` and the functions
+in `math/functions.e`. Clients use `import math;` in either layout.
+See [the split records package](examples/syntax/records) and
+[the mixed object module](library/oo/views.e).
+
+The [base grammar](src/Parser/Elite.e) follows the same declaration
+format. See the [bootstrap guide](doc/design/bootstrap.md#如何修改定义语法的语言)
+for the reader upgrade sequence. Use `elite --check Power.e` to check a
+definition independently.
 
 For a runnable example, put these two files in the same directory.
 
-**Power.sdf3**
+**Power.e**
 
-```sdf3
-module Power
-imports Elite
-// @ir Pow binary **
-context-free syntax
-  Expr.Pow = Expr "**" Expr {group Power, right}
+```elite
+struct Number { let value: Int; }
+
+syntax Power {
+    use Elite
+    bind ir Pow binary **
+    rules
+        Expr.Pow = Expr "**" Expr {group Power, right}
+}
+
+func base() -> Int { return Number(2).value; }
 ```
 
 **main.e**
@@ -211,8 +226,8 @@ context-free syntax
 func main() -> Int {
     let result = 0;
     {
-        import syntax Power;
-        result = 2 ** 3 ** 2;
+        import Power;
+        result = base() ** 3 ** 2;
     }
     return result / 16;
 }
@@ -227,15 +242,15 @@ common import root. Dots in a module path become directory separators.
 The module declaration must match the requested name. Use a unique
 constructor name for each added expression in the composed grammar.
 
-The `// @ir Constructor kind target` directive binds an expression to an
+The `bind ir Constructor kind target` directive binds an expression to an
 existing typed translation rule. Use `binary +` or `unary -` for operators,
 or `call twice` to pass the expression operands to an Elite function in
 lexical scope. Import the function separately if needed. See
-[MathSyntax.sdf3](test/fixtures/scoped/MathSyntax.sdf3) and
+[MathSyntax.e](test/fixtures/scoped/MathSyntax.e) and
 [main.e](test/fixtures/scoped/main.e) for the combined example.
 
 Scoped extensions can use existing priority groups. Global priorities,
-lexical restrictions and reject rules in syntax extensions are rejected
+restrictions and reject rules in syntax extensions are rejected
 because they could change parsing outside the importing block.
 
 ## Function and operator overloads
@@ -265,18 +280,19 @@ requires a struct or enum operand. Assignment and short-circuit operators
 are reserved. Entry points, external declarations and compile-time
 generators have a single signature.
 
-To add a new symbol, define its grammar and bind the spelling in SDF3.
+To add a new symbol, define its grammar and bind the spelling in an Elite syntax module.
 
-```sdf3
-module Vector
-imports Elite
-// @ir Dot binary <*>
-context-free syntax
-  Expr.Dot = Expr "<*>" Expr {group Product, left}
+```elite
+syntax Operators {
+    use Elite
+    bind ir Dot binary <*>
+    rules
+        Expr.Dot = Expr "<*>" Expr {group Product, left}
+}
 ```
 
 Declare `operator <*>(a: Vec, b: Vec) -> Int` in the implementation
-module. Import the grammar with `import syntax Vector;` and the implementation
+module. Import the grammar with `import Operators;` and the implementation
 with `import vector;`. The [working example](test/fixtures/overloads/main.e)
 also uses a custom prefix operator. Run it with
 `elite --run test/fixtures/overloads/main.e` for exit status 42.

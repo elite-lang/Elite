@@ -26,7 +26,7 @@ func main() -> Int {
 [可运行示例](../examples/stdlib/threads.e)使用两条导入语句。第一条启用语法，第二条提供启动记录和运行时封装。
 
 ```elite
-import syntax library.thread;
+import library.thread;
 import std.thread;
 
 func square(x: Int) -> Int { return x * x; }
@@ -331,10 +331,10 @@ Elite 字符串以 NUL 结尾，二进制内容请使用 `Bytes` 与字节 API�
 
 ## Result 错误传播
 
-通过 `import syntax library.result;` 启用局部声明的问号写法。[示例](../examples/stdlib/results.e)展示读取源码和错误转换。
+通过 `import library.result;` 启用局部声明的问号写法。[示例](../examples/stdlib/results.e)展示读取源码和错误转换。
 
 ```elite
-import syntax library.result;
+import library.result;
 specialize Text = std.Result(String, String);
 specialize Size = std.Result(Int, String);
 

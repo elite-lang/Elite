@@ -1,7 +1,0 @@
-module Vector
-imports Elite
-// @ir Dot binary <*>
-// @ir Double unary %%
-context-free syntax
-  Expr.Dot = Expr "<*>" Expr {group Product, left}
-  Expr.Double = "%%" Expr {group Unary}

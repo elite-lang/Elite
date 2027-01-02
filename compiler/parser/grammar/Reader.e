@@ -87,6 +87,8 @@ func readSdf(file: SourceFile) -> SdfModule {
     let lines = makeSdfLines();
     let name = "";
     let section = "";
+    let braced = false;
+    let declaration = file;
     let text = view(file.text);
     let begin = 0;
     let at = 0;
@@ -102,20 +104,35 @@ func readSdf(file: SourceFile) -> SdfModule {
         if (i == line.limit) { continue; }
         let head = words.getOr(i, "");
         if (name == "") {
-            if (head != "module" || i + 2 != line.limit) { error = "expected module name"; break; }
+            braced = i + 3 == line.limit && words.getOr(i + 2, "") == "{";
+            if (head != "syntax" || (!braced && i + 2 != line.limit)) { error = "expected module name"; break; }
             header = at;
             headerEnd = line.end;
             name = words.getOr(i + 1, "");
             continue;
         }
-        if (head == "imports") {
+        if (braced && head == "}" && i + 1 == line.limit) {
+            // Binding discovery must not read the following Elite declarations.
+            declaration = indexSource(file.path, text.subview(0, line.end).toString());
+            braced = false;
+            break;
+        }
+        if (head == "bind") {
+            let action = words.getOr(i + 1, "");
+            if (i + 3 > line.limit || (action != "node" && action != "ir" && action != "semantic")) {
+                error = "invalid syntax binding";
+                break;
+            }
+            continue;
+        }
+        if (head == "use" || head == "sorts" || head == "start" || head == "rules" ||
+            head == "tokens" || head == "priorities" || head == "restrictions") {
             section = head;
+            if (head == "use") { section = "imports"; }
+            if (head == "start") { section = "start-symbols"; }
+            if (head == "tokens") { section = "lex"; }
+            if (head == "rules") { section = "syntax"; }
             i++;
-        } else if (head == "context-free" || head == "lexical") {
-            if (i + 2 > line.limit) { error = "missing section name"; break; }
-            section = words.getOr(i + 1, "");
-            if (head == "lexical" && section == "syntax") { section = "lex"; }
-            i += 2;
         }
         if (i == line.limit) { continue; }
         if (section == "imports" || section == "sorts" || section == "start-symbols") {
@@ -140,11 +157,12 @@ func readSdf(file: SourceFile) -> SdfModule {
         }
         if (!lines.push(SdfLine(section, at, line.end, i, line.limit))) { error = "too many declarations"; break; }
     }
+    if (braced && error == "") { error = "unclosed syntax declaration"; }
     if (name == "" && error == "") { error = "empty module"; }
     if (error != "") {
         let owner = name;
         if (owner == "") { owner = "<module>"; }
         error = formatLocation(file, locate(file, at)) + " (" + owner + "): " + error;
     }
-    return SdfModule(file, header, headerEnd, startAt, startEnd, importAt, name, imports, starts, sorts, lines, words, error);
+    return SdfModule(declaration, header, headerEnd, startAt, startEnd, importAt, name, imports, starts, sorts, lines, words, error);
 }

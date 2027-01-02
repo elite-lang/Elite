@@ -128,7 +128,7 @@ func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFi
             error = registerSyntax(active, a, files, site.name, entry, file.path);
             if (error != "") { return AstResult(0, formatLocation(file, locate(file, site.start)) + ": " + error); }
             let item = lookupSyntax(active, site.name);
-            let ext = readSdf(indexSource(site.name + ".sdf3", item.grammar));
+            let ext = readSdf(indexSource(site.name + ".e", item.grammar));
             if (ext.name != site.name) { return AstResult(0, "expected syntax module " + site.name); }
             error = registerSdf(scope, ext);
             if (error != "") { return AstResult(0, error); }
@@ -148,7 +148,7 @@ func loadExtended(a: Analysis, base: SourceFile, paths: SdfNames, file: SourceFi
         masked.append(text.subview(cursor, text.size()));
         input = indexSource(file.path, masked.toString());
     }
-    let root = readSdf(indexSource(file.path, "module PackageSyntax\nimports " + imports + "\n"));
+    let root = readSdf(indexSource(file.path, "syntax PackageSyntax\nuse " + imports + "\n"));
     if (error == "") { error = registerSdf(scope, root); }
     let table = makeSdfTable();
     let bindings = builtinBindings();
@@ -195,7 +195,7 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             }
         }
         // The generated retain/release operations implement the standard view hooks.
-        if (endsWith(file.path, "/" + replace(objectGrammarName(), ".", "/") + "/views.e") && file.path != canonicalPath(entry).path) {
+        if (endsWith(file.path, "/" + replace(objectGrammarName(), ".", "/") + ".e") && file.path != canonicalPath(entry).path) {
             if (file.text != objectViewPolicy()) {
                 eprintln(file.path + ": unsupported custom object view policy");
                 return 1;
@@ -203,6 +203,26 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
             continue;
         }
         let paths = makeSdfNames();
+        if (view(file.text).trim().startsWith("syntax ")) {
+            let definition = readSdf(file);
+            if (definition.error != "") { eprintln(definition.error); return 1; }
+            // Leave the following declarations at their original byte offsets.
+            let body = view(file.text);
+            let limit = definition.file.byteLength;
+            if (body.subview(limit, body.size()).trim().size() == 0) {
+                file = indexSource(file.path, "");
+            } else {
+                paths.add(file.path);
+                let masked = stringBuilder();
+                for (let j = 0; j < limit; j++) {
+                    let c = body.byteAt(j);
+                    if (c == 10 || c == 13) { masked.appendByte(c); }
+                    else { masked.appendByte(32); }
+                }
+                masked.append(body.subview(limit, body.size()));
+                file = indexSource(file.path, masked.toString());
+            }
+        }
         for (let j = 0; j < unit.imports.size(); j++) {
             let dep = unit.imports.getOr(j, Dependency("", "", ""));
             let imported = graph.getOr(unitIndex(graph, dep.unit), empty);
@@ -212,25 +232,25 @@ func analyzeProject(grammar: LR, bindings: Bindings, entry: String, a: Analysis,
                 continue;
             }
             rememberImport(a, unit.fileId, imported.fileId, dep.qualifier);
+            if (imported.fileId <= 0 || dep.qualifier == objectGrammarName()) { continue; }
             let source = snapshot(files, imported.fileId);
-            let folder = parentPath(source.path);
-            if (folder == parentPath(file.path) || imported.fileId <= 0) { continue; }
-            let entries = listDirectory(folder);
-            for (let k = 0; k < entries.size(); k++) {
-                let leaf = entries.entryName(k);
-                if (extension(leaf) == ".sdf3") {
-                    let path = joinPath(folder, leaf);
-                    let diagnostic = registerProvider(checks, unit.fileId, imported.fileId, path);
-                    if (diagnostic != "") { eprintln(diagnostic); return 1; }
-                    paths.add(path);
-                }
+            if (!view(source.text).trim().startsWith("syntax ")) { continue; }
+            // Only members of this import may supply its semantic predicates.
+            // Looking at every .e file in the directory would activate unrelated siblings.
+            if (!paths.add(source.path)) { continue; }
+            for (let k = 0; k < unit.imports.size(); k++) {
+                let member = unit.imports.getOr(k, Dependency("", "", ""));
+                if (member.qualifier != dep.qualifier) { continue; }
+                let provider = graph.getOr(unitIndex(graph, member.unit), empty);
+                let diagnostic = registerProvider(checks, unit.fileId, provider.fileId, source.path);
+                if (diagnostic != "") { eprintln(diagnostic); return 1; }
             }
         }
         let result = AstResult(0, "");
         let active = makeSyntaxExtensions();
         let sites = makeSyntaxSites();
-        if (!embedded && find(view(file.text), "syntax") >= 0) {
-            let bad = scanImports(view(file.text), makeSourceImports(), sites);
+        if (!embedded && find(view(file.text), "import") >= 0) {
+            let bad = scanImports(view(file.text), makeSourceImports(), sites, entry, file.path);
             if (bad >= 0) { eprintln(formatLocation(file, locate(file, bad)) + ": invalid import"); return 1; }
         }
         if (paths.size() == 0 && sites.size() == 0) {

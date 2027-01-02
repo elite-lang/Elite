@@ -19,7 +19,7 @@ class Counter {
 
 **已验证的运行时子集**　[05.3 原型](features.md#object-model)将接口文件和 Linux 动态库分开交付。`import library.oo;` 使声明和包装函数可见，`--run --load` 让 JIT 解析二进制中的外部符号。客户端可用普通 Elite 函数提供新的行为。此路径仍需公开的 `api.e`，没有向解析器注册 `class` 文法。只加载二进制就能扩展文法和检查规则仍属待验证目标。
 
-**表达式原型**　[示例包](../../examples/syntax/transform)同时提供 SDF3 产生式和 Elite 生成函数。[ELP 测试](../../test/ELP.cmake)在没有该包源码的目录中导入它。编译器将表达式构造器映射为宏调用，按调用位置可见的名字查找生成器。
+**表达式原型**　[示例包](../../examples/syntax/transform)同时提供 Elite 语法声明和 Elite 生成函数。[ELP 测试](../../test/ELP.cmake)在没有该包源码的目录中导入它。编译器将表达式构造器映射为宏调用，按调用位置可见的名字查找生成器。
 
 **内置规则与发布边界**　[OO 视图生成器](../../library/oo/src/rules.e)和 [Variant 生成器](../../library/variant/src/rules.e)随编译器构建。修改规则后须重建编译器。继承检查、对象布局、闭包绑定及 [Result 错误传播](../../library/result/src/rules.e)已由 Elite 规则实现。接收者检查和匹配控制流也已迁入各自的 Elite 模块。宿主按固定顺序调用已启用模块的 `expand`，仍负责加载和执行。普通 ELP 包可以通过 `symbolCount` 和 `symbol` 查询传入的声明快照，再通过 `Syntax.rewrite` 改写收到的片段，尚不能自动接管整个模块中的调用解析。
 

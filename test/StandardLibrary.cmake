@@ -90,7 +90,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/ProcessArgs.cmake")
 run("${SOURCE}/test/fixtures/stdlib/result.e" 42 "")
 run("${SOURCE}/examples/stdlib/results.e" 42 "")
 set(result "specialize R = std.Result(Int, String);")
-set(tryResult "import syntax library.result; ${result}")
+set(tryResult "import library.result; ${result}")
 reject("${result} func f() -> R { let x = okR(1)?; return okR(x); }" "unexpected input")
 reject("${tryResult} func f() -> Int { let x = okR(1)?; return x; }" "errInt")
 reject("${tryResult} func f() -> R { let x = 1?; return okR(x); }" "type mismatch")
@@ -410,7 +410,7 @@ func main() -> Int {
 run("${bound}/app/buffers.e" 42 "")
 
 run("${SOURCE}/examples/stdlib/threads.e" 42 "")
-set(workers "import syntax library.thread; import std.thread;
+set(workers "import library.thread; import std.thread;
 func square(x: Int) -> Int { return x * x; }")
 file(WRITE "${root}/workers.e" "${workers}
 func compute(early: Bool) -> Int {

@@ -1,4 +1,4 @@
-import syntax library.result;
+import library.result;
 import std.errors;
 import std.io;
 

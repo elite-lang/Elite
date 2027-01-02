@@ -1,7 +1,7 @@
-module Elite
-context-free start-symbols Program
-context-free sorts ValueBody ValuePrefix PlusToken MinusToken Program Stmt Expr Scoped MacroName TemplateName ScalarArg TypeArg Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
-lexical syntax
+syntax Elite {
+start Program
+sorts ValueBody ValuePrefix PlusToken MinusToken Program Stmt Expr Scoped MacroName TemplateName ScalarArg TypeArg Fragment Prefix Name OperatorName Type Init Annotation Param Body Otherwise Arg Modifier PackagePath ImportKeyword LetKeyword ElseKeyword AndToken MultiplyToken NewKeyword AllocType DeleteKeyword ReturnKeyword DeferKeyword ConstKeyword Arm BlockArm EnumItem UnionBody UnionField UnionFieldBare
+tokens
   LAYOUT = [\ \t\r\n]
   LAYOUT = "//" [\ -~]* "\n"
   LAYOUT = "//" [\ -~]* "\r\n"
@@ -41,7 +41,7 @@ lexical syntax
   TEXTCHAR = [\t\x20-\x21\x23-\x5b\x5d-\x7e\x80-\xff]
   TEXTCHAR = "\\" [\\\"nrt]
   TEXT = "\"" TEXTCHAR* "\""
-lexical restrictions
+restrictions
   PlusToken -/- [+]
   MinusToken -/- [-]
   AndToken -/- [&]
@@ -57,7 +57,7 @@ lexical restrictions
   DeleteKeyword -/- [a-zA-Z_0-9]
   ElseKeyword -/- [a-zA-Z_0-9]
   LetKeyword -/- [a-zA-Z_0-9]
-context-free syntax
+rules
   Program.Program = Stmt*
   Name.Identifier = ID
   MacroName.Identifier = PATH
@@ -215,7 +215,8 @@ context-free syntax
   Expr.ShiftLeftAssign = Expr "<<=" Expr {group Assign, right}
   Expr.ShiftRightAssign = Expr ">>=" Expr {group Assign, right}
   Expr.ModAssign = Expr "%=" Expr {group Assign, right}
-context-free priorities
+priorities
   Call > EmptyList
   Call > Allocation
   Call > Post > Power > Unary > Product > Sum > Shift > Compare > Equality > BitAnd > BitXor > BitOr > And > Or > Assign > Lambda
+}

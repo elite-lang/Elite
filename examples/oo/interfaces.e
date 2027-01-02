@@ -1,4 +1,3 @@
-import syntax library.oo;
 import library.oo.views;
 
 interface Readable { func value() -> Int; }

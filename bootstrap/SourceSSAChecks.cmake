@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(root "${CMAKE_CURRENT_LIST_DIR}/..")
-set(grammar "${root}/src/Parser/Elite.sdf3")
+set(grammar "${root}/src/Parser/Elite.e")
 set(work "${CMAKE_CURRENT_BINARY_DIR}/${suite}")
 file(MAKE_DIRECTORY "${work}/app" "${work}/lib")
 set(path "${work}/app/main.e")

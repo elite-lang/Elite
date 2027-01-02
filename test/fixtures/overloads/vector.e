@@ -1,4 +1,4 @@
-import syntax Vector;
+import Operators;
 struct Vec { let x: Int; let y: Int; }
 operator <*>(a: Vec, b: Vec) -> Int { return a.x * b.x + a.y * b.y; }
 operator %%(x: Int) -> Int { return x * 2; }

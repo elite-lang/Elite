@@ -37,8 +37,8 @@ def main(driver):
     rejected = 0
     with TemporaryDirectory() as directory:
         entry = Path(directory) / "input.e"
-        base = shutil.copy(ROOT / "src/Parser/Elite.sdf3", directory)
-        extension = shutil.copy(ROOT / "test/fixtures/Power.sdf3", directory)
+        base = shutil.copy(ROOT / "src/Parser/Elite.e", directory)
+        extension = shutil.copy(ROOT / "test/fixtures/Power.e", directory)
         for path in sorted((ROOT / "test/golden").glob("*.golden")):
             for line, source, expected, power, kind in cases(path):
                 entry.write_bytes(source.encode())

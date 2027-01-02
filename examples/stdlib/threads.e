@@ -1,4 +1,4 @@
-import syntax library.thread;
+import library.thread;
 import std.thread;
 
 func square(x: Int) -> Int { return x * x; }

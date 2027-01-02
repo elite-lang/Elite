@@ -3,6 +3,20 @@ import std.strings;
 
 func objectViewPolicy() -> String {
     let source = stringBuilder();
+    source.append("syntax library.oo.views {\n");
+    source.append("use Elite\n");
+    source.append("sorts Parent Contracts\n");
+    source.append("tokens\n");
+    source.append("  LAYOUT = [\\ \\t\\r\\n]\n");
+    source.append("rules\n");
+    source.append("  Parent = \"extends\" Name\n");
+    source.append("  Contracts = \"implements\" {Name \",\"}+\n");
+    source.append("  Stmt.OOClassDecl = \"class\" Name Parent? Contracts? Body\n");
+    source.append("  Stmt.OOInterfaceDecl = \"interface\" Name Body\n");
+    source.append("bind node Elite.Stmt.OOClassDecl Elite.OOClassDecl\n");
+    source.append("bind node Elite.Stmt.OOInterfaceDecl Elite.OOInterfaceDecl\n");
+    source.append("}\n");
+    source.append("\n");
     source.append("// Every projection owns one reference to the same concrete state.\n");
     source.append("// The finalizer captures its typed pointer, so no erased cast is needed.\n");
     source.append("struct OOOwner {\n");

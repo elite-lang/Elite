@@ -380,7 +380,7 @@ Verilog.FunctionCall implements Std.Syntax.Call {
 ## 同一条 SQL 需要几种编译能力？
 
 ```elite
-import syntax database.sql
+import database.sql
 func adults(db: Connection, age: int32) -> Result<Array<string>, DbError> {
     return sql { SELECT name FROM users WHERE age_years >= $age }
 }
