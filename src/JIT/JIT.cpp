@@ -65,11 +65,12 @@ struct Engine::Impl {
     }
 
     explicit Impl(const IR::Module& source, std::span<const IR::Module* const> dependencies,
-                  std::string_view library) {
+                  std::string_view library, int level) {
         check(LLVMOrcCreateLLJIT(&jit.ref, nullptr));
         auto ctx = std::make_unique<llvm::LLVMContext>();
         llvm::DataLayout layout(LLVMOrcLLJITGetDataLayoutStr(jit.ref));
         auto module = CodeGen::lower(source, *ctx, layout, dependencies);
+        CodeGen::optimize(*module, level);
         if (!library.empty()) {
             LLVMOrcDefinitionGeneratorRef generator = nullptr;
             check(LLVMOrcCreateDynamicLibrarySearchGeneratorForPath(&generator, std::string(library).c_str(),
@@ -121,6 +122,7 @@ struct Engine::Impl {
         runtime("elite_format_int", &elite_format_int);
         runtime("elite_arena_epoch", &elite_arena_epoch);
         runtime("elite_compile_project", &elite_compile_project);
+        runtime("elite_build_executable_opt", &elite_build_executable_opt);
         runtime("elite_build_executable", &elite_build_executable);
         runtime("elite_arg_count", &elite_arg_count);
         runtime("elite_arg", &elite_arg);
@@ -188,8 +190,8 @@ Engine::Engine(std::string_view assembly) {
 }
 
 Engine::Engine(const IR::Module& source, std::span<const IR::Module* const> dependencies,
-               std::string_view library)
-    : impl(std::make_unique<Impl>(source, dependencies, library)) {}
+               std::string_view library, int level)
+    : impl(std::make_unique<Impl>(source, dependencies, library, level)) {}
 
 Engine::~Engine() = default;
 

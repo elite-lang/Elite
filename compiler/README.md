@@ -29,7 +29,7 @@ CMake 用种子编译器的 `--emit-llvm` 生成驱动 IR，再用 llc 编译并
 
 ```sh
 printf '%s\n' 'func main() -> Int { let n = 0; while (n < 6) { n++; } return n * 7; }' > answer.e
-build/bin/elite-bootstrap --build src/Parser/Elite.sdf3 answer.e -o answer-native
+build/bin/elite-bootstrap -O2 --build src/Parser/Elite.sdf3 answer.e -o answer-native
 ./answer-native
 echo "$?"  # 42
 
@@ -41,7 +41,9 @@ cc answer.o -o answer
 echo "$?"  # 42
 ```
 
-`--build`、`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。`--emit-llvm` 使用[文本后端](codegen/Scalar.e)输出 IR。`--build` 使用[LLVM C API 后端](backend/Scalar.e)构建并验证模块，再通过运行库调用 llc 和链接器。两条路径都无需 Stage 0 分析输入程序。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int 和 Bool 分别使用 i32 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
+`--build`、`--emit-llvm` 和 `--ssa` 共享 B6 分析及 B8 验证。`--build` 和 `--emit-llvm` 支持 `-O0` 至 `-O3`，`-O` 等同于 `-O1`。重复指定时以最后一次为准。省略选项时保留原行为。`-O0` 跳过 LLVM IR 优化，`-O1` 至 `-O3` 通过 LLVM C API 运行相应级别的默认优化流程。`--build` 还会将显式级别传给 llc。
+
+未指定优化或使用 `-O0` 时，`--emit-llvm` 使用[文本后端](codegen/Scalar.e)输出 IR。`--build` 使用[LLVM C API 后端](backend/Scalar.e)构建并验证模块，再通过运行库调用 llc 和链接器。两条路径都无需 Stage 0 分析输入程序。入口文件或入口目录必须提供唯一的 `func main() -> Int`。其他函数以声明编号获得模块内部名称，包括依赖包中的同名函数。Int 和 Bool 分别使用 i32 和 i1，整数比较使用有符号语义。失败时请检查退出状态和标准错误。
 
 ## B9 基于 Stage 0 类型化 IR 的代码生成实验
 

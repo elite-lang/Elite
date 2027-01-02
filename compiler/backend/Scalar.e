@@ -5,7 +5,8 @@ import compiler.llvm;
 import std.strings;
 import std.io;
 
-func elite_build_executable(ir: *Int8, path: String) -> Int;
+func elite_build_executable_opt(ir: *Int8, path: String, level: Int) -> Int;
+@private func puts(text: *Int8) -> Int;
 
 struct Ref { let value: *Void; }
 struct Backend {
@@ -118,7 +119,7 @@ struct Backend {
     return true;
 }
 
-func compileScalar(program: ScalarProgram, entry: Int, output: String) -> Int {
+func compileScalar(program: ScalarProgram, entry: Int, output: String, level: Int) -> Int {
     let ctx = LLVMContextCreate();
     defer LLVMContextDispose(ctx);
     let m = LLVMModuleCreateWithNameInContext("scalar", ctx);
@@ -144,7 +145,21 @@ func compileScalar(program: ScalarProgram, entry: Int, output: String) -> Int {
     let invalid = LLVMVerifyModule(m, 2, &message) != 0;
     if (message != null) { LLVMDisposeMessage(message); }
     if (invalid) { eprintln("LLVM module verification failed"); return 1; }
+    if (level > 0) {
+        let options = LLVMCreatePassBuilderOptions();
+        defer LLVMDisposePassBuilderOptions(options);
+        let error = LLVMRunPasses(m, "default<O" + toString(level) + ">", null, options);
+        if (error != null) {
+            LLVMConsumeError(error);
+            eprintln("LLVM optimization failed");
+            return 1;
+        }
+    }
     let text = LLVMPrintModuleToString(m);
     defer LLVMDisposeMessage(text);
-    return elite_build_executable(text, output);
+    if (output == "") {
+        if (puts(text) < 0) { return 1; }
+        return 0;
+    }
+    return elite_build_executable_opt(text, output, level);
 }

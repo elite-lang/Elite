@@ -21,7 +21,7 @@ import std.strings;
 }
 
 @private func usage() -> String {
-    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | --emit-llvm <grammar> <entry> | --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
+    return "usage: elite-bootstrap --help | --version | --inspect <package.elp> | --elp-ast <package.elp> <unit.e> | --repack-ast <input.elp> <output.elp> | --repack <input.elp> <output.elp> | --check <entry> [--types] | --check <grammar> <entry> | --types <grammar> <entry> | --ssa <grammar> <entry> | [-O|-O0|-O1|-O2|-O3] --emit-llvm <grammar> <entry> | [-O|-O0|-O1|-O2|-O3] --build <grammar> <entry> -o <output> | --tree <grammar> <file> | --ast <grammar> <file> | --recover <grammar> <file> | --sources <directory> | --locate <file> <byte-offset> | --span <file> <start> <end> | --deps <entry> | --sdf <file> | --sdf-imports <file> | --link-sdf <root> [<module>...] [--start <sort>] | --lr <root> [<module>...] [--start <sort>] | --parse <grammar> <file> [<module>...] [--start <sort>] [--recover <budget>] [--tree | --ast] [--scope <module> <begin> <end>]...";
 }
 
 @private func sources(root: String) -> Int {
@@ -98,26 +98,50 @@ import std.strings;
 func runDriver() -> Int {
     let count = argCount();
     let cmd = argument(0).text;
-    let build = count == 5 && cmd == "--build" && argument(3).text == "-o" && argument(4).text != "";
+    let level = -1;
+    let args = makeSourceNames();
+    if (cmd == "--build" || cmd == "--emit-llvm" || startsWith(cmd, "-O")) {
+        for (let i = 0; i < count; i++) {
+            let arg = argument(i).text;
+            if (arg == "-O0") { level = 0; }
+            else if (arg == "-O" || arg == "-O1") { level = 1; }
+            else if (arg == "-O2") { level = 2; }
+            else if (arg == "-O3") { level = 3; }
+            else if (startsWith(arg, "-O")) {
+                eprintln("expected -O or -O0 through -O3");
+                return 2;
+            } else {
+                args.push(arg);
+                if (arg == "-o" && i + 1 < count) {
+                    i++;
+                    args.push(argument(i).text);
+                }
+            }
+        }
+        count = args.size();
+        cmd = args.getOr(0, "");
+        if (cmd != "--build" && cmd != "--emit-llvm") { eprintln(usage()); return 2; }
+    }
+    let build = count == 5 && cmd == "--build" && args.getOr(3, "") == "-o" && args.getOr(4, "") != "";
     let implicit = cmd == "--check" && (count == 2 || (count == 3 && argument(2).text == "--types"));
     if (build || implicit || (count == 3 && (cmd == "--ssa" || cmd == "--emit-llvm" || cmd == "--types"
         || (cmd == "--check" && !startsWith(argument(2).text, "--"))))) {
         let grammar = indexSource("Elite.sdf3", "");
-        let entry = argument(1).text;
+        let entry = args.getOr(1, argument(1).text);
         if (implicit) { grammar = indexSource("Elite.sdf3", eliteGrammar()); }
         else {
             grammar = loadSource(entry);
             if (!grammar.ok) { return failure(entry, "cannot read grammar"); }
-            entry = argument(2).text;
+            entry = args.getOr(2, argument(2).text);
         }
         let table = makeSdfTable();
         let bindings = builtinBindings();
         let error = loadSyntax(grammar, table, bindings);
         if (error != "") { return failure(grammar.path, error); }
         let lr = buildLR(table, bitSet(0));
-        if (build) { return processSSA(lr, bindings, entry, cmd, argument(4).text); }
+        if (build) { return processSSA(lr, bindings, entry, cmd, args.getOr(4, ""), level); }
         if (cmd == "--ssa" || cmd == "--emit-llvm") {
-            return processSSA(lr, bindings, entry, cmd, "");
+            return processSSA(lr, bindings, entry, cmd, "", level);
         }
         return analyzeEntry(lr, bindings, entry, cmd == "--types" || (implicit && count == 3));
     }

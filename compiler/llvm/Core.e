@@ -63,3 +63,7 @@ func LLVMBuildRetVoid(b: *Void) -> *Void;
 func LLVMCreateTypeAttribute(ctx: *Void, kind: Int, ty: *Void) -> *Void;
 func LLVMBuildIntCast2(b: *Void, value: *Void, ty: *Void, signedValue: Int, name: String) -> *Void;
 func LLVMBuildPtrDiff2(b: *Void, element: *Void, left: *Void, right: *Void, name: String) -> *Void;
+func LLVMCreatePassBuilderOptions() -> *Void;
+func LLVMDisposePassBuilderOptions(options: *Void) -> Void;
+func LLVMRunPasses(m: *Void, pipeline: String, machine: *Void, options: *Void) -> *Void;
+func LLVMConsumeError(error: *Void) -> Void;
