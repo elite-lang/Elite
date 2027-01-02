@@ -604,7 +604,7 @@ are compile errors. The priority never changes the order of different objects.
   replacement still requires the usual copy permission. See the
   [heap example](../test/fixtures/ownership_cases/replace.e).
 
-  See the [trace example](../packages/managed_example/main.e). Cycle collection
+  See the [trace example](../examples/packages/managed_example/main.e). Cycle collection
   and unwinding after a trap are outside this protocol.
 
 The [OO interface](../library/oo/api.e) defines its own annotation names.
@@ -1121,9 +1121,9 @@ definite assignment after a transform returns a different module.
 
 #### Checking accesses from Elite
 
-Place [dataflow](../packages/dataflow/rules.e) beside the application package
-and add `import dataflow;` at file scope. Try the [example](../packages/dataflow_example/main.e)
-with `build/bin/elite --check packages/dataflow_example`. A provider exports one
+Place [dataflow](../examples/packages/dataflow/rules.e) beside the application package
+and add `import dataflow;` at file scope. Try the [example](../examples/packages/dataflow_example/main.e)
+with `build/bin/elite --check examples/packages/dataflow_example`. A provider exports one
 function with this signature.
 
 ```elite
